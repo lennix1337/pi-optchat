@@ -1203,6 +1203,16 @@ test('App Home sends structured worker details and their explicit connections to
   } finally { f.close(); }
 });
 
+test('App Home reports the active model when it is not in the model menu', async () => {
+  const f = fixture([], { model: () => 'openai-codex-account-2/gpt-6.2-sol', models: () => [{ provider: 'anthropic', id: 'claude-opus-5-5' }] });
+  try {
+    f.bridge.sawUserMessage('oi');
+    await settle();
+    const body = homeBodies(f).at(-1)!;
+    assert.ok(body.text.includes('*Modelo:* gpt-6.2-sol · Codex conta 2'));
+  } finally { f.close(); }
+});
+
 test('App Home: a service from before the buttons refuses the new fields; the text alone still goes out', async () => {
 
   const calls: Record<string, unknown>[] = [], warnings: string[] = [];
