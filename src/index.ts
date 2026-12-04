@@ -82,6 +82,7 @@ import { registerBrowserPages } from './external-effects.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
 import { registerRipwireFirst } from './ripwire-first-guard.ts';
 import { registerCauseClaimGuard } from './cause-claim-guard.ts';
+import { registerAttachmentGuard } from './attachment-guard.ts';
 import { registerSendClaimGuard } from './send-claim-guard.ts';
 import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { registerPackagePiiGuard } from './package-pii-guard.ts';
@@ -237,6 +238,7 @@ export default function optchat(host: ExtensionAPI) {
   registerSuiteOnceGuard(pi);
   registerConfigProtectGuard(pi);
   registerCauseClaimGuard(pi);
+  registerAttachmentGuard(pi);
   registerSendClaimGuard(pi);
   registerPackagePiiGuard(pi);
   const grantFor = (effect: import('./autonomy.ts').Effect, allowPaid = false) => {
