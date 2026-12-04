@@ -587,7 +587,7 @@ export class SlackBridge {
     let status = SlackBridge.waitingBlock(waiting) + (items.text ? `\n\n${items.text}` : '');
     try { if (owner) { const today = renderDay(readDay(owner.dir, this.options.now()), this.options.now(), this.options.nextWake()); if (today) status += `\n\n${today}`; } } catch {   }
     const settings = this.settings();
-    try { status += `\n\n${homeStatus(this.commandState(), !!settings, owner ? this.options.codexLogins?.() : undefined)}`; } catch {   }
+    try { status += `\n\n${homeStatus(this.commandState(), !!settings?.model, owner ? this.options.codexLogins?.() : undefined)}`; } catch {   }
 
     const approval = [...this.approvals].filter(([, p]) => p.request.expires > this.options.now()).at(-1)?.[0];
     if (!owner) return;
