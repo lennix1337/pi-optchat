@@ -9,7 +9,7 @@ import { createAgentSession, DefaultResourceLoader, ModelRegistry, ModelRuntime,
 import optchat from '../src/index.ts';
 import { Children } from '../src/agents.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
-import { budgetContext, buildContext, messageChars, refreshBudget, refreshedRun, refreshFraction, refreshPoint, refreshTokens, textContent } from '../src/transcript.ts';
+import { budgetContext, buildContext, memoryViewBudget, messageChars, refreshBudget, refreshedRun, refreshFraction, refreshPoint, refreshTokens, textContent, viewFromContext } from '../src/transcript.ts';
 import { Memory, type Part } from '../src/memory.ts';
 import { parsePercent } from '../src/settings-page.ts';
 import { invalid } from '../src/settings.ts';
@@ -314,3 +314,13 @@ async function refreshesAtFourThousandChars(env: Record<'OPTCHAT_REFRESH_AT' | '
     removeDir(dir);
   }
 }
+
+test('memoryViewBudget scales tight context caps below VIEW and viewFromContext extracts the chat view block', () => {
+  assert.equal(memoryViewBudget(0), 128_000);
+  assert.equal(memoryViewBudget(100), 96_000);
+  assert.equal(memoryViewBudget(200), 128_000);
+  assert.equal(memoryViewBudget(20), 32_000);
+  const view = '<chat>\n0+2|coarsened summary\n</chat>';
+  const messages = buildContext([], [{ role: 'user', content: 'task', timestamp: 1 }], view, 'system');
+  assert.equal(viewFromContext(messages), view);
+});

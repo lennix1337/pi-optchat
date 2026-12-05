@@ -54,7 +54,7 @@ import { machineWakeOn, wakeOff, wakeOn, type WakeHost } from './wake-model.ts';
 import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
-import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, stateless, stripTruncationContent, textContent, typedText } from './transcript.ts';
+import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
 import { assertContextFits, inputTokenBudget, priceTierBudget } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
@@ -765,7 +765,7 @@ export default function optchat(host: ExtensionAPI) {
         const started = performance.now();
         try { return await compress(input, signal); }
         finally { metrics.record('compaction', performance.now() - started); }
-      }, warning => ctx.ui.notify(warning, 'error'), undefined, undefined, undefined, DEFER));
+      }, warning => ctx.ui.notify(warning, 'error'), memoryViewBudget(config.contextBudgetK), undefined, undefined, DEFER));
       openingMemory = memory;
       opened = memory;
       void cleanClosedOnce(dir, memory, closed()).then(changed => { if (changed) ctx.ui.notify(`OptChat rewrote ${changed} memory lines that cited closed conflicts.`, 'info'); },
@@ -1303,6 +1303,10 @@ export default function optchat(host: ExtensionAPI) {
           budgeted = contextBudget === undefined ? undefined
             : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
         }
+      }
+      if (budgeted) {
+        const nextView = viewFromContext(budgeted.messages);
+        if (nextView && nextView !== view) { view = nextView; viewEpoch++; }
       }
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();

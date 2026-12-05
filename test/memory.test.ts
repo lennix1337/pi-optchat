@@ -1460,3 +1460,23 @@ test('when a backlog makes the compaction view exceed its budget, merges run bef
     assert.ok(maxViewBytes <= 4000, `compaction view stayed bounded at ${maxViewBytes} bytes`);
   } finally { await memory.close(); removeDir(dir); }
 });
+
+test('scheduleRetry replaces a later pending timer when an earlier deadline arrives', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-retry-timer-'));
+  let calls = 0;
+  const memory = new Memory(dir, async input => {
+    calls++;
+    if (calls === 1) throw new Error('transient connection reset');
+    return input.source.slice(0, 140);
+  }, () => {}, undefined, 2, 10_000);
+  try {
+    memory.append('user', 'first '.repeat(120));
+    await new Promise(r => setTimeout(r, 80));
+    const started = Date.now();
+    (memory as unknown as { retryAt: Map<number, number>; scheduleRetry: (at: number, now?: number) => void }).retryAt.clear();
+    (memory as unknown as { scheduleRetry: (at: number, now?: number) => void }).scheduleRetry(started + 40, started);
+    await memory.settle(AbortSignal.timeout(1500));
+    assert.ok(Date.now() - started < 1500, 'earlier retry timer woke before the 10s timer');
+    assert.equal(calls, 2);
+  } finally { await memory.close(); removeDir(dir); }
+});
