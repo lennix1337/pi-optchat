@@ -18,11 +18,8 @@ export const DISK_MIN_GB = 30;
 export const MEMORY_MIN_FRACTION = 0.05;
 export const REPORT_MAX_AGE_MS = 36 * 3_600_000;
 
-/** `dd/mm HH:MM` in Brasília (UTC-3). */
-export function brasiliaDayTime(at: number): string {
-  const iso = new Date(at - 3 * 3_600_000).toISOString();
-  return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`;
-}
+import { brasiliaDayTime } from './quota-hold.ts';
+export { brasiliaDayTime };
 
 const GB = 1e9;
 const gb = (bytes: number) => `${(bytes / GB).toFixed(bytes < 10 * GB ? 1 : 0)} GB`;

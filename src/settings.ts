@@ -116,6 +116,9 @@ export const SETTINGS = {
   panels: { kind: 'toggle', label: 'Terminal panels', default: true,
     description: 'Show the agents list, the waiting board and the footer in the terminal. Off: none of them is mounted and nothing redraws on a timer, for a Pi that runs where nobody watches the screen (a server, a detached tmux). Slack, reports and tools work the same.',
     applies: 'Applies at the next start or reload.' },
+  contextBudgetK: { kind: 'number', label: 'Context budget cap', default: 0, min: 0, unit: 'K tokens',
+    description: 'Target total input context ceiling in thousands of tokens (for example 100 for ~100K total context with the zoomable view). When exceeded, OptChat coarsens the memory view and moves completed turn steps into memory. 0: model window only.',
+    applies: 'Applies from the next request.' },
 } as const;
 
 export type SettingKey = keyof typeof SETTINGS;

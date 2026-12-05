@@ -55,7 +55,7 @@ import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
 import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, stateless, stripTruncationContent, textContent, typedText } from './transcript.ts';
-import { assertContextFits, inputTokenBudget } from './run-context.ts';
+import { assertContextFits, inputTokenBudget, priceTierBudget } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
 import { Children, loadedBuiltins } from './agents.ts';
@@ -1128,7 +1128,14 @@ export default function optchat(host: ExtensionAPI) {
     operatorTurn = event.messageType === 'user' && pendingOperatorInput !== undefined && event.prompt === pendingOperatorInput;
     pendingOperatorInput = undefined;
     if (!active) return;
-    await machineWakeOn(active.dir, active.config, event, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'));
+    await machineWakeOn(active.dir, active.config, event, wakeHost(ctx), current => {
+      const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
+      const picked = pickWakeRoute(
+        wakeRoutes(active!.config, current && { provider: current.provider, model: current.id }, knownProviders(state, blocks), pi.getThinkingLevel()),
+        state, blocks, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
+      if (picked?.choice) return picked.choice;
+      return picked ? undefined : wakeModelFor(active!.config, current && { provider: current.provider, model: current.id });
+    }).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'));
     if (event.messageType === 'custom' && event.message.customType === RELOAD_RESUME) {
       const id = (event.message.details as { id?: unknown } | undefined)?.id;
       if (typeof id === 'string') commitments.reloadResumed(id);
@@ -1268,6 +1275,11 @@ export default function optchat(host: ExtensionAPI) {
       system.state = [system.state, a.operations.context(), records.text].filter(Boolean).join('\n\n');
       const window = ctx.model?.contextWindow;
       const inputBudget = window ? inputTokenBudget(window, ctx.model?.maxTokens) : undefined;
+      const configuredBudget = a.config.contextBudgetK > 0 ? a.config.contextBudgetK * 1000 : undefined;
+      const targetBudget = [inputBudget, priceTierBudget(ctx.model), configuredBudget]
+        .filter((value): value is number => value !== undefined)
+        .reduce((min, value) => Math.min(min, value), Infinity);
+      const contextBudget = Number.isFinite(targetBudget) ? targetBudget : undefined;
       const statusLine = atWork(board?.view(12, true), deploy.active());
       const projectionStarted = performance.now();
       const projectedRun = a.config.recoverableOutput ? a.outputs.project(run) : run;
@@ -1276,8 +1288,8 @@ export default function optchat(host: ExtensionAPI) {
       const refresh = refreshPoint(projectedRun, keep, coldBudget(refreshBudget(window, refreshFraction(a.config.refreshAt), refreshTokens(a.config.refreshTokensK)),
         lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt));
       const budgetStarted = performance.now();
-      let budgeted = inputBudget === undefined ? undefined
-        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, inputBudget, previous, system.state, statusLine, focusView);
+      let budgeted = contextBudget === undefined ? undefined
+        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
       a.metrics.record('budget', performance.now() - budgetStarted);
       if (refresh || budgeted && !budgeted.fits) {
         const cut = refresh?.cut ?? lastStep(run);
@@ -1288,8 +1300,8 @@ export default function optchat(host: ExtensionAPI) {
           if (!a.memory.ready) throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
           view = a.memory.render(); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++;
           ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
-          budgeted = inputBudget === undefined ? undefined
-            : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, inputBudget, previous, system.state, statusLine, focusView);
+          budgeted = contextBudget === undefined ? undefined
+            : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
         }
       }
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};

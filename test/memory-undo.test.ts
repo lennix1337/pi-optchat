@@ -86,3 +86,26 @@ test('undo masks old cross-range and contextual summaries, zoom, search and futu
   assert.ok(inputs.every(i => !JSON.stringify(i).includes(secret)));
   assert.doesNotMatch(reopened.render(), /hidden-marker/);
 });
+
+test('summaries built for messages appended after undo persist to tree across reopen', async t => {
+  const calls: number[] = [];
+  const f = fixture(t, async input => {
+    if (input.part.l === 0) calls.push(input.part.i);
+    return input.source.slice(0, 660);
+  }, 800);
+  const m = f.memory;
+  m.append('user', `hidden ${'a'.repeat(640)}`, undefined, undefined, undefined, 'slack:DFAKE:200.1');
+  await m.settle(undefined, 'tree');
+  m.append('user', `prior ${'b'.repeat(640)}`);
+  await m.settle(undefined, 'tree');
+  m.undo(1, 'slack:DFAKE:200.1');
+  m.append('talk', `after-one ${'c'.repeat(640)}`);
+  m.append('talk', `after-two ${'d'.repeat(640)}`);
+  await m.settle(undefined, 'tree');
+  calls.length = 0;
+  const reopened = await f.reopen();
+  await reopened.settle(undefined, 'tree');
+  assert.ok(!calls.includes(2) && !calls.includes(3), 'post-undo leaves were persisted and not rebuilt');
+  assert.doesNotMatch(reopened.render(), /hidden/);
+  assert.match(reopened.render(), /after-one|after-two/);
+});
