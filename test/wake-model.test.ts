@@ -143,3 +143,16 @@ test('an already active wake is not switched again by a machine notice', async (
   await machineWakeOn(d, { ...defaults, wakeModel: wake }, { messageType: 'custom', message: { customType: 'gitwatch', content: 'notice' } }, h);
   assert.equal(calls, 0); await wakeOff(d, h); assert.deepEqual(state.model, opus);
 });
+
+test('health alerts use the wake model and machineWakeOn honors resolveChoice over exhausted current family', async () => {
+  const { machineWakeOn } = await import('../src/wake-model.ts');
+  const { defaults } = await import('../src/profiles.ts');
+  const codexExhausted: M = { provider: 'openai-codex-account-2', id: 'gpt-6.2-sol' };
+  const d = dir(), { h, state } = host([codexExhausted, opus, sonnet]);
+  state.model = codexExhausted; state.thinking = 'high';
+  const config = { ...defaults, wakeModel: [{ provider: 'anthropic', model: 'claude-sonnet-5-5', thinking: 'high' as const }] };
+  await machineWakeOn(d, config, { messageType: 'custom', message: { customType: 'optchat-report', content: '[OptChat health] problem' } }, h, () => wake);
+  assert.deepEqual(state.model, sonnet);
+  await wakeOff(d, h);
+  assert.deepEqual(state.model, codexExhausted);
+});

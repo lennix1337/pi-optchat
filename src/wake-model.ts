@@ -64,13 +64,15 @@ export function machineTurn(customType: string, content: string | readonly { typ
   if (customType === 'gitwatch' || customType === 'optchat-reload-resume') return true;
   if (customType !== 'optchat-report') return false;
   const text = typeof content === 'string' ? content : content.map(part => part.type === 'text' ? part.text ?? '' : '').join('');
-  return text.startsWith('[shell ') || text.startsWith('[OptChat claim check]');
+  return text.startsWith('[shell ') || text.startsWith('[OptChat claim check]') || text.startsWith('[OptChat health]');
 }
 
-export async function machineWakeOn<M>(dir: string, config: ProfileConfig, event: { messageType: 'user' } | { messageType: 'custom'; message: { customType: string; content: string | readonly { type: string; text?: string }[]; details?: unknown } }, host: WakeHost<M>) {
+export async function machineWakeOn<M>(dir: string, config: ProfileConfig, event: { messageType: 'user' } | { messageType: 'custom'; message: { customType: string; content: string | readonly { type: string; text?: string }[]; details?: unknown } }, host: WakeHost<M>,
+  resolveChoice?: (current: (M & { provider: string; id: string }) | undefined) => ModelChoice | undefined) {
   if (config.machineTurnsOnWakeModel === false || event.messageType !== 'custom' || !machineTurn(event.message.customType, event.message.content) || existsSync(join(dir, WAKE_RESTORE_FILE))) return;
   const details = event.message.details as { count?: unknown } | undefined;
   if (event.message.customType === 'optchat-report' && details?.count !== undefined && details.count !== 1) return;
   const current = host.current();
-  await wakeOn(dir, wakeModelFor(config, current && { provider: current.provider, model: current.id }), host);
+  const choice = resolveChoice ? resolveChoice(current) : wakeModelFor(config, current && { provider: current.provider, model: current.id });
+  await wakeOn(dir, choice, host);
 }

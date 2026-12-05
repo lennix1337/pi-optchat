@@ -1,4 +1,8 @@
-import { brasiliaDayTime } from './pc-health.ts';
+/** `dd/mm HH:MM` in Brasília (UTC-3). */
+export function brasiliaDayTime(at: number): string {
+  const iso = new Date(at - 3 * 3_600_000).toISOString();
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`;
+}
 
 
 const QUOTA_ERROR = /\b429\b|rate[_ -]?limit|usage limit|quota|credit balance|resource[_ ]?exhausted|insufficient[_ ]credits?|too many requests/i;

@@ -3,6 +3,7 @@ import { FileStore, type ColdSummaryRecord, type Saved, type Store, type Termina
 import { runSliced, runSync, sortSteps } from './sliced.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { operatorWords } from './operator-words.ts';
+import { quotaError } from './quota-hold.ts';
 
 export const NODE = 512;
 export const VIEW = 128_000;
@@ -22,7 +23,7 @@ export type Kind = typeof KINDS[number];
 export interface Origin { source: 'claude' | 'claude-memory' | 'codex' | 'pi' | 'chatgpt'; conversation: string; message: string; title: string; project?: string }
 export interface Entry { i: number; kind: Kind; text: string; size: number; date: string; receipt?: string; origin?: Origin; slack?: string }
 export interface HiddenRange { from: number; to: number }
-export interface HiddenState { batches: HiddenRange[]; slackSeq: number }
+export interface HiddenState { batches: HiddenRange[]; slackSeq: number; at?: number }
 export interface Part { l: number; i: number }
 /** `revised`: a later record that replaces a built line's text (Memory.revise); the first record of a part builds it. */
 export interface Summary extends Part { text: string; size: number; revised?: true }
@@ -39,6 +40,8 @@ export const end = (part: Part) => start(part) + 2 ** part.l;
 export const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 
 const RESULT = 12_000;
+const QUOTA_BACKOFF_MIN_MS = 60_000;
+const QUOTA_BACKOFF_MAX_MS = 15 * 60_000;
 
 /** The newest messages keep their text in RAM, bounded by both count and UTF-8 bytes; older summarized ones are read back from the store when asked for. */
 export const HOT_TEXTS = 2048;
@@ -365,6 +368,9 @@ export class Memory {
   private slackSeq = 0;
   private hidden: HiddenRange[] = [];
   private safeBefore = Infinity;
+  private safeAfter = Infinity;
+  private quotaCooldownUntil = 0;
+  private quotaProbing = false;
   private readonly projected = new Map<number, Summary>();
   private readonly busy = new Map<number, Promise<void>>();
   private readonly retryAt = new Map<number, number>();
@@ -455,10 +461,11 @@ export class Memory {
     if (hidden !== undefined) {
       if (!object(hidden) || !Number.isSafeInteger(hidden.slackSeq) || Number(hidden.slackSeq) < 0
         || !Array.isArray(hidden.batches) || !hidden.batches.every(r => object(r) && Number.isSafeInteger(r.from) && Number.isSafeInteger(r.to)
-          && Number(r.from) >= 0 && Number(r.from) < Number(r.to) && Number(r.to) <= this.root.length))
+          && Number(r.from) >= 0 && Number(r.from) < Number(r.to) && Number(r.to) <= this.root.length)
+        || (hidden.at !== undefined && (!Number.isSafeInteger(hidden.at) || Number(hidden.at) < 0 || Number(hidden.at) > this.root.length)))
         throw new Error('Invalid OptChat hidden ranges; refusing to expose the chat.');
       this.slackSeq = Number(hidden.slackSeq);
-      this.setHidden(hidden.batches as HiddenRange[]);
+      this.setHidden(hidden.batches as HiddenRange[], typeof hidden.at === 'number' ? hidden.at : undefined);
     }
     if (this.hasHidden) {
       yield* this.rebuildProjection();
@@ -564,7 +571,7 @@ export class Memory {
     const textBytes = bytes(clean);
     const entry: Entry = { i: this.root.length, kind, text: clean, date, size: textBytes + kind.length + 2, ...(receipt ? { receipt } : {}), ...(origin ? { origin } : {}), ...(slack ? { slack } : {}) };
 
-    this.retryAt.clear();
+    if (Date.now() >= this.quotaCooldownUntil) this.retryAt.clear();
     void this.enqueue(() => this.store.append(entry), error => {
       this.failed ??= error instanceof Error ? error.message : String(error);
       this.warn(`Memory could not be saved: ${this.failed}`);
@@ -601,7 +608,7 @@ export class Memory {
   isHidden(from: number, to = from + 1) {
     return this.hidden.some(r => r.from < to && from < r.to);
   }
-  private setHidden(batches: HiddenRange[]) {
+  private setHidden(batches: HiddenRange[], at = Infinity) {
     this.batches = batches;
     this.hidden = [];
     for (const r of [...batches].sort((a, b) => a.from - b.from)) {
@@ -612,6 +619,18 @@ export class Memory {
     let cutoff = this.hidden[0]?.from ?? Infinity;
     while (cutoff > 0 && cutoff < this.root.length && ['tool', 'echo'].includes(this.root[cutoff - 1]?.kind)) cutoff--;
     this.safeBefore = cutoff;
+    this.safeAfter = this.hidden.length ? at : Infinity;
+  }
+  private canPersist(part: Part): boolean {
+    if (!this.hasHidden || end(part) <= this.safeBefore) return true;
+    if (start(part) < this.safeAfter || this.isHidden(start(part), end(part))) return false;
+    if (part.l > 0) return true;
+    const entry = this.root[part.i];
+    if (!entry || (entry.kind !== 'tool' && entry.kind !== 'echo')) return true;
+    let lo = part.i, hi = part.i + 1;
+    while (lo > 0 && (this.root[lo - 1].kind === 'tool' || this.root[lo - 1].kind === 'echo')) lo--;
+    while (hi < this.root.length && (this.root[hi].kind === 'tool' || this.root[hi].kind === 'echo')) hi++;
+    return !this.isHidden(lo, hi);
   }
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
@@ -637,15 +656,16 @@ export class Memory {
     this.fit(); this.save();
   }
   handledSlackCommand(seq: number | undefined) { return seq !== undefined && seq <= this.slackSeq; }
-  private changeHidden(batches: HiddenRange[], seq: number | undefined) {
+  private changeHidden(batches: HiddenRange[], seq: number | undefined, at = this.safeAfter) {
     if (this.stopped || this.failed || this.writing || !this.store.saveHidden) throw new Error('OptChat memory is not ready to change visibility.');
     const slackSeq = seq ?? this.slackSeq;
-    this.store.saveHidden({ batches, slackSeq });
+    const savedAt = batches.length && Number.isFinite(at) ? at : undefined;
+    this.store.saveHidden({ batches, slackSeq, ...(savedAt !== undefined ? { at: savedAt } : {}) });
     this.slackSeq = slackSeq;
     this.controller.abort(new DOMException('memory_visibility', 'AbortError'));
     this.controller = new AbortController();
-    this.retryAt.clear(); this.reported.clear();
-    this.setHidden(batches);
+    this.retryAt.clear(); this.reported.clear(); this.quotaCooldownUntil = 0; this.quotaProbing = false;
+    this.setHidden(batches, savedAt ?? Infinity);
     runSync(this.rebuildProjection());
     this.schedule();
   }
@@ -667,7 +687,7 @@ export class Memory {
       while (to > from && this.isHidden(to - 1)) to--;
     }
     const range = { from, to };
-    this.changeHidden([...this.batches, range], seq);
+    this.changeHidden([...this.batches, range], seq, this.root.length);
     return range;
   }
   redo(seq?: number): HiddenRange | undefined {
@@ -675,9 +695,9 @@ export class Memory {
     if (last) this.changeHidden(this.batches.slice(0, -1), seq);
     return last;
   }
-  node(part: Part) { return (end(part) <= this.safeBefore ? this.tree : this.projected).get(key(part)); }
+  node(part: Part) { return (this.canPersist(part) ? this.tree : this.projected).get(key(part)); }
   *visibleNodes() {
-    for (const node of this.tree.values()) if (end(node) <= this.safeBefore) yield node;
+    for (const node of this.tree.values()) if (this.canPersist(node)) yield node;
     yield* this.projected.values();
   }
   /** Explicitly reset a policy-refused node; normal appends never clear this terminal block. */
@@ -761,7 +781,7 @@ export class Memory {
     const node = this.node(part);
     if (!(node instanceof ColdSummary)) return node;
     const warm = { l: node.l, i: node.i, size: node.size, text: node.text };
-    if (end(part) <= this.safeBefore) this.tree.set(key(part), warm);
+    if (this.canPersist(part)) this.tree.set(key(part), warm);
     return warm;
   }
   render() { return `${VIEW_OPEN}${this.view.map(p => `${start(p)}+${2 ** p.l}|${flat(this.viewNode(p)?.text ?? (p.l === 0 ? this.unbuiltText(p.i) : UNBUILT))}`).join('\n')}\n</chat>`; }
@@ -803,26 +823,43 @@ export class Memory {
     if (this.stopped) return;
 
     const now = Date.now();
+    if (now < this.quotaCooldownUntil) {
+      if (!this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, Math.max(1, this.quotaCooldownUntil - now));
+      if (this.stalled) this.events.emit('change');
+      return;
+    }
+    const probeOnly = this.quotaCooldownUntil > 0;
+    if (probeOnly && (this.busy.size > 0 || this.quotaProbing)) return;
     const run = (part: Part) => {
       const id = key(part);
-      if (this.busy.has(id) || this.terminal.has(id) || (this.retryAt.get(id) ?? 0) > now) return;
-
+      if (this.busy.has(id) || this.terminal.has(id) || (this.retryAt.get(id) ?? 0) > now) return false;
+      if (probeOnly) this.quotaProbing = true;
       const signal = this.controller.signal;
       const promise = this.build(part, signal).catch(error => { if (!signal.aborted) return this.handleFailure(part, error); })
         .finally(() => { this.busy.delete(id); this.schedule(); this.events.emit('change'); });
       this.busy.set(id, promise);
+      return true;
     };
 
+    const mergeFirst = this.chat.merging || this.compaction.merging;
+    if (mergeFirst) {
+      for (const part of this.merges.values()) {
+        if (this.busy.size >= this.jobs) return;
+        if (run(part) && probeOnly) return;
+      }
+    }
     let ahead = 0;
     for (const i of this.unbuilt) {
       if (ahead++ === this.jobs) break;
       if (this.busy.size >= this.jobs) return;
       if (!this.flushing && this.awaitingResult(i)) continue;
-      run({ l: 0, i });
+      if (run({ l: 0, i }) && probeOnly) return;
     }
-    for (const part of this.merges.values()) {
-      if (this.busy.size >= this.jobs) return;
-      run(part);
+    if (!mergeFirst) {
+      for (const part of this.merges.values()) {
+        if (this.busy.size >= this.jobs) return;
+        if (run(part) && probeOnly) return;
+      }
     }
 
     const deadlines = [...this.retryAt.values()].filter(t => t > now && Number.isFinite(t));
@@ -831,15 +868,25 @@ export class Memory {
   }
   private async handleFailure(part: Part, error: unknown) {
     if (this.stopped) return;
+    this.quotaProbing = false;
     const id = key(part), refused = isPolicyRefusal(error);
     this.lastError = refused ? 'Summary blocked by policy refusal; explicit retry required.'
       : error instanceof Error ? error.message : String(error);
     if (!this.reported.has(id)) { this.reported.add(id); this.warn(`Compactor ${start(part)}+${2 ** part.l}: ${this.lastError}`); }
     if (refused) {
       this.terminal.set(id, POLICY_REFUSAL); this.retryAt.delete(id);
-      if (end(part) <= this.safeBefore) await this.writeTerminal(part, 'terminal');
+      if (this.canPersist(part)) await this.writeTerminal(part, 'terminal');
     } else {
-      this.retryAt.set(id, this.retryMs ? Date.now() + this.retryMs : Infinity);
+      const now = Date.now(), quota = quotaError(this.lastError, now);
+      if (quota) {
+        const delay = quota.retryAt ? Math.min(Math.max(quota.retryAt - now, QUOTA_BACKOFF_MIN_MS), QUOTA_BACKOFF_MAX_MS) : QUOTA_BACKOFF_MIN_MS;
+        this.quotaCooldownUntil = Math.max(this.quotaCooldownUntil, now + delay);
+        this.retryAt.set(id, this.quotaCooldownUntil);
+        if (!this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, Math.max(1, this.quotaCooldownUntil - now));
+        return;
+      }
+      this.quotaCooldownUntil = 0;
+      this.retryAt.set(id, this.retryMs ? now + this.retryMs : Infinity);
       if (this.retryMs && !this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, this.retryMs);
     }
   }
@@ -909,12 +956,13 @@ export class Memory {
     if (!text) throw new Error('Compactor returned an empty summary.');
     const node = { ...part, text, size: lineBytes(text) };
 
-    if (end(part) <= this.safeBefore) {
+    if (this.canPersist(part)) {
       const written = this.enqueue(() => this.store.appendNode(node), error => { throw error; });
       if (written) await written;
       this.tree.set(key(part), node);
     } else this.projected.set(key(part), node);
     if (signal.aborted) return;
+    this.quotaCooldownUntil = 0; this.quotaProbing = false;
     this.retryAt.delete(key(part)); this.merges.delete(key(part)); this.queueParent(part);
     if (!part.l) {
       const wasUnbuilt = this.unbuilt.delete(part.i); this.chat.built(part.i); this.compaction.built(part.i);

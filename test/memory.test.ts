@@ -1427,3 +1427,36 @@ test('accounted view size equals Buffer.byteLength(render()) with unbuilt lines 
     assert.equal(memory.size, Buffer.byteLength(memory.render(), 'utf8'), 'size matches after one unbuilt line gets built');
   } finally { releaseFirst(); releaseRest(); await memory.close(); removeDir(dir); }
 });
+
+test('rate-limit failures enforce cooldown across new appends instead of bursting retries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-quota-backoff-'));
+  let calls = 0;
+  const memory = new Memory(dir, async () => {
+    calls++;
+    throw new Error('429 rate_limit_error: This request would exceed your account rate limit.');
+  }, () => {});
+  try {
+    memory.append('user', 'first '.repeat(120));
+    await memory.settle(AbortSignal.timeout(2000));
+    assert.equal(calls, 1);
+    memory.append('user', 'second '.repeat(120));
+    memory.append('talk', 'third '.repeat(120));
+    await memory.settle(AbortSignal.timeout(2000));
+    assert.equal(calls, 1, 'new appends do not clear an active rate-limit cooldown');
+    assert.ok((memory.progress().retryIn ?? 0) > 1000);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('when a backlog makes the compaction view exceed its budget, merges run before later leaves so context stays bounded', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-merge-first-'));
+  let maxViewBytes = 0;
+  const memory = new Memory(dir, async input => {
+    maxViewBytes = Math.max(maxViewBytes, Buffer.byteLength(input.context));
+    return input.source.slice(0, 140);
+  }, () => {}, 8000, 4);
+  try {
+    for (let i = 0; i < 120; i++) memory.append('user', `Msg ${i}: ${'detail '.repeat(40)}`);
+    await memory.settle(AbortSignal.timeout(5000), 'tree');
+    assert.ok(maxViewBytes <= 4000, `compaction view stayed bounded at ${maxViewBytes} bytes`);
+  } finally { await memory.close(); removeDir(dir); }
+});
