@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { getCurrentSystemMessage, type SystemMessage, type UserMessage } from '@earendil-works/pi-ai';
-import { CAP, PAGE, cap, end, flat, isView, mostDue, start, type Memory, type Part } from './memory.ts';
+import { CAP, PAGE, VIEW, cap, end, flat, isView, mostDue, start, type Memory, type Part } from './memory.ts';
 import { estimatedContextTokens } from './run-context.ts';
 import { STATUS_NOTE } from './prompts.ts';
 import { boardNote, type BoardView } from './waiting-board.ts';
@@ -288,6 +288,20 @@ export function budgetContext(memory: Memory, canonical: AgentMessage[], run: Ag
     if (tokens < best.tokens) best = { messages, tokens, fits: false };
   }
   return best;
+}
+
+/** Scales the Sawtooth memory view budget proportionally below VIEW so tight `contextBudgetK` caps avoid mid-turn coarsening. */
+export function memoryViewBudget(contextBudgetK: number) {
+  return contextBudgetK > 0 ? Math.min(VIEW, Math.max(32_000, Math.floor(contextBudgetK * 1000 * 0.96))) : VIEW;
+}
+
+/** Extracts the `<chat>` view text from an assembled context so the turn latches coarsening monotonically. */
+export function viewFromContext(messages: readonly AgentMessage[]) {
+  for (const message of messages) {
+    if ((message.role !== 'user' && message.role !== 'custom') || !Array.isArray(message.content)) continue;
+    const block = message.content.find(part => part.type === 'text' && isView(part.text));
+    if (block?.type === 'text') return block.text;
+  }
 }
 
 // external: Pi estimates image compaction cost at 4,800 characters.

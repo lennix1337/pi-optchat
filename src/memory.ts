@@ -267,10 +267,14 @@ class ColdTreeMap implements Map<number, Summary> {
   get warmSize() { return this.warm.size; }
   get coldSize() { return this.coldCount; }
   warmValues() { return this.warm.values(); }
+  hasPart(l: number, i: number) {
+    if (this.warm.has(l * 2 ** 40 + i)) return true;
+    return l >= 0 && l < this.coldLevels.length && i >= 0 && i < (this.coldLevels[l]?.length ?? 0) && this.coldLevels[l][i] !== 0;
+  }
   has(k: number) {
     if (this.warm.has(k)) return true;
     const l = Math.floor(k / 2 ** 40), i = k - l * 2 ** 40;
-    return l >= 0 && l < this.coldLevels.length && i >= 0 && i < (this.coldLevels[l]?.length ?? 0) && this.coldLevels[l][i] !== 0;
+    return this.hasPart(l, i);
   }
   get(k: number): Summary | undefined {
     const w = this.warm.get(k);
@@ -282,19 +286,25 @@ class ColdTreeMap implements Map<number, Summary> {
     }
     return undefined;
   }
-  set(k: number, value: Summary) {
+  setCold(l: number, i: number, size: number): this {
+    if (l >= 0 && l < MAX_TREE_LEVEL && i >= 0 && i < MAX_TREE_INDEX && size >= 0 && size < 0xffffffff) {
+      this.warm.delete(l * 2 ** 40 + i);
+      let level = this.coldLevels[l];
+      if (!level || i >= level.length) {
+        const next = new Uint32Array(Math.max(i + 1, level ? level.length * 2 : 1024));
+        if (level) next.set(level);
+        level = this.coldLevels[l] = next;
+      }
+      if (level[i] === 0) this.coldCount++;
+      level[i] = size + 1;
+      return this;
+    }
+    return this.set(l * 2 ** 40 + i, new ColdSummary(l, i, size, this.store));
+  }
+  set(k: number, value: Summary): this {
     if (value instanceof ColdSummary && value.l >= 0 && value.l < MAX_TREE_LEVEL && value.i >= 0 && value.i < MAX_TREE_INDEX
       && value.size >= 0 && value.size < 0xffffffff && k === value.l * 2 ** 40 + value.i) {
-      this.warm.delete(k);
-      let level = this.coldLevels[value.l];
-      if (!level || value.i >= level.length) {
-        const next = new Uint32Array(Math.max(value.i + 1, level ? level.length * 2 : 1024));
-        if (level) next.set(level);
-        level = this.coldLevels[value.l] = next;
-      }
-      if (level[value.i] === 0) this.coldCount++;
-      level[value.i] = value.size + 1;
-      return this;
+      return this.setCold(value.l, value.i, value.size);
     }
     const l = Math.floor(k / 2 ** 40), i = k - l * 2 ** 40;
     if (l >= 0 && l < this.coldLevels.length && i >= 0 && i < (this.coldLevels[l]?.length ?? 0) && this.coldLevels[l][i] !== 0) {
@@ -380,6 +390,7 @@ export class Memory {
   private readonly unbuilt = new Set<number>();
   private readonly merges = new Map<number, Part>();
   private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryTimerAt = Infinity;
   /** The most summaries owed at once since none were last owed. */
   private peak = 0;
   private scheduled = false;
@@ -441,18 +452,22 @@ export class Memory {
   }
   private *initialize(saved: Saved): Generator<void, void> {
     const entries = saved.entries as Entry[];
-    for (const value of entries) { if (!isEntry(value) && !isColdRecord(value)) throw new Error('Invalid/noncontiguous OptChat log; refusing to change it.'); yield; }
+    for (let i = 0; i < entries.length; i++) {
+      if (!isEntry(entries[i]) && !isColdRecord(entries[i])) throw new Error('Invalid/noncontiguous OptChat log; refusing to change it.');
+      if ((i & 255) === 0) yield;
+    }
     yield* sortSteps(entries, (a, b) => a.i - b.i);
-    for (let i = 0; i < entries.length; i++) { if (entries[i].i !== i) throw new Error('Invalid/noncontiguous OptChat log; refusing to change it.'); yield; }
+    for (let i = 0; i < entries.length; i++) { if (entries[i].i !== i) throw new Error('Invalid/noncontiguous OptChat log; refusing to change it.'); if ((i & 255) === 0) yield; }
     this.cold.reserve(entries.length);
-    for (const value of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const value = entries[i];
       if (isColdRecord(value)) { this.cold.set(value); this.root.push(new ColdEntry(value.i, this.cold)); }
       else {
         const textBytes = bytes(value.text);
         this.root.push({ ...value, size: textBytes + value.kind.length + 2 });
         this.hotBytes += textBytes;
       }
-      yield;
+      if ((i & 255) === 0) yield;
     }
     entries.length = 0;
     yield* this.loadTree(saved.tree);
@@ -496,13 +511,14 @@ export class Memory {
   private *chillTree(): Generator<void, void> {
     if (!this.store.hasNode) return;
     const shown = new Set([...this.chat.parts, ...this.compaction.parts].map(key));
+    let step = 0;
     for (const [id, node] of this.tree) {
       if (shown.has(id)) {
         if (node instanceof ColdSummary) this.tree.set(id, { l: node.l, i: node.i, text: node.text, size: node.size });
       } else if (Object.getOwnPropertyDescriptor(node, 'text')?.writable && this.store.hasNode(node.l, node.i)) {
-        this.tree.set(id, new ColdSummary(node.l, node.i, node.size, this.store));
+        this.tree.setCold(node.l, node.i, node.size);
       }
-      yield;
+      if ((++step & 255) === 0) yield;
     }
     this.store.close?.();
   }
@@ -518,35 +534,38 @@ export class Memory {
   }
   private *loadTree(records: unknown[]): Generator<void, void> {
     const revisions: (Summary | ColdSummaryRecord)[] = [], originals: (Summary | ColdSummaryRecord)[] = [], terminal: TerminalRecord[] = [];
-    for (const value of records) {
+    for (let i = 0; i < records.length; i++) {
+      const value = records[i];
       if (isSummary(value) || isColdSummary(value)) { if (value.revised) revisions.push(value); else originals.push(value); }
       else if (isTerminalRecord(value)) terminal.push(value);
       else this.warn('Skipped an invalid OptChat summary record.');
-      yield;
+      if ((i & 255) === 0) yield;
     }
     yield* sortSteps(originals, (a, b) => a.l - b.l || a.i - b.i);
     yield* this.loadSummaries(originals);
     originals.length = 0;
-    for (const value of revisions) {
-      yield;
-      if (!this.tree.has(key(value)) || (!isColdSummary(value) && !value.text.trim())) { this.warn('Skipped a revision of a missing OptChat summary.'); continue; }
-      this.tree.set(key(value), isColdSummary(value) && this.store.hasNode?.(value.l, value.i)
-        ? new ColdSummary(value.l, value.i, value.size, this.store)
-        : { l: value.l, i: value.i, text: isColdSummary(value) ? this.store.nodeText!(value.l, value.i) : value.text, size: isColdSummary(value) ? value.size : lineBytes(value.text) });
+    for (let i = 0; i < revisions.length; i++) {
+      if ((i & 255) === 0) yield;
+      const value = revisions[i];
+      if (!this.tree.hasPart(value.l, value.i) || (!isColdSummary(value) && !value.text.trim())) { this.warn('Skipped a revision of a missing OptChat summary.'); continue; }
+      if (isColdSummary(value) && this.store.hasNode?.(value.l, value.i)) this.tree.setCold(value.l, value.i, value.size);
+      else this.tree.set(key(value), { l: value.l, i: value.i, text: isColdSummary(value) ? this.store.nodeText!(value.l, value.i) : value.text, size: isColdSummary(value) ? value.size : lineBytes(value.text) });
     }
     yield* this.loadTerminalRecords(terminal);
   }
   private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[]): Generator<void, void> {
-    for (const value of summaries) {
-      yield;
-      const children = value.l === 0 || (this.tree.has(key({ l: value.l - 1, i: 2 * value.i })) && this.tree.has(key({ l: value.l - 1, i: 2 * value.i + 1 })));
-      if (value.l < 0 || value.i < 0 || (!isColdSummary(value) && !value.text.trim()) || end(value) > this.root.length || !children || this.tree.has(key(value))) {
+    for (let i = 0; i < summaries.length; i++) {
+      if ((i & 255) === 0) yield;
+      const value = summaries[i];
+      const children = value.l === 0 || (this.tree.hasPart(value.l - 1, 2 * value.i) && this.tree.hasPart(value.l - 1, 2 * value.i + 1));
+      if (value.l < 0 || value.i < 0 || (!isColdSummary(value) && !value.text.trim()) || end(value) > this.root.length || !children || this.tree.hasPart(value.l, value.i)) {
         this.warn('Skipped an incomplete or invalid OptChat summary record.');
         continue;
       }
-      this.tree.set(key(value), isColdSummary(value) && this.store.hasNode?.(value.l, value.i)
-        ? new ColdSummary(value.l, value.i, value.size, this.store)
-        : { ...(value as Summary), size: isColdSummary(value) ? value.size : lineBytes((value as Summary).text) });
+      if (isColdSummary(value) && this.store.hasNode?.(value.l, value.i)) this.tree.setCold(value.l, value.i, value.size);
+      else this.tree.set(key(value), isColdSummary(value)
+        ? { l: value.l, i: value.i, text: this.store.nodeText!(value.l, value.i), size: value.size }
+        : { ...(value as Summary), size: lineBytes((value as Summary).text) });
     }
   }
   private *loadTerminalRecords(records: TerminalRecord[]): Generator<void, void> {
@@ -635,8 +654,9 @@ export class Memory {
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
     this.unbuilt.clear(); this.merges.clear(); this.unbuiltHotBytes = 0;
-    for (let i = 0; i < this.root.length;) {
-      if (this.isHidden(i)) { i++; yield; continue; }
+    for (let i = 0, step = 0; i < this.root.length;) {
+      if ((step++ & 255) === 0) yield;
+      if (this.isHidden(i)) { i++; continue; }
       const leaf = { l: 0, i };
       if (!this.node(leaf)) {
         this.unbuilt.add(i);
@@ -651,7 +671,6 @@ export class Memory {
       this.chat.push(part); this.compaction.push(part);
       this.queueParent(part);
       i = end(part);
-      yield;
     }
     this.fit(); this.save();
   }
@@ -824,7 +843,7 @@ export class Memory {
 
     const now = Date.now();
     if (now < this.quotaCooldownUntil) {
-      if (!this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, Math.max(1, this.quotaCooldownUntil - now));
+      this.scheduleRetry(this.quotaCooldownUntil, now);
       if (this.stalled) this.events.emit('change');
       return;
     }
@@ -863,8 +882,15 @@ export class Memory {
     }
 
     const deadlines = [...this.retryAt.values()].filter(t => t > now && Number.isFinite(t));
-    if (deadlines.length && !this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, Math.max(1, Math.min(...deadlines) - now));
+    if (deadlines.length) this.scheduleRetry(Math.min(...deadlines), now);
     if (this.stalled) this.events.emit('change');
+  }
+  /** Schedules a wakeup at `at`, replacing any later pending timer so an earlier quota/retry deadline is never shadowed. */
+  private scheduleRetry(at: number, now = Date.now()) {
+    if (this.stopped || (this.retryTimer && at >= this.retryTimerAt)) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimerAt = at;
+    this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.retryTimerAt = Infinity; this.schedule(); }, Math.max(1, at - now));
   }
   private async handleFailure(part: Part, error: unknown) {
     if (this.stopped) return;
@@ -882,12 +908,12 @@ export class Memory {
         const delay = quota.retryAt ? Math.min(Math.max(quota.retryAt - now, QUOTA_BACKOFF_MIN_MS), QUOTA_BACKOFF_MAX_MS) : QUOTA_BACKOFF_MIN_MS;
         this.quotaCooldownUntil = Math.max(this.quotaCooldownUntil, now + delay);
         this.retryAt.set(id, this.quotaCooldownUntil);
-        if (!this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, Math.max(1, this.quotaCooldownUntil - now));
+        this.scheduleRetry(this.quotaCooldownUntil, now);
         return;
       }
       this.quotaCooldownUntil = 0;
       this.retryAt.set(id, this.retryMs ? now + this.retryMs : Infinity);
-      if (this.retryMs && !this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.schedule(); }, this.retryMs);
+      if (this.retryMs) this.scheduleRetry(now + this.retryMs, now);
     }
   }
   /** Nothing is being built, nothing more can start, and a failed or explicitly blocked node prevents progress. */
@@ -1106,7 +1132,7 @@ export class Memory {
     return new Date(this.root[id].date).toString();
   }
   async close(reason: 'reload' | 'shutdown' | 'import' | 'memory_close' = 'memory_close') {
-    this.stopped = true; this.controller.abort(new DOMException(reason, 'AbortError')); clearTimeout(this.retryTimer);
+    this.stopped = true; this.controller.abort(new DOMException(reason, 'AbortError')); clearTimeout(this.retryTimer); this.retryTimer = undefined; this.retryTimerAt = Infinity;
     this.events.emit('change'); await Promise.allSettled(this.busy.values()); await this.writing;
     this.searchCache.clear(); this.store.close?.();
   }
