@@ -214,6 +214,7 @@
   },
   {
     "id": "sleep-poll",
+    "guardedAt": "2026-12-06T01:30:00Z",
     "quote": "AGENTS Tool routing: 'Never poll gh in loops: its notice is the result'; never wait for a background result with sleep; 22/11: shells sleep-polled 7 min waiting on wacli",
     "date": "22/11",
     "scope": "bash calls",
