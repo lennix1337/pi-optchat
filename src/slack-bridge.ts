@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
-import { textContent } from './transcript.ts';
+import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
 import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-policy.ts';
 import { phaseOf } from './waiting-board.ts';
@@ -229,6 +229,7 @@ function failure(messages: readonly AgentMessage[]): string {
 
 const WORKER_PROGRESS = /^\[[\w-]+\] Message from subagent \(still running\)/;
 const SHELL_END = /^\[shell [\w-]+\]/;
+const SHELL_END_LINE = /^\[shell [\w-]+\]/m;
 const SHELL_FOLLOW_UP_MS = 12 * 3_600_000;
 
 export class SlackBridge {
@@ -754,6 +755,11 @@ export class SlackBridge {
     this.answered(null);
   }
 
+  /** A report OptChat delivers as a custom message (not a user message): a shell end in it answers the last Slack conversation, like one typed in. */
+  sawReport(text: string): void {
+    if (SHELL_END_LINE.test(text)) this.shellEnd = true;
+  }
+
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
   sawUserMessage(text: string, message?: AgentMessage): void {
     const match = FROM_SLACK.exec(text);
@@ -1173,7 +1179,12 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
 
   pi.on('model_select', event => { model = named(event.model); selected = event.model; });
   pi.on('session_shutdown', () => { unsubInvalidated?.(); unsubInvalidated = undefined; if (ownsLogin) remoteLogin.stop(); bridge.stop(); });
-  pi.on('message_end', ({ message }) => { const text = promptText(message); if (text !== undefined) bridge.sawUserMessage(text, message); else bridge.assistantSaid(message); });
+  pi.on('message_end', ({ message }) => {
+    const text = promptText(message);
+    if (text !== undefined) bridge.sawUserMessage(text, message);
+    else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReport(textContent(message.content, false));
+    else bridge.assistantSaid(message);
+  });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));
   pi.on('tool_execution_start', event => bridge.toolStarted(event.toolName, event.args));
   pi.on('agent_end', event => { if (!options.deferEnd) return bridge.runEnded(event.messages); });
