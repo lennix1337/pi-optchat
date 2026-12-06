@@ -15,6 +15,14 @@ test('refuses foreign and uncertain targets without executing them', async () =>
   assert.equal(await killRefusal('echo kill 1'), undefined);
 });
 
+test('permits the jobs of the same shell call, which are its own children', async () => {
+  for (const command of ['sleep 9 & kill $!', 'kill %1', 'kill -9 "$!"', '(for i in 1 2; do (while :; do :; done) & done; sleep 0.1; kill $(jobs -p))', 'kill -TERM $(jobs -pr) 2>/dev/null']) {
+    assert.equal(await killRefusal(command), undefined, command);
+  }
+  assert.match(await killRefusal('kill %1 1') ?? '', /Não executado/);
+  assert.match(await killRefusal('kill $(pgrep node)') ?? '', /Não executado/);
+});
+
 test('permits a literal child PID when ancestry is observable', { skip: process.platform !== 'linux' }, async () => {
   const child = spawn(process.execPath, ['-e', "process.stdout.write('ready'); process.stdin.resume();"]);
   try {
