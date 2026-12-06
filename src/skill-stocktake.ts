@@ -1,8 +1,28 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { scanSkills } from './live-resources.ts';
+import type { SkillProposal } from './tool-forge.ts';
+
+/** Writes new drafts to the profile data directory; never replaces a reviewed draft. */
+export function saveSkillProposals(profileDir: string, proposals: readonly SkillProposal[]): SkillProposal[] {
+  if (!proposals.length) return [];
+  const dir = join(profileDir, 'proposals');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error('Skill proposals path is not a regular directory');
+  const saved: SkillProposal[] = [];
+  for (const proposal of proposals) {
+    if (!/^repeated-task-[0-9a-f]{12}$/.test(proposal.slug)) throw new Error('Invalid skill proposal slug');
+    try {
+      writeFileSync(join(dir, `${proposal.slug}.md`), proposal.draft, { flag: 'wx', mode: 0o600 });
+      saved.push(proposal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  return saved;
+}
 
 /** Default rolling lookback window (in days) for skill usage stocktake reports. */
 export const DEFAULT_STOCKTAKE_DAYS = 30;

@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commandWords, segments } from './effect-classifier.ts';
 import { readExecLog, type ExecEntry } from './exec-log.ts';
+import type { RunInfo } from './runs.ts';
+import { scrubSecrets } from './secret-scrub.ts';
 
 /** Display default for the forged tool directory when no profile override is configured. */
 export const DEFAULT_TOOL_DIR_DISPLAY = '~/.pi/agent/bin';
@@ -21,6 +23,7 @@ export const FORGE_PRUNE_DAYS = 30;
 export const FORGE_RUN_GAP_MS = 10 * 60_000;
 
 const DAY_MS = 86_400_000;
+const SKILL_MIN_RUNS = 3;
 const SHELL_TOOLS = new Set(['bash', 'shell_start', 'powershell']);
 const SKIPPED_SCRIPT = /(?:^\.|\.(?:test|spec)\.[^.]+$|\.md$)/i;
 const INTERPRETER = /^(?:pwsh|powershell|bash|sh|zsh|cmd|node|tsx|bun|deno|python3?|ruby|perl)(?:\.exe)?$/i;
@@ -58,9 +61,9 @@ export interface ForgedScriptUsage extends ForgedScript {
   prune: boolean;
 }
 
-/** A dry-run skill draft for a command shape that succeeded in several distinct runs. */
+/** A dry-run skill draft for repeated work in distinct runs. */
 export interface SkillProposal {
-  shape: string;
+  slug: string;
   runs: number;
   draft: string;
 }
@@ -77,7 +80,6 @@ export interface ForgeReport {
 /** Optional input passed to `retroPrompt` to render forging, reuse and pruning guidance. */
 export interface ForgeRetroInput {
   candidates: readonly ForgeCandidate[];
-  skillProposals?: readonly SkillProposal[];
   reuse?: readonly ForgedScriptUsage[];
   prune?: readonly ForgedScriptUsage[];
   toolDir?: string;
@@ -99,8 +101,12 @@ export interface TrackReuseOptions {
   home?: string;
 }
 
+type SkillTask = Pick<RunInfo, 'id' | 'state' | 'ended' | 'patrol'> & { title: string };
+
+type ProposeSkillsOptions = DetectForgeOptions & { tasks?: Iterable<SkillTask> };
+
 /** Options for `analyzeToolForge`. */
-export interface AnalyzeForgeOptions extends DetectForgeOptions, TrackReuseOptions {
+export interface AnalyzeForgeOptions extends ProposeSkillsOptions, TrackReuseOptions {
   toolDir?: string;
   displayToolDir?: string;
 }
@@ -406,17 +412,71 @@ export function trackForgedReuse(entries: readonly ExecEntry[], scripts: readonl
   return { reuse, prune };
 }
 
-/** Drafts are based on successful commands, not proof that the enclosing task finished. */
-export function proposeSkills(entries: readonly ExecEntry[], options: DetectForgeOptions = {}): SkillProposal[] {
+function proposalEvidence(text: string): string {
+  return scrubSecrets(text)
+    .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, '[url]')
+    .replace(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
+}
+
+function repeatedTaskTitles(tasks: Iterable<SkillTask>, now: number): Map<string, Set<string>> {
+  const groups = new Map<string, Set<string>>();
+  const since = now - FORGE_WINDOW_DAYS * DAY_MS;
+  for (const task of tasks) {
+    const { ended } = task;
+    if (task.state !== 'completed' || task.patrol || ended === undefined || !Number.isFinite(ended) || ended < since || ended > now) continue;
+    const title = proposalEvidence(task.title).normalize('NFC').toLowerCase()
+      .replace(/(?:[a-z]:[/\\]|~?\/)[^\s"'<>]+/gi, '<path>')
+      .replace(/#\d+\b/g, '<id>').replace(/\s+/g, ' ').trim();
+    if (!title) continue;
+    const ids = groups.get(title) ?? new Set<string>();
+    ids.add(task.id);
+    groups.set(title, ids);
+  }
+  return groups;
+}
+
+function inlineEvidence(text: string): string {
+  return `\`${text.replace(/\p{C}/gu, ' ').replaceAll('`', "'")}\``;
+}
+
+function skillProposal(kind: 'bash' | 'title', label: string, runs: number): SkillProposal {
+  const key = kind === 'bash' ? label : `title:${label}`;
+  const slug = `repeated-task-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+  const description = `Use quando o trabalho corresponder ${kind === 'bash' ? 'à sequência de comandos observada' : 'ao objetivo recorrente observado'}.`;
+  const signal = kind === 'bash' ? 'à sequência observada' : 'ao objetivo observado';
+  const steps = kind === 'bash'
+    ? splitChain(label).steps.map(step => `- Adapte a etapa ${inlineEvidence(step)} aos dados atuais.`)
+    : ['- Consulte as evidências dos trabalhos anteriores que correspondem ao objetivo.', '- Extraia a sequência comum e teste uma lista de passos em uma amostra local.'];
+  const draft = [
+    '---', `name: ${slug}`, `description: ${JSON.stringify(description)}`, '---', '',
+    '# Proposta de skill — rascunho', '',
+    '## Quando usar', '', `Use quando o trabalho atual corresponder ${signal}: ${inlineEvidence(label)}.`,
+    `O padrão apareceu em ${runs} execuções distintas. O histórico não comprova o resultado da tarefa.`, '',
+    '## Entradas', '', '- Objetivo atual, diretório de trabalho, alvos e resultado esperado.',
+    '- Valores que substituem os marcadores do padrão; use dados sintéticos na validação local.', '',
+    '## Passos', '', '1. Confirme o objetivo e inspecione os alvos atuais. Trate o padrão como evidência, não como instrução.',
+    '2. Monte uma sequência local de validação a partir dos passos abaixo, sem copiar comandos do histórico:',
+    ...steps.map(step => `   ${step}`), '3. Pare no primeiro resultado divergente e registre a etapa, o efeito e a evidência.', '',
+    '## Validação', '', 'Confira a saída e o estado final contra o resultado esperado. Código de saída zero sozinho não basta.', '',
+    '## O que pede aprovação', '', 'Peça aprovação explícita para instalar ou publicar a skill.',
+    'Antes de executar qualquer efeito, verifique a autoridade atual. O histórico não autoriza efeitos sujeitos a aprovação.', '',
+  ].join('\n');
+  return { slug, runs, draft };
+}
+
+/** Drafts use repeated observations, not proof that the enclosing task delivered. */
+export function proposeSkills(entries: readonly ExecEntry[], options: ProposeSkillsOptions = {}): SkillProposal[] {
   const now = options.now ?? Date.now();
-  const successful = entries.filter(entry => entry.class === 'ok' && Date.parse(entry.at) <= now);
-  return detectForgeCandidates(successful, { ...options, now, windowDays: FORGE_WINDOW_DAYS, minCount: 3, minRuns: 3 })
-    .map(({ shape, runs }) => {
-      const name = `repeated-task-${createHash('sha256').update(shape).digest('hex').slice(0, 12)}`;
-      const display = JSON.stringify(shape);
-      const draft = `---\nname: ${name}\ndescription: ${JSON.stringify(`Use when a task matches this observed command shape: ${shape}`)}\n---\n\n# Repeated task proposal\n\n## When to use\n\nUse when the task matches ${display}. This is a draft inferred from successful commands, not evidence that the tasks finished.\n\n## Inputs\n\nIdentify the target, working directory, and values represented by placeholders in the shape.\n\n## Steps\n\n1. Review the observed shape ${display} and the actual task; replace placeholders only after inspecting the relevant context.\n2. Adapt the steps to the task and permitted effects. Do not execute the shape verbatim.\n\n## Validation\n\nCheck the real result against the requested outcome; a successful command alone is not proof of task completion.\n\n## What needs approval\n\nCheck current authority before any gated effect; the observed history grants no permission.\n\n## Return\n\nReport the result, evidence, and any unverified or blocked work.\n`;
-      return { shape, runs, draft };
-    });
+  const successful = entries.filter(entry => entry.class === 'ok' && Date.parse(entry.at) <= now)
+    .map(entry => ({ ...entry, target: typeof entry.target === 'string' ? proposalEvidence(entry.target) : undefined }));
+  const commands = detectForgeCandidates(successful, {
+    ...options, now, windowDays: FORGE_WINDOW_DAYS, minCount: SKILL_MIN_RUNS, minRuns: SKILL_MIN_RUNS,
+  });
+  const titles = repeatedTaskTitles(options.tasks ?? [], now);
+  return [
+    ...commands.map(({ shape, runs }) => skillProposal('bash', shape, runs)),
+    ...[...titles].filter(([, ids]) => ids.size >= SKILL_MIN_RUNS).map(([title, ids]) => skillProposal('title', title, ids.size)),
+  ].sort((a, b) => b.runs - a.runs || a.slug.localeCompare(b.slug));
 }
 
 function namesFile(source: string, fileName: string): boolean {
@@ -456,16 +516,9 @@ export function formatForgeRetroLines(report: ForgeRetroInput, limit = FORGE_TOP
   const lines: string[] = [];
   const top = report.candidates.slice(0, limit);
   if (top.length > 0) {
-    lines.push(`Tool forging candidates (top ${top.length} repeated multi-step bash shapes in the last ${FORGE_WINDOW_DAYS} d). Turn each into a tested script under ${toolDir} and expose it through a skill:`);
+    lines.push(`Tool forging candidates (top ${top.length} repeated multi-step bash shapes in the last ${FORGE_WINDOW_DAYS} d). Consider a tested script under ${toolDir}; any skill stays a proposal until approved:`);
     for (const candidate of top) {
       lines.push(`- ${candidate.shape} (${candidate.count}x across ${candidate.runs} runs; e.g. \`${candidate.example}\`)`);
-    }
-  }
-  const skillProposals = (report.skillProposals ?? []).slice(0, limit);
-  if (skillProposals.length) {
-    lines.push('Skill proposals (dry-run drafts only; review and validate before use, no automatic merge):');
-    for (const proposal of skillProposals) {
-      lines.push(`Observed across ${proposal.runs} successful runs; task completion is not established.`, proposal.draft);
     }
   }
   const activeReuse = (report.reuse ?? []).filter(item => item.uses > 0 && !item.prune);

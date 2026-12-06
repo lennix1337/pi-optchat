@@ -70,7 +70,7 @@ import { OperationJournal, registerOperationSafety } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
-import { Crew, MANAGER_DOC, crewTool, crewWakeNote, pauseOnApiKey, routeFor } from './crew.ts';
+import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, pauseOnApiKey, routeFor } from './crew.ts';
 import { lastRunsOf, preTriage } from './wake-signals.ts';
 import { createPatrol, escalationNote } from './patrol.ts';
 import { registerPowerShellQuotingGuard } from './powershell-quoting.ts';
@@ -134,8 +134,8 @@ import { profilePhase, type ProfilePhase } from './profile-phase.ts';
 import { housekeepingBoundary } from './housekeeping.ts';
 import { loadedCodeProbe } from './loaded-code-health.ts';
 import { HOLD_MAX_MS, RELOAD_RESUME, registerSelfReload, reloadLease } from './self-reload.ts';
-import { markRetro, retroDue, retroPrompt } from './daily-retro.ts';
-import { analyzeToolForge, resolveToolDir } from './tool-forge.ts';
+import { markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
+import { resolveToolDir } from './tool-forge.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { MachineService, machineService, machineTool } from './machine-service.ts';
 import { Collector, Situation } from './situation.ts';
@@ -660,7 +660,9 @@ export default function optchat(host: ExtensionAPI) {
       if (!retroDue(profile.dir, now, at)) return;
       try { markRetro(profile.dir, now); } catch (error) { ctx.ui.notify(`Daily retro could not be recorded: ${errorText(error)}`, 'warning'); return; }
       const toolDir = resolveToolDir(own()?.config.forgeToolDir, getAgentDir());
-      const forge = analyzeToolForge(profile.dir, { toolDir: toolDir.path, displayToolDir: toolDir.display, now });
+      const tasks = Array.from(profile.children.history.records.values(), ({ id, task, state, ended, patrol }) => ({ id, title: goalOf(task), state, ended, patrol }));
+      const forge = prepareRetroForge(profile.dir, { toolDir: toolDir.path, displayToolDir: toolDir.display, now, tasks },
+        error => ctx.ui.notify(`Daily retro could not save skill proposals: ${errorText(error)}`, 'warning'));
       void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder))).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
     }, 60_000);
     retroTimer.unref?.();
