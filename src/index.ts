@@ -129,7 +129,7 @@ import { OutputStore } from './output-store.ts';
 import { OutputContext, outputReadTool } from './output-context.ts';
 import { PerformanceMetrics, registerPerformance, performanceTool } from './performance.ts';
 import { heapReportTool, noteReload, reloadCount } from './heap-report.ts';
-import { registerExecLog } from './exec-log.ts';
+import { logBackgroundFailure, registerExecLog } from './exec-log.ts';
 import { profilePhase, type ProfilePhase } from './profile-phase.ts';
 import { housekeepingBoundary } from './housekeeping.ts';
 import { loadedCodeProbe } from './loaded-code-health.ts';
@@ -1081,7 +1081,10 @@ export default function optchat(host: ExtensionAPI) {
       sourceExists: (id: string) => { flush(); return /^(0|[1-9]\d*)$/.test(id) && a.memory.root[Number(id)] !== undefined && !a.memory.isHidden(Number(id)); },
       latestSource: () => { flush(); const latest = latestOperatorMessage(a.memory.root, i => a.memory.isHidden(i)); return latest ? String(latest.i) : undefined; },
     } : undefined;
-  }, Date.now, () => heartbeat?.notifyObligations());
+  }, Date.now, () => heartbeat?.notifyObligations(), item => {
+    const text = `*Esperando você:* ${item.text}${item.next ? `\n*Próximo passo:* ${item.next}` : ''}`;
+    slack.post(text, 'dm', undefined, item.choices?.length ? { choices: item.choices } : {}).catch(error => logBackgroundFailure(active?.dir, `commitment waiting ${item.id}`, error));
+  });
 
   registerCorrections(pi, () => active && inPhase('open', 'closing', 'import-paused') ? { dir: active.dir } : undefined);
   pi.on('input', async (event, ctx) => {

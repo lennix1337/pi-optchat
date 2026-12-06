@@ -143,6 +143,22 @@ test('the tool requires a real source message and reports progress', async () =>
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a commitment that starts waiting on the operator tells him once, at the change', async () => {
+  const dir = temp();
+  const waited: string[] = [];
+  const tool = commitmentsTool(() => ({ dir, sourceExists: id => id === '5' }), () => {}, () => {}, item => { waited.push(item.id); });
+  try {
+    const added = await tool.execute('a', { action: 'add', text: 'Build the exe', source: '5' });
+    const id = /c_[0-9a-f]{6}/.exec(added.content[0]!.text)![0];
+    assert.deepEqual(waited, [], 'an open commitment of mine does not ping him');
+    await tool.execute('b', { action: 'update', id, status: 'waiting_operator', next: 'play until the skin goes black' });
+    await tool.execute('c', { action: 'update', id, progress: 'still waiting' });
+    assert.deepEqual(waited, [id], 'only the change into waiting pings him');
+    await tool.execute('d', { action: 'add', text: 'Approve the deploy', source: '5', owner: 'operator' });
+    assert.equal(waited.length, 2, 'a new item he owns pings him too');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a commitments file with an unknown status or a damaged item is unreadable, not a commitment that stays open forever', () => {
   const dir = temp();
   try {

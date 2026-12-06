@@ -415,7 +415,8 @@ function listText(dir: string, all: boolean, now: number) {
 
 type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(id: string): boolean; latestSource?(): string | undefined };
 
-export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}) {
+/** `onWaiting` fires once per change into waiting on the operator, so he hears at once that his step is due, not at the run's end. */
+export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   return {
     name: 'commitments', label: 'Commitments',
     description: 'Promises: source is a message id or latest; done needs evidence. Attach a read-only probe to each commitment that verifies its own effect. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
@@ -433,6 +434,7 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
         const item = addCommitment(dir, { ...args, text: args.text, source }, now);
         onProgress();
         onChange();
+        if (item.status === 'waiting_operator') onWaiting(item);
         return result(`Added ${describe(item, now)}`);
       }
       if (!args.id) throw new Error('update needs id');
@@ -442,13 +444,14 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
       const item = updateCommitment(dir, { ...args, id: args.id }, now);
       if (args.progress || args.evidence || args.status) onProgress();
       onChange();
+      if (item.status === 'waiting_operator' && old?.status !== 'waiting_operator') onWaiting(item);
       return result(`Updated ${describe(item, now)}`);
     },
   };
 }
 
 /** Registers the tool and the presence nudges of a running turn. */
-export function registerCommitments(pi: ExtensionAPI, owner: () => Owner | undefined, now: () => number = Date.now, onChange: () => void = () => {}) {
+export function registerCommitments(pi: ExtensionAPI, owner: () => Owner | undefined, now: () => number = Date.now, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   const presence = new Presence();
   const issues = new IssueStateCache(ghIssueState, Date.now, (key, error) => logBackgroundFailure(owner()?.dir, `commitment issues ${key}`, error), () => owner()?.issueAliases ?? {});
   const issueText = (c: Commitment) => `${c.text} ${c.next ?? ''}`;
@@ -457,7 +460,7 @@ export function registerCommitments(pi: ExtensionAPI, owner: () => Owner | undef
     if (!o) throw new Error('Open an OptChat profile first.');
     return o;
   };
-  pi.registerTool(commitmentsTool(required, () => presence.progressed(now()), onChange));
+  pi.registerTool(commitmentsTool(required, () => presence.progressed(now()), onChange, onWaiting));
   /** An event the extension saw: linked commitments get their progress line (no model call), and the running turn counts it as progress. */
   const linked = (event: LinkEvent) => {
     const dir = owner()?.dir;
