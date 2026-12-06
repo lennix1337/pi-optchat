@@ -1663,6 +1663,23 @@ test('a background shell started while answering Slack reports its end back to t
   } finally { f.close(); }
 });
 
+test('a shell end delivered the way OptChat really sends it, as a report custom message, reaches the Slack conversation that started it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-shell-'));
+  const { pi, fire } = hookedPi();
+  const texts: string[] = [];
+  registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { request: async (_o, path, body) => {
+    if (path === '/v1/slack/send') texts.push((body as { text: string }).text); return { parts: 1, ts: '1.0' }; } });
+  try {
+    fire('message_end', { message: { role: 'user', content: [{ type: 'text', text: `${SLACK_PREFIX}faz um exe novo` }], timestamp: Date.now() } });
+    fire('agent_start');
+    await fire('agent_end', { messages: replies('Build rodando.') });
+    fire('message_end', { message: { role: 'custom', customType: REPORT_TYPE, content: '[shell f90b6cdb] exit 0 after 4m10s\nCommand: build', display: true } });
+    fire('agent_start');
+    await fire('agent_end', { messages: replies('Build terminou, exe novo no lugar.') });
+    assert.equal(texts.at(-1), 'Build terminou, exe novo no lugar.');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('an approval card shows the reason and target, and offers the session button with its exact scope only when the gate allows it', async () => {
   const f = fixture();
   try {
