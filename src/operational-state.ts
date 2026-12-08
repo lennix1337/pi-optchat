@@ -9,8 +9,8 @@ import { stringEnum } from './string-enum.ts';
 
 /** Structured operational facts are bounded, append-only records; they never grant authorization. */
 export const OPERATIONAL_STATE_VERSION = 1 as const;
-export const MAX_OPERATIONAL_ENTRIES = 256;
-export const MAX_OPERATIONAL_STATE_BYTES = 256 * 1024;
+export const MAX_OPERATIONAL_ENTRIES = 1024;
+export const MAX_OPERATIONAL_STATE_BYTES = 1024 * 1024;
 export const MAX_OPERATIONAL_CONTEXT_CHARS = 8_000;
 const MAX_TEXT_CHARS = 2_000;
 const MAX_SOURCE_ID_CHARS = 128;
