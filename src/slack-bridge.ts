@@ -137,6 +137,14 @@ export function clipWords(text: string, max: number): string {
   const cut = text.slice(0, max - 1), space = cut.search(/\s\S*$/);
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}\u2026`;
 }
+/**
+ * A final answer repeats a slack_send when both texts are equal apart from leading and trailing whitespace. Anything
+ * else, even a near copy, still goes out: a fuzzy match could swallow a correction.
+ */
+export function sameAnswer(sent: string, final: string): boolean {
+  return sent.trim() !== '' && sent.trim() === final.trim();
+}
+
 function withoutCompactionBlocks(text: string): string {
   const clean = text.replace(/<compaction-line>[\s\S]*?(?:<\/compaction-line>|$)/g, '').trim();
   return memoryShapedReply(clean) ? '' : clean;
@@ -260,6 +268,8 @@ export class SlackBridge {
   private touched: string[] = [];
   /** The latest finished assistant reply of a run answering Slack, and the reply already delivered early. */
   private replied = '';
+  /** What a slack_send already told the channel this run answers, so the final answer does not say it again. */
+  private sentToOrigin = '';
   private delivered = '';
   private readonly threads = new Map<string, Origin>();
   private readonly loggedOrigins = new WeakMap<AgentMessage, string>();
@@ -793,6 +803,7 @@ export class SlackBridge {
     if (message && origin.id && origin.ts) this.loggedOrigins.set(message, slackMemoryKey(origin.id, origin.ts));
     if (this.answering?.startText !== undefined) return;
     this.answering = origin;
+    this.sentToOrigin = '';
     this.scheduleTaskThread(origin);
   }
 
@@ -868,16 +879,16 @@ export class SlackBridge {
     const answering = this.answering, text = this.replied;
     if (!answering || !text) return;
     this.cancelTaskThread();
-    this.answering = undefined; this.replied = ''; this.delivered = '';
+    this.answering = undefined; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
     await this.answer(answering, text, true);
   }
 
   /** `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does. */
   async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false): Promise<void> {
-    const answering = this.answering, waking = this.waking, delivered = this.delivered, whatsapp = this.whatsapp, progressOnly = this.progressOnly === true, shellEnd = this.shellEnd;
+    const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, progressOnly = this.progressOnly === true, shellEnd = this.shellEnd;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.progressOnly = undefined; this.continuationOnly = undefined; this.shellEnd = false;
-    this.answering = undefined; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = '';
+    this.answering = undefined; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
     this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined;
@@ -891,7 +902,7 @@ export class SlackBridge {
     if (answering) {
       this.lastSlack = { origin: { ...answering, threaded: false }, at: this.options.now() };
 
-      if (last && last === delivered) return;
+      if (last && (last === delivered || sameAnswer(sentToOrigin, last))) return;
       let reply = last;
       if (!reply) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
@@ -1067,6 +1078,7 @@ export class SlackBridge {
   async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
     const to = channel === 'dm' ? null : channel ?? this.workChannel(topic);
     const { thread } = await this.post(text, to, topic, { broadcast: true, ...(choices ? { choices } : {}) });
+    if (this.answering && to === this.answering.channel) this.sentToOrigin = text;
     for (const path of files) await this.attach(path, thread, to);
     return { channel: to };
   }
