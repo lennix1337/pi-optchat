@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { latestGrant, operationalValidations, orderGrantFor, readOperationalState, renderOperationalContext, scopeCovers, scopePatternCompiles, updateOperationalState, type OperationalUpdate } from '../src/operational-state.ts';
+import { MAX_OPERATIONAL_ENTRIES, latestGrant, operationalValidations, orderGrantFor, readOperationalState, renderOperationalContext, scopeCovers, scopePatternCompiles, updateOperationalState, type OperationalUpdate } from '../src/operational-state.ts';
 import { withTempDir } from './support.ts';
 
 const withDirectory = (run: (directory: string) => void) => withTempDir('optchat-operational-state-', run);
@@ -277,10 +277,10 @@ test('a full log makes room by dropping its oldest check, so the operator\'s nex
   const file = join(directory, 'operational-state.json');
   updateOperationalState(file, { kind: 'decision', text: 'keep me', sourceMessageId: '1' });
   updateOperationalState(file, { kind: 'check', text: 'oldest check', sourceMessageId: '2', status: 'verified', evidence: [{ kind: 'test', ref: 'x' }] } as OperationalUpdate);
-  for (let i = 0; i < 254; i++) updateOperationalState(file, { kind: 'decision', text: `decision ${i}`, sourceMessageId: String(10 + i) });
-  assert.equal(readOperationalState(file).entries.length, 256);
+  for (let i = 0; i < MAX_OPERATIONAL_ENTRIES - 2; i++) updateOperationalState(file, { kind: 'decision', text: `decision ${i}`, sourceMessageId: String(10 + i) });
+  assert.equal(readOperationalState(file).entries.length, MAX_OPERATIONAL_ENTRIES);
   const next = updateOperationalState(file, { kind: 'authorization', text: 'ok pode fazer deploy', sourceMessageId: '153389', grant: { action: 'deploy', scope: 'C:/projetos/dentai-mono', allow: true, until: 'done' } });
-  assert.equal(next.entries.length, 256);
+  assert.equal(next.entries.length, MAX_OPERATIONAL_ENTRIES);
   assert.equal(next.entries.at(-1)!.text, 'ok pode fazer deploy');
   assert.ok(next.entries.some(entry => entry.text === 'keep me'), 'decisions stay');
   assert.ok(!next.entries.some(entry => entry.text === 'oldest check'), 'the check made room');
@@ -288,6 +288,6 @@ test('a full log makes room by dropping its oldest check, so the operator\'s nex
 
 test('a full log with nothing stale still refuses', () => withTempDir('optchat-opstate-full-', directory => {
   const file = join(directory, 'operational-state.json');
-  for (let i = 0; i < 256; i++) updateOperationalState(file, { kind: 'decision', text: `decision ${i}`, sourceMessageId: String(i) });
-  assert.throws(() => updateOperationalState(file, { kind: 'decision', text: 'one more', sourceMessageId: '999' }), /entry limit 256 reached/);
+  for (let i = 0; i < MAX_OPERATIONAL_ENTRIES; i++) updateOperationalState(file, { kind: 'decision', text: `decision ${i}`, sourceMessageId: String(i) });
+  assert.throws(() => updateOperationalState(file, { kind: 'decision', text: 'one more', sourceMessageId: '999' }), new RegExp(`entry limit ${MAX_OPERATIONAL_ENTRIES} reached`));
 }));
