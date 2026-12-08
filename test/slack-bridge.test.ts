@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, wakeChannel } from '../src/slack-bridge.ts';
+import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readDay } from '../src/home-day.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
@@ -342,6 +342,69 @@ test('the final answer of a run that received a Slack message goes back to the D
     await f.bridge.runEnded(replies('rodando', 'Tudo verde.'));
     const reply = f.requests.find(r => r.path === '/v1/slack/send');
     assert.deepEqual(reply?.body, { text: 'Tudo verde.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('a final answer that repeats a slack_send to the same DM is not posted again', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'e o deploy?' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    await f.bridge.report('O deploy do web ainda não está no ar: está rodando agora. Começou às 20:09, depois do merge do PR #215.', 'dm');
+    const before = f.requests.filter(r => r.path === '/v1/slack/send').length;
+    await f.bridge.runEnded(replies('O deploy do web ainda não está no ar: está rodando agora. Começou às 20:09, depois do merge do PR #215.'));
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, before, 'the same reply is not sent twice');
+  } finally { f.close(); }
+});
+
+test('a final answer that says something new after a slack_send still goes to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'e o deploy?' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    await f.bridge.report('Deploy começou, aviso quando terminar.', 'dm');
+    const before = f.requests.filter(r => r.path === '/v1/slack/send').length;
+    await f.bridge.runEnded(replies('No ar às 20:40: URLs 200, cta-check verde.'));
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, before + 1);
+  } finally { f.close(); }
+});
+
+test('a final answer that flips the status of a slack_send still goes to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'e o deploy?' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    await f.bridge.report('O deploy falhou.', 'dm');
+    const before = f.requests.filter(r => r.path === '/v1/slack/send').length;
+    await f.bridge.runEnded(replies('O deploy não falhou.'));
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, before + 1);
+  } finally { f.close(); }
+});
+
+test('sameAnswer drops only exact repeats, ignoring only surrounding whitespace', () => {
+  assert.equal(sameAnswer('Concluído.', ' Concluído.\n'), true);
+  assert.equal(sameAnswer('`jobid`', '`job_id`'), false);
+  assert.equal(sameAnswer('```\nif ok:\n    run()\n```', '```\nif ok:\nrun()\n```'), false);
+  assert.equal(sameAnswer('*Concluído.*', 'Concluído.'), false);
+  assert.equal(sameAnswer('✅', '✅'), true);
+  assert.equal(sameAnswer('Saldo: +5', 'Saldo: -5'), false);
+  assert.equal(sameAnswer('Não, reinicie o serviço', 'Não reinicie o serviço'), false);
+  assert.equal(sameAnswer('Região: 🇧🇷', 'Região: 🇵🇹'), false);
+  assert.equal(sameAnswer('Às 12:30 houve falha. Às 13:30 houve recuperação', 'Às 13:30 houve falha. Às 12:30 houve recuperação'), false);
+  const done = 'O deploy terminou com sucesso.';
+  assert.equal(sameAnswer(done, `${done} Rollback iniciado.`), false);
+  assert.equal(sameAnswer('', ''), false);
+});
+
+test('a final answer that swaps which service failed still goes to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'e o deploy?' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    await f.bridge.report('O serviço A falhou e o serviço B passou.', 'dm');
+    const before = f.requests.filter(r => r.path === '/v1/slack/send').length;
+    await f.bridge.runEnded(replies('O serviço A passou e o serviço B falhou.'));
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, before + 1);
   } finally { f.close(); }
 });
 
