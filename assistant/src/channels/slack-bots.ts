@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
-import { createProfile, profilePath } from '../../../src/profiles.ts';
+import { profilePath } from '../../../src/profile-home.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
 import { freeChannelKey, HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
 
@@ -81,8 +81,7 @@ export type SlackBots = ReturnType<typeof createSlackBots>;
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
   const dir = profilePath(id);
   if (dir === coordinator) throw new Error('Cannot launch the coordinator as a bot');
-  if (!existsSync(dir)) createProfile(id);
-  if (!lstatSync(dir).isDirectory()) throw new Error(`Bot profile must be a real directory: ${id}`);
+  if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error(`Bot profile must be a real directory: ${id}`);
   const sessions = join(dir, 'sessions');
   mkdirSync(sessions, { recursive: true, mode: 0o700 });
   const piCli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent')));

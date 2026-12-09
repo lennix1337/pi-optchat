@@ -188,6 +188,7 @@ test('Slack optional field admission resists disposable mutations', { skip: proc
   ] as const;
   try {
     const copy = join(root, 'assistant');
+    cpSync(join(dirname(original), 'src'), join(root, 'src'), { recursive: true });
     mkdirSync(join(copy, 'test'), { recursive: true });
     cpSync(join(original, 'src'), join(copy, 'src'), { recursive: true });
     cpSync(join(original, 'test', 'http.test.ts'), join(copy, 'test', 'http.test.ts'));
@@ -221,6 +222,7 @@ test('auth and provenance guards resist disposable mutations', { skip: process.e
     ['server.ts', "!isAllowedRemote(req.socket.remoteAddress)", "false", /200 !== 403/],
   ] as const;
   try {
+    cpSync(join(dirname(original), 'src'), join(root, 'src'), { recursive: true });
     for (const [index, [target, before, after, expected]] of variants.entries()) {
       const copy = join(root, String(index));
       mkdirSync(join(copy, 'test'), { recursive: true });

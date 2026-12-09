@@ -1,4 +1,5 @@
-import { profileId, validateBots, type BotsConfig } from './bot-config.ts';
+import { validateBots, type BotsConfig } from './bot-config.ts';
+import { dataHome, profilePath } from './profile-home.ts';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
@@ -23,7 +24,7 @@ import { invalidIdeas, type IdeasConfig } from './ideas.ts';
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
 
-export const dataHome = () => resolve(process.env.OPTCHAT_HOME ?? join(homedir(), '.optchat'));
+export { dataHome, profilePath };
 export type Role = 'compactor' | 'subagent';
 
 
@@ -75,13 +76,18 @@ export const defaults: ProfileConfig = {
   ...DEFAULT_SETTINGS,
 };
 export const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-export function profilePath(name: string) {
-  if (!profileId(name)) throw new Error('Profile names: 1–64 lowercase letters, digits, hyphens, or underscores.');
-  return join(dataHome(), 'profiles', name);
-}
 export function listProfiles() {
   const root = join(dataHome(), 'profiles');
   return existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter(f => f.isDirectory() && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.name)).map(f => f.name).sort() : [];
+}
+/** A bot's profile is made by its own Pi on first start, so the assistant service never loads this module. */
+export function ensureProfile(name: string) {
+  const dir = profilePath(name);
+  if (existsSync(join(dir, 'config.json'))) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  saveConfig(dir, defaults);
+  const agents = join(dir, 'AGENTS.md');
+  if (!existsSync(agents)) atomicWrite(agents, `# ${name}\n\nThis is the ${name} profile.\nAdd your personal instructions here.\n`);
 }
 export function createProfile(name: string) {
   const dir = profilePath(name);
