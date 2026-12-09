@@ -323,11 +323,12 @@ test('removing the last bot hands its pending channel messages and handoffs back
   coordinatorPoster.adopt(held);
   assert.deepEqual(held, ['CATLAS']);
   assert.deepEqual(main.heldChannels(), ['CATLAS'], 'an inherited channel stays adopted after its queue is consumed, so a button tap after a restart still lands');
-  const adoptedChannel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay: main, relayChannels: new Set(held), reviewLink: id => id });
+  const adoptedChannel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay: main, heldChannels: new Set(held), reviewLink: id => id });
   f.ledger.authorize('slack', team, operator, 'operador', f.authority);
   const tap = (channel: string) => adoptedChannel.accept({ type: 'block_actions', team: { id: team }, api_app_id: appId, user: { id: operator }, channel: { id: channel }, container: { type: 'message', message_ts: '4.1', channel_id: channel }, message: { ts: '4.1', text: 'Qual caminho?' }, actions: [{ action_id: 'optchat_choice_0', value: 'Caminho A', action_ts: `5.${channel.length}` }] }).outcome;
   assert.equal(tap('CATLAS'), 'relayed', 'a tap under a coordinator question in an adopted channel is answered');
   assert.equal(tap('CUNKNOWN'), 'ignored', 'a tap in a channel nobody holds stays ignored');
+  assert.notEqual(adoptedChannel.accept(slackEnvelope('event-adopted', 'new message', { channel: 'CATLAS', user: operator, ts: '1793000000.77' })).outcome, 'relayed', 'a new message in an inherited channel is not admitted as coordinator chat');
   assert.equal(coordinatorPoster.canSend('CATLAS'), true, 'the coordinator can answer the channel it inherited');
   assert.equal(coordinatorPoster.canSend(HANDOFF_CHANNEL), false);
   assert.deepEqual(main.heldChannels(new Set(['CATLAS'])), [], 'a channel a bot owns is never adopted by the coordinator');

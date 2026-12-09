@@ -33,6 +33,8 @@ export type SlackOptions = {
   drafts?: SlackDraftReviews;
   /** Project channels (ids) whose operator messages join the same chat as the DM. */
   relayChannels?: ReadonlySet<string>;
+  /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
+  heldChannels?: ReadonlySet<string>;
   now?: () => number; reviewLink: (taskId: string) => string;
 };
 
@@ -105,13 +107,17 @@ export class SlackChannel {
     return bots?.owners.has(channel) === true || channel.startsWith('D') || relayChannels?.has(channel) === true;
   }
 
+  private isAnswerableChannel(channel: string): boolean {
+    return this.isRelayChannel(channel) || this.options.heldChannels?.has(channel) === true;
+  }
+
   private undoReaction(delivery: unknown, event: Record<string, any>): Received {
     const o = this.options;
     const { channel, ts, type } = event.item ?? {};
     if (!o.relay || event.reaction !== 'leftwards_arrow_with_hook' || type !== 'message'
       || typeof delivery !== 'string' || typeof channel !== 'string' || typeof ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(ts)
       || typeof event.user !== 'string' || event.item_user !== event.user
-      || !this.isRelayChannel(channel)) return { outcome: 'ignored' };
+      || !this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
     return { outcome: this.enqueue(o.relay, { delivery, sender: event.user, channel, ts, text: '', undoTs: ts }) };
   }
@@ -170,7 +176,7 @@ export class SlackChannel {
     const action = body.actions[0], user = body.user?.id, channel = body.channel?.id ?? body.container?.channel_id, post = body.container?.message_ts, at = action.action_ts, label = action.value;
     if (typeof user !== 'string' || typeof channel !== 'string' || typeof post !== 'string' || typeof at !== 'string') return { outcome: 'ignored' };
     if (typeof label !== 'string' || !label.trim() || label.length > CHOICE_LABEL_MAX) return { outcome: 'ignored' };
-    if (!this.isRelayChannel(channel)) return { outcome: 'ignored' };
+    if (!this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const question = typeof body.message?.text === 'string' ? body.message.text : '';
     const lead = question.trim().split('\n')[0]!.slice(0, 120);
