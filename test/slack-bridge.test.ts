@@ -80,6 +80,17 @@ test('a bot replays a handoff after process loss until its turn completes', asyn
   assert.match(next.sent[2]!.text, /confira os testes/);
 });
 
+test('a coordinator confirms an inherited handoff without posting its result, even with every answer on', async t => {
+  const f = fixture([{ seq: 1, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: verifique a fila.' }], { everyAnswer: () => true });
+  t.after(() => f.close());
+  assert.equal(await f.bridge.poll(), 1);
+  const input: AgentMessage = { role: 'user', content: f.sent[0]!.text, timestamp: Date.now() };
+  const reply = { ...replies('Fila verificada.')[0]!, stopReason: 'stop' } as AgentMessage;
+  await f.bridge.runEnded([input, reply]);
+  assert.equal(readSlackCursor(f.dir), 1);
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/send'), []);
+});
+
 const TASK_TS = '1793000000.000100';
 const TOPIC_TS = '1793000000.000200';
 

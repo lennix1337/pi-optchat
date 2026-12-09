@@ -895,23 +895,24 @@ export class SlackBridge {
     await this.answer(answering, text, true);
   }
 
-  private finishHandoff(messages: readonly AgentMessage[], settledCleanly: boolean): void {
+  private finishHandoff(messages: readonly AgentMessage[], settledCleanly: boolean): boolean {
     const handoff = this.handoff;
-    if (!handoff) return;
+    if (!handoff) return false;
     const input = messages.findIndex(message => message.role === 'user' && promptText(message) === handoff.text);
-    if (input < 0) return;
+    if (input < 0) return false;
     this.handoff = undefined;
-    if (!settledCleanly || this.owner()?.dir !== handoff.dir) return;
+    if (!settledCleanly || this.owner()?.dir !== handoff.dir) return true;
     const reply = messages.findLastIndex(message => message.role === 'assistant');
     const last = messages[reply];
-    if (reply <= input || last?.role !== 'assistant' || last.stopReason !== 'stop') return;
+    if (reply <= input || last?.role !== 'assistant' || last.stopReason !== 'stop') return true;
     try { atomicWrite(join(handoff.dir, CURSOR), JSON.stringify({ seq: handoff.seq })); }
     catch (error) { this.pollFailed(error); }
+    return true;
   }
 
   /** `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does. */
   async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true): Promise<void> {
-    this.finishHandoff(messages, settledCleanly);
+    const handoffTurn = this.finishHandoff(messages, settledCleanly);
     const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, progressOnly = this.progressOnly === true, shellEnd = this.shellEnd;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.progressOnly = undefined; this.continuationOnly = undefined; this.shellEnd = false;
@@ -950,7 +951,7 @@ export class SlackBridge {
     const followUp = this.lastSlack && this.options.now() - this.lastSlack.at <= SHELL_FOLLOW_UP_MS ? this.lastSlack.origin : undefined;
     if (!waking && shellEnd && !whatsapp && followUp && last) { await this.answer(followUp, last, false); return; }
     if (!waking) {
-      let text = this.owner()?.bot || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : progressOnly ? failure(messages) : last || failure(messages);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : progressOnly ? failure(messages) : last || failure(messages);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {

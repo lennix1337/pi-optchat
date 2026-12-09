@@ -182,6 +182,12 @@ export class SlackRelay {
     return !!this.db.prepare(`SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${filter} LIMIT 1`).get(this.profileId, seq, ...args);
   }
 
+  /** Channels this profile's inbox holds rows for, handoffs, direct messages and channels a bot owns aside. */
+  heldChannels(owned: ReadonlySet<string> = new Set()): string[] {
+    const rows = this.db.prepare('SELECT DISTINCT channel FROM slack_relay WHERE profile = ?').all(this.profileId) as { channel: string }[];
+    return rows.map(r => r.channel).filter(c => c !== HANDOFF_CHANNEL && !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
+  }
+
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */
   after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
     this.lastRead = this.now();
@@ -432,7 +438,7 @@ type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
 
 /** Posts to the operator’s DM or a configured project channel. */
 export class SlackPoster {
-  private readonly options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity };
+  private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity };
   private graphCache: { key: string; file: string } | undefined;
   constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
@@ -452,6 +458,13 @@ export class SlackPoster {
   }
 
   canSend(name: string): boolean { return this.destination(name) !== undefined; }
+
+  /** Lets replies reach channels whose messages moved here from a removed bot, by their raw Slack id. */
+  adopt(ids: readonly string[]): void {
+    const channels = { ...this.options.channels };
+    for (const id of ids) if (!Object.values(channels).includes(id)) channels[id] = id;
+    this.options.channels = channels;
+  }
 
   /**
    * With `approval`, a one-part post also carries Aprovar/Negar buttons (and, with `sessionAllow`, the session button);
