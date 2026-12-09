@@ -154,7 +154,13 @@ export function startSlackFleet(options: {
   if (!profileId(main)) return undefined;
   const coordinator = profilePath(main);
   const path = join(coordinator, 'config.json');
-  const value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
+  let value: unknown;
+  try {
+    value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
+  } catch (error) {
+    options.warn(`Slack bots disabled: ${path} is not valid JSON (${error instanceof Error ? error.message : String(error)}). Channels stay where they are until it is fixed.`);
+    return undefined;
+  }
   validateBots(value, main);
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {

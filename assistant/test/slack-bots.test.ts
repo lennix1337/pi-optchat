@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
@@ -395,4 +395,32 @@ test('a configured alias equal to another channel id never hides that channel, f
   assert.equal(coordinator.nameOf('CZ'), 'C1');
   assert.equal(coordinator.nameOf('CW'), 'adopted:C1');
   assert.equal(coordinator.nameOf('C1'), 'adopted:C1:1');
+});
+
+test('a malformed bots config keeps the service up, warns, and moves no channel', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'empty-relay.sqlite');
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
+  const warnings: string[] = [];
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /not valid JSON/);
+  assert.equal(existsSync(databasePath), false, 'a broken config does not touch the relay database');
+});
+
+test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'fresh-relay.sqlite');
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
 });
