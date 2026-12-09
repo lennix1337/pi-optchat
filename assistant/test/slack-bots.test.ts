@@ -504,3 +504,18 @@ test('an invalid bots config holds every assigned channel and warns once; a usab
   assert.deepEqual(heldByFleet(relay, undefined, text => warnings.push(text)), []);
   assert.deepEqual(warnings, []);
 });
+
+test('a usable bots config holds only the adopted channels no bot owns, and never warns', async t => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'held-owned.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY); INSERT OR IGNORE INTO slack_adopted VALUES ('C0BOTONE12'), ('C0BOTLOST1')");
+  seed.close();
+  const warnings: string[] = [];
+  const fleet = { bots: { owners: new Map([['C0BOTONE12', 'bot-one']]) } as unknown as Parameters<typeof heldByFleet>[1] extends infer F ? NonNullable<F>['bots'] : never };
+  assert.deepEqual(heldByFleet(relay, fleet, text => warnings.push(text)), ['C0BOTLOST1']);
+  assert.deepEqual(warnings, []);
+});
