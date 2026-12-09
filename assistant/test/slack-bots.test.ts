@@ -24,7 +24,7 @@ test('Slack intake, handoff and replies follow bot ownership; unfederated reques
   const launches: string[] = [];
   const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: id => { launches.push(id); } });
   t.after(() => fleet.close());
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, bots: fleet, reviewLink: id => id });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, relayChannels: new Set(['COTHER']), bots: fleet, reviewLink: id => id });
   const inbox = (relay: SlackRelay) => relay.after(0, 20).map(m => m.text);
   const deliver = (id: number, channelId: string, text: string, user = operator) => channel.accept(slackEnvelope(`event-${id}`, text, { channel: channelId, user, ts: `1793000000.${id}` }));
   assert.equal(deliver(1, 'CATLAS', 'atlas message').outcome, 'relayed');
@@ -39,7 +39,7 @@ test('Slack intake, handoff and replies follow bot ownership; unfederated reques
   assert.deepEqual(inbox(atlas.relay), ['atlas message']);
   assert.deepEqual(inbox(beryl.relay), ['beryl message']);
 
-  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, admitted: id => relay.hasChannel(id) }), bots: fleet } });
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, channels: { COTHER: 'COTHER' } }), bots: fleet } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack`;
@@ -63,4 +63,26 @@ test('Slack intake, handoff and replies follow bot ownership; unfederated reques
   assert.match(inbox(beryl.relay)[1]!, /Please check the outline\./);
   assert.doesNotMatch(inbox(beryl.relay)[1]!, /atlas message/);
   assert.equal((await req(atlas.token, '/handoff', 'atlas', { to: 'beryl', summary: 'a'.repeat(9000) })).status, 400);
+});
+
+test('an unowned, unconfigured Slack channel keeps the legacy intake with bots enabled', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  f.ledger.authorize('slack', team, operator, 'operador', f.authority);
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator }, launch: () => assert.fail('unowned channel must not start a bot') });
+  t.after(() => fleet.close());
+  const options = { store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, reviewLink: (id: string) => id };
+  const legacy = new SlackChannel(options);
+  const enabled = new SlackChannel({ ...options, bots: fleet });
+  for (const unowned of ['CUNKNOWN', 'GUNKNOWN']) {
+    const event = slackEnvelope(unowned, `legacy task ${unowned}`, { channel: unowned, user: operator });
+    const expected = legacy.accept(event);
+    assert.equal(expected.outcome, 'task_created');
+    const actual = enabled.accept(slackEnvelope(`${unowned}-new`, `unowned task ${unowned}`, { channel: unowned, user: operator }));
+    assert.equal(actual.outcome, expected.outcome);
+    assert.equal(f.store.get(actual.taskId!)?.title, `unowned task ${unowned}`);
+  }
+  assert.deepEqual(relay.after(0, 20), []);
 });

@@ -1,4 +1,3 @@
-import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -95,10 +94,6 @@ export class SlackRelay {
     for (const arrived of [...this.arrivals]) arrived();
     this.schedule();
     return 'relayed';
-  }
-
-  hasChannel(channel: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM slack_relay WHERE profile = ? AND channel = ? LIMIT 1').get(this.profileId, channel);
   }
 
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
@@ -393,11 +388,11 @@ function parts(text: string): string[] {
 
 type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
 
-/** Posts to the operator’s DM or a configured or explicitly admitted project channel. */
+/** Posts to the operator’s DM or a configured project channel. */
 export class SlackPoster {
-  private readonly options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity; admitted?: (channel: string) => boolean };
+  private readonly options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity };
   private graphCache: { key: string; file: string } | undefined;
-  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity; admitted?: (channel: string) => boolean }) {
+  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
     this.options = { fetch: globalThis.fetch, channels: {}, ...options };
@@ -407,13 +402,11 @@ export class SlackPoster {
 
   /** The configured name of a project channel id, or null. */
   nameOf(id: string): string | null {
-    return Object.entries(this.options.channels).find(([, value]) => value === id)?.[0] ?? (this.admitted(id) ? id : null);
+    return Object.entries(this.options.channels).find(([, value]) => value === id)?.[0] ?? null;
   }
 
-  private admitted(id: string): boolean { return slackProjectChannel(id) && this.options.admitted?.(id) === true; }
-
   private destination(name: string): string | undefined {
-    return Object.hasOwn(this.options.channels, name) ? this.options.channels[name] : this.admitted(name) ? name : undefined;
+    return Object.hasOwn(this.options.channels, name) ? this.options.channels[name] : undefined;
   }
 
   canSend(name: string): boolean { return this.destination(name) !== undefined; }

@@ -1,4 +1,3 @@
-import { slackProjectChannel } from '../../../src/bot-config.ts';
 import type { SlackBots } from './slack-bots.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
@@ -92,9 +91,7 @@ export class SlackChannel {
       const outcome = o.drafts.reply(event.user, { channel: event.channel, ts: event.thread_ts }, event.text);
       if (outcome) return { outcome };
     }
-    const relayed = o.relay && (event.channel.startsWith('D') || o.relayChannels?.has(event.channel) || o.bots && slackProjectChannel(event.channel));
-
-    if (relayed) return this.relay(o.relay!, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'));
+    if (o.relay && this.isRelayChannel(event.channel)) return this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'));
     return admit({
       platform: 'slack', account: o.team, delivery: body.event_id, sender: typeof event.user === 'string' ? event.user : '',
       human,
@@ -103,13 +100,18 @@ export class SlackChannel {
     }, o);
   }
 
+  private isRelayChannel(channel: string): boolean {
+    const { bots, relayChannels } = this.options;
+    return bots?.owners.has(channel) === true || channel.startsWith('D') || relayChannels?.has(channel) === true;
+  }
+
   private undoReaction(delivery: unknown, event: Record<string, any>): Received {
     const o = this.options;
     const { channel, ts, type } = event.item ?? {};
     if (!o.relay || event.reaction !== 'leftwards_arrow_with_hook' || type !== 'message'
       || typeof delivery !== 'string' || typeof channel !== 'string' || typeof ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(ts)
       || typeof event.user !== 'string' || event.item_user !== event.user
-      || (!channel.startsWith('D') && !o.relayChannels?.has(channel) && !(o.bots && slackProjectChannel(channel)))) return { outcome: 'ignored' };
+      || !this.isRelayChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
     return { outcome: this.enqueue(o.relay, { delivery, sender: event.user, channel, ts, text: '', undoTs: ts }) };
   }
@@ -168,7 +170,7 @@ export class SlackChannel {
     const action = body.actions[0], user = body.user?.id, channel = body.channel?.id ?? body.container?.channel_id, post = body.container?.message_ts, at = action.action_ts, label = action.value;
     if (typeof user !== 'string' || typeof channel !== 'string' || typeof post !== 'string' || typeof at !== 'string') return { outcome: 'ignored' };
     if (typeof label !== 'string' || !label.trim() || label.length > CHOICE_LABEL_MAX) return { outcome: 'ignored' };
-    if (!channel.startsWith('D') && !this.options.relayChannels?.has(channel) && !(this.options.bots && slackProjectChannel(channel))) return { outcome: 'ignored' };
+    if (!this.isRelayChannel(channel)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const question = typeof body.message?.text === 'string' ? body.message.text : '';
     const lead = question.trim().split('\n')[0]!.slice(0, 120);

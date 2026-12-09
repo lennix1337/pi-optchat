@@ -240,9 +240,10 @@ Add `bots` to the coordinator’s `~/.optchat/profiles/<main>/config.json`. Keep
 Use distinct Pi profile IDs and Slack channel IDs (`C…` or `G…`), not aliases.
 The assistant service reads this config at startup. It retains the configured
 workspace and sender checks. It queues an admitted message in the channel’s bot
-inbox, then starts that bot if needed. DMs and unmatched channels go to the
-coordinator. Without `bots` (or with `{}`), existing intake and replies stay the
-same. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
+inbox, then starts that bot if needed. DMs and channels configured for relay
+that no bot owns go to the coordinator. Other channels keep the existing task
+intake. Without `bots` (or with `{}`), existing intake and replies stay the same.
+Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
 icon. Bot replies stay in their assigned channels; the coordinator owns the DM
 and App Home.
 
