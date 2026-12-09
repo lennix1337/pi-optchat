@@ -212,6 +212,58 @@ React with ↩️ (`leftwards_arrow_with_hook`) on your own Slack message to hid
 
 Undo preserves the original log and message IDs, but the hidden entries are no longer available in the model's memory view, zoom, search or new summaries. While any batch is hidden, historical export sync pauses and affected summaries are rebuilt in memory as needed. It does not recall Slack messages, revert files, undo pushes or change anything outside the memory. The confirmation lists executed effects recorded for the affected calls and suggests manual recovery. Previous exports, provider requests and separately quoted text are not erased.
 
+## One OptChat bot per Slack channel
+
+Add `bots` to the coordinator’s `~/.optchat/profiles/<main>/config.json`. Keep
+`routerMode: false` on the coordinator for its full tool set. Example:
+
+```json
+{
+  "bots": {
+    "atlas": {
+      "channels": ["C012ATLAS"],
+      "name": "Atlas",
+      "icon": ":compass:",
+      "tools": { "allow": ["zoom", "bot_handoff"], "deny": ["bash", "powershell", "write", "edit", "codemode", "shell_start"] },
+      "mcp": false,
+      "refreshTokens": 80000
+    },
+    "beryl": {
+      "channels": ["C012BERYL"],
+      "name": "Beryl",
+      "mcp": ["docs"]
+    }
+  }
+}
+```
+
+Use distinct Pi profile IDs and Slack channel IDs (`C…` or `G…`), not aliases.
+The assistant service reads this config at startup. It retains the configured
+workspace and sender checks. It queues an admitted message in the channel’s bot
+inbox, then starts that bot if needed. DMs and unmatched channels go to the
+coordinator. Without `bots` (or with `{}`), existing intake and replies stay the
+same. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
+icon. Bot replies stay in their assigned channels; the coordinator owns the DM
+and App Home.
+
+Each Pi uses its own `profiles/<bot>/`, including `AGENTS.md` and `status.md`.
+The service creates missing profiles on first use. Models and provider quotas use
+the shared Pi agent directory, not copies inside bot profiles. `refreshTokens`
+sets the existing per-turn refresh ceiling in tokens (default `100000`).
+
+`tools.allow` and `tools.deny` match exact tool names. Deny wins. With no allow
+list, the bot starts with Pi’s usual tools minus the deny list. Use an explicit
+allowlist and `mcp: false` for restricted input; tools and MCP servers that can
+run code or delegate work can exercise other capabilities. This policy is not an
+OS sandbox. Omit `mcp` to inherit Pi’s normal MCP configuration, or set it to an
+array of allowed server names. An empty array or `false` disables MCP.
+
+`bot_handoff` queues a short summary for a configured peer, bounded by the same
+8 KiB envelope as other handoffs. It does not copy conversation history or post
+the peer’s result to Slack. Read the recipient’s `status.md` to check progress.
+
+Fazer direto na sessão: leituras, diagnósticos, verificações rápidas, deploys e edições pequenas. Delegar a worker (spawn): trabalho multiarquivo, refatoração longa, investigação pesada, tarefas paralelas em worktree ou que exijam isolamento.
+
 ## Zoom in Code Mode
 
 Prefer direct `zoom` for a single read or tree navigation: the next branch usually depends on the previous result. `n > 1` opens two child summaries; `n = 1` reads a message. Do not batch guesses at deeper nodes before reading their parent.

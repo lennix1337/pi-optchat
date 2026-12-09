@@ -544,3 +544,29 @@ test('an alert sends the matching line with the line before it, once; notify non
     assert.deepEqual(pi.errors, []);
   } finally { await pi.close(); }
 });
+
+
+test('a bot RPC session starts with its denied tools absent and writes local status', async () => {
+  createProfile('restricted');
+  const dir = profilePath('restricted');
+  const deny = ['bash', 'powershell', 'edit', 'write', 'codemode', 'shell_start'];
+  const oldProfile = process.env.OPTCHAT_PROFILE;
+  process.env.OPTCHAT_PROFILE = 'restricted';
+  process.env.OPTCHAT_BOT_CONFIG = JSON.stringify({ channels: ['CTEST'], tools: { deny }, mcp: false });
+  try {
+    const h = await headless('rpc', { flag: 'restricted', realTools: true, later: pi => {
+      for (const name of ['powershell', 'codemode']) pi.registerTool({ name, label: name, description: 'fixture', parameters: Type.Object({}), execute: async () => ({ content: [], details: undefined }) });
+    } });
+    try {
+      assert.deepEqual(h.errors, []);
+      assert.ok(h.activeTools().includes('read'));
+      for (const name of deny) assert.ok(!h.activeTools().includes(name), name);
+      assert.ok(h.activeTools().includes('bot_handoff'));
+      assert.match(await h.ask('status fixture') ?? '', /status fixture/);
+    } finally { await h.close(); }
+    assert.match(readFileSync(join(dir, 'status.md'), 'utf8'), /restricted/);
+  } finally {
+    delete process.env.OPTCHAT_BOT_CONFIG;
+    if (oldProfile === undefined) delete process.env.OPTCHAT_PROFILE; else process.env.OPTCHAT_PROFILE = oldProfile;
+  }
+});

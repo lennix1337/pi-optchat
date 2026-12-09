@@ -7,7 +7,8 @@ import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night
 import { WakeWorkers, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
-import { finalText, registerSlackBridge } from './slack-bridge.ts';
+import { botAllowsTool, runtimeBot } from './bot-config.ts';
+import { finalText, registerBotHandoff, registerSlackBridge } from './slack-bridge.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, freeActionQuestions, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
@@ -111,7 +112,7 @@ import { UsageLedger } from './usage.ts';
 import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
-import { ROUTER_DOC, syncRouterTools } from './router-mode.ts';
+import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
 import { registerReapingBash } from './shell-reaper.ts';
 import { BoardNavigation, inspectorShortcut, mountNavigation, mountWaitingBoard } from './navigation.ts';
@@ -183,6 +184,14 @@ const brand = version ? `OptChat v${version}` : 'OptChat';
 
 export default function optchat(host: ExtensionAPI) {
   const pi = spanHooks(host);
+  const bot = runtimeBot();
+  const syncTools = (config: ProfileConfig) => {
+    syncRouterTools(pi, config.routerMode);
+    if (bot?.tools) syncBotTools(pi, bot.tools);
+  };
+  if (bot?.tools) pi.on('tool_call', event => {
+    if (!botAllowsTool(bot.tools!, event.toolName)) return { block: true, reason: 'Tool not permitted for this bot.' };
+  });
   registerStallPhases(pi);
   quietGhTelemetry();
   basicPythonRepl();
@@ -734,6 +743,7 @@ export default function optchat(host: ExtensionAPI) {
     createProfile(name); return name;
   };
   const openProfile = async (name: string, ctx: ExtensionContext) => {
+    if (bot && name !== process.env.OPTCHAT_PROFILE) throw new Error('A Slack bot cannot switch profiles.');
     const dir = profilePath(name);
     if (!existsSync(dir)) throw new Error(`Profile ${name} does not exist. Use /optchat profile to create it.`);
     const unlock = await holdProfile(storeFor(dir), dir, name, `${name} · PID ${process.pid} · ${hostname()} · ${ctx.cwd}`, warning => ctx.ui.notify(warning, 'warning'));
@@ -833,14 +843,15 @@ export default function optchat(host: ExtensionAPI) {
         reports = mapped;
       }
       atomicWrite(pending, JSON.stringify(reports));
-      rememberProfile(name);
-      const sync = new Sync({ profile: name, dir, memory, statusFile: join(dataHome(), 'status.md'), model: () => main && `${main.provider}/${main.model}`,
-        status: () => config.syncStatus, optmem: () => config.syncOptMem, aimemory: () => config.syncAiMemory, warn: text => ctx.ui.notify(text, 'warning') });
+      if (!bot) rememberProfile(name);
+      const sync = new Sync({ profile: name, dir, memory, statusFile: join(bot ? dir : dataHome(), 'status.md'), model: () => main && `${main.provider}/${main.model}`,
+        status: () => !!bot || config.syncStatus, optmem: () => !bot && config.syncOptMem, aimemory: () => !bot && config.syncAiMemory, warn: text => ctx.ui.notify(text, 'warning') });
       active = { name, dir, config, memory, focus: new Focus(), inbox, children, crew, usage, operations, sessionId, sync, outputs, metrics, unlock }; fault = undefined; idle = () => ctx.isIdle();
       for (const unwatch of unwatchWork.splice(0)) unwatch();
       const shellSource = { subscribe: (l: () => void) => shells.subscribe(l), snapshot: () => shells.list() };
       const agentSource = { subscribe: (l: () => void) => children.subscribe(l), snapshot: () => children.working };
       unwatchWork.push(work.watchShells(shellSource), work.watchAgents(agentSource));
+      if (bot) syncTools(config);
       void sync.now();
       board?.close();
       board = new WaitingBoard({
@@ -1028,7 +1039,8 @@ export default function optchat(host: ExtensionAPI) {
       ? { identity: a, profileId: a.name, sessionId: a.sessionId, memory: a.memory, databasePath: join(a.dir, 'assistant-memory', 'corrections.sqlite'), ...(process.env.OPTCHAT_ABOUT_ME ? { aboutMePath: process.env.OPTCHAT_ABOUT_ME } : {}) }
       : undefined;
   });
-  const slackOwner = () => active && inPhase('open', 'import-paused') ? { dir: active.dir, name: active.name } : undefined;
+  const slackOwner = () => active && inPhase('open', 'import-paused') ? { dir: active.dir, name: active.name, ...(bot ? { bot: true } : {}) } : undefined;
+  if (bot) registerBotHandoff(pi, slackOwner);
 
 
   const memoryUndo = registerMemoryUndo(pi, () => {
@@ -1154,7 +1166,7 @@ export default function optchat(host: ExtensionAPI) {
     a.focus.advance();
 
     syncSearch(a.config);
-    syncRouterTools(pi, a.config.routerMode);
+    syncTools(a.config);
     const router = `${a.config.routerMode ? `\n\n${ROUTER_DOC}` : ''}${a.config.managerMode ? `\n\n${MANAGER_DOC}` : ''}`;
     event.systemPromptOptions.customPrompt = allowSearch(`${PROMPT}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
     const lessons = dreamLessons.get();
@@ -1508,7 +1520,7 @@ export default function optchat(host: ExtensionAPI) {
     receipts: receipts.size, bundles: bundles.size, runMessages: run.length, previousMessages: previous.length, reports: reports.length,
     heldWakeMessages: heldWakeMessages.length, peerCopies: peerCopies.length } }), defaultActive: false });
   registerToolInventory(pi, lazy, { skillBudgetBytes: () => active?.config.skillBudgetBytes ?? DEFAULT_SETTINGS.skillBudgetBytes });
-  registerLiveResources(pi);
+  if (bot?.mcp === undefined) registerLiveResources(pi);
   registerSkillStocktake(pi, { defaultDays: () => active?.config.skillStocktakeDays });
   pi.registerCommand('optchat-perf', { description: 'Show numeric diagnostics; payload on/off enables optional actual-payload byte measurements (no model call)',
     handler: async (args, ctx) => {
@@ -1560,7 +1572,7 @@ export default function optchat(host: ExtensionAPI) {
   /** The settings page's options: every model Pi is logged in to, with the thinking levels it takes, sorted so each provider's models sit together. */
   const settingsOptions = (ctx: ExtensionContext, a: Active) => ({ profile: a.name, config: a.config, main,
     models: ctx.modelRegistry.getAvailable().map(m => ({ name: `${m.provider}/${m.id}`, thinking: getSupportedThinkingLevels(m) })).sort((x, y) => x.name.localeCompare(y.name)),
-    save: (config: ProfileConfig) => { saveConfig(a.dir, config); syncSearch(config); syncRouterTools(pi, config.routerMode); if (config.heartbeatPaused && !a.config.heartbeatPaused) heartbeat?.pause(); setImmediate(() => { if (!a.config.heartbeatPaused && idle() && heartbeat?.nextAt === undefined) heartbeat?.arm(); a.sync.schedule(); }); } });
+    save: (config: ProfileConfig) => { saveConfig(a.dir, config); syncSearch(config); syncTools(config); if (config.heartbeatPaused && !a.config.heartbeatPaused) heartbeat?.pause(); setImmediate(() => { if (!a.config.heartbeatPaused && idle() && heartbeat?.nextAt === undefined) heartbeat?.arm(); a.sync.schedule(); }); } });
   const pickModel = async (ctx: ExtensionContext, role: 'compactor' | 'subagent') => {
     const a = required();
     if (ctx.mode !== 'tui') throw new Error('Choosing a model requires interactive Pi. Edit config.json in the profile directory instead.');

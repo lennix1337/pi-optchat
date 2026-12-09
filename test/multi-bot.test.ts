@@ -1,0 +1,114 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createProfile, loadConfig, profilePath } from '../src/profiles.ts';
+import { syncBotTools } from '../src/router-mode.ts';
+import { memoryDirectory } from '../src/import/job.ts';
+import { Memory } from '../src/memory.ts';
+import { refreshTokens } from '../src/transcript.ts';
+
+const bots = { atlas: { channels: ['CATLAS'], tools: { deny: ['bash', 'powershell', 'write', 'edit', 'codemode', 'shell_start'] }, mcp: false as const, refreshTokens: 23000 }, beryl: { channels: ['CBERYL'], mcp: ['docs'] } };
+
+function profiles(t: { after: (fn: () => void) => void }) {
+  const home = mkdtempSync(join(tmpdir(), 'optbots-'));
+  const old = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = home;
+  t.after(() => { if (old === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = old; rmSync(home, { recursive: true, force: true }); });
+  createProfile('coordinator');
+  const dir = profilePath('coordinator');
+  const path = join(dir, 'config.json');
+  const write = (value?: unknown) => writeFileSync(path, JSON.stringify({ ...loadConfig(dir), bots: value }));
+  return { dir, home, write };
+}
+
+test('profile config validates bot ids, channel ownership, tool policies and refresh ceilings', t => {
+  const { dir, write } = profiles(t);
+  assert.equal(loadConfig(dir).bots, undefined);
+  write(bots);
+  assert.deepEqual(loadConfig(dir).bots, bots);
+  const base = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+  for (const invalid of [null, { '../atlas': bots.atlas }, { coordinator: bots.atlas }, { atlas: bots.atlas, beryl: { channels: ['CATLAS'] } }, { atlas: { channels: ['DATLAS'] } }, { atlas: { ...bots.atlas, refreshTokens: 0 } }, { atlas: { ...bots.atlas, tools: { deny: ['read,bash'] } } }, { atlas: { ...bots.atlas, mcp: true } }]) {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...base, bots: invalid }));
+    assert.throws(() => loadConfig(dir), /bots/);
+  }
+});
+
+test('bot policy removes denied tools from Pi active set and deny wins over allow', () => {
+  const allowed = ['read', 'zoom', ...bots.atlas.tools.deny];
+  let active = [...allowed];
+  const pi = { getActiveTools: () => active, setActiveTools: (tools: string[]) => { active = tools; } };
+  const policy = { allow: ['read', 'bash'], deny: bots.atlas.tools.deny };
+  syncBotTools(pi, policy);
+  assert.deepEqual(active, ['read']);
+});
+
+test('two bot profiles keep their own originals and undo boundaries', async t => {
+  const { dir } = profiles(t);
+  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+  const first = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' });
+  const second = botLaunch(dir, 'beryl', bots.beryl, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' });
+  assert.equal(first.env.OPTCHAT_PROFILE, 'atlas');
+  assert.equal(second.env.OPTCHAT_PROFILE, 'beryl');
+  assert.equal(first.env.OPTCHAT_HOME, second.env.OPTCHAT_HOME);
+  assert.equal(first.env.PI_CODING_AGENT_DIR, second.env.PI_CODING_AGENT_DIR);
+  const a = await Memory.open(memoryDirectory(profilePath('atlas')), async () => 'summary');
+  const b = await Memory.open(memoryDirectory(profilePath('beryl')), async () => 'summary');
+  a.append('user', 'atlas-only'); b.append('user', 'beryl-only');
+  try {
+    const zoom = (memory: Memory) => memory.zoom(0, 1);
+    assert.match(zoom(a), /atlas-only/); assert.doesNotMatch(zoom(a), /beryl-only/);
+    assert.match(zoom(b), /beryl-only/); assert.doesNotMatch(zoom(b), /atlas-only/);
+    assert.ok(a.undo(1));
+    assert.throws(() => zoom(a), /hidden messages/);
+    assert.match(zoom(b), /beryl-only/);
+  } finally { await Promise.all([a.close(), b.close()]); }
+});
+
+test('bot launches apply explicit and default caps to the existing refreshTokens path', async t => {
+  const { dir } = profiles(t);
+  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+  const service = { endpoint: 'http://127.0.0.1:12345', token: 'test-token' };
+  assert.equal(refreshTokens(5, botLaunch(dir, 'atlas', bots.atlas, service).env.OPTCHAT_REFRESH_TOKENS), 23000);
+  assert.equal(refreshTokens(5, botLaunch(dir, 'beryl', bots.beryl, service).env.OPTCHAT_REFRESH_TOKENS), 100000);
+});
+
+
+test('Pi CLI boots the two generated RPC specs offline, in their own profiles', { timeout: 25_000 }, async t => {
+  const { dir, home } = profiles(t);
+  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+  const agent = join(home, 'agent');
+  mkdirSync(agent);
+  const boot = async (id: 'atlas' | 'beryl') => {
+    const launch = botLaunch(dir, id, bots[id], { endpoint: 'http://127.0.0.1:1', token: 'test-token' });
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
+      HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: id,
+      OPTCHAT_REFRESH_TOKENS: launch.env.OPTCHAT_REFRESH_TOKENS, OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
+      OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN };
+    const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, env, stdio: 'pipe' });
+    const closed = once(child, 'close');
+    const deadline = setTimeout(() => child.kill(), 18_000);
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', value => { stderr += value; });
+    const records: Record<string, unknown>[] = [];
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', line => {
+      if (!line.startsWith('{')) return;
+      const event = JSON.parse(line) as Record<string, unknown>;
+      records.push(event);
+      if (event.command === 'get_state') child.stdin.end();
+    });
+    child.stdin.write(JSON.stringify({ type: 'get_state', id: 'hello' }) + '\n');
+    try {
+      assert.equal((await closed)[0], 0, stderr);
+      assert.deepEqual(records.filter(event => event.type === 'extension_error'), []);
+      assert.ok(records.some(event => event.command === 'get_state' && event.success === true), stderr);
+      assert.match(readFileSync(join(launch.cwd, 'status.md'), 'utf8'), new RegExp(id));
+    } finally { clearTimeout(deadline); lines.close(); }
+  };
+  await Promise.all([boot('atlas'), boot('beryl')]);
+});

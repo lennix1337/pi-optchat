@@ -1,3 +1,4 @@
+import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,6 +21,7 @@ export type QueuedMessage = { delivery: string; sender: string; channel: string;
 export const FORWARD_CHANNEL = 'forward';
 /** The relay's channel for a tap on an App Home button: answered in the DM. */
 export const HOME_CHANNEL = 'home';
+export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
 
 /** Slack's file objects reduced to what the chat needs; anything not hosted by Slack is dropped. */
@@ -83,7 +85,7 @@ export class SlackRelay {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
+        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
       if (!result.changes) return false;
       this.stageReceipt(message);
       if (retire && this.poster) this.outbox.stage({ id: `retire:${message.delivery}`, channel: 'slack', kind: 'retire', payload: retire });
@@ -95,10 +97,14 @@ export class SlackRelay {
     return 'relayed';
   }
 
+  hasChannel(channel: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM slack_relay WHERE profile = ? AND channel = ? LIMIT 1').get(this.profileId, channel);
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
+    if (message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
     const destination = message.channel.startsWith('D') || message.channel === FORWARD_CHANNEL || message.channel === HOME_CHANNEL ? undefined : poster.nameOf(message.channel);
     if (destination === null) return;
     this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, thread: message.thread ?? message.ts, ...(destination ? { destination } : {}) } });
@@ -385,14 +391,13 @@ function parts(text: string): string[] {
   return out;
 }
 
-/**
- * Posts with the app's bot token to the operator's DM or to one of the configured project channels, chosen by name.
- * Destinations come from the operator's config, never from the caller as a raw id.
- */
+type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
+
+/** Posts to the operator’s DM or a configured or explicitly admitted project channel. */
 export class SlackPoster {
-  private readonly options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number };
+  private readonly options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity; admitted?: (channel: string) => boolean };
   private graphCache: { key: string; file: string } | undefined;
-  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number }) {
+  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity; admitted?: (channel: string) => boolean }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
     this.options = { fetch: globalThis.fetch, channels: {}, ...options };
@@ -401,7 +406,17 @@ export class SlackPoster {
   get operator(): string { return this.options.operator; }
 
   /** The configured name of a project channel id, or null. */
-  nameOf(id: string): string | null { return Object.entries(this.options.channels).find(([, value]) => value === id)?.[0] ?? null; }
+  nameOf(id: string): string | null {
+    return Object.entries(this.options.channels).find(([, value]) => value === id)?.[0] ?? (this.admitted(id) ? id : null);
+  }
+
+  private admitted(id: string): boolean { return slackProjectChannel(id) && this.options.admitted?.(id) === true; }
+
+  private destination(name: string): string | undefined {
+    return Object.hasOwn(this.options.channels, name) ? this.options.channels[name] : this.admitted(name) ? name : undefined;
+  }
+
+  canSend(name: string): boolean { return this.destination(name) !== undefined; }
 
   /**
    * With `approval`, a one-part post also carries Aprovar/Negar buttons (and, with `sessionAllow`, the session button);
@@ -409,11 +424,13 @@ export class SlackPoster {
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
   async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
-    const destination = channel === undefined ? this.options.operator : Object.hasOwn(this.options.channels, channel) ? this.options.channels[channel] : undefined;
+    const destination = channel === undefined ? this.options.operator : this.destination(channel);
     if (!destination) throw new OutboxRefused('unknown_channel');
+    const { name, icon } = this.options.persona ?? {};
+    const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
     const plan = options.approval || options.choices ? undefined : extractPlan(text);
     if (plan && canCard(plan)) {
-      const body = await this.call(POST_URL, { channel: destination, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: channel === undefined }), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }) as { ts?: unknown; channel?: unknown };
+      const body = await this.call(POST_URL, { ...identity, channel: destination, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: channel === undefined }), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }) as { ts?: unknown; channel?: unknown };
       const ts = typeof body.ts === 'string' ? body.ts : '';
       return { parts: 1, ts, ...(typeof body.channel === 'string' ? { channel: body.channel } : {}) };
     }
@@ -427,7 +444,7 @@ export class SlackPoster {
     const timestamps: string[] = [];
     for (const [index, chunk] of chunks.entries()) {
       let body: { ts?: unknown; channel?: unknown };
-      try { body = await this.call(POST_URL, { channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
+      try { body = await this.call(POST_URL, { ...identity, channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
 
       catch (error) { throw index === 0 ? error : new Error('slack_partial_post'); }
       ts = typeof body.ts === 'string' ? body.ts : ts;
@@ -460,7 +477,7 @@ export class SlackPoster {
 
   /** Attaches a local picture or PDF to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
   async upload(path: string, options: { channel?: string; threadTs?: string } = {}): Promise<{ file: string }> {
-    const destination = options.channel === undefined ? undefined : Object.hasOwn(this.options.channels, options.channel) ? this.options.channels[options.channel] : null;
+    const destination = options.channel === undefined ? undefined : this.destination(options.channel) ?? null;
     if (destination === null) throw new OutboxRefused('unknown_channel');
     if (!isAbsolute(path) || !UPLOAD_TYPES.has(extname(path).toLowerCase())) throw new OutboxRefused('file_type_not_allowed');
     let size: number;
@@ -483,7 +500,7 @@ export class SlackPoster {
 
   /** Rewrites one of the bot's own posts (in the DM or a configured project channel) as plain text, dropping its buttons unless `blocks` is given. */
   async update(channel: string, ts: string, text: string, blocks: unknown[] = []): Promise<void> {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !Object.values(this.options.channels).includes(channel)) throw new OutboxRefused('unknown_channel');
+    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
     await this.call(UPDATE_URL, { channel, ts, text: slackText(text), blocks });
   }
 
@@ -497,7 +514,7 @@ export class SlackPoster {
 
   /** Marks a message the operator wrote (DM or a configured channel) with an emoji: seen, done. */
   async react(channel: string, ts: string, name: string, remove = false): Promise<void> {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !Object.values(this.options.channels).includes(channel)) throw new OutboxRefused('unknown_channel');
+    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
     try { await this.call(`${API}reactions.${remove ? 'remove' : 'add'}`, { channel, timestamp: ts, name }); }
     catch (error) { if (!/already_reacted|no_reaction/.test((error as Error).message)) throw error; }
   }

@@ -400,21 +400,28 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   const authority = {};
   const ledger = new ChannelLedger({ databasePath: ledgerPath, profileId: config.profileId, operatorAuthority: authority });
   ledger.replaceSenders('slack', settings.team, settings.operators, 'operador', authority);
+  let botProcesses: { stop(): void } | undefined;
   let bridge: import('./http/server.ts').SlackBridge | undefined;
   if (settings.botToken) {
     const { SlackRelay, SlackPoster } = await import('./channels/slack-relay.ts');
     const relayPath = join(dirname(config.databasePath), 'slack-relay.sqlite');
     prepareDatabase(relayPath);
     const relay = new SlackRelay({ databasePath: relayPath, profileId: config.profileId });
-    const poster = new SlackPoster({ botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}) });
+    const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}) };
+    const { startSlackFleet } = await import('./channels/slack-bots.ts');
+    const fleet = startSlackFleet({ service: config, databasePath: relayPath, poster: posterOptions, warn: message => console.warn(message) });
+    const bots = fleet?.bots;
+    botProcesses = fleet;
+    const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
+    const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {}, admitted: id => !bots.owners.has(id) && relay.hasChannel(id) } : posterOptions);
     relay.attach(poster);
-    bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(settings.channels ? { channels: settings.channels } : {}) };
+    bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
   }
   const relayChannels = new Set(Object.values(settings.channels ?? {}));
-  const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
+  const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
   const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
   socket.start();
-  const closers = [socket, ledger, bridge?.relay];
+  const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];
   return { stop() { for (const c of closers) if (c) 'stop' in c ? c.stop() : c.close(); }, ...(bridge ? { bridge } : {}) };
 }
 

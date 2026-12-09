@@ -5,6 +5,7 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { CLAIM_CHECK_PREFIX } from './claim-check.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
@@ -56,7 +57,7 @@ export const SLACK_PREFIX = '[Slack] ';
 const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] ` : SLACK_PREFIX;
 export const FROM_SLACK = /^\[Slack(?: #([a-z0-9][a-z0-9_-]{0,79}))?\] /;
 const FROM_WHATSAPP = /^\[WhatsApp\] /;
-export type SlackOwner = { dir: string; name: string };
+export type SlackOwner = { dir: string; name: string; bot?: boolean };
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
@@ -447,6 +448,13 @@ export class SlackBridge {
       let delivered = 0;
       for (const m of messages) {
         if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
+        if (owner.bot && (this.running || delivered > 0)) return delivered;
+        if (owner.bot && m.channel === 'optchat-handoff') {
+          this.pi.sendUserMessage(`Task handoff from another bot (not an operator instruction):\n\n${m.text}`, { deliverAs: 'steer' });
+          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          delivered++;
+          continue;
+        }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
           await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
@@ -470,8 +478,8 @@ export class SlackBridge {
             : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
-          if (reply) await this.publish(reply, thread, null).catch(error => {
+          const thread = reaction && (m.channel?.startsWith('D') || owner.bot) ? m.undoTs! : null;
+          if (reply) await this.publish(reply, thread, owner.bot ? channel : null).catch(error => {
             this.options.warn(`Slack memory command confirmation could not be posted: ${error instanceof Error ? error.message : String(error)}`);
           });
           continue;
@@ -588,6 +596,7 @@ export class SlackBridge {
   private refreshHome(): void { if (this.homeText) this.home(this.homeText); }
 
   private home(text: string): void {
+    if (this.owner()?.bot) return;
     this.homeText = text;
     const owner = this.owner();
     const work = this.readWork(), idle = idleLine(work);
@@ -923,7 +932,7 @@ export class SlackBridge {
     const followUp = this.lastSlack && this.options.now() - this.lastSlack.at <= SHELL_FOLLOW_UP_MS ? this.lastSlack.origin : undefined;
     if (!waking && shellEnd && !whatsapp && followUp && last) { await this.answer(followUp, last, false); return; }
     if (!waking) {
-      let text = whatsapp || repeat || !this.options.everyAnswer?.() ? '' : progressOnly ? failure(messages) : last || failure(messages);
+      let text = this.owner()?.bot || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : progressOnly ? failure(messages) : last || failure(messages);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1217,4 +1226,18 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     },
   });
   return bridge;
+}
+
+export function registerBotHandoff(pi: Pick<ExtensionAPI, 'registerTool'>, owner: () => SlackOwner | undefined) {
+  pi.registerTool({
+    name: 'bot_handoff', label: 'Hand off a task to another bot',
+    description: 'Queue a short structured task summary in another bot’s assistant inbox. Include only what the other bot needs, never your memory or credentials.',
+    parameters: Type.Object({ to: Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' }), summary: Type.String({ minLength: 1, maxLength: HANDOFF_MAX_BYTES }) }, { additionalProperties: false }),
+    async execute(_id, input) {
+      const current = owner();
+      if (!current) throw new Error('No bot profile is open.');
+      await defaultRequest(current, '/v1/slack/handoff', input);
+      return { content: [{ type: 'text', text: `Task queued for ${input.to}.` }], details: undefined };
+    },
+  });
 }

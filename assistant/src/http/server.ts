@@ -1,3 +1,6 @@
+import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { profileId as validProfileId } from '../../../src/bot-config.ts';
+import type { SlackBots } from '../channels/slack-bots.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
@@ -49,7 +52,7 @@ export function isAllowedRemote(address: string | undefined): boolean {
 /** The Google briefing as the service keeps it; absent when the server config names no Google connection. */
 export type BriefingProvider = { latest(): Promise<unknown | null>; latestWeekly?(): Promise<unknown | null>; refresh(): Promise<unknown> };
 /** The operator's Slack DM and project channels (name -> id) as a chat: queued operator messages, posting back to them only. */
-export type SlackBridge = { relay: SlackRelay; poster?: SlackPoster; channels?: Record<string, string>;   filesDir?: string };
+export type SlackBridge = { relay: SlackRelay; poster?: SlackPoster; channels?: Record<string, string>;   filesDir?: string; bots?: SlackBots | undefined };
 /** The deterministic signal/outcome journal when `"signals":true`; every method validates its own input. */
 export type JournalApi = {
   ingest(value: unknown): unknown;
@@ -65,22 +68,31 @@ const threadTs = (value: unknown) => value === null || typeof value === 'string'
 
 const sendChoices = (v: unknown) => Array.isArray(v) && v.length >= CHOICE_MIN && v.length <= CHOICE_MAX && v.every(c => boundedText(CHOICE_LABEL_MAX)(c)) && new Set(v).size === v.length;
 
-async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge): Promise<void> {
+async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, bot?: string): Promise<void> {
+  if (req.method === 'POST' && url.pathname === '/v1/slack/handoff' && slack.bots) {
+    query(url, []);
+    const body = await readBody(req);
+    shape(body, { to: v => typeof v === 'string' && validProfileId(v), summary: boundedText(HANDOFF_MAX_BYTES) });
+    const { to, summary } = body as { to: string; summary: string };
+    if (!slack.bots.handoff(bot, to, summary)) throw new BadRequest();
+    send(res, 200, { queued: true }); return;
+  }
   if (req.method === 'GET' && url.pathname === '/v1/slack/inbox') {
     query(url, ['after', 'limit', 'wait']);
     const names = new Map(Object.entries(slack.channels ?? {}).map(([name, id]) => [id, name]));
 
     const messages = await slack.relay.waitAfter(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000));
-    send(res, 200, { messages: messages.map(m => ({ ...m, channelName: names.get(m.channel) ?? null })) }); return;
+    send(res, 200, { messages: messages.map(m => ({ ...m, channelName: (slack.bots ? slack.poster?.nameOf(m.channel) : undefined) ?? names.get(m.channel) ?? null })) }); return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {
     query(url, []);
     const body = await readBody(req);
 
-    const known = (value: unknown) => typeof value === 'string' && Object.hasOwn(slack.channels ?? {}, value);
+    const known = (value: unknown) => typeof value === 'string' && (Object.hasOwn(slack.channels ?? {}, value) || !!slack.bots && slack.poster?.canSend(value) === true);
     shape(body, { text: boundedText(40_000), threadTs, ...optionalFields(body, { channel: known, approval: (v: unknown) => typeof v === 'boolean', broadcast: (v: unknown) => typeof v === 'boolean', sessionAllow: boundedText(SESSION_ALLOW_MAX), choices: sendChoices }) });
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     const input = body as { text: string; threadTs: string | null; channel?: string; approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: string[] };
+    if (bot !== undefined && !input.channel) throw new BadRequest();
     const destination = input.channel ?? 'dm';
     try { send(res, 200, await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}) }))); }
     catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
@@ -151,6 +163,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
     }
     if (req.headers.origin !== undefined) { send(res, 403, { error: 'Forbidden' }); return; }
     if (events && url.pathname.startsWith('/v1/hooks/')) { await hookRoute(req, res, url, events); return; }
+    const bot = req.headers['x-optchat-bot'];
+    if (bot !== undefined) {
+      const fleet = slack?.bots;
+      const route = typeof bot === 'string' ? fleet?.byId.get(bot) : undefined;
+      if (!route || typeof bot !== 'string' || !authenticate(req.headers.authorization, route.token)) { send(res, 401, { error: 'Unauthorized' }); return; }
+      if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
+      await slackRoute(req, res, url, { ...route, bots: fleet }, bot); return;
+    }
     if (!authenticate(req.headers.authorization, token)) { send(res, 401, { error: 'Unauthorized' }); return; }
     if (url.pathname === '/v1/briefing' && briefings && (req.method === 'GET' || req.method === 'POST')) {
       query(url, req.method === 'GET' ? ['kind'] : []);

@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import test from 'node:test';
+import { SlackChannel } from '../src/channels/slack.ts';
+import { SlackPoster, SlackRelay } from '../src/channels/slack-relay.ts';
+import { createAssistantServer } from '../src/http/server.ts';
+import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
+
+const bots = { atlas: { channels: ['CATLAS'], name: 'Atlas', icon: ':compass:' }, beryl: { channels: ['CBERYL'], name: 'Beryl', icon: 'https://example.test/beryl.png' } };
+const token = 'fake-assistant-token';
+const team = 'T0TEST', appId = 'A0TEST', operator = 'U0OWNER';
+
+test('Slack intake, handoff and replies follow bot ownership; unfederated requests stay in main', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  f.ledger.authorize('slack', team, operator, 'operador', f.authority);
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const posts: Record<string, unknown>[] = [];
+  const fetchSlack: typeof fetch = async (_, init) => {
+    const body = JSON.parse(String(init?.body)); posts.push(body);
+    return Response.json({ ok: true, ts: '1793000000.1', channel: body.channel });
+  };
+  const launches: string[] = [];
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: id => { launches.push(id); } });
+  t.after(() => fleet.close());
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, bots: fleet, reviewLink: id => id });
+  const inbox = (relay: SlackRelay) => relay.after(0, 20).map(m => m.text);
+  const deliver = (id: number, channelId: string, text: string, user = operator) => channel.accept(slackEnvelope(`event-${id}`, text, { channel: channelId, user, ts: `1793000000.${id}` }));
+  assert.equal(deliver(1, 'CATLAS', 'atlas message').outcome, 'relayed');
+  assert.equal(deliver(1, 'CATLAS', 'atlas message').outcome, 'duplicate');
+  assert.equal(deliver(2, 'CBERYL', 'beryl message').outcome, 'relayed');
+  assert.equal(deliver(3, 'D0OWNER', 'dm message').outcome, 'relayed');
+  assert.equal(deliver(4, 'COTHER', 'unmapped message').outcome, 'relayed');
+  deliver(5, 'CATLAS', 'unknown sender', 'U0STRANGER');
+  assert.deepEqual(launches, ['atlas', 'beryl']);
+  assert.deepEqual(inbox(relay), ['dm message', 'unmapped message']);
+  const atlas = fleet.byId.get('atlas')!, beryl = fleet.byId.get('beryl')!;
+  assert.deepEqual(inbox(atlas.relay), ['atlas message']);
+  assert.deepEqual(inbox(beryl.relay), ['beryl message']);
+
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, admitted: id => relay.hasChannel(id) }), bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack`;
+  const req = (bearer: string, path: string, bot?: string, body?: unknown) => fetch(endpoint + path, {
+    method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${bearer}`, ...(bot ? { 'X-OptChat-Bot': bot } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  assert.equal((await req(atlas.token, '/inbox', 'beryl')).status, 401);
+  assert.equal((await req(atlas.token, '/inbox')).status, 401);
+  const read = await (await req(atlas.token, '/inbox', 'atlas')).json();
+  assert.deepEqual(read.messages.map((m: { text: string }) => m.text), ['atlas message']);
+  const response = (bearer: string, bot: string | undefined, channelId: string) => req(bearer, '/send', bot, { text: 'reply', channel: channelId, threadTs: '1793000000.1' });
+  assert.equal((await response(atlas.token, 'atlas', 'CBERYL')).status, 400);
+  assert.equal((await req(atlas.token, '/send', 'atlas', { text: 'DM escape', threadTs: null })).status, 400);
+  assert.equal((await response(atlas.token, 'atlas', 'CATLAS')).status, 200);
+  assert.equal((await response(beryl.token, 'beryl', 'CBERYL')).status, 200);
+  assert.equal((await response(token, undefined, 'COTHER')).status, 200);
+  assert.deepEqual(posts.map(({ channel, username, icon_emoji, icon_url }) => [channel, username, icon_emoji, icon_url]), [
+    ['CATLAS', 'Atlas', ':compass:', undefined], ['CBERYL', 'Beryl', undefined, 'https://example.test/beryl.png'], ['COTHER', undefined, undefined, undefined],
+  ]);
+  assert.equal((await req(atlas.token, '/handoff', 'atlas', { to: 'beryl', summary: 'Please check the outline.' })).status, 200);
+  assert.match(inbox(beryl.relay)[1]!, /Please check the outline\./);
+  assert.doesNotMatch(inbox(beryl.relay)[1]!, /atlas message/);
+  assert.equal((await req(atlas.token, '/handoff', 'atlas', { to: 'beryl', summary: 'a'.repeat(9000) })).status, 400);
+});
