@@ -77,7 +77,7 @@ test('undo effect descriptions name the operation and give a manual response, no
   assert.equal(run('shell_start', { command: 'git push origin feature-fake' }), '');
 });
 
-test('an undo reaction in a project channel confirms in that channel thread, not in the operator DM', async t => {
+test('an undo reaction in a project channel confirms in that channel as a top-level message (the reaction carries no thread root), not in the operator DM', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'undo-channel-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bodies: Array<{ text: string; threadTs?: string; channel?: string }> = [];
@@ -91,5 +91,5 @@ test('an undo reaction in a project channel confirms in that channel thread, not
   });
   await bridge.poll();
   assert.equal(bodies.length, 1);
-  assert.deepEqual([bodies[0].channel, bodies[0].threadTs], ['adopted:CATLAS', '100.1']);
+  assert.deepEqual([bodies[0].channel, bodies[0].threadTs], ['adopted:CATLAS', null]);
 });
