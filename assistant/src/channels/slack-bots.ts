@@ -8,7 +8,7 @@ import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotCon
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { profilePath } from '../../../src/profile-home.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
-import { freeChannelKey, HANDOFF_CHANNEL, holdAssignedChannels, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
+import { freeChannelKey, HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
 
 function botToken(token: string, id: string): string {
   return createHmac('sha256', token).update(`optchat/slack-bot/v1/${id}`).digest('hex');
@@ -147,9 +147,21 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
   };
 }
 
+/** Channels kept out of task intake: those a bot lost, plus every assigned channel when the bots config is invalid. */
+export function heldByFleet(
+  relay: { heldChannels(owned?: ReadonlySet<string>, withAssigned?: boolean): string[] },
+  fleet: { invalid?: boolean; bots?: SlackBots } | undefined,
+  warn: (text: string) => void,
+): string[] {
+  const bots = fleet?.bots;
+  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : relay.heldChannels(undefined, fleet?.invalid === true);
+  if (fleet?.invalid && held.length) warn(`Slack bots config invalid: channels held out of task intake until it is fixed: ${held.join(', ')}.`);
+  return held;
+}
+
 export function startSlackFleet(options: {
   service: Service & { profileId: string }; databasePath: string; poster: PosterOptions; warn: (text: string) => void;
-}) {
+}): { invalid: true; bots: undefined; stop(): void } | { invalid?: undefined; bots: SlackBots; stop(): void } | undefined {
   const { profileId: main, token } = options.service;
   if (!profileId(main)) return undefined;
   const coordinator = profilePath(main);
@@ -159,13 +171,8 @@ export function startSlackFleet(options: {
     value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
     validateBots(value, main);
   } catch (error) {
-    try {
-      holdAssignedChannels(options.databasePath);
-    } catch (holdError) {
-      options.warn(`Slack bots disabled: could not hold the channels a bot owned (${holdError instanceof Error ? holdError.message : String(holdError)}).`);
-    }
     options.warn(`Slack bots disabled: ${path} has an invalid bots config (${error instanceof Error ? error.message : String(error)}). Until it is fixed the bots stay off and messages already queued for bots wait.`);
-    return undefined;
+    return { invalid: true as const, bots: undefined, stop() {} };
   }
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {

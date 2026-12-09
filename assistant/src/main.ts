@@ -409,13 +409,13 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     prepareDatabase(relayPath);
     const relay = new SlackRelay({ databasePath: relayPath, profileId: config.profileId });
     const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}) };
-    const { startSlackFleet } = await import('./channels/slack-bots.ts');
+    const { startSlackFleet, heldByFleet } = await import('./channels/slack-bots.ts');
     const fleet = startSlackFleet({ service: config, databasePath: relayPath, poster: posterOptions, warn: message => console.warn(message) });
     const bots = fleet?.bots;
     botProcesses = fleet;
     const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
     const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {} } : posterOptions);
-    held = relay.heldChannels(bots ? new Set(bots.owners.keys()) : undefined);
+    held = heldByFleet(relay, fleet, message => console.warn(message));
     poster.adopt(held);
     relay.attach(poster);
     bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };

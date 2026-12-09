@@ -244,7 +244,11 @@ inbox, then starts that bot if needed. DMs and channels configured for relay
 that no bot owns go to the coordinator. Other channels keep the existing task
 intake. At service startup, bots with unread inbox items resume without a new
 Slack delivery. Without `bots` (or with `{}`), existing intake and replies stay
-the same. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
+the same. With an unreadable or invalid `bots` config the bots stay off, the
+channels the database already records for a bot (`slack_assigned` or
+`slack_adopted`) stay held: their queued messages wait and nothing is moved to
+the coordinator. A channel with no such record, such as on a first start, is not
+held. The log says the bots are off until the file is fixed. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
 icon. Bot replies stay in their assigned channels; the coordinator owns the DM
 and App Home.
 

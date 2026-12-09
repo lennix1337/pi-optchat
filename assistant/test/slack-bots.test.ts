@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
 import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type RelayMessage } from '../src/channels/slack-relay.ts';
@@ -409,7 +410,7 @@ for (const [label, content] of [['malformed JSON', '{ "bots": '], ['valid JSON w
     writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), content);
     const warnings: string[] = [];
     const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-    assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+    assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) })?.invalid, true);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0]!, /invalid bots config.*bots stay off.*already queued for bots wait/);
     assert.doesNotMatch(warnings[0]!, /coordinator/, 'the warning makes no routing claim that depends on settings.channels');
@@ -419,7 +420,6 @@ for (const [label, content] of [['malformed JSON', '{ "bots": '], ['valid JSON w
 
 test('an unusable bots config holds the channels a bot owned for the coordinator and moves no message', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
-  const { DatabaseSync } = await import('node:sqlite');
   const f = channelFixture(); t.after(() => f.close());
   const home = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = f.dir;
@@ -431,10 +431,23 @@ test('an unusable bots config holds the channels a bot owned for the coordinator
   mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
   writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} })?.invalid, true, 'an invalid bots config is flagged, unlike an empty one');
   const relay = new SlackRelay({ databasePath, profileId: PROFILE });
   t.after(() => relay.close());
-  assert.deepEqual(relay.heldChannels(), ['C0BOTONE12']);
+  assert.deepEqual(relay.heldChannels(undefined, true), ['C0BOTONE12']);
+});
+
+test('a channel assigned to a bot is held without any write, so a start that cannot write the database still holds it', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'assigned-only.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE slack_assigned (channel TEXT PRIMARY KEY); INSERT INTO slack_assigned VALUES ('C0BOTONE12'), ('C0BOTTWO34')");
+  seed.close();
+  assert.deepEqual(relay.heldChannels(undefined, true), ['C0BOTONE12', 'C0BOTTWO34']);
+  assert.deepEqual(relay.heldChannels(new Set(['C0BOTONE12']), true), ['C0BOTTWO34'], 'a channel a bot still owns is never held');
+  assert.deepEqual(relay.heldChannels(), [], 'with a usable config only channels a bot lost are held: an assigned channel is not held by itself');
 });
 
 test('an unusable bots config still starts when the relay database cannot be read', async t => {
@@ -444,14 +457,23 @@ test('an unusable bots config still starts when the relay database cannot be rea
   process.env.OPTCHAT_HOME = f.dir;
   t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
   const databasePath = join(f.dir, 'broken-relay.sqlite');
-  writeFileSync(databasePath, 'not a sqlite database, '.repeat(200));
+  mkdirSync(databasePath);
   mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
   writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
   const warnings: string[] = [];
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) }), undefined);
-  assert.equal(warnings.length, 2);
-  assert.match(warnings[0]!, /could not hold the channels/);
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) })?.invalid, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /invalid bots config/);
+  assert.doesNotMatch(warnings[0]!, /unable to open/i, 'a swallowed database error would surface in this warning');
+  assert.deepEqual(readdirSync(databasePath), [], 'the start never opened the database: a directory at its path cannot be opened as one');
+});
+
+test('an unreadable relay database fails in the SlackRelay constructor, before any held-channel read', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'unreadable-relay.sqlite');
+  mkdirSync(databasePath);
+  assert.throws(() => new SlackRelay({ databasePath, profileId: PROFILE }), /unable to open/i);
 });
 
 test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
@@ -463,4 +485,37 @@ test('reconciling an empty database with no cursor files neither fails nor creat
   const databasePath = join(f.dir, 'fresh-relay.sqlite');
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
+});
+
+test('an invalid bots config holds every assigned channel and warns once; a usable one warns nothing', async t => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'held-wiring.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY); INSERT OR IGNORE INTO slack_assigned VALUES ('C0BOTONE12')");
+  seed.close();
+  const warnings: string[] = [];
+  assert.deepEqual(heldByFleet(relay, { invalid: true }, text => warnings.push(text)), ['C0BOTONE12']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /config invalid.*C0BOTONE12/);
+  warnings.length = 0;
+  assert.deepEqual(heldByFleet(relay, undefined, text => warnings.push(text)), []);
+  assert.deepEqual(warnings, []);
+});
+
+test('a usable bots config holds only the adopted channels no bot owns, and never warns', async t => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'held-owned.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY); INSERT OR IGNORE INTO slack_adopted VALUES ('C0BOTONE12'), ('C0BOTLOST1')");
+  seed.close();
+  const warnings: string[] = [];
+  const fleet = { bots: { owners: new Map([['C0BOTONE12', 'bot-one']]) } as unknown as Parameters<typeof heldByFleet>[1] extends infer F ? NonNullable<F>['bots'] : never };
+  assert.deepEqual(heldByFleet(relay, fleet, text => warnings.push(text)), ['C0BOTLOST1']);
+  assert.deepEqual(warnings, []);
 });

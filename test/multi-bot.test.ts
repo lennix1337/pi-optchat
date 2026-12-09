@@ -88,7 +88,7 @@ test('Pi CLI boots the two generated RPC specs offline, in their own profiles', 
     const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
       HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: id,
       OPTCHAT_REFRESH_TOKENS: launch.env.OPTCHAT_REFRESH_TOKENS, OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
-      OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN };
+      OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN, PI_TIMING: '1' };
     const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, env, stdio: 'pipe' });
     const started = Date.now();
     const closed = once(child, 'close');
