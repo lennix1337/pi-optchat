@@ -132,8 +132,6 @@ export class SlackRelay {
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
-      // A delivery id names one Slack event (or click, or handoff), not one copy per profile: reconcileSlackInbox moves rows
-      // between profiles, so a redelivery must count as a duplicate whichever profile holds the row now.
       if (this.db.prepare('SELECT 1 FROM slack_relay WHERE delivery = ?').get(message.delivery)) return false;
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
