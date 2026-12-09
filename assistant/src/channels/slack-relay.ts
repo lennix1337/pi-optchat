@@ -128,6 +128,8 @@ export class SlackRelay {
   /**
    * Queues an operator message. The message, its offline receipt and the `retire` update of the approval post it
    * answers commit in one transaction, so a crash after the commit still sends them, once, and a crash before it sends nothing.
+   * A delivery is a duplicate whichever profile holds it now: `reconcileSlackInbox` moves rows between profiles, so a
+   * per-profile check would take a redelivery of a moved message as new.
    */
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
@@ -198,11 +200,13 @@ export class SlackRelay {
   }
 
   /**
-   * Channels the coordinator holds for a bot: every channel ever assigned to a bot or inherited from one, minus those a bot
-   * owns now. Read-only, so a start with an unusable bots config holds them without writing the database.
+   * Channels the coordinator inherited from a bot, recorded when the bot lost them; a channel a bot owns again is left out.
+   * With `withAssigned` (no usable bots config, so nothing was reconciled) every channel ever assigned to a bot counts too,
+   * read without writing, so a start that cannot fix or write the database still keeps them out of task intake.
    */
-  heldChannels(owned: ReadonlySet<string> = new Set()): string[] {
-    const tables = (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('slack_adopted', 'slack_assigned')").all() as { name: string }[]).map(t => t.name);
+  heldChannels(owned: ReadonlySet<string> = new Set(), withAssigned = false): string[] {
+    const wanted = withAssigned ? "('slack_adopted', 'slack_assigned')" : "('slack_adopted')";
+    const tables = (this.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ${wanted}`).all() as { name: string }[]).map(t => t.name);
     if (!tables.length) return [];
     const rows = this.db.prepare(`${tables.map(t => `SELECT channel FROM ${t}`).join(' UNION ')} ORDER BY channel`).all() as { channel: string }[];
     return rows.map(r => r.channel).filter(c => !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
