@@ -152,11 +152,13 @@ export function startSlackFleet(options: {
   if (!profileId(main)) return undefined;
   const coordinator = profilePath(main);
   const path = join(coordinator, 'config.json');
-  if (!existsSync(path)) return undefined;
-  const value = (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots;
+  const value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
   validateBots(value, main);
   const bots = value as BotsConfig | undefined;
-  if (!bots || !Object.keys(bots).length) return undefined;
+  if (!bots || !Object.keys(bots).length) {
+    reconcileSlackInbox(options.databasePath, main, new Map(), id => readSlackCursor(profilePath(id)));
+    return undefined;
+  }
   const processes = startBotProcesses(coordinator, options.service, options.warn);
   try {
     return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };

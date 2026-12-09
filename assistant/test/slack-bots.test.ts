@@ -291,3 +291,23 @@ test('a crashed bot retries unread messages with backoff, but not consumed messa
   t.mock.timers.tick(30_000);
   assert.equal(children.length, 5, 'shutdown cancels scheduled retries and ignores exits and new launch demands');
 });
+
+test('removing the last bot hands its pending channel messages back to the coordinator', async t => {
+  const { createSlackBots, startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  const profileDirectory = (id: string) => join(f.dir, 'profiles', id);
+  const fleet = createSlackBots({ bots: { atlas: { channels: ['CATLAS'] } }, databasePath, profileId: PROFILE, token, poster, profileDirectory, launch: () => {} });
+  try { fleet.enqueue(entry('CATLAS', '3.1', 'pending when the bot is removed')); } finally { fleet.close(); }
+  mkdirSync(profileDirectory(PROFILE), { recursive: true });
+  writeFileSync(join(profileDirectory(PROFILE), 'config.json'), JSON.stringify({ bots: {} }));
+
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
+  const main = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => main.close());
+  assert.deepEqual(main.after(0, 20).map(m => m.text), ['pending when the bot is removed']);
+});
