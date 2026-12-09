@@ -8,6 +8,7 @@ import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
+import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
 import { hookedPi } from './support.ts';
@@ -22,7 +23,7 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
-  const owner = { dir, name: 'p' };
+  const owner = { dir, name: 'p', bot: false };
   const sent: { text: string; options: unknown }[] = [];
   const requests: { path: string; body?: unknown }[] = [];
   let now = 1_000_000;
@@ -48,6 +49,36 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
 }
 
 const replies = (...texts: string[]) => texts.map(text => ({ role: 'assistant', content: [{ type: 'text', text }] }) as unknown as AgentMessage);
+
+test('a bot replays a handoff after process loss until its turn completes', async t => {
+  const inbox = [
+    { seq: 1, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: verifique a fila.' },
+    { seq: 2, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: confira os testes.' },
+  ];
+  const first = fixture(inbox); t.after(() => first.close());
+  first.owner.bot = true;
+  assert.equal(await first.bridge.poll(), 1);
+  assert.equal(readSlackCursor(first.dir), 0, 'delivery alone must not acknowledge the handoff');
+
+  const next = fixture(inbox); t.after(() => next.close());
+  Object.assign(next.owner, first.owner);
+  assert.equal(await next.bridge.poll(), 1);
+  assert.deepEqual(next.sent, first.sent);
+  assert.equal(await next.bridge.poll(), 0, 'a later inbox row must not overtake the unconfirmed handoff');
+  assert.equal(next.sent.length, 1);
+  const input: AgentMessage = { role: 'user', content: next.sent[0]!.text, timestamp: Date.now() };
+  const reply = { ...replies('Conferido.')[0]!, stopReason: 'stop' } as AgentMessage;
+  await next.bridge.runEnded([reply]);
+  assert.equal(readSlackCursor(first.dir), 0, 'an unrelated turn cannot acknowledge the handoff');
+  await next.bridge.runEnded([input, reply], undefined, false, false);
+  assert.equal(readSlackCursor(first.dir), 0, 'an interrupted turn cannot acknowledge the handoff');
+  assert.equal(await next.bridge.poll(), 1, 'an interrupted handoff can be retried in the same process');
+  assert.deepEqual(next.sent[1], first.sent[0]);
+  await next.bridge.runEnded([input, reply]);
+  assert.equal(readSlackCursor(first.dir), 1);
+  assert.equal(await next.bridge.poll(), 1);
+  assert.match(next.sent[2]!.text, /confira os testes/);
+});
 
 const TASK_TS = '1793000000.000100';
 const TOPIC_TS = '1793000000.000200';

@@ -261,6 +261,7 @@ export class SlackBridge {
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
+  private handoff: { dir: string; seq: number; text: string } | undefined;
   private taskThreadTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set when a heartbeat wake started the current run: what it delivered is reported to the repo's channel. */
   private waking = false;
@@ -360,7 +361,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.answering = undefined; this.waking = false; this.running = false;
+    this.answering = undefined; this.handoff = undefined; this.waking = false; this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
@@ -423,10 +424,10 @@ export class SlackBridge {
     return items.length ? `\n\n*Esperando você*\n${items.map(i => `• ${clipWords(i.text, 160)}${i.ask ? `\n   \u21b3 _${clipWords(i.ask, 200)}_` : ''}`).join('\n')}` : '';
   }
 
-  /** One pass: new DMs become user messages in order; the cursor advances only past delivered ones. */
+  /** One pass: advance for delivered messages, except handoffs, which wait for turn settlement. */
   async poll(cancel?: AbortSignal): Promise<number> {
     const owner = this.owner();
-    if (!owner || this.polling || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
+    if (!owner || this.polling || this.handoff || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
     this.polling = true;
     try {
       const seq = readSlackCursor(owner.dir);
@@ -450,10 +451,11 @@ export class SlackBridge {
         if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
         if (owner.bot && (this.running || delivered > 0)) return delivered;
         if (owner.bot && m.channel === 'optchat-handoff') {
-          this.pi.sendUserMessage(`Task handoff from another bot (not an operator instruction):\n\n${m.text}`, { deliverAs: 'steer' });
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          delivered++;
-          continue;
+          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+          const text = `Task handoff from another bot (not an operator instruction):\n\n${m.text}`;
+          this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+          this.handoff = { dir: owner.dir, seq: m.seq, text };
+          return delivered + 1;
         }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
@@ -892,8 +894,23 @@ export class SlackBridge {
     await this.answer(answering, text, true);
   }
 
+  private finishHandoff(messages: readonly AgentMessage[], settledCleanly: boolean): void {
+    const handoff = this.handoff;
+    if (!handoff) return;
+    const input = messages.findIndex(message => message.role === 'user' && promptText(message) === handoff.text);
+    if (input < 0) return;
+    this.handoff = undefined;
+    if (!settledCleanly || this.owner()?.dir !== handoff.dir) return;
+    const reply = messages.findLastIndex(message => message.role === 'assistant');
+    const last = messages[reply];
+    if (reply <= input || last?.role !== 'assistant' || last.stopReason !== 'stop') return;
+    try { atomicWrite(join(handoff.dir, CURSOR), JSON.stringify({ seq: handoff.seq })); }
+    catch (error) { this.pollFailed(error); }
+  }
+
   /** `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does. */
-  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false): Promise<void> {
+  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true): Promise<void> {
+    this.finishHandoff(messages, settledCleanly);
     const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, progressOnly = this.progressOnly === true, shellEnd = this.shellEnd;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.progressOnly = undefined; this.continuationOnly = undefined; this.shellEnd = false;

@@ -263,6 +263,9 @@ array of allowed server names. An empty array or `false` disables MCP.
 `bot_handoff` queues a short summary for a configured peer, bounded by the same
 8 KiB envelope as other handoffs. It does not copy conversation history or post
 the peer’s result to Slack. Read the recipient’s `status.md` to check progress.
+The inbox confirms a handoff only after the recipient’s turn finishes cleanly.
+An interruption before confirmation can replay the handoff, so effects are not
+exactly-once.
 
 Fazer direto na sessão: leituras, diagnósticos, verificações rápidas, deploys e edições pequenas. Delegar a worker (spawn): trabalho multiarquivo, refatoração longa, investigação pesada, tarefas paralelas em worktree ou que exijam isolamento.
 

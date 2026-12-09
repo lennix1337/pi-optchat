@@ -1409,7 +1409,7 @@ export default function optchat(host: ExtensionAPI) {
         const summary = heartbeat.combine(summarizeTurn(messages));
         heartbeat.turnSettled({ ...summary, reply: WORKER_UNVERIFIED, stopReason: 'error' });
         working = false; showTitle(ctx);
-        void slack.runEnded(messages, WORKER_UNVERIFIED);
+        void slack.runEnded(messages, WORKER_UNVERIFIED, false, false);
         void wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model: ${errorText(error)}`, 'error'));
         clearWakeWorkers(); heartbeat.arm();
       }
@@ -1473,7 +1473,7 @@ export default function optchat(host: ExtensionAPI) {
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false;
-      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake));
+      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly);
       clearWakeWorkers();
     }
     if (waitingWorkers || waitingReload || retry) heldWakeMessages = messages;
