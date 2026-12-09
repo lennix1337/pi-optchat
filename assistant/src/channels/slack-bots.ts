@@ -8,7 +8,7 @@ import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotCon
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { createProfile, profilePath } from '../../../src/profiles.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
-import { HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
+import { freeChannelKey, HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
 
 function botToken(token: string, id: string): string {
   return createHmac('sha256', token).update(`optchat/slack-bot/v1/${id}`).digest('hex');
@@ -32,10 +32,13 @@ export function createSlackBots(options: {
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
   try {
     for (const [id, bot] of Object.entries(options.bots)) {
-      const channels = Object.fromEntries(bot.channels.map(channel => [channel, channel]));
+      const channels: Record<string, string> = {};
       for (const channel of bot.channels) owners.set(channel, id);
       for (const [name, channel] of Object.entries(options.poster.channels ?? {})) {
-        if (bot.channels.includes(channel)) { delete channels[channel]; channels[name] = channel; }
+        if (bot.channels.includes(channel)) channels[name] = channel;
+      }
+      for (const channel of bot.channels) {
+        if (!Object.values(channels).includes(channel)) channels[freeChannelKey(channels, channel)] = channel;
       }
       const poster = new SlackPoster({ ...options.poster, channels, persona: { name: bot.name, icon: bot.icon } });
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });

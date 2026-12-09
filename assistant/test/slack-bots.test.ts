@@ -375,3 +375,23 @@ test('a channel assigned to a bot is adopted on removal even with an empty queue
   assert.equal(poster.nameOf('CATLAS'), 'adopted:CATLAS', 'the inherited channel gets a key of its own');
   assert.equal(poster.canSend('adopted:CATLAS'), true);
 });
+
+test('a configured alias equal to another channel id never hides that channel, for bots and for adoption', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const base = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  const fleet = createSlackBots({
+    bots: { atlas: { channels: ['CA', 'CB'] } }, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token,
+    profileDirectory: id => join(f.dir, id), poster: { ...base, channels: { CB: 'CA' } }, launch: () => {},
+  });
+  t.after(() => fleet.close());
+  const botPoster = fleet.byId.get('atlas')!.poster;
+  assert.equal(botPoster.nameOf('CA'), 'CB');
+  assert.notEqual(botPoster.nameOf('CB'), null, 'the second channel keeps a route of its own');
+  assert.equal(botPoster.canSend(botPoster.nameOf('CB')!), true);
+  const coordinator = new SlackPoster({ ...base, channels: { C1: 'CZ', 'adopted:C1': 'CW' } });
+  coordinator.adopt(['C1']);
+  assert.equal(coordinator.nameOf('CZ'), 'C1');
+  assert.equal(coordinator.nameOf('CW'), 'adopted:C1');
+  assert.equal(coordinator.nameOf('C1'), 'adopted:C1:1');
+});

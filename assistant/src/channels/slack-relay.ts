@@ -21,6 +21,12 @@ export type RelayChannelScope = { only: readonly string[] } | { except: readonly
 export const FORWARD_CHANNEL = 'forward';
 /** The relay's channel for a tap on an App Home button: answered in the DM. */
 export const HOME_CHANNEL = 'home';
+export function freeChannelKey(channels: Readonly<Record<string, string>>, base: string): string {
+  let key = base;
+  for (let n = 1; Object.hasOwn(channels, key); n++) key = `${base}:${n}`;
+  return key;
+}
+
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
 
@@ -470,7 +476,7 @@ export class SlackPoster {
     const channels = { ...this.options.channels };
     for (const id of ids) {
       if (Object.values(channels).includes(id)) continue;
-      channels[Object.hasOwn(channels, id) ? `adopted:${id}` : id] = id;
+      channels[freeChannelKey(channels, Object.hasOwn(channels, id) ? `adopted:${id}` : id)] = id;
     }
     this.options.channels = channels;
   }
