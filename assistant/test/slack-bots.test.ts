@@ -486,3 +486,21 @@ test('reconciling an empty database with no cursor files neither fails nor creat
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
 });
+
+test('an invalid bots config holds every assigned channel and warns once; a usable one warns nothing', async t => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'held-wiring.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY); INSERT OR IGNORE INTO slack_assigned VALUES ('C0BOTONE12')");
+  seed.close();
+  const warnings: string[] = [];
+  assert.deepEqual(heldByFleet(relay, { invalid: true }, text => warnings.push(text)), ['C0BOTONE12']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /config invalid.*C0BOTONE12/);
+  warnings.length = 0;
+  assert.deepEqual(heldByFleet(relay, undefined, text => warnings.push(text)), []);
+  assert.deepEqual(warnings, []);
+});
