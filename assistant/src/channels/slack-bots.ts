@@ -20,10 +20,12 @@ export type BotRoute = { token: string; relay: SlackRelay; poster: SlackPoster }
 
 export function createSlackBots(options: {
   bots: BotsConfig; databasePath: string; profileId: string; token: string; poster: PosterOptions;
-  profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig) => void;
+  profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig, hasUnread: () => boolean) => void;
 }) {
   const byId = new Map<string, BotRoute>();
   const owners = new Map<string, string>();
+  const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(readSlackCursor(options.profileDirectory(id)));
+  const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
   try {
     for (const [id, bot] of Object.entries(options.bots)) {
       const channels = Object.fromEntries(bot.channels.map(channel => [channel, channel]));
@@ -36,16 +38,14 @@ export function createSlackBots(options: {
       byId.set(id, { token: botToken(options.token, id), relay, poster });
       relay.attach(poster);
     }
-    for (const [id, { relay }] of byId) {
-      if (relay.hasAfter(readSlackCursor(options.profileDirectory(id)))) options.launch(id, options.bots[id]!);
-    }
+    for (const id of byId.keys()) if (hasUnread(id)) launch(id);
   } catch (error) {
     for (const { relay } of byId.values()) relay.close();
     throw error;
   }
   const deliver = (id: string, message: QueuedMessage, retire?: RetireRequest) => {
     const result = byId.get(id)!.relay.enqueue(message, retire);
-    if (result === 'relayed') options.launch(id, options.bots[id]!);
+    if (result === 'relayed') launch(id);
     return result;
   };
   return {
@@ -92,22 +92,49 @@ export function botLaunch(coordinator: string, id: string, bot: BotConfig, servi
   } };
 }
 
-export function startBotProcesses(coordinator: string, service: Service, warn: (message: string) => void) {
+function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Service) {
+  const { args, cwd, env } = botLaunch(coordinator, id, bot, service);
+  return spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+}
+
+export function startBotProcesses(coordinator: string, service: Service, warn: (message: string) => void, spawnPi = spawnBot) {
   const children = new Map<string, ChildProcess>();
+  const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  let stopping = false;
+
+  function launch(id: string, bot: BotConfig, hasUnread: () => boolean, delay = 1_000) {
+    if (stopping || children.has(id) || retries.has(id)) return;
+    const retry = () => {
+      if (stopping || !hasUnread()) return;
+      const timer = setTimeout(() => {
+        retries.delete(id);
+        if (!stopping && hasUnread()) launch(id, bot, hasUnread, Math.min(delay * 2, 30_000));
+      }, delay);
+      retries.set(id, timer);
+    };
+    try {
+      const child = spawnPi(coordinator, id, bot, service);
+      children.set(id, child);
+      child.once('error', () => warn(`Could not start Slack bot ${id}; its inbox is still queued.`));
+      child.once('close', code => {
+        children.delete(id);
+        if (code) warn(`Slack bot ${id} exited with code ${code}; unread messages are still queued.`);
+        retry();
+      });
+    } catch (error) {
+      warn(`Could not open Slack bot ${id}: ${error instanceof Error ? error.message : String(error)}`);
+      retry();
+    }
+  }
+
   return {
-    launch(id: string, bot: BotConfig) {
-      if (children.has(id)) return;
-      try {
-        const { args, cwd, env } = botLaunch(coordinator, id, bot, service);
-        const child = spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
-        children.set(id, child);
-        child.once('error', () => warn(`Could not start Slack bot ${id}; its inbox is still queued.`));
-        child.once('close', code => { children.delete(id); if (code) warn(`Slack bot ${id} exited with code ${code}; unread messages are still queued.`); });
-      } catch (error) {
-        warn(`Could not open Slack bot ${id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    launch,
+    stop() {
+      stopping = true;
+      for (const timer of retries.values()) clearTimeout(timer);
+      retries.clear();
+      for (const child of children.values()) child.stdin?.end();
     },
-    stop() { for (const child of children.values()) child.stdin?.end(); },
   };
 }
 
@@ -124,5 +151,10 @@ export function startSlackFleet(options: {
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) return undefined;
   const processes = startBotProcesses(coordinator, options.service, options.warn);
-  return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };
+  try {
+    return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };
+  } catch (error) {
+    processes.stop();
+    throw error;
+  }
 }

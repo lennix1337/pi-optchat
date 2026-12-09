@@ -123,3 +123,53 @@ test('fleet startup launches only bots with inbox messages beyond their durable 
   assert.deepEqual(restarted.byId.get('beryl')!.relay.after(berylSeq, 20).map(row => row.text), ['beryl waiting']);
   assert.deepEqual(restarted.byId.get('fresh')!.relay.after(0, 20).map(row => row.text), ['first unread']);
 });
+
+test('a crashed bot retries unread messages with backoff, but not consumed messages or during shutdown', async t => {
+  const { createSlackBots, startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const f = channelFixture(); t.after(() => f.close());
+  const children: InstanceType<typeof ChildProcess>[] = [];
+  const processes = startBotProcesses(f.dir, { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    child.stdin = new PassThrough();
+    children.push(child);
+    return child;
+  });
+  const fleet = createSlackBots({ bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token,
+    profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: processes.launch });
+  t.after(() => { processes.stop(); fleet.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const deliver = (id: string) => fleet.enqueue({ delivery: id, sender: operator, channel: 'CATLAS', ts: id, text: id });
+
+  assert.equal(deliver('1.1'), 'relayed');
+  assert.equal(children.length, 1);
+  children[0]!.emit('close', 1);
+  t.mock.timers.tick(999);
+  assert.equal(children.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(children.length, 2, 'the unread row should relaunch the bot without new delivery');
+
+  children[1]!.emit('close', 1);
+  assert.equal(deliver('1.2'), 'relayed');
+  t.mock.timers.tick(1999);
+  assert.equal(children.length, 2, 'new delivery must not bypass backoff');
+  t.mock.timers.tick(1);
+  assert.equal(children.length, 3);
+
+  const last = fleet.byId.get('atlas')!.relay.after(0, 20).at(-1)!;
+  mkdirSync(join(f.dir, 'atlas'));
+  writeFileSync(join(f.dir, 'atlas', 'slack-cursor.json'), JSON.stringify({ seq: last.seq }));
+  children[2]!.emit('close', 0);
+  t.mock.timers.tick(30_000);
+  assert.equal(children.length, 3, 'a consumed inbox must not relaunch');
+
+  assert.equal(deliver('1.3'), 'relayed');
+  assert.equal(fleet.enqueue({ delivery: 'beryl-pending', sender: operator, channel: 'CBERYL', ts: '1.4', text: 'pending' }), 'relayed');
+  children[3]!.emit('close', 1);
+  processes.stop();
+  children[4]!.emit('close', 0);
+  assert.equal(deliver('1.5'), 'relayed');
+  t.mock.timers.tick(30_000);
+  assert.equal(children.length, 5, 'shutdown cancels scheduled retries and ignores exits and new launch demands');
+});
