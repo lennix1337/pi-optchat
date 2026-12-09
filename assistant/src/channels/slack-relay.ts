@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
@@ -85,23 +85,6 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
   }
 }
 
-/**
- * Marks every channel a bot owned as held by the coordinator without moving a message, for a start whose bots config is
- * unusable: those channels keep reaching the relay (not the task intake) and what is queued for a bot waits for the fix.
- */
-export function holdAssignedChannels(databasePath: string): void {
-  if (!existsSync(databasePath)) return;
-  const db = new DatabaseSync(databasePath);
-  try {
-    db.exec('PRAGMA busy_timeout=5000');
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_assigned'").get()) return;
-    db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
-    db.exec('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned');
-  } finally {
-    db.close();
-  }
-}
-
 function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
   if (!scope) return ['', []];
   const only = 'only' in scope;
@@ -149,6 +132,8 @@ export class SlackRelay {
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
+      // A delivery id names one Slack event (or click, or handoff), not one copy per profile: reconcileSlackInbox moves rows
+      // between profiles, so a redelivery must count as a duplicate whichever profile holds the row now.
       if (this.db.prepare('SELECT 1 FROM slack_relay WHERE delivery = ?').get(message.delivery)) return false;
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
@@ -214,10 +199,14 @@ export class SlackRelay {
     return !!this.db.prepare(`SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${filter} LIMIT 1`).get(this.profileId, seq, ...args);
   }
 
-  /** Channels the coordinator inherited from a bot, recorded when the bot lost them; a channel a bot owns again is left out. */
+  /**
+   * Channels the coordinator holds for a bot: every channel ever assigned to a bot or inherited from one, minus those a bot
+   * owns now. Read-only, so a start with an unusable bots config holds them without writing the database.
+   */
   heldChannels(owned: ReadonlySet<string> = new Set()): string[] {
-    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_adopted'").get()) return [];
-    const rows = this.db.prepare('SELECT channel FROM slack_adopted ORDER BY channel').all() as { channel: string }[];
+    const tables = (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('slack_adopted', 'slack_assigned')").all() as { name: string }[]).map(t => t.name);
+    if (!tables.length) return [];
+    const rows = this.db.prepare(`${tables.map(t => `SELECT channel FROM ${t}`).join(' UNION ')} ORDER BY channel`).all() as { channel: string }[];
     return rows.map(r => r.channel).filter(c => !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
   }
 

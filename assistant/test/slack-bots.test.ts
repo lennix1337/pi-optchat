@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
 import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type RelayMessage } from '../src/channels/slack-relay.ts';
@@ -357,7 +358,7 @@ test('only channels inherited from a bot are adopted; a plain channel with an ol
   try { first.enqueue(entry('CATLAS', '5.2', 'atlas message')); } finally { first.close(); }
   const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CBERYL'] } } });
   t.after(() => second.close());
-  assert.deepEqual(main.heldChannels(), ['CATLAS']);
+  assert.deepEqual(main.heldChannels(new Set(['CBERYL'])), ['CATLAS'], 'beryl still owns its channel, as main.ts passes the owners');
 });
 
 test('a channel assigned to a bot is adopted on removal even with an empty queue, and adoption never replaces a configured alias', async t => {
@@ -369,9 +370,10 @@ test('a channel assigned to a bot is adopted on removal even with an empty queue
   const main = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => main.close());
   createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] } } }).close();
   createSlackBots({ ...options, bots: { beryl: { channels: ['CBERYL'] } } }).close();
-  assert.deepEqual(main.heldChannels(), ['CATLAS']);
+  const owned = new Set(['CBERYL']);
+  assert.deepEqual(main.heldChannels(owned), ['CATLAS']);
   const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, channels: { CATLAS: 'COTHER' }, fetch: async () => assert.fail('unexpected Slack request') });
-  poster.adopt(main.heldChannels());
+  poster.adopt(main.heldChannels(owned));
   assert.equal(poster.nameOf('COTHER'), 'CATLAS', 'the configured alias keeps its destination');
   assert.equal(poster.nameOf('CATLAS'), 'adopted:CATLAS', 'the inherited channel gets a key of its own');
   assert.equal(poster.canSend('adopted:CATLAS'), true);
@@ -419,7 +421,6 @@ for (const [label, content] of [['malformed JSON', '{ "bots": '], ['valid JSON w
 
 test('an unusable bots config holds the channels a bot owned for the coordinator and moves no message', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
-  const { DatabaseSync } = await import('node:sqlite');
   const f = channelFixture(); t.after(() => f.close());
   const home = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = f.dir;
@@ -437,6 +438,18 @@ test('an unusable bots config holds the channels a bot owned for the coordinator
   assert.deepEqual(relay.heldChannels(), ['C0BOTONE12']);
 });
 
+test('a channel assigned to a bot is held without any write, so a start that cannot write the database still holds it', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'assigned-only.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE slack_assigned (channel TEXT PRIMARY KEY); INSERT INTO slack_assigned VALUES ('C0BOTONE12'), ('C0BOTTWO34')");
+  seed.close();
+  assert.deepEqual(relay.heldChannels(), ['C0BOTONE12', 'C0BOTTWO34']);
+  assert.deepEqual(relay.heldChannels(new Set(['C0BOTONE12'])), ['C0BOTTWO34'], 'a channel a bot still owns is never held');
+});
+
 test('an unusable bots config still starts when the relay database cannot be read', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
@@ -450,8 +463,8 @@ test('an unusable bots config still starts when the relay database cannot be rea
   const warnings: string[] = [];
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) }), undefined);
-  assert.equal(warnings.length, 2);
-  assert.match(warnings[0]!, /could not hold the channels/);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /invalid bots config/);
 });
 
 test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
