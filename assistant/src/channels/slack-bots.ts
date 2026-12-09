@@ -7,6 +7,7 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { createProfile, profilePath } from '../../../src/profiles.ts';
+import { readSlackCursor } from '../../../src/slack-cursor.ts';
 import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type QueuedMessage, type RetireRequest } from './slack-relay.ts';
 
 function botToken(token: string, id: string): string {
@@ -19,7 +20,7 @@ export type BotRoute = { token: string; relay: SlackRelay; poster: SlackPoster }
 
 export function createSlackBots(options: {
   bots: BotsConfig; databasePath: string; profileId: string; token: string; poster: PosterOptions;
-  launch: (id: string, bot: BotConfig) => void;
+  profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig) => void;
 }) {
   const byId = new Map<string, BotRoute>();
   const owners = new Map<string, string>();
@@ -34,6 +35,9 @@ export function createSlackBots(options: {
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
       relay.attach(poster);
+    }
+    for (const [id, { relay }] of byId) {
+      if (relay.hasAfter(readSlackCursor(options.profileDirectory(id)))) options.launch(id, options.bots[id]!);
     }
   } catch (error) {
     for (const { relay } of byId.values()) relay.close();
@@ -120,5 +124,5 @@ export function startSlackFleet(options: {
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) return undefined;
   const processes = startBotProcesses(coordinator, options.service, options.warn);
-  return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, launch: processes.launch }), stop: processes.stop };
+  return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };
 }

@@ -7,6 +7,7 @@ import { CLAIM_CHECK_PREFIX } from './claim-check.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
+import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound } from './slack-metrics.ts';
@@ -69,7 +70,6 @@ const FILE_READS = 4;
 const SLACK_LINK = /https:\/\/[\w-]+\.slack\.com\/archives\/([CDG][A-Z0-9]{2,20})\/p(\d{10})(\d{6})(?:\?[^\s>|]*thread_ts=(\d{10}\.\d{6}))?/g;
 const SEEN = 'eyes', DONE = 'white_check_mark';
 type Request = (owner: SlackOwner, path: string, body?: unknown, cancel?: AbortSignal) => Promise<unknown>;
-const CURSOR = 'slack-cursor.json';
 const OFF_FOR_MS = 5 * 60_000;
 
 const LONG_POLL_MS = 15_000;
@@ -429,7 +429,7 @@ export class SlackBridge {
     if (!owner || this.polling || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
     this.polling = true;
     try {
-      const seq = this.cursor(owner);
+      const seq = readSlackCursor(owner.dir);
       const wait = this.options.waitMs > 0 ? `&wait=${this.options.waitMs}` : '';
       let value: unknown;
       try { value = await this.options.request(owner, `/v1/slack/inbox?after=${seq}&limit=20${wait}`, undefined, cancel); }
@@ -1150,11 +1150,6 @@ export class SlackBridge {
   private measure(write: (dir: string) => void): void {
     const owner = this.owner();
     try { if (owner) write(owner.dir); } catch (error) { this.options.warn(`Slack metrics not recorded: ${error instanceof Error ? error.message : String(error)}`); }
-  }
-
-  private cursor(owner: SlackOwner): number {
-    try { const seq = (JSON.parse(readFileSync(join(owner.dir, CURSOR), 'utf8')) as { seq?: unknown }).seq; return Number.isSafeInteger(seq) ? seq as number : 0; }
-    catch { return 0; }
   }
 }
 

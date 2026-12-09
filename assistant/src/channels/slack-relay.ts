@@ -141,6 +141,11 @@ export class SlackRelay {
     return this.closed ? [] : this.after(seq, limit);
   }
 
+  /** Checks for unconsumed rows without marking a reader as present. */
+  hasAfter(seq: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ? LIMIT 1').get(this.profileId, seq);
+  }
+
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */
   after(seq: number, limit: number): RelayMessage[] {
     this.lastRead = this.now();

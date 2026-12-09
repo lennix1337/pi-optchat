@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
@@ -22,7 +23,7 @@ test('Slack intake, handoff and replies follow bot ownership; unfederated reques
     return Response.json({ ok: true, ts: '1793000000.1', channel: body.channel });
   };
   const launches: string[] = [];
-  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: id => { launches.push(id); } });
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: id => { launches.push(id); } });
   t.after(() => fleet.close());
   const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, relayChannels: new Set(['COTHER']), bots: fleet, reviewLink: id => id });
   const inbox = (relay: SlackRelay) => relay.after(0, 20).map(m => m.text);
@@ -71,7 +72,7 @@ test('an unowned, unconfigured Slack channel keeps the legacy intake with bots e
   f.ledger.authorize('slack', team, operator, 'operador', f.authority);
   const databasePath = join(f.dir, 'relay.sqlite');
   const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
-  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator }, launch: () => assert.fail('unowned channel must not start a bot') });
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => assert.fail('unowned channel must not start a bot') });
   t.after(() => fleet.close());
   const options = { store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, reviewLink: (id: string) => id };
   const legacy = new SlackChannel(options);
@@ -85,4 +86,40 @@ test('an unowned, unconfigured Slack channel keeps the legacy intake with bots e
     assert.equal(f.store.get(actual.taskId!)?.title, `unowned task ${unowned}`);
   }
   assert.deepEqual(relay.after(0, 20), []);
+});
+
+test('fleet startup launches only bots with inbox messages beyond their durable cursor', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const launches: string[] = [];
+  const profileDirectory = (id: string) => join(f.dir, id);
+  const options = {
+    bots: { ...bots, idle: { channels: ['CIDLE'] }, fresh: { channels: ['CFRESH'] } },
+    databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token, profileDirectory,
+    poster: { botToken: 'xoxb-fake', operator }, launch: (id: string) => { launches.push(id); },
+  };
+  const message = (channel: string, text: string) => ({ delivery: text, sender: operator, channel, ts: '1793000000.10', text });
+  const first = createSlackBots(options);
+  let berylSeq = 0;
+  try {
+    assert.deepEqual(launches, []);
+    for (const item of [message('CATLAS', 'already read'), message('CBERYL', 'beryl read'), message('CBERYL', 'beryl waiting'), message('CFRESH', 'first unread')]) {
+      assert.equal(first.enqueue(item), 'relayed');
+    }
+    for (const id of ['atlas', 'beryl']) {
+      const dir = profileDirectory(id);
+      mkdirSync(dir);
+      const seq = first.byId.get(id)!.relay.after(0, 1)[0]!.seq;
+      if (id === 'beryl') berylSeq = seq;
+      writeFileSync(join(dir, 'slack-cursor.json'), JSON.stringify({ seq }));
+    }
+  } finally { first.close(); }
+
+  launches.length = 0;
+  const restarted = createSlackBots(options); t.after(() => restarted.close());
+  assert.deepEqual(launches, ['beryl', 'fresh']);
+  assert.equal(restarted.enqueue(message('CBERYL', 'beryl waiting')), 'duplicate');
+  assert.deepEqual(launches, ['beryl', 'fresh']);
+  assert.deepEqual(restarted.byId.get('beryl')!.relay.after(berylSeq, 20).map(row => row.text), ['beryl waiting']);
+  assert.deepEqual(restarted.byId.get('fresh')!.relay.after(0, 20).map(row => row.text), ['first unread']);
 });
