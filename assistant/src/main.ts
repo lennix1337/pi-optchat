@@ -7,8 +7,6 @@ import { remoteOrigins } from './channels/origins.ts';
 import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
 import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
-import { profilePath } from '../../src/profiles.ts';
-import { readSlackCursor } from '../../src/slack-cursor.ts';
 import { DisplayLearning } from './memory/display-learning.ts';
 import type { NotificationChannel } from './notifications/center.ts';
 import { validWeekly, weeklyNotice, weeklySchedule, type WeeklyConfig } from './briefing/weekly.ts';
@@ -417,7 +415,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     botProcesses = fleet;
     const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
     const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {} } : posterOptions);
-    held = relay.heldChannels(readSlackCursor(profilePath(config.profileId)), bots ? new Set(bots.owners.keys()) : undefined);
+    held = relay.heldChannels(bots ? new Set(bots.owners.keys()) : undefined);
     poster.adopt(held);
     relay.attach(poster);
     bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
