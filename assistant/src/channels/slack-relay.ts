@@ -56,7 +56,8 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
  * handoff to a bot that no longer exists also goes to `main`.
  */
 export function reconcileSlackInbox(databasePath: string, main: string, owners: ReadonlyMap<string, string>, bots: ReadonlySet<string>, checkpoint: (profile: string) => number): void {
-  using db = new DatabaseSync(databasePath);
+  const db = new DatabaseSync(databasePath);
+  try {
   db.exec('PRAGMA busy_timeout=5000');
   const target = `CASE WHEN r.channel = ? THEN CASE WHEN r.profile IN (SELECT value FROM json_each(?)) THEN r.profile ELSE ? END
     ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
@@ -79,6 +80,9 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
       ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(...targetArgs, ...args);
     db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(...args);
   });
+  } finally {
+    db.close();
+  }
 }
 
 function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
