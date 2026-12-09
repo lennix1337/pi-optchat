@@ -465,6 +465,7 @@ test('an unusable bots config still starts when the relay database cannot be rea
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) })?.invalid, true);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /invalid bots config/);
+  assert.doesNotMatch(warnings[0]!, /unable to open/i, 'a swallowed database error would surface in this warning');
   assert.deepEqual(readdirSync(databasePath), [], 'the start never opened the database: a directory at its path cannot be opened as one');
 });
 
