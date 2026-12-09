@@ -93,5 +93,6 @@ for (const bot of [false, true]) {
     await bridge.poll();
     assert.equal(bodies.length, 1);
     assert.equal(bodies[0].channel, bot ? 'atlas' : undefined);
+    assert.equal(bodies[0].threadTs ?? null, null);
   });
 }
