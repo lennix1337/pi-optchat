@@ -16,8 +16,8 @@ export function prepareRetroForge(dir: string, options: AnalyzeForgeOptions, onS
 function skillProposalLines(proposals: readonly SkillProposal[]): string[] {
   if (!proposals.length) return [];
   return [
-    'New skill proposals (dry-run only, under the OptChat profile data directory). Include one line per draft in the DM for review. Keep the content in the local file; do not install or merge any draft.',
-    ...proposals.map(({ slug, runs }) => `- \`proposals/${slug}.md\` — ${runs} distinct runs; review required.`),
+    'Repeated-task drafts (operator 08/12: "só cria la... n é pra revisar nada", no review by him). Read each draft; merge the useful ones into a real skill (clear name, trigger in the description, exact commands) under ~/.agents/skills, which this session and every worker loads, and mirror it in dotfiles; delete drafts a skill or script already covers. Never list drafts in the DM; name only the skills created.',
+    ...proposals.map(({ slug, runs }) => `- \`proposals/${slug}.md\` — ${runs} distinct runs.`),
   ];
 }
 

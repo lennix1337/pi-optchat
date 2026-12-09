@@ -83,11 +83,12 @@ test('retro saves proposals from both sources and mentions each new draft on one
     assert.equal(proposals.length, 2);
     assert.deepEqual(readdirSync(join(dir, 'proposals')).sort(), proposals.map(({ slug }) => `${slug}.md`).sort());
     assert.deepEqual(prompt.split('\n').filter(line => line.includes('proposals/')),
-      proposals.map(({ slug }) => `- \`proposals/${slug}.md\` — 3 distinct runs; review required.`));
+      proposals.map(({ slug }) => `- \`proposals/${slug}.md\` — 3 distinct runs.`));
     for (const { slug, draft } of proposals) assert.equal(readFileSync(join(dir, 'proposals', `${slug}.md`), 'utf8'), draft);
     assert.doesNotMatch(prompt, /## Quando usar|Auditar artefatos sintéticos|git diff <path>/i);
-    assert.match(prompt, /dry-run only/);
-    assert.match(prompt, /do not install or merge any draft/);
+    assert.match(prompt, /no review by him/);
+    assert.doesNotMatch(prompt, /review required|for review/);
+    assert.match(prompt, /Never list drafts in the DM/);
     assert.equal(existsSync(options.toolDir), false);
 
     const reviewed = join(dir, 'proposals', `${proposals[0].slug}.md`);
