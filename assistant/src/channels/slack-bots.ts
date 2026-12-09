@@ -147,6 +147,18 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
   };
 }
 
+/** Channels kept out of task intake: those a bot lost, plus every assigned channel when the bots config is invalid. */
+export function heldByFleet(
+  relay: { heldChannels(owned?: ReadonlySet<string>, withAssigned?: boolean): string[] },
+  fleet: { invalid?: boolean; bots?: SlackBots } | undefined,
+  warn: (text: string) => void,
+): string[] {
+  const bots = fleet?.bots;
+  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : relay.heldChannels(undefined, fleet?.invalid === true);
+  if (fleet?.invalid && held.length) warn(`Slack bots config invalid: channels held out of task intake until it is fixed: ${held.join(', ')}.`);
+  return held;
+}
+
 export function startSlackFleet(options: {
   service: Service & { profileId: string }; databasePath: string; poster: PosterOptions; warn: (text: string) => void;
 }): { invalid: true; bots: undefined; stop(): void } | { invalid?: undefined; bots: SlackBots; stop(): void } | undefined {
