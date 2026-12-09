@@ -160,7 +160,7 @@ export function startSlackFleet(options: {
     validateBots(value, main);
   } catch (error) {
     options.warn(`Slack bots disabled: ${path} has an invalid bots config (${error instanceof Error ? error.message : String(error)}). Until it is fixed the bots stay off and messages already queued for bots wait.`);
-    return undefined;
+    return { invalid: true as const, bots: undefined, stop() {} };
   }
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {

@@ -410,7 +410,7 @@ for (const [label, content] of [['malformed JSON', '{ "bots": '], ['valid JSON w
     writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), content);
     const warnings: string[] = [];
     const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-    assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+    assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) })?.invalid, true);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0]!, /invalid bots config.*bots stay off.*already queued for bots wait/);
     assert.doesNotMatch(warnings[0]!, /coordinator/, 'the warning makes no routing claim that depends on settings.channels');
@@ -431,7 +431,7 @@ test('an unusable bots config holds the channels a bot owned for the coordinator
   mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
   writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} })?.invalid, true, 'an invalid bots config is flagged, unlike an empty one');
   const relay = new SlackRelay({ databasePath, profileId: PROFILE });
   t.after(() => relay.close());
   assert.deepEqual(relay.heldChannels(undefined, true), ['C0BOTONE12']);
@@ -463,7 +463,7 @@ test('an unusable bots config still starts when the relay database cannot be rea
   writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
   const warnings: string[] = [];
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) }), undefined);
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) })?.invalid, true);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /invalid bots config/);
   assert.equal(readFileSync(databasePath, 'utf8'), broken, 'the start neither reads nor rewrites the unreadable database');
