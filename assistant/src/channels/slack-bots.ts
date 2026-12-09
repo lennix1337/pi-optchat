@@ -149,7 +149,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
 
 export function startSlackFleet(options: {
   service: Service & { profileId: string }; databasePath: string; poster: PosterOptions; warn: (text: string) => void;
-}) {
+}): { invalid: true; bots: undefined; stop(): void } | { invalid?: undefined; bots: SlackBots; stop(): void } | undefined {
   const { profileId: main, token } = options.service;
   if (!profileId(main)) return undefined;
   const coordinator = profilePath(main);

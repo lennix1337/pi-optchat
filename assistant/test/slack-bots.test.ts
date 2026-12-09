@@ -469,6 +469,13 @@ test('an unusable bots config still starts when the relay database cannot be rea
   assert.deepEqual(readdirSync(databasePath), [], 'the start never opened the database: a directory at its path cannot be opened as one');
 });
 
+test('an unreadable relay database fails in the SlackRelay constructor, before any held-channel read', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'unreadable-relay.sqlite');
+  mkdirSync(databasePath);
+  assert.throws(() => new SlackRelay({ databasePath, profileId: PROFILE }), /unable to open/i);
+});
+
 test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
