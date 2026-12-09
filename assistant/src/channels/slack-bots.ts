@@ -26,7 +26,7 @@ export function createSlackBots(options: {
   const owners = new Map<string, string>();
   const checkpoint = (id: string) => readSlackCursor(options.profileDirectory(id));
   const inboxScope = (id?: string): RelayChannelScope => id === undefined
-    ? { except: [...owners.keys(), HANDOFF_CHANNEL] }
+    ? { except: [...owners.keys()] }
     : { only: [HANDOFF_CHANNEL, ...[...owners].flatMap(([channel, owner]) => owner === id ? [channel] : [])] };
   const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(checkpoint(id), inboxScope(id));
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
@@ -41,7 +41,7 @@ export function createSlackBots(options: {
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
-    reconcileSlackInbox(options.databasePath, options.profileId, owners, checkpoint);
+    reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint);
     for (const [id, { relay, poster }] of byId) {
       relay.attach(poster);
       if (hasUnread(id)) launch(id);
@@ -156,7 +156,7 @@ export function startSlackFleet(options: {
   validateBots(value, main);
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {
-    reconcileSlackInbox(options.databasePath, main, new Map(), id => readSlackCursor(profilePath(id)));
+    reconcileSlackInbox(options.databasePath, main, new Map(), new Set(), id => readSlackCursor(profilePath(id)));
     return undefined;
   }
   const processes = startBotProcesses(coordinator, options.service, options.warn);

@@ -46,24 +46,26 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
 
 /**
  * Moves unread rows to the current owner of their channel, with fresh sequence numbers beyond its checkpoint. A channel with
- * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor.
+ * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
+ * handoff to a bot that no longer exists also goes to `main`.
  */
-export function reconcileSlackInbox(databasePath: string, main: string, owners: ReadonlyMap<string, string>, checkpoint: (profile: string) => number): void {
+export function reconcileSlackInbox(databasePath: string, main: string, owners: ReadonlyMap<string, string>, bots: ReadonlySet<string>, checkpoint: (profile: string) => number): void {
   using db = new DatabaseSync(databasePath);
   db.exec('PRAGMA busy_timeout=5000');
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return;
-  const ownership = JSON.stringify(Object.fromEntries(owners));
-  const owner = `COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?)`;
-  const moved = `FROM slack_relay AS r WHERE r.channel <> ? AND r.profile <> ${owner}`;
+  const target = `CASE WHEN r.channel = ? THEN CASE WHEN r.profile IN (SELECT value FROM json_each(?)) THEN r.profile ELSE ? END
+    ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
+  const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
+  const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
   immediate(db, () => {
-    const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(HANDOFF_CHANNEL, ownership, main) as { profile: string }[];
+    const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
     const pending = `${moved} AND r.seq > (SELECT value FROM json_each(?) WHERE key = r.profile)`;
-    const args = [HANDOFF_CHANNEL, ownership, main, cursors];
+    const args = [...targetArgs, cursors];
     db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts)
-      SELECT ${owner}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
-      ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(ownership, main, ...args);
+      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
+      ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(...targetArgs, ...args);
     db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(...args);
   });
 }

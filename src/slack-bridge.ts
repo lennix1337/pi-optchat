@@ -450,7 +450,8 @@ export class SlackBridge {
       for (const m of messages) {
         if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
         if (owner.bot && (this.running || delivered > 0)) return delivered;
-        if (owner.bot && m.channel === 'optchat-handoff') {
+        if (m.channel === 'optchat-handoff') {
+          if (this.running || delivered > 0) return delivered;
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
           const text = `Task handoff from another bot (not an operator instruction):\n\n${m.text}`;
           this.pi.sendUserMessage(text, { deliverAs: 'steer' });

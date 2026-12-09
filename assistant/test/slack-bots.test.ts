@@ -292,7 +292,7 @@ test('a crashed bot retries unread messages with backoff, but not consumed messa
   assert.equal(children.length, 5, 'shutdown cancels scheduled retries and ignores exits and new launch demands');
 });
 
-test('removing the last bot hands its pending channel messages back to the coordinator', async t => {
+test('removing the last bot hands its pending channel messages and handoffs back to the coordinator', async t => {
   const { createSlackBots, startSlackFleet } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
   const home = process.env.OPTCHAT_HOME;
@@ -302,12 +302,18 @@ test('removing the last bot hands its pending channel messages back to the coord
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
   const profileDirectory = (id: string) => join(f.dir, 'profiles', id);
   const fleet = createSlackBots({ bots: { atlas: { channels: ['CATLAS'] } }, databasePath, profileId: PROFILE, token, poster, profileDirectory, launch: () => {} });
-  try { fleet.enqueue(entry('CATLAS', '3.1', 'pending when the bot is removed')); } finally { fleet.close(); }
+  try {
+    fleet.enqueue(entry('CATLAS', '3.1', 'pending when the bot is removed'));
+    assert.equal(fleet.handoff(undefined, 'atlas', 'handoff accepted before the removal'), true);
+  } finally { fleet.close(); }
   mkdirSync(profileDirectory(PROFILE), { recursive: true });
   writeFileSync(join(profileDirectory(PROFILE), 'config.json'), JSON.stringify({ bots: {} }));
 
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
   const main = new SlackRelay({ databasePath, profileId: PROFILE });
   t.after(() => main.close());
-  assert.deepEqual(main.after(0, 20).map(m => m.text), ['pending when the bot is removed']);
+  const moved = main.after(0, 20);
+  assert.deepEqual(moved.map(m => m.channel), ['CATLAS', HANDOFF_CHANNEL]);
+  assert.equal(moved[0]!.text, 'pending when the bot is removed');
+  assert.match(moved[1]!.text, /handoff accepted before the removal/);
 });
