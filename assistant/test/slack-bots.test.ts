@@ -163,14 +163,50 @@ test('startup moves only pending channel messages to the current bot before chec
     assert.deepEqual(read[0]!.operatorText, { text: pending.operatorText, ts: pending.ts });
     assert.equal(restarted.enqueue(pending), 'duplicate');
     const atlas = restarted.byId.get('atlas')!.relay;
-    assert.deepEqual(atlas.after(0, 20).map(m => m.text), ['already read', 'channel removed without a new owner']);
+    assert.deepEqual(atlas.after(0, 20).map(m => m.text), ['already read']);
     assert.deepEqual(atlas.after(0, 20, restarted.inboxScope('atlas')), []);
+    const main = new SlackRelay({ databasePath, profileId: PROFILE });
+    try { assert.deepEqual(main.after(0, 20, restarted.inboxScope()).map(m => m.text), ['channel removed without a new owner']); } finally { main.close(); }
     checkpoint('beryl', read.at(-1)!.seq);
   } finally { restarted.close(); }
 
   launches.length = 0;
   const again = createSlackBots(config); t.after(() => again.close());
   assert.deepEqual(launches, [], 'reconciliation must not replay consumed rows on another restart');
+});
+
+test('a channel that leaves its bot without a new owner keeps its pending message through a later reassignment', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const launches: string[] = [];
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') }, launch: (id: string) => { launches.push(id); } };
+  const checkpoint = (id: string, seq: number) => {
+    mkdirSync(options.profileDirectory(id), { recursive: true });
+    writeFileSync(join(options.profileDirectory(id), 'slack-cursor.json'), JSON.stringify({ seq }));
+  };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS', 'CMOVE'] } } });
+  try {
+    first.enqueue(entry('CMOVE', '2.1', 'pending while the channel moves'));
+    first.enqueue(entry('CATLAS', '2.2', 'atlas keeps reading'));
+  } finally { first.close(); }
+
+  const unowned = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] } } });
+  try {
+    const read = unowned.byId.get('atlas')!.relay.after(0, 20, unowned.inboxScope('atlas'));
+    assert.deepEqual(read.map(m => m.text), ['atlas keeps reading']);
+    checkpoint('atlas', read.at(-1)!.seq);
+  } finally { unowned.close(); }
+
+  launches.length = 0;
+  const reassigned = createSlackBots({ ...options, bots: { atlas: { channels: ['COTHER'] }, beryl: { channels: ['CMOVE', 'CATLAS'] } } });
+  t.after(() => reassigned.close());
+  assert.deepEqual(launches, ['beryl']);
+  const beryl = reassigned.byId.get('beryl')!.relay;
+  assert.deepEqual(beryl.after(0, 20, reassigned.inboxScope('beryl')).map(m => m.text), ['pending while the channel moves']);
+  assert.equal(reassigned.enqueue(entry('CATLAS', '2.2', 'atlas keeps reading')), 'duplicate', 'an event the old bot consumed must not reach the new owner again');
+  assert.deepEqual(beryl.after(0, 20).map(m => m.text), ['pending while the channel moves']);
 });
 
 test('the Slack inbox API filters stale channels before pagination and still delivers bot handoffs', async t => {

@@ -41,7 +41,7 @@ export function createSlackBots(options: {
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
-    reconcileSlackInbox(options.databasePath, owners, checkpoint);
+    reconcileSlackInbox(options.databasePath, options.profileId, owners, checkpoint);
     for (const [id, { relay, poster }] of byId) {
       relay.attach(poster);
       if (hasUnread(id)) launch(id);
