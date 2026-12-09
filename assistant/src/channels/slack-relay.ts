@@ -182,9 +182,9 @@ export class SlackRelay {
     return !!this.db.prepare(`SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${filter} LIMIT 1`).get(this.profileId, seq, ...args);
   }
 
-  /** Channels this profile's inbox holds rows for, handoffs, direct messages and channels a bot owns aside. */
-  heldChannels(owned: ReadonlySet<string> = new Set()): string[] {
-    const rows = this.db.prepare('SELECT DISTINCT channel FROM slack_relay WHERE profile = ?').all(this.profileId) as { channel: string }[];
+  /** Channels with rows this profile has not consumed yet (past `after`), handoffs, direct messages and channels a bot owns aside. */
+  heldChannels(after: number, owned: ReadonlySet<string> = new Set()): string[] {
+    const rows = this.db.prepare('SELECT DISTINCT channel FROM slack_relay WHERE profile = ? AND seq > ?').all(this.profileId, after) as { channel: string }[];
     return rows.map(r => r.channel).filter(c => c !== HANDOFF_CHANNEL && !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
   }
 

@@ -7,6 +7,8 @@ import { remoteOrigins } from './channels/origins.ts';
 import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
 import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
+import { profilePath } from '../../src/profiles.ts';
+import { readSlackCursor } from '../../src/slack-cursor.ts';
 import { DisplayLearning } from './memory/display-learning.ts';
 import type { NotificationChannel } from './notifications/center.ts';
 import { validWeekly, weeklyNotice, weeklySchedule, type WeeklyConfig } from './briefing/weekly.ts';
@@ -402,6 +404,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   ledger.replaceSenders('slack', settings.team, settings.operators, 'operador', authority);
   let botProcesses: { stop(): void } | undefined;
   let bridge: import('./http/server.ts').SlackBridge | undefined;
+  let held: string[] = [];
   if (settings.botToken) {
     const { SlackRelay, SlackPoster } = await import('./channels/slack-relay.ts');
     const relayPath = join(dirname(config.databasePath), 'slack-relay.sqlite');
@@ -414,11 +417,12 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     botProcesses = fleet;
     const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
     const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {} } : posterOptions);
-    poster.adopt(relay.heldChannels(bots ? new Set(bots.owners.keys()) : undefined));
+    held = relay.heldChannels(readSlackCursor(profilePath(config.profileId)), bots ? new Set(bots.owners.keys()) : undefined);
+    poster.adopt(held);
     relay.attach(poster);
     bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
   }
-  const relayChannels = new Set(Object.values(settings.channels ?? {}));
+  const relayChannels = new Set([...Object.values(settings.channels ?? {}), ...held]);
   const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
   const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
   socket.start();
