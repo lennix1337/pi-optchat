@@ -481,7 +481,7 @@ export class SlackBridge {
             : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          const inChannel = owner.bot || (reaction && channel !== null);
+          const inChannel = owner.bot === true;
           const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
           if (reply) await this.publish(reply, thread, inChannel ? channel : null).catch(error => {
             this.options.warn(`Slack memory command confirmation could not be posted: ${error instanceof Error ? error.message : String(error)}`);
