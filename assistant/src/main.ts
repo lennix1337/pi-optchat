@@ -415,7 +415,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     botProcesses = fleet;
     const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
     const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {} } : posterOptions);
-    held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : relay.heldChannels(undefined, true);
+    held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : relay.heldChannels(undefined, fleet?.invalid === true);
     poster.adopt(held);
     relay.attach(poster);
     bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
