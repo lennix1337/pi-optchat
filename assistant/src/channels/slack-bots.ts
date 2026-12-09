@@ -176,7 +176,11 @@ export function startSlackFleet(options: {
   }
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {
-    reconcileSlackInbox(options.databasePath, main, new Map(), new Set(), id => readSlackCursor(profilePath(id)));
+    try {
+      reconcileSlackInbox(options.databasePath, main, new Map(), new Set(), id => readSlackCursor(profilePath(id)));
+    } catch (error) {
+      options.warn(`Slack bots: messages left by removed bots could not move back to the coordinator (${error instanceof Error ? error.message : String(error)}). They stay queued and move on the next start.`);
+    }
     return undefined;
   }
   const processes = startBotProcesses(coordinator, options.service, options.warn);
