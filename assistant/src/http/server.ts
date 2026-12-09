@@ -81,7 +81,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, ['after', 'limit', 'wait']);
     const names = new Map(Object.entries(slack.channels ?? {}).map(([name, id]) => [id, name]));
 
-    const messages = await slack.relay.waitAfter(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000));
+    const messages = await slack.relay.waitAfter(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: (slack.bots ? slack.poster?.nameOf(m.channel) : undefined) ?? names.get(m.channel) ?? null })) }); return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {

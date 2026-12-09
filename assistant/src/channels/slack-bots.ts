@@ -8,7 +8,7 @@ import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotCon
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { createProfile, profilePath } from '../../../src/profiles.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
-import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type QueuedMessage, type RetireRequest } from './slack-relay.ts';
+import { HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
 
 function botToken(token: string, id: string): string {
   return createHmac('sha256', token).update(`optchat/slack-bot/v1/${id}`).digest('hex');
@@ -24,7 +24,11 @@ export function createSlackBots(options: {
 }) {
   const byId = new Map<string, BotRoute>();
   const owners = new Map<string, string>();
-  const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(readSlackCursor(options.profileDirectory(id)));
+  const checkpoint = (id: string) => readSlackCursor(options.profileDirectory(id));
+  const inboxScope = (id?: string): RelayChannelScope => id === undefined
+    ? { except: [...owners.keys(), HANDOFF_CHANNEL] }
+    : { only: [HANDOFF_CHANNEL, ...[...owners].flatMap(([channel, owner]) => owner === id ? [channel] : [])] };
+  const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(checkpoint(id), inboxScope(id));
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
   try {
     for (const [id, bot] of Object.entries(options.bots)) {
@@ -36,9 +40,12 @@ export function createSlackBots(options: {
       const poster = new SlackPoster({ ...options.poster, channels, persona: { name: bot.name, icon: bot.icon } });
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
-      relay.attach(poster);
     }
-    for (const id of byId.keys()) if (hasUnread(id)) launch(id);
+    reconcileSlackInbox(options.databasePath, owners, checkpoint);
+    for (const [id, { relay, poster }] of byId) {
+      relay.attach(poster);
+      if (hasUnread(id)) launch(id);
+    }
   } catch (error) {
     for (const { relay } of byId.values()) relay.close();
     throw error;
@@ -49,7 +56,7 @@ export function createSlackBots(options: {
     return result;
   };
   return {
-    byId, owners,
+    byId, owners, inboxScope,
     enqueue(message: QueuedMessage, retire?: RetireRequest) {
       const id = owners.get(message.channel);
       return id === undefined ? undefined : deliver(id, message, retire);

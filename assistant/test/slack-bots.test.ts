@@ -3,13 +3,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
-import { SlackPoster, SlackRelay } from '../src/channels/slack-relay.ts';
+import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type RelayMessage } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
 const bots = { atlas: { channels: ['CATLAS'], name: 'Atlas', icon: ':compass:' }, beryl: { channels: ['CBERYL'], name: 'Beryl', icon: 'https://example.test/beryl.png' } };
 const token = 'fake-assistant-token';
 const team = 'T0TEST', appId = 'A0TEST', operator = 'U0OWNER';
+const entry = (channel: string, ts: string, text: string, delivery = ts) => ({ delivery, sender: operator, channel, ts, text });
 
 test('Slack intake, handoff and replies follow bot ownership; unfederated requests stay in main', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
@@ -98,7 +99,7 @@ test('fleet startup launches only bots with inbox messages beyond their durable 
     databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token, profileDirectory,
     poster: { botToken: 'xoxb-fake', operator }, launch: (id: string) => { launches.push(id); },
   };
-  const message = (channel: string, text: string) => ({ delivery: text, sender: operator, channel, ts: '1793000000.10', text });
+  const message = (channel: string, text: string) => entry(channel, '1793000000.10', text, text);
   const first = createSlackBots(options);
   let berylSeq = 0;
   try {
@@ -122,6 +123,87 @@ test('fleet startup launches only bots with inbox messages beyond their durable 
   assert.deepEqual(launches, ['beryl', 'fresh']);
   assert.deepEqual(restarted.byId.get('beryl')!.relay.after(berylSeq, 20).map(row => row.text), ['beryl waiting']);
   assert.deepEqual(restarted.byId.get('fresh')!.relay.after(0, 20).map(row => row.text), ['first unread']);
+});
+
+test('startup moves only pending channel messages to the current bot before checking who to launch', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const launches: string[] = [];
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') }, launch: (id: string) => { launches.push(id); } };
+  const first = createSlackBots({ ...options, bots: { ...bots, atlas: { channels: ['CATLAS', 'CUNOWNED'] }, retired: { channels: ['CRETIR'] } } });
+  const checkpoint = (id: string, seq: number) => {
+    mkdirSync(options.profileDirectory(id), { recursive: true });
+    writeFileSync(join(options.profileDirectory(id), 'slack-cursor.json'), JSON.stringify({ seq }));
+  };
+  const pending = { ...entry('CATLAS', '1.2', 'pending with metadata'), thread: '1.1', operatorText: 'original',
+    files: [{ id: 'F1', name: 'notes.txt', mimetype: 'text/plain', url: 'https://files.slack.com/fake' }] };
+  let after = 0;
+  try {
+    first.enqueue(entry('CATLAS', '1.1', 'already read'));
+    checkpoint('atlas', first.byId.get('atlas')!.relay.after(0, 1)[0]!.seq);
+    first.enqueue(pending);
+    first.enqueue(entry('CRETIR', '1.3', 'pending from removed profile'));
+    first.enqueue(entry('CBERYL', '1.4', 'new owner has already read this'));
+    first.enqueue(entry('CUNOWNED', '1.5', 'channel removed without a new owner'));
+    after = first.byId.get('beryl')!.relay.after(0, 1)[0]!.seq;
+    checkpoint('beryl', after);
+  } finally { first.close(); }
+
+  launches.length = 0;
+  const config = { ...options, bots: { atlas: { channels: ['CNEWATLAS'] }, beryl: { channels: ['CBERYL', 'CATLAS', 'CRETIR'] } } };
+  const restarted = createSlackBots(config);
+  try {
+    assert.deepEqual(launches, ['beryl']);
+    const read = restarted.byId.get('beryl')!.relay.after(after, 20);
+    assert.deepEqual(read.map(({ text }) => text), [pending.text, 'pending from removed profile']);
+    assert.deepEqual(read[0]!.files, pending.files);
+    assert.equal(read[0]!.thread, pending.thread);
+    assert.deepEqual(read[0]!.operatorText, { text: pending.operatorText, ts: pending.ts });
+    assert.equal(restarted.enqueue(pending), 'duplicate');
+    const atlas = restarted.byId.get('atlas')!.relay;
+    assert.deepEqual(atlas.after(0, 20).map(m => m.text), ['already read', 'channel removed without a new owner']);
+    assert.deepEqual(atlas.after(0, 20, restarted.inboxScope('atlas')), []);
+    checkpoint('beryl', read.at(-1)!.seq);
+  } finally { restarted.close(); }
+
+  launches.length = 0;
+  const again = createSlackBots(config); t.after(() => again.close());
+  assert.deepEqual(launches, [], 'reconciliation must not replay consumed rows on another restart');
+});
+
+test('the Slack inbox API filters stale channels before pagination and still delivers bot handoffs', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') }, launch: () => {} });
+  t.after(() => fleet.close());
+  const atlas = fleet.byId.get('atlas')!;
+  atlas.relay.enqueue(entry('CBERYL', '1.1', 'other bot channel'));
+  atlas.relay.enqueue(entry('CUNOWNED', '1.2', 'removed channel'));
+  relay.enqueue(entry('CATLAS', '1.3', 'bot channel, old coordinator row'));
+  relay.enqueue(entry('D0OWNER', '1.4', 'operator DM'));
+  atlas.relay.enqueue(entry('CATLAS', '1.5', 'still owned'));
+  assert.equal(fleet.handoff('beryl', 'atlas', 'handoff to Atlas'), true);
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const read = async (after: number, bot?: string): Promise<RelayMessage[]> => {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox?after=${after}&limit=1&wait=5`;
+    const response = await fetch(url, { headers: bot ? { Authorization: `Bearer ${atlas.token}`, 'X-OptChat-Bot': bot } : { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    return (await response.json()).messages;
+  };
+  const [owned] = await read(0, 'atlas');
+  assert.equal(owned?.text, 'still owned');
+  const [handoff] = await read(owned!.seq, 'atlas');
+  assert.equal(handoff?.channel, HANDOFF_CHANNEL);
+  assert.match(handoff!.text, /handoff to Atlas/);
+  assert.deepEqual(await read(handoff!.seq, 'atlas'), []);
+  assert.deepEqual((await read(0)).map(m => m.text), ['operator DM']);
 });
 
 test('a crashed bot retries unread messages with backoff, but not consumed messages or during shutdown', async t => {

@@ -260,6 +260,10 @@ run code or delegate work can exercise other capabilities. This policy is not an
 OS sandbox. Omit `mcp` to inherit Pi’s normal MCP configuration, or set it to an
 array of allowed server names. An empty array or `false` disables MCP.
 
+When a channel changes bot owners, the assistant moves unread inbox messages to
+the new owner at startup. Already read messages are not moved. Bots cannot read
+queued messages from channels they no longer own.
+
 `bot_handoff` queues a short summary for a configured peer, bounded by the same
 8 KiB envelope as other handoffs. It does not copy conversation history or post
 the peer’s result to Slack. Read the recipient’s `status.md` to check progress.

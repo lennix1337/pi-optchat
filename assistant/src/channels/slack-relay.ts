@@ -16,6 +16,7 @@ import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from '
 export type SlackFile = { id: string; name: string; mimetype: string; url: string };
 export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string };
+export type RelayChannelScope = { only: readonly string[] } | { except: readonly string[] };
 /** The relay's channel for a message the operator forwarded with the shortcut: answered in the DM, never in the source channel. */
 export const FORWARD_CHANNEL = 'forward';
 /** The relay's channel for a tap on an App Home button: answered in the DM. */
@@ -42,6 +43,31 @@ const RETRYABLE_SLACK_ERRORS = new Set(['ratelimited', 'internal_error', 'servic
 
 /** Replaces an approval post with its decided text (no buttons), queued with the click that decided it. */
 export type RetireRequest = { channel: string; ts: string; text: string; blocks?: unknown[] };
+
+/** Moves unread rows to the configured channel owners with fresh sequence numbers beyond their checkpoints. */
+export function reconcileSlackInbox(databasePath: string, owners: ReadonlyMap<string, string>, checkpoint: (profile: string) => number): void {
+  if (!owners.size) return;
+  using db = new DatabaseSync(databasePath);
+  db.exec('PRAGMA busy_timeout=5000');
+  const ownership = JSON.stringify(Object.fromEntries(owners));
+  const reassigned = `FROM slack_relay AS r JOIN json_each(?) AS o ON r.channel = o.key AND r.profile <> o.value`;
+  immediate(db, () => {
+    const sources = db.prepare(`SELECT DISTINCT r.profile ${reassigned}`).all(ownership) as { profile: string }[];
+    if (!sources.length) return;
+    const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
+    const pending = `${reassigned} JOIN json_each(?) AS c ON r.profile = c.key WHERE r.seq > c.value`;
+    db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts)
+      SELECT o.value, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
+      ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(ownership, cursors);
+    db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(ownership, cursors);
+  });
+}
+
+function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
+  if (!scope) return ['', []];
+  const only = 'only' in scope;
+  return [` AND channel ${only ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))`, [JSON.stringify(only ? scope.only : scope.except)]];
+}
 
 export class SlackRelay {
   private readonly db: DatabaseSync;
@@ -129,8 +155,8 @@ export class SlackRelay {
    * Messages after `seq`, oldest first, like `after`; when there are none, holds the read up to `waitMs` and answers as soon as
    * a message arrives. Nothing is polled in between: the arrival itself ends the wait.
    */
-  async waitAfter(seq: number, limit: number, waitMs: number): Promise<RelayMessage[]> {
-    const rows = this.after(seq, limit);
+  async waitAfter(seq: number, limit: number, waitMs: number, scope?: RelayChannelScope): Promise<RelayMessage[]> {
+    const rows = this.after(seq, limit, scope);
     if (rows.length || waitMs <= 0) return rows;
     await new Promise<void>(resolve => {
       const done = () => { clearTimeout(timer); this.arrivals.delete(done); resolve(); };
@@ -138,18 +164,20 @@ export class SlackRelay {
       this.arrivals.add(done);
     });
 
-    return this.closed ? [] : this.after(seq, limit);
+    return this.closed ? [] : this.after(seq, limit, scope);
   }
 
   /** Checks for unconsumed rows without marking a reader as present. */
-  hasAfter(seq: number): boolean {
-    return !!this.db.prepare('SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ? LIMIT 1').get(this.profileId, seq);
+  hasAfter(seq: number, scope?: RelayChannelScope): boolean {
+    const [filter, args] = inboxFilter(scope);
+    return !!this.db.prepare(`SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${filter} LIMIT 1`).get(this.profileId, seq, ...args);
   }
 
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */
-  after(seq: number, limit: number): RelayMessage[] {
+  after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
     this.lastRead = this.now();
-    const rows = this.db.prepare('SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ? ORDER BY seq LIMIT ?').all(this.profileId, seq, limit) as Record<string, string | number | null>[];
+    const [filter, args] = inboxFilter(scope);
+    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
     return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}) }));
   }
 
