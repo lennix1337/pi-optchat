@@ -10,6 +10,7 @@ const DEFAULT_REVIEW_MODELS = [
   'openai-codex-account-2/gpt-6.2-sol',
   'openai-codex/gpt-6.2-sol',
   'anthropic-account-2/claude-sonnet-5-5',
+  'anthropic/claude-sonnet-5-5',
   'agy/gemini-4-hydrogen-medium',
 ];
 const QUOTA_ACCOUNT_IDS = new Map([['codex', 'openai-codex'], ['codex-account-2', 'openai-codex-account-2']]);
