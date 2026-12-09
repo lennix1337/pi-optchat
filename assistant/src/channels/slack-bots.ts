@@ -159,7 +159,11 @@ export function startSlackFleet(options: {
     value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
     validateBots(value, main);
   } catch (error) {
-    holdAssignedChannels(options.databasePath);
+    try {
+      holdAssignedChannels(options.databasePath);
+    } catch (holdError) {
+      options.warn(`Slack bots disabled: could not hold the channels a bot owned (${holdError instanceof Error ? holdError.message : String(holdError)}).`);
+    }
     options.warn(`Slack bots disabled: ${path} has an invalid bots config (${error instanceof Error ? error.message : String(error)}). Until it is fixed the bots stay off and messages already queued for bots wait.`);
     return undefined;
   }
