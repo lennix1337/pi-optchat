@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -457,8 +457,7 @@ test('an unusable bots config still starts when the relay database cannot be rea
   process.env.OPTCHAT_HOME = f.dir;
   t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
   const databasePath = join(f.dir, 'broken-relay.sqlite');
-  const broken = 'not a sqlite database, '.repeat(200);
-  writeFileSync(databasePath, broken);
+  mkdirSync(databasePath);
   mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
   writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
   const warnings: string[] = [];
@@ -466,7 +465,8 @@ test('an unusable bots config still starts when the relay database cannot be rea
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) })?.invalid, true);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /invalid bots config/);
-  assert.equal(readFileSync(databasePath, 'utf8'), broken, 'the start neither reads nor rewrites the unreadable database');
+  assert.doesNotMatch(warnings[0]!, /unable to open/i, 'a swallowed database error would surface in this warning');
+  assert.deepEqual(readdirSync(databasePath), [], 'the start never opened the database: a directory at its path cannot be opened as one');
 });
 
 test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
