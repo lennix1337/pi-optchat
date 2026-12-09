@@ -575,10 +575,13 @@ test('with every answer on, a run woken only by machine notices (gitwatch, shell
     assert.equal(sent(), 1, 'a machine-notice run that crashed still reports the failure');
     await f.bridge.runEnded(replies('Rodada sem mensagem vista.'));
     assert.equal(sent(), 2, 'a run with no message seen is not a machine-only run');
+    f.bridge.sawUserMessage('[nota] confere o #56 amanhã');
+    await f.bridge.runEnded(replies('Anotado.'));
+    assert.equal(sent(), 3, 'an operator message that merely starts with a bracket still answers');
     f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #56 MERGED');
     f.bridge.sawUserMessage('e o #56?');
     await f.bridge.runEnded(replies('O #56 entrou.'));
-    assert.equal(sent(), 3, 'a run that also carries the operator\'s words still answers');
+    assert.equal(sent(), 4, 'a run that also carries the operator\'s words still answers');
   } finally { f.close(); }
 });
 

@@ -235,7 +235,7 @@ function failure(messages: readonly AgentMessage[]): string {
   return last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `⚠️ A execução parou sem resposta (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
 }
 
-const MACHINE_NOTICE = /^\[(?:gitwatch\]|shell [\w-]+\]|OptChat (?:claim check|status|heartbeat)\]|optchat-reload-resume\]|[\w-]+\] Message from subagent|[0-9a-f]{8}\] )/;
+const MACHINE_NOTICE = /^\[(?:gitwatch\]|shell [\w-]+\]|OptChat (?:claim check|status|heartbeat)\]|optchat-reload-resume\]|[0-9a-f]{8}\] )/;
 
 export class SlackBridge {
   private generation = 0;
@@ -313,7 +313,6 @@ export class SlackBridge {
   /** The wake whose run a provider error cut short: pi-multi-account resumes it with a user message that is no wake prompt. */
   private cutWake: { since: number; endedAt: number } | undefined;
   private wakeTopic = '';
-  /** The Slack conversation the last answered run came from: the end of a shell that run left running is news for it. */
   private waiting: () => readonly (string | WaitingItem)[] = () => [];
   private homeText = '';
   private readonly loginNotices = new Map<string, { at: number; notifiedAt: number }>();
