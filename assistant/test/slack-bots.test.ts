@@ -534,7 +534,8 @@ test('a failed hand-back with no bots configured warns and keeps the service sta
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
   assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /could not move back to the coordinator.*stay queued/);
+  assert.match(warnings[0]!, /could not move back to the coordinator \(.+\)\. They stay queued and the next start tries again/);
+  assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
 });
 
 test('a delivery is a duplicate in any profile, while other deliveries still reach their own profile', t => {
