@@ -343,3 +343,18 @@ test('removing the last bot hands its pending channel messages and handoffs back
   assert.equal(reply.status, 200);
   assert.equal(sent.at(-1)?.channel, 'CATLAS');
 });
+
+test('only channels inherited from a bot are adopted; a plain channel with an old queued message is not', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') }, launch: () => {} };
+  const main = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => main.close());
+  main.enqueue(entry('CPLAIN', '5.1', 'queued in a plain coordinator channel'));
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] } } });
+  try { first.enqueue(entry('CATLAS', '5.2', 'atlas message')); } finally { first.close(); }
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CBERYL'] } } });
+  t.after(() => second.close());
+  assert.deepEqual(main.heldChannels(), ['CATLAS']);
+});

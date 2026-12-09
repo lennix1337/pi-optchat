@@ -271,7 +271,6 @@ The inbox confirms a handoff only after the recipient’s turn finishes cleanly.
 An interruption before confirmation can replay the handoff, so effects are not
 exactly-once.
 
-Fazer direto na sessão: leituras, diagnósticos, verificações rápidas, deploys e edições pequenas. Delegar a worker (spawn): trabalho multiarquivo, refatoração longa, investigação pesada, tarefas paralelas em worktree ou que exijam isolamento.
 
 ## Zoom in Code Mode
 

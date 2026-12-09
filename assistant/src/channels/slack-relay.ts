@@ -58,6 +58,9 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
   const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
   const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
   immediate(db, () => {
+    db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
+    db.prepare(`INSERT OR IGNORE INTO slack_adopted (channel) SELECT DISTINCT r.channel FROM slack_relay AS r
+      WHERE r.profile <> ? AND r.channel <> ? AND r.channel NOT IN (SELECT key FROM json_each(?))`).run(main, HANDOFF_CHANNEL, JSON.stringify(Object.fromEntries(owners)));
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
@@ -182,10 +185,11 @@ export class SlackRelay {
     return !!this.db.prepare(`SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${filter} LIMIT 1`).get(this.profileId, seq, ...args);
   }
 
-  /** Channels this profile ever received rows for, handoffs, direct messages and channels a bot owns aside: the ones it inherited. */
+  /** Channels the coordinator inherited from a bot, recorded when the bot lost them; a channel a bot owns again is left out. */
   heldChannels(owned: ReadonlySet<string> = new Set()): string[] {
-    const rows = this.db.prepare('SELECT DISTINCT channel FROM slack_relay WHERE profile = ?').all(this.profileId) as { channel: string }[];
-    return rows.map(r => r.channel).filter(c => c !== HANDOFF_CHANNEL && !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_adopted'").get()) return [];
+    const rows = this.db.prepare('SELECT channel FROM slack_adopted ORDER BY channel').all() as { channel: string }[];
+    return rows.map(r => r.channel).filter(c => !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
   }
 
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */
