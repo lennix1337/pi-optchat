@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
@@ -80,6 +80,23 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
       ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(...targetArgs, ...args);
     db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(...args);
   });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Marks every channel a bot owned as held by the coordinator without moving a message, for a start whose bots config is
+ * unusable: those channels keep reaching the relay (not the task intake) and what is queued for a bot waits for the fix.
+ */
+export function holdAssignedChannels(databasePath: string): void {
+  if (!existsSync(databasePath)) return;
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_assigned'").get()) return;
+    db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
+    db.exec('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned');
   } finally {
     db.close();
   }
