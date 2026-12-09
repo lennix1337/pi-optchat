@@ -157,11 +157,11 @@ export function startSlackFleet(options: {
   let value: unknown;
   try {
     value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
+    validateBots(value, main);
   } catch (error) {
-    options.warn(`Slack bots disabled: ${path} is not valid JSON (${error instanceof Error ? error.message : String(error)}). Channels stay where they are until it is fixed.`);
+    options.warn(`Slack bots disabled: ${path} has an invalid bots config (${error instanceof Error ? error.message : String(error)}). Messages already queued for bots wait until it is fixed.`);
     return undefined;
   }
-  validateBots(value, main);
   const bots = value as BotsConfig | undefined;
   if (!bots || !Object.keys(bots).length) {
     reconcileSlackInbox(options.databasePath, main, new Map(), new Set(), id => readSlackCursor(profilePath(id)));
