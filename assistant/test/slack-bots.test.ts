@@ -417,6 +417,43 @@ for (const [label, content] of [['malformed JSON', '{ "bots": '], ['valid JSON w
   });
 }
 
+test('an unusable bots config holds the channels a bot owned for the coordinator and moves no message', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'owned-relay.sqlite');
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE TABLE slack_assigned (channel TEXT PRIMARY KEY); INSERT INTO slack_assigned VALUES ('C0BOTONE12')");
+  seed.close();
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: () => {} }), undefined);
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  assert.deepEqual(relay.heldChannels(), ['C0BOTONE12']);
+});
+
+test('an unusable bots config still starts when the relay database cannot be read', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'broken-relay.sqlite');
+  writeFileSync(databasePath, 'not a sqlite database, '.repeat(200));
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": ');
+  const warnings: string[] = [];
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: message => warnings.push(message) }), undefined);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0]!, /could not hold the channels/);
+});
+
 test('reconciling an empty database with no cursor files neither fails nor creates relay rows', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());

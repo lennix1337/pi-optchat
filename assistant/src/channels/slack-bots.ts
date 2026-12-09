@@ -8,7 +8,7 @@ import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotCon
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { profilePath } from '../../../src/profile-home.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
-import { freeChannelKey, HANDOFF_CHANNEL, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
+import { freeChannelKey, HANDOFF_CHANNEL, holdAssignedChannels, reconcileSlackInbox, SlackPoster, SlackRelay, type QueuedMessage, type RelayChannelScope, type RetireRequest } from './slack-relay.ts';
 
 function botToken(token: string, id: string): string {
   return createHmac('sha256', token).update(`optchat/slack-bot/v1/${id}`).digest('hex');
@@ -159,6 +159,11 @@ export function startSlackFleet(options: {
     value = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { bots?: unknown } | null)?.bots : undefined;
     validateBots(value, main);
   } catch (error) {
+    try {
+      holdAssignedChannels(options.databasePath);
+    } catch (holdError) {
+      options.warn(`Slack bots disabled: could not hold the channels a bot owned (${holdError instanceof Error ? holdError.message : String(holdError)}).`);
+    }
     options.warn(`Slack bots disabled: ${path} has an invalid bots config (${error instanceof Error ? error.message : String(error)}). Until it is fixed the bots stay off and messages already queued for bots wait.`);
     return undefined;
   }
