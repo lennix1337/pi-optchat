@@ -564,7 +564,7 @@ test('with every answer on, a run woken only by machine notices (gitwatch, shell
   const f = fixture([], { everyAnswer: () => true });
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
   try {
-    for (const notice of ['[3b809131] Message from subagent (still running): lote concluído', '[gitwatch] lennix1337/pi-optchat #56 MERGED',
+    for (const notice of ['[3b809131] Message from subagent (still running): lote concluído', '[worker-1] Message from subagent (still running): lote', '[gitwatch] lennix1337/pi-optchat #56 MERGED',
       '[shell fe3ca5df-5507-42ca-a2e1-0dcb7ac99251] finished · exit 0', '[3b809131] worker report: done', '[OptChat status] 1 shell running', `${CLAIM_CHECK_PREFIX} confira`]) {
       f.bridge.sawUserMessage(notice);
       await f.bridge.runEnded(replies('Nada novo para você.'));

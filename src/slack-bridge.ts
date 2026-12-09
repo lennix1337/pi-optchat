@@ -235,7 +235,7 @@ function failure(messages: readonly AgentMessage[]): string {
   return last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `⚠️ A execução parou sem resposta (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
 }
 
-const MACHINE_NOTICE = /^\[(?:gitwatch\]|shell [\w-]+\]|OptChat (?:claim check|status|heartbeat)\]|optchat-reload-resume\]|[0-9a-f]{8}\] )/;
+const MACHINE_NOTICE = /^\[(?:gitwatch\]|shell [\w-]+\]|OptChat (?:claim check|status|heartbeat)\]|optchat-reload-resume\]|[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
 
 export class SlackBridge {
   private generation = 0;
