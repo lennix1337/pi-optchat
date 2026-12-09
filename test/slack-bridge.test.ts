@@ -103,7 +103,7 @@ test('task thread: a quick DM answer stays at the top level and cancels the time
   } finally { f.close(); }
 });
 
-test('task thread: the default opens once at 60s and the final and shell follow-up stay in that thread', async t => {
+test('task thread: the default opens once at 60s, the final stays in that thread and a later shell end posts nothing', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = taskThreadFixture();
   try {
@@ -123,7 +123,6 @@ test('task thread: the default opens once at 60s and the final and shell follow-
     assert.deepEqual(f.posted, [
       { text: 'Comecei: Confira a fila e os testes.', threadTs: TASK_TS },
       { text: 'Testes concluídos.', threadTs: TASK_TS },
-      { text: 'Fila validada.', threadTs: TASK_TS },
     ]);
   } finally { f.close(); }
 });
@@ -527,17 +526,17 @@ test('a run without a Slack message posts nothing; an empty run still answers th
   } finally { f.close(); }
 });
 
-test('with every answer on, a run from anywhere but Slack or WhatsApp sends its answer or its error to the DM', async () => {
+test('with every answer on, a run the operator started outside Slack or WhatsApp sends its answer or its error to the DM', async () => {
   const f = fixture([], { everyAnswer: () => true });
   const texts = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: null });
   try {
-    f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #56 MERGED');
+    f.bridge.sawUserMessage('confere o #56');
     await f.bridge.runEnded(replies('O #56 entrou.'));
     assert.deepEqual(texts(), [{ text: 'O #56 entrou.', threadTs: null }]);
     f.bridge.sawUserMessage('[WhatsApp] teste');
     await f.bridge.runEnded(replies('Chegou.'));
     assert.equal(texts().length, 1, 'the WhatsApp bridge answers its own run');
-    f.bridge.sawUserMessage('[shell 1234] exit 1');
+    f.bridge.sawUserMessage('roda o build');
     await f.bridge.runEnded([{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 rate limited' } as unknown as AgentMessage]);
     assert.match(texts().at(-1)!.text, /429 rate limited/);
   } finally { f.close(); }
@@ -547,7 +546,7 @@ test('with every answer on, a failover or compaction continuation right after an
   const f = fixture([], { everyAnswer: () => true });
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
   try {
-    f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #56 MERGED');
+    f.bridge.sawUserMessage('confere o #56');
     await f.bridge.runEnded(replies('O #56 entrou.'));
     f.bridge.sawUserMessage('Provider failover activated: switched to x/y after a/b hit a quota or rate limit. Continue the interrupted task.');
     await f.bridge.runEnded(replies('O #56 entrou, conferi de novo.'));
@@ -561,19 +560,21 @@ test('with every answer on, a failover or compaction continuation right after an
   } finally { f.close(); }
 });
 
-test('with every answer on, a run woken only by a running worker\'s progress posts nothing to the DM', async () => {
+test('with every answer on, a run woken only by machine notices (gitwatch, shell, workers, OptChat checks) posts nothing to the DM', async () => {
   const f = fixture([], { everyAnswer: () => true });
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
   try {
-    for (let i = 0; i < 3; i++) {
-      f.bridge.sawUserMessage('[3b809131] Message from subagent (still running): lote concluído');
+    for (const notice of ['[3b809131] Message from subagent (still running): lote concluído', '[gitwatch] lennix1337/pi-optchat #56 MERGED',
+      '[shell fe3ca5df-5507-42ca-a2e1-0dcb7ac99251] finished · exit 0', '[3b809131] worker report: done', '[OptChat status] 1 shell running', '[OptChat claim check] confira']) {
+      f.bridge.sawUserMessage(notice);
       await f.bridge.runEnded(replies('Nada novo para você.'));
     }
+    await f.bridge.runEnded(replies('Só um relatório interno.'));
     assert.equal(sent(), 0);
-    f.bridge.sawUserMessage('[3b809131] Message from subagent (still running): lote');
     f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #56 MERGED');
+    f.bridge.sawUserMessage('e o #56?');
     await f.bridge.runEnded(replies('O #56 entrou.'));
-    assert.equal(sent(), 1, 'a run that also saw real news still answers');
+    assert.equal(sent(), 1, 'a run that also carries the operator\'s words still answers');
   } finally { f.close(); }
 });
 
@@ -1709,7 +1710,7 @@ test('a wake cut short by a provider error and resumed by the failover prompt is
   } finally { f.close(); }
 });
 
-test('a background shell started while answering Slack reports its end back to that Slack conversation', async () => {
+test('a background shell or gitwatch notice after a Slack conversation posts nothing back to Slack', async () => {
   const f = fixture();
   const texts = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
   try {
@@ -1718,19 +1719,17 @@ test('a background shell started while answering Slack reports its end back to t
     f.advance(10 * 60_000);
     f.bridge.sawUserMessage('[shell a6ebe02f] exit 0 after 11m45s');
     await f.bridge.runEnded(replies('O Neon terminou o item 1.'));
-    assert.equal(texts().at(-1), 'O Neon terminou o item 1.');
-    f.advance(13 * 3_600_000);
-    f.bridge.sawUserMessage('[shell 75c73ade] exit 0');
-    await f.bridge.runEnded(replies('Velho demais.'));
-    assert.notEqual(texts().at(-1), 'Velho demais.', 'a Slack conversation older than the window gets no shell news');
+    f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #56 checks failed');
+    await f.bridge.runEnded(replies('O #56 ficou vermelho.'));
+    assert.deepEqual(texts(), ['Mandei, rodando.']);
   } finally { f.close(); }
 });
 
-test('a shell end delivered the way OptChat really sends it, as a report custom message, reaches the Slack conversation that started it', async () => {
+test('a shell end delivered as a report custom message posts nothing to the Slack conversation before it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'slack-shell-'));
   const { pi, fire } = hookedPi();
   const texts: string[] = [];
-  registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { request: async (_o, path, body) => {
+  registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { everyAnswer: () => true, request: async (_o, path, body) => {
     if (path === '/v1/slack/send') texts.push((body as { text: string }).text); return { parts: 1, ts: '1.0' }; } });
   try {
     fire('message_end', { message: { role: 'user', content: [{ type: 'text', text: `${SLACK_PREFIX}faz um exe novo` }], timestamp: Date.now() } });
@@ -1739,7 +1738,7 @@ test('a shell end delivered the way OptChat really sends it, as a report custom 
     fire('message_end', { message: { role: 'custom', customType: REPORT_TYPE, content: '[shell f90b6cdb] exit 0 after 4m10s\nCommand: build', display: true } });
     fire('agent_start');
     await fire('agent_end', { messages: replies('Build terminou, exe novo no lugar.') });
-    assert.equal(texts.at(-1), 'Build terminou, exe novo no lugar.');
+    assert.deepEqual(texts, ['Build rodando.']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
