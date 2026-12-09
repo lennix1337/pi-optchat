@@ -52,15 +52,17 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
 export function reconcileSlackInbox(databasePath: string, main: string, owners: ReadonlyMap<string, string>, bots: ReadonlySet<string>, checkpoint: (profile: string) => number): void {
   using db = new DatabaseSync(databasePath);
   db.exec('PRAGMA busy_timeout=5000');
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return;
   const target = `CASE WHEN r.channel = ? THEN CASE WHEN r.profile IN (SELECT value FROM json_each(?)) THEN r.profile ELSE ? END
     ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
   const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
   const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
   immediate(db, () => {
+    db.exec('CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY)');
     db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
-    db.prepare(`INSERT OR IGNORE INTO slack_adopted (channel) SELECT DISTINCT r.channel FROM slack_relay AS r
-      WHERE r.profile <> ? AND r.channel <> ? AND r.channel NOT IN (SELECT key FROM json_each(?))`).run(main, HANDOFF_CHANNEL, JSON.stringify(Object.fromEntries(owners)));
+    const ownerJson = JSON.stringify(Object.fromEntries(owners));
+    db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)').run(ownerJson);
+    db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return;
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
@@ -466,7 +468,10 @@ export class SlackPoster {
   /** Lets replies reach channels whose messages moved here from a removed bot, by their raw Slack id. */
   adopt(ids: readonly string[]): void {
     const channels = { ...this.options.channels };
-    for (const id of ids) if (!Object.values(channels).includes(id)) channels[id] = id;
+    for (const id of ids) {
+      if (Object.values(channels).includes(id)) continue;
+      channels[Object.hasOwn(channels, id) ? `adopted:${id}` : id] = id;
+    }
     this.options.channels = channels;
   }
 

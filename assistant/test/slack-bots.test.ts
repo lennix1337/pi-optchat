@@ -358,3 +358,20 @@ test('only channels inherited from a bot are adopted; a plain channel with an ol
   t.after(() => second.close());
   assert.deepEqual(main.heldChannels(), ['CATLAS']);
 });
+
+test('a channel assigned to a bot is adopted on removal even with an empty queue, and adoption never replaces a configured alias', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') }, launch: () => {} };
+  const main = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => main.close());
+  createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] } } }).close();
+  createSlackBots({ ...options, bots: { beryl: { channels: ['CBERYL'] } } }).close();
+  assert.deepEqual(main.heldChannels(), ['CATLAS']);
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, channels: { CATLAS: 'COTHER' }, fetch: async () => assert.fail('unexpected Slack request') });
+  poster.adopt(main.heldChannels());
+  assert.equal(poster.nameOf('COTHER'), 'CATLAS', 'the configured alias keeps its destination');
+  assert.equal(poster.nameOf('CATLAS'), 'adopted:CATLAS', 'the inherited channel gets a key of its own');
+  assert.equal(poster.canSend('adopted:CATLAS'), true);
+});
