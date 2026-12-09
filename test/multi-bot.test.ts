@@ -90,6 +90,7 @@ test('Pi CLI boots the two generated RPC specs offline, in their own profiles', 
       OPTCHAT_REFRESH_TOKENS: launch.env.OPTCHAT_REFRESH_TOKENS, OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
       OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN };
     const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, env, stdio: 'pipe' });
+    const started = Date.now();
     const closed = once(child, 'close');
     const deadline = setTimeout(() => child.kill(), 18_000);
     let stderr = '';
@@ -104,9 +105,11 @@ test('Pi CLI boots the two generated RPC specs offline, in their own profiles', 
     });
     child.stdin.write(JSON.stringify({ type: 'get_state', id: 'hello' }) + '\n');
     try {
-      assert.equal((await closed)[0], 0, stderr);
+      const [code, signal] = await closed;
+      const diagnosis = () => `${id}: code=${code} signal=${signal} after ${Date.now() - started} ms; events=${JSON.stringify(records.map(event => event.type ?? event.command))}\n${stderr}`;
+      assert.equal(code, 0, diagnosis());
       assert.deepEqual(records.filter(event => event.type === 'extension_error'), []);
-      assert.ok(records.some(event => event.command === 'get_state' && event.success === true), stderr);
+      assert.ok(records.some(event => event.command === 'get_state' && event.success === true), diagnosis());
       assert.match(readFileSync(join(launch.cwd, 'status.md'), 'utf8'), new RegExp(id));
     } finally { clearTimeout(deadline); lines.close(); }
   };
