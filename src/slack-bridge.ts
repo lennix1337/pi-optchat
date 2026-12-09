@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
-import { textContent } from './transcript.ts';
+import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
 import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-policy.ts';
 import { phaseOf } from './waiting-board.ts';
@@ -760,6 +760,8 @@ export class SlackBridge {
     this.answered(null);
   }
 
+  sawReportNotice(): void { this.machineOnly = this.machineOnly ?? true; }
+
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
   sawUserMessage(text: string, message?: AgentMessage): void {
     const match = FROM_SLACK.exec(text);
@@ -774,9 +776,9 @@ export class SlackBridge {
     }
     if (wake) { this.waking = true; if (!resumed) this.wakeTopic = wakeTask(text) ?? ''; return; }
 
+    this.machineOnly = (this.machineOnly ?? true) && !match && MACHINE_NOTICE.test(text);
     if (text.startsWith(CLAIM_CHECK_PREFIX)) return;
     if (FROM_WHATSAPP.test(text)) this.whatsapp = true;
-    this.machineOnly = (this.machineOnly ?? true) && !match && MACHINE_NOTICE.test(text);
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
 
@@ -874,7 +876,7 @@ export class SlackBridge {
 
   /** `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does. */
   async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false): Promise<void> {
-    const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly !== false;
+    const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.machineOnly = undefined; this.continuationOnly = undefined;
     this.answering = undefined; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
@@ -909,7 +911,7 @@ export class SlackBridge {
       return;
     }
     if (!waking) {
-      let text = whatsapp || repeat || !this.options.everyAnswer?.() || machineOnly ? '' : last || failure(messages);
+      let text = whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages) : last || failure(messages);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1180,6 +1182,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);
     if (text !== undefined) bridge.sawUserMessage(text, message);
+    else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice();
     else bridge.assistantSaid(message);
   });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));
