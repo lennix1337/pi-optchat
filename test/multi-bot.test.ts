@@ -106,6 +106,15 @@ test('a proxy login is withheld exactly when a URL parser reads a login from it,
   assert.ok(values.some(parsedLogin) && values.some(value => !parsedLogin(value)), 'the sample holds both kinds');
 });
 
+test('a login written with fullwidth characters is withheld too, since a consumer that normalizes the value reads a login from it', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  for (const [name, value] of [['HTTPS_PROXY', 'user:pass\uFF20proxy.test:3128'], ['HTTP_PROXY', 'http://user:pass\uFF20proxy.test'], ['ALL_PROXY', 'socks5://user\uFF1Apass@proxy.test'], ['NODE_EXTRA_CA_CERTS', 'https://user:pass\uFF20host/ca.pem']] as const) {
+    assert.ok(!(name in botInheritedEnv({ [name]: value })), `${name}=${value} carries a login once normalized`);
+    assert.equal(name in botInheritedEnv({ [name]: value }, [name]), true, 'envAllow still grants it');
+  }
+  assert.ok('HTTPS_PROXY' in botInheritedEnv({ HTTPS_PROXY: 'proxy.test:3128' }), 'a plain proxy stays');
+});
+
 test('a default variable withheld for its login is reported by name, never by value', async t => {
   const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const dir = mkdtempSync(join(tmpdir(), 'optchat-withheld-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
