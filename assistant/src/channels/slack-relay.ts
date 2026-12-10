@@ -703,7 +703,7 @@ export class SlackPoster {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
       const opened = openedPath(fd);
-      if (opened !== undefined && (!inGeneratedFolder(opened) || secretPath(opened))) throw new OutboxRefused('file_changed');
+      if (opened !== undefined && opened !== real) throw new OutboxRefused('file_changed');
       if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
