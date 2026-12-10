@@ -177,6 +177,8 @@ export class SlackRelay {
   private readonly db: DatabaseSync;
   private readonly profileId: string;
   private readonly now: () => number;
+  /** False for a bot relay: the bot starts on the message itself, so the offline receipt would be false. */
+  private readonly receipts: boolean;
   /** Starts at construction: right after a service restart the open session has not polled yet, not gone away. */
   private lastRead: number;
   private poster: SlackPoster | undefined;
@@ -188,8 +190,8 @@ export class SlackRelay {
   /** The relay's effects: receipts and retirements are staged with the message; HTTP writes are recorded by `record`. */
   readonly outbox: Outbox;
 
-  constructor(options: { databasePath: string; profileId: string; now?: () => number; outbox?: OutboxOptions; warn?: (text: string) => void }) {
-    this.profileId = options.profileId; this.now = options.now ?? Date.now;
+  constructor(options: { databasePath: string; profileId: string; now?: () => number; outbox?: OutboxOptions; warn?: (text: string) => void; receipts?: boolean }) {
+    this.profileId = options.profileId; this.now = options.now ?? Date.now; this.receipts = options.receipts ?? true;
     this.lastRead = this.now();
     this.db = new DatabaseSync(options.databasePath);
     try {
@@ -265,7 +267,7 @@ export class SlackRelay {
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
+    if (!this.receipts || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, thread: message.thread ?? message.ts, ...(destination ? { destination } : {}) } });

@@ -225,13 +225,28 @@ test('reconcile and recover only touch the rows they name', withTempDir(async di
 
 
 
-function relayFixture(dir: string, now: () => number, outbox?: ConstructorParameters<typeof SlackRelay>[0]['outbox']) {
+const FAKE_BOT_TOKEN = 'xoxb' + '-disposable';
+
+function relayFixture(dir: string, now: () => number, outbox?: ConstructorParameters<typeof SlackRelay>[0]['outbox'], receipts?: boolean) {
   const f = channelFixture();
   f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
-  const relay = new SlackRelay({ databasePath: join(dir, 'relay.sqlite'), profileId: PROFILE, now, ...(outbox ? { outbox } : {}) });
+  const relay = new SlackRelay({ databasePath: join(dir, 'relay.sqlite'), profileId: PROFILE, now, ...(outbox ? { outbox } : {}), ...(receipts === undefined ? {} : { receipts }) });
   const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(Object.values(CHANNELS)), reviewLink: id => id });
   return { f, relay, channel, close() { relay.close(); f.close(); } };
 }
+
+test('a bot relay sends no offline receipt: the bot starts on the message itself', withTempDir(async dir => {
+  const now = clock();
+  const r = relayFixture(dir, now.now, undefined, false);
+  try {
+    const slack = fakeSlack(() => posted());
+    r.relay.attach(new SlackPoster({ botToken: FAKE_BOT_TOKEN, operator: 'U0OWNER', fetch: slack.fetch }));
+    now.advance(10 * 60_000);
+    assert.equal(r.channel.accept(slackEnvelope('EvBot1', 'oi?')).outcome, 'relayed');
+    await r.relay.idle();
+    assert.equal(slack.calls.length, 0);
+  } finally { r.close(); }
+}));
 
 test('a message queued while nobody reads is answered with a receipt that survives a crash before its send', withTempDir(async dir => {
   const now = clock();
