@@ -1253,3 +1253,35 @@ test('a bot that ignores the end of its input gets SIGTERM and then SIGKILL, and
   t.mock.timers.tick(5_000);
   assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM', '0:SIGKILL'], 'only the bot that survived SIGTERM is killed');
 });
+
+test('migrating an older database warns with the number of duplicate rows it dropped, and stays quiet when there were none', async t => {
+  const { reconcileSlackInbox } = await import('../src/channels/slack-relay.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const duplicated = (name: string, extra: number) => {
+    const path = join(f.dir, name);
+    const old = new DatabaseSync(path);
+    old.exec(OLDER_TABLE.replace('%s', ''));
+    const insert = old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', ?, 'U', 'C0ONE', '1.1', 'row', 'x')");
+    insert.run('Ev1');
+    for (let i = 0; i < extra; i++) insert.run('Ev1');
+    insert.run('Ev2');
+    old.close();
+    return path;
+  };
+  const warnings: string[] = [];
+  const relay = new SlackRelay({ databasePath: duplicated('relay.sqlite', 2), profileId: 'main', warn: text => warnings.push(text) });
+  t.after(() => relay.close());
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /dropped 2 duplicate/);
+  assert.deepEqual(relay.after(0, 10).map(m => m.text), ['row', 'row']);
+  const again = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: 'main', warn: text => warnings.push(text) });
+  t.after(() => again.close());
+  assert.equal(warnings.length, 1, 'an already migrated database warns no more');
+  const clean = new SlackRelay({ databasePath: duplicated('clean.sqlite', 0), profileId: 'main', warn: text => warnings.push(text) });
+  t.after(() => clean.close());
+  assert.equal(warnings.length, 1, 'no duplicate, no warning');
+  const viaReconcile: string[] = [];
+  reconcileSlackInbox(duplicated('reconcile.sqlite', 1), 'main', new Map(), new Set(), () => 0, text => viaReconcile.push(text));
+  assert.equal(viaReconcile.length, 1);
+  assert.match(viaReconcile[0]!, /dropped 1 duplicate/);
+});

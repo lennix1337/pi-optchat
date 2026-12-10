@@ -42,10 +42,10 @@ export function createSlackBots(options: {
         if (!Object.values(channels).includes(channel)) channels[freeChannelKey(channels, channel)] = channel;
       }
       const poster = new SlackPoster({ ...options.poster, channels, persona: { name: bot.name, icon: bot.icon } });
-      const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
+      const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id, ...options.warn ? { warn: options.warn } : {} });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
-    const duplicates = reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint);
+    const duplicates = reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint, options.warn);
     if (duplicates) options.warn?.(`Slack bots: ${duplicates} queued message(s) already had a copy with their new owner and were dropped as duplicates.`);
     for (const { relay, poster } of byId.values()) relay.attach(poster);
     toLaunch = [...byId.keys()].filter(hasUnread);
@@ -83,13 +83,14 @@ export function createSlackBots(options: {
 export type SlackBots = ReturnType<typeof createSlackBots>;
 
 const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI']);
-const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
-const WITHHELD_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)|^NODE_OPTIONS$/i;
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI', 'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS']);
+const BOT_ENV_PREFIXES = ['LC_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
+const WITHHELD_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i;
 
 /**
- * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) and `NODE_OPTIONS` (it can load
- * arbitrary code) pass only when the bot's own `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
+ * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) and any `NODE_*` name beyond
+ * `NODE_ENV`, `NODE_EXTRA_CA_CERTS` and `NODE_NO_WARNINGS` (`NODE_OPTIONS` and `NODE_PATH` load code) pass only when the bot's own
+ * `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
  * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
  */
 export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {

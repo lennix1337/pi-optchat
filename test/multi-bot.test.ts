@@ -57,6 +57,10 @@ test('a bot process inherits only what Pi and its providers read, never other se
     SLACK_BOT_TOKEN: 'secret', SLACK_APP_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', OPTCHAT_ASSISTANT_TOKEN: 'secret', DATABASE_URL: 'secret', GITHUB_TOKEN: 'secret', SSH_AUTH_SOCK: '/s' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HOME', 'LANG', 'LC_ALL', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'no provider key and no NODE_OPTIONS (it can load code) passes unless the bot names it');
   assert.deepEqual(Object.keys(botInheritedEnv(parent, ['ANTHROPIC_API_KEY', 'MISTRAL_*', 'NODE_OPTIONS'])).sort(), ['ANTHROPIC_API_KEY', 'HOME', 'LANG', 'LC_ALL', 'MISTRAL_API_KEY', 'NODE_OPTIONS', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'a named key or key prefix passes to that bot');
+  const node = { NODE_ENV: 'production', NODE_EXTRA_CA_CERTS: '/ca.pem', NODE_NO_WARNINGS: '1', NODE_PATH: '/lib', NODE_OPTIONS: '--require x', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_V8_COVERAGE: '/c' };
+  assert.deepEqual(Object.keys(botInheritedEnv(node)).sort(), ['NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS'], 'only the listed NODE_ names pass by default');
+  assert.deepEqual(Object.keys(botInheritedEnv(node, ['NODE_*'])).sort(), Object.keys(node).sort(), 'a bot that names the NODE_ prefix gets the rest');
+  assert.deepEqual(Object.keys(botInheritedEnv(node, ['NODE_PATH'])).sort(), ['NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS', 'NODE_PATH']);
   const saved = { ...process.env };
   Object.assign(process.env, { SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', DATABASE_URL: 'secret' });
   t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
