@@ -64,18 +64,18 @@ function addRelayColumns(db: DatabaseSync): void {
 }
 
 function rebuildRelayWithChannelKey(db: DatabaseSync): void {
-  const legacy = () => (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number; origin: string }[])
-    .some(index => index.unique && index.origin === 'u'
-      && (db.prepare(`PRAGMA index_info('${index.name}')`).all() as { name: string }[]).map(c => c.name).join() === 'profile,delivery');
-  if (!legacy()) return;
+  const columnsOf = (index: string) => (db.prepare(`PRAGMA index_info('${index}')`).all() as { name: string }[]).map(c => c.name);
+  const uniques = (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number }[]).filter(index => index.unique).map(index => ({ name: index.name, columns: columnsOf(index.name) }));
+  const looser = (columns: string[]) => columns.includes('delivery') && !columns.includes('channel');
+  if (uniques.some(index => index.columns.join() === 'profile,channel,delivery') && !uniques.some(index => looser(index.columns))) return;
   addRelayColumns(db);
-  const columnsOf = (index: string) => (db.prepare(`PRAGMA index_info('${index}')`).all() as { name: string }[]).map(c => c.name).join();
+  const dropped = new Set(uniques.filter(index => looser(index.columns)).map(index => index.name));
   const kept = (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL").all() as { name: string; sql: string }[])
-    .filter(index => index.name !== 'slack_relay_delivery' && columnsOf(index.name) !== 'profile,delivery').map(index => index.sql);
+    .filter(index => index.name !== 'slack_relay_delivery' && !dropped.has(index.name)).map(index => index.sql);
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
     CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
-    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay;
+    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY profile, channel, delivery) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
   for (const sql of kept) db.exec(sql);
@@ -266,13 +266,16 @@ export class SlackRelay {
   /**
    * Channels the coordinator inherited from a bot, recorded when the bot lost them; a channel a bot owns again is left out.
    * With `withAssigned` (no usable bots config, so nothing was reconciled) every channel ever assigned to a bot counts too,
-   * read without writing, so a start that cannot fix or write the database still keeps them out of task intake.
+   * read without writing, so a start that cannot fix or write the database still keeps them out of task intake. Channels
+   * where another profile still holds rows count too, for a database that predates the assignment tables.
    */
   heldChannels(owned: ReadonlySet<string> = new Set(), withAssigned = false): string[] {
     const wanted = withAssigned ? "('slack_adopted', 'slack_assigned')" : "('slack_adopted')";
     const tables = (this.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ${wanted}`).all() as { name: string }[]).map(t => t.name);
-    if (!tables.length) return [];
-    const rows = this.db.prepare(`${tables.map(t => `SELECT channel FROM ${t}`).join(' UNION ')} ORDER BY channel`).all() as { channel: string }[];
+    const sources = tables.map(t => `SELECT channel FROM ${t}`);
+    if (withAssigned && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) sources.push('SELECT channel FROM slack_relay WHERE profile <> ?');
+    if (!sources.length) return [];
+    const rows = this.db.prepare(`${sources.join(' UNION ')} ORDER BY channel`).all(...sources.length > tables.length ? [this.profileId] : []) as { channel: string }[];
     return rows.map(r => r.channel).filter(c => !owned.has(c) && slackProjectChannel(c));
   }
 

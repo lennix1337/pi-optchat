@@ -55,8 +55,8 @@ test('a bot process inherits only what Pi and its providers read, never other se
   const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const parent = { PATH: '/usr/bin', HOME: '/home/x', LANG: 'C', TMPDIR: '/tmp', NODE_OPTIONS: '--no-warnings', PI_OFFLINE: '1', ANTHROPIC_API_KEY: 'k1', OPENAI_API_KEY: 'k2', GEMINI_API_KEY: 'k3', GOOGLE_CLOUD_PROJECT: 'p', AWS_SECRET_ACCESS_KEY: 'secret', AZURE_CLIENT_SECRET: 'secret', MISTRAL_API_KEY: 'k4', LC_ALL: 'C',
     SLACK_BOT_TOKEN: 'secret', SLACK_APP_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', OPTCHAT_ASSISTANT_TOKEN: 'secret', DATABASE_URL: 'secret', GITHUB_TOKEN: 'secret', SSH_AUTH_SOCK: '/s' };
-  assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HOME', 'LANG', 'LC_ALL', 'NODE_OPTIONS', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'no provider key passes unless the bot names it');
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['ANTHROPIC_API_KEY', 'MISTRAL_*'])).sort(), ['ANTHROPIC_API_KEY', 'HOME', 'LANG', 'LC_ALL', 'MISTRAL_API_KEY', 'NODE_OPTIONS', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'a named key or key prefix passes to that bot');
+  assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HOME', 'LANG', 'LC_ALL', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'no provider key and no NODE_OPTIONS (it can load code) passes unless the bot names it');
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['ANTHROPIC_API_KEY', 'MISTRAL_*', 'NODE_OPTIONS'])).sort(), ['ANTHROPIC_API_KEY', 'HOME', 'LANG', 'LC_ALL', 'MISTRAL_API_KEY', 'NODE_OPTIONS', 'PATH', 'PI_OFFLINE', 'TMPDIR'], 'a named key or key prefix passes to that bot');
   const saved = { ...process.env };
   Object.assign(process.env, { SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', DATABASE_URL: 'secret' });
   t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });

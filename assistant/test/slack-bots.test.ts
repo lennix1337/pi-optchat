@@ -1125,3 +1125,68 @@ test('a Slack channel id longer than the usual eleven characters is a project ch
   const long = 'C' + '0123456789ABCDEFGHIJ'.repeat(2);
   assert.deepEqual(heldByFleet({ heldChannels: () => [] }, { invalid: true, held: [long, 'C'.repeat(80)] }, () => {}), [long]);
 });
+
+const OLDER_TABLE = 'CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL%s, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL);';
+const OLDER_SCHEMAS = [
+  ['a unique index made with CREATE UNIQUE INDEX on (profile, delivery)', `${OLDER_TABLE.replace('%s', '')} CREATE UNIQUE INDEX slack_relay_once ON slack_relay(profile, delivery);`, ['kept']],
+  ['a unique constraint on delivery alone', OLDER_TABLE.replace('%s', ' UNIQUE'), ['kept']],
+  ['no unique constraint and a duplicate row', `${OLDER_TABLE.replace('%s', '')} INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.0', 'first', 'x');`, ['first']],
+] as const;
+for (const [label, ddl, rows] of OLDER_SCHEMAS) {
+  test(`a relay opens an older database with ${label} and rebuilds it with the channel in the key`, t => {
+    const f = channelFixture(); t.after(() => f.close());
+    const databasePath = join(f.dir, 'older.sqlite');
+    const old = new DatabaseSync(databasePath);
+    old.exec(ddl);
+    if (!ddl.includes("'first'")) old.exec("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'kept', 'x')");
+    old.close();
+    const relay = new SlackRelay({ databasePath, profileId: 'main' });
+    t.after(() => relay.close());
+    assert.equal(relay.enqueue({ delivery: 'Ev1', sender: 'U', channel: 'C0TWO', ts: '2.1', text: 'same id, other channel' }), 'relayed', 'the same delivery id in another channel is a new message');
+    assert.equal(relay.enqueue({ delivery: 'Ev1', sender: 'U', channel: 'C0ONE', ts: '1.1', text: 'redelivery' }), 'duplicate');
+    assert.deepEqual(relay.after(0, 10).map(m => m.text), [...rows, 'same id, other channel']);
+    const db = new DatabaseSync(databasePath);
+    t.after(() => db.close());
+    const keys = (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number }[]).filter(index => index.unique)
+      .map(index => (db.prepare(`PRAGMA index_info('${index.name}')`).all() as { name: string }[]).map(c => c.name).join());
+    assert.deepEqual(keys, ['profile,channel,delivery'], 'the only unique key is the one with the channel');
+  });
+}
+
+test('a consumed event stays a duplicate after its channel changes owner, an unread one moved with the channel does too, and a later tap on the same post is new', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CMOVE'] } } });
+  assert.equal(first.enqueue(entry('CMOVE', '1.1', 'read by atlas', 'EvRead')), 'relayed');
+  assert.equal(first.enqueue(entry('CMOVE', '1.2', 'still unread', 'EvUnread')), 'relayed');
+  first.byId.get('atlas')!.relay.acknowledge('atlas', 1);
+  first.close();
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } });
+  t.after(() => second.close());
+  assert.equal(second.enqueue(entry('CMOVE', '1.1', 'read by atlas', 'EvRead')), 'duplicate', 'the event atlas already read is not queued again for beryl');
+  assert.equal(second.enqueue(entry('CMOVE', '1.2', 'still unread', 'EvUnread')), 'duplicate', 'the unread one moved to beryl and its redelivery is dropped');
+  assert.equal(second.enqueue(entry('CMOVE', '1.3', 'a new message', 'EvNew')), 'relayed');
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 10, second.inboxScope('beryl')).map(m => m.text), ['still unread', 'a new message']);
+});
+
+test('an unusable bots config holds the channels a removed bot left rows in, even when no assignment table exists yet', async t => {
+  const { startSlackFleet, heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const gone = new SlackRelay({ databasePath, profileId: 'gone' });
+  gone.enqueue(entry('CGONE0001', '1.1', 'left by a removed bot'));
+  gone.close();
+  const coordinator = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => coordinator.close());
+  coordinator.enqueue(entry('CMAIN0001', '1.2', 'coordinator row'));
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), '{ "bots": [1] }');
+  const fleet = startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster: { botToken: 'xoxb-fake', operator }, warn: () => {} });
+  assert.equal(fleet?.invalid, true);
+  assert.deepEqual(heldByFleet(coordinator, fleet, () => {}), ['CGONE0001'], 'the removed bot channel is held; the coordinator own channel is not');
+});

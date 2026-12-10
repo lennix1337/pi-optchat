@@ -275,7 +275,7 @@ variables Pi and its model providers read: `PATH`, `PATHEXT`, `HOME`, `USER`,
 system variables (names match without regard to case on Windows), proxy and
 certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`), `CI`, and every `LC_*`, `NODE_*`, `PI_*`, `ANTHROPIC_*`,
-`OPENAI_*` and `GEMINI_*`. A name that looks like a secret (it contains `KEY`,
+`OPENAI_*` and `GEMINI_*`, except `NODE_OPTIONS` (it can load arbitrary code, so only `envAllow` passes it). A name that looks like a secret (it contains `KEY`,
 `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL`) does not pass by default: provider
 keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GROQ_API_KEY` reach only the
 bots whose `envAllow` names them, so any tool that runs code in another bot cannot

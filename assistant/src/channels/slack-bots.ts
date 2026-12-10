@@ -85,11 +85,11 @@ export type SlackBots = ReturnType<typeof createSlackBots>;
 const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI']);
 const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
-const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i;
+const WITHHELD_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)|^NODE_OPTIONS$/i;
 
 /**
- * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) passes only when the bot's own
- * `envAllow` names it, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
+ * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) and `NODE_OPTIONS` (it can load
+ * arbitrary code) pass only when the bot's own `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
  * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
  */
 export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
@@ -100,7 +100,7 @@ export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly strin
   };
   const standard = matcher(BOT_ENV_NAMES, BOT_ENV_PREFIXES);
   const granted = matcher(envAllow.filter(entry => !entry.endsWith('*')), envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1)));
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (granted(name) || standard(name) && !SECRET_NAME.test(name))));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (granted(name) || standard(name) && !WITHHELD_NAME.test(name))));
 }
 
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
