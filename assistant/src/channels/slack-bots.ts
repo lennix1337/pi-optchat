@@ -144,10 +144,18 @@ export function botLaunch(coordinator: string, id: string, bot: BotConfig, servi
 
 function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Service, warn?: (message: string) => void) {
   const { args, cwd, env } = botLaunch(coordinator, id, bot, service, warn);
-  return spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  return spawn(process.execPath, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
 const BOT_STOP_GRACE_MS = 5_000;
+
+/** A bot is its own process group on POSIX, so a signal to the group also reaches the tools it started; a child that leads no group gets the plain signal. */
+function killGroup(child: ChildProcess, name: NodeJS.Signals) {
+  if (process.platform !== 'win32' && child.pid) {
+    try { process.kill(-child.pid, name); return; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  }
+  child.kill(name);
+}
 
 export function startBotProcesses(coordinator: string, service: Service, warn: (message: string) => void, spawnPi = spawnBot) {
   const children = new Map<string, ChildProcess>();
@@ -192,7 +200,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       children.clear();
       for (const [id, child] of running) {
         const signal = (name: NodeJS.Signals) => {
-          try { child.kill(name); } catch (error) { warn(`Could not send ${name} to Slack bot ${id} (${error instanceof Error ? error.message : String(error)}).`); }
+          try { killGroup(child, name); } catch (error) { warn(`Could not send ${name} to Slack bot ${id} (${error instanceof Error ? error.message : String(error)}).`); }
         };
         const killer = setTimeout(() => {
           const last = setTimeout(() => signal('SIGKILL'), BOT_STOP_GRACE_MS);

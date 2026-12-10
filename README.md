@@ -256,6 +256,8 @@ The ↩ undo reaction acts on the history of the bot that now owns the channel.
 After you move a channel to another bot or remove its bot, that bot cannot see
 older messages and answers that the message is not visible in its history.
 
+On shutdown the service closes each bot's input, then sends SIGTERM and, after 5 s more, SIGKILL. On POSIX a bot runs as its own process group and the signal goes to the whole group, so tools the bot started stop with it. On Windows only the bot process itself is signalled; a tool it started can outlive it.
+
 Each Pi uses its own `profiles/<bot>/`, including `AGENTS.md` and `status.md`.
 A bot's own Pi creates its profile (`config.json` and `AGENTS.md`) when it first starts; the service only makes the directory and its `sessions` folder. Models and provider quotas use
 the shared Pi agent directory, not copies inside bot profiles. `refreshTokens`
@@ -276,7 +278,7 @@ system variables (names match without regard to case on Windows), proxy and
 certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`), `CI`, `NODE_ENV`, `NODE_EXTRA_CA_CERTS`, `NODE_NO_WARNINGS`, the locale names (`LANGUAGE`, `LC_ALL`,
 `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`) and `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`,
-`PI_TELEMETRY`. A default name whose value carries a recognised login passes only through `envAllow`: a URL with `user@` (`http://user:pass@host`), or an item shaped `user[:pass]@host[:port]` (only `user:pass@host`, also after a `:` list separator, in `PATH`, `HOME`, `TMPDIR` and other path or account variables, where `foo@bar` is ordinary). The check is a best-effort pattern, not a secret scanner; another shape passes; the service log names the variable it withheld, never its value. No other `PI_*`, `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` name passes by default (`ANTHROPIC_BASE_URL`, for example, needs `envAllow`). Other `NODE_*` names (`NODE_OPTIONS`, `NODE_PATH`, ...) can load code or change trust, so only `envAllow` passes them. Only these names pass, so a secret (`*_KEY`,
+`PI_TELEMETRY`. `envAllow` is the only rule that decides what a bot inherits. As a courtesy, the service also withholds a default variable whose value looks like a login and logs the variable name, never its value: a URL with `user@`, or an item shaped `user[:pass]@host[:port]` (in `PATH`, `HOME`, `TMPDIR` and other path or account variables only `user:pass@host`, also after a `:` list separator, because `foo@bar` is ordinary there). This is a best-effort pattern, not a secret scanner and not a guarantee: other shapes pass, so keep secrets out of the default variables and name any variable you want a bot to get in `envAllow`. No other `PI_*`, `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` name passes by default (`ANTHROPIC_BASE_URL`, for example, needs `envAllow`). Other `NODE_*` names (`NODE_OPTIONS`, `NODE_PATH`, ...) can load code or change trust, so only `envAllow` passes them. Only these names pass, so a secret (`*_KEY`,
 `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `SSH_AUTH_SOCK`, `DATABASE_URL`) does not pass by default: provider
 keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GROQ_API_KEY` reach only the
 bots whose `envAllow` names them, so any tool that runs code in another bot cannot
