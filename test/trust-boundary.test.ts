@@ -9,7 +9,7 @@ import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
 import { ciProblem, directMerges, mergeRefusal, openMajors, type Exec } from '../src/merge-ci-guard.ts';
-import { reviewBody } from '../scripts/ship-review.mjs';
+import { previousFindings, promptFor, reviewBody } from '../scripts/ship-review.mjs';
 import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 
 
@@ -387,4 +387,15 @@ test('a red check whose Actions job never ran a step (GitHub refused to start it
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(legacy, zero)))!, /failing checks: ci\/legacy/, 'a status without an Actions job is not covered');
   const inFlight = { ...neverRan, statusCheckRollup: [...neverRan.statusCheckRollup, { name: 'windows', status: 'IN_PROGRESS', conclusion: '' }] };
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(inFlight, zero)))!, /retry the same merge in a few seconds; never `--admin`/, 'a red job beside a running one says to wait, not to bypass');
+});
+
+test('the Revisor sees its previous round and is told not to reverse it', () => {
+  const body = reviewBody('Corpo', { verdict: 'changes', findings: [{ severity: 'major', file: 'a.ts', line: 3, text: 'use find' }] });
+  const previous = previousFindings(body);
+  assert.equal(previous.length, 1);
+  assert.match(previous[0], /a\.ts:3/);
+  const prompt = promptFor({ title: 't', body: 'Corpo', previousRound: previous });
+  assert.match(prompt, /"previousRound":\["[^"]*a\.ts:3/);
+  assert.match(prompt, /Não inverta um pedido seu já atendido/);
+  assert.deepEqual(previousFindings('sem bloco'), []);
 });
