@@ -151,6 +151,9 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_is_credential/, folder); }
   const link = join(dir, 'inocente.md'); symlinkSync(join(dir, '.ssh', 'config'), link);
   await assert.rejects(poster.upload(link), /file_is_credential/, 'a symlink is judged by the file it points to');
+  const okLink = join(dir, 'atalho.md'); symlinkSync(join(dir, 'plano.md'), okLink);
+  await poster.upload(okLink);
+  assert.equal(sent.at(-1), 'atalho.md', 'a symlink to an allowed file still uploads');
   await assert.rejects(poster.upload('/dev/zero'), /file_outside_generated_folders/, 'devices are refused by path');
   await assert.rejects(poster.upload('/proc/self/environ'), /file_outside_generated_folders/);
   mkdirSync(join(dir, '.git')); await assert.rejects(poster.upload(file('.git/config', '[core]')), /file_is_credential/);
@@ -162,7 +165,7 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
   const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
   await assert.rejects(poster.upload(big), /file_size_not_allowed/);
-  assert.equal(sent.length, 5, 'a refused file never reaches Slack');
+  assert.equal(sent.length, 6, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {
