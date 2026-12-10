@@ -542,6 +542,25 @@ test('a failed hand-back with no bots configured warns and keeps the service sta
   assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
 });
 
+test('with no bots configured, the hand-back reports its migration notice through the service warning', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(OLDER_TABLE.replace('%s', ''));
+  const insert = old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'row', 'x')");
+  insert.run(); insert.run();
+  old.close();
+  const warnings: string[] = [];
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /dropped 1 duplicate/);
+});
+
 test('a valid bots config whose bots cannot start warns, holds the channels and keeps the service starting', async t => {
   const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
