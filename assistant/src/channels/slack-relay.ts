@@ -624,10 +624,11 @@ export class SlackPoster {
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
   async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
-    const destination = channel === undefined ? this.options.operator : this.destination(channel);
-    if (!destination) throw new OutboxRefused('unknown_channel');
     const { name, icon } = this.options.persona ?? {};
     const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
+    // A customized post addressed to a user id lands in the Slackbot notifications DM, so open the bot's own DM first.
+    const destination = channel !== undefined ? this.destination(channel) : name || icon ? await this.operatorDm() : this.options.operator;
+    if (!destination) throw new OutboxRefused('unknown_channel');
     const plan = options.approval || options.choices ? undefined : extractPlan(text);
     if (plan && canCard(plan)) {
       const body = await this.call(POST_URL, { ...identity, channel: destination, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: channel === undefined }), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }) as { ts?: unknown; channel?: unknown };
@@ -775,6 +776,15 @@ export class SlackPoster {
     const path = join(folder, `${Date.now()}-${safe}`);
     writeFileSync(path, data);
     return { path, bytes: data.length };
+  }
+
+  private dm?: string;
+
+  private async operatorDm(): Promise<string> {
+    if (this.dm) return this.dm;
+    const id = (await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id;
+    if (typeof id !== 'string' || !/^D[A-Z0-9]{2,20}$/.test(id)) throw new OutboxRefused('unknown_channel');
+    return this.dm = id;
   }
 
   private async call(url: string, payload: Record<string, unknown>, form = false): Promise<{ ts?: unknown; channel?: unknown }> {
