@@ -272,7 +272,7 @@ for (const scenario of ['least used', 'least fails', 'missing cache'] as const) 
 
 function reviewModelSection(model: string) {
   assert.ok(model);
-  return `<!-- ship:revisor:start -->\n## Revisor\n\nModelo do Revisor: ${model}\n<!-- ship:revisor:end -->`;
+  return `<!-- ship:revisor:start -->\n## Revisor\n\nRodada do Revisor: 1 de 3\nModelo do Revisor: ${model}\n<!-- ship:revisor:end -->`;
 }
 
 test('Revisor quota: hydrogen invokes agy through its PC ask adapter', t => {

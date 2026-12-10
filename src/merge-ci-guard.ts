@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commandWords, segments } from './effect-classifier.ts';
-import { REVISOR_WAITING } from './revisor-notice.ts';
+import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
 
 /**
  * A pull request is merged only over green CI. A `gh pr merge` is checked here first and runs only when every check on
@@ -69,7 +69,7 @@ export function openMajors(body?: string | null): string[] {
   const content = lines.slice(heading + 1, end).filter(line => line.trim() && line.trim() !== REVISOR_WAITING);
   if (!content.length) return [MALFORMED_REVISOR];
   return content.flatMap(line => {
-    if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line)) return [];
+    if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line) || new RegExp(`^${REVISOR_ROUND}\\d+ de \\d+`).test(line)) return [];
     if (line === 'O revisor pediu mudanças sem detalhar.') return ['sem local'];
     const finding = /^- \[[\w./-]+:(major|minor|nit|suggestion)\](?: (.+?))?: \s*\S/.exec(line);
     if (!finding) return [MALFORMED_REVISOR];

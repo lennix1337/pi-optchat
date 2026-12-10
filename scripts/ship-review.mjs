@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { REVISOR_WAITING } from '../src/revisor-notice.ts';
+import { REVISOR_MAX_ROUNDS, REVISOR_ROUND, REVISOR_WAITING } from '../src/revisor-notice.ts';
 import { scrubSecrets } from '../src/secret-scrub.ts';
 
 const DEFAULT_REVIEW_MODELS = [
@@ -207,8 +207,24 @@ export function remotePaths(diff, names) {
   return [...paths.values()];
 }
 
+/** Rounds already run on this PR: the counter of its last Revisor block, 1 for a block written before the counter existed. */
+export const reviewRounds = body => {
+  const last = [...(body ?? '').matchAll(SECTION)].at(-1);
+  if (!last) return 0;
+  const counted = new RegExp(`^${REVISOR_ROUND}(\\d+)`, 'm').exec(last[0]);
+  return counted ? Number(counted[1]) : 1;
+};
+
+/** From the last allowed round on, majors become minors: the Revisor's points stay in the PR and the merge goes ahead. */
+export function capRounds(result, round) {
+  if (round < REVISOR_MAX_ROUNDS || result.verdict !== 'changes' || result.findings.some(f => f.severity === 'blocker')) return { ...result, round };
+  return { ...result, round, verdict: 'approve', findings: result.findings.map(f => f.severity === 'major' ? { ...f, severity: 'minor' } : f) };
+}
+
 export function reviewBody(body, result) {
   const lines = [];
+  const round = result.round ?? reviewRounds(body);
+  if (round) lines.push(`${REVISOR_ROUND}${round} de ${REVISOR_MAX_ROUNDS}${round >= REVISOR_MAX_ROUNDS ? ' (limite: os pontos que sobraram ficam como aviso)' : ''}`);
   if (result.verdict === 'changes' || result.verdict === 'block') lines.push(REVISOR_WAITING);
   if (result.model) lines.push(`Modelo do Revisor: ${result.model}`);
   if (result.reason) lines.push(`Revisão de modelo pulada: ${scrub(result.reason)}`);
@@ -378,6 +394,7 @@ function runReviewer(core, source, prompt, env) {
 export async function reviewChange({ diff = '', history = '', paths = [], title = '', body = '', commitMessage = '', commitMessages = [], checks, head, checksHead, merged, localCheck, dryRun, fullDiff, skipReason, allowRules, env = process.env }) {
   const meta = [title, body, commitMessage, skipReason].filter(Boolean).join('\n');
   const previousRound = previousFindings(body);
+  const round = reviewRounds(body) + 1;
   body = originalBody(body);
   const patterns = policyPatterns(env);
   const rows = addedLines(diff);
@@ -411,5 +428,5 @@ export async function reviewChange({ diff = '', history = '', paths = [], title 
   const { model, answer } = runReviewer(core, source, prompt, env);
   const knownFiles = new Set([...paths, ...rows, ...historyRows].map(row => row.file));
   const final = core.mergeReview(unique, sanitizeModel(answer, knownFiles, patterns));
-  return { ...final, model, findings: distinctFindings(final.findings.map(f => ({ ...f, code: f.code ?? 'model_review' })), patterns) };
+  return capRounds({ ...final, model, findings: distinctFindings(final.findings.map(f => ({ ...f, code: f.code ?? 'model_review' })), patterns) }, round);
 }
