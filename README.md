@@ -272,20 +272,21 @@ array of allowed server names. An empty array or `false` disables MCP.
 A bot process does not inherit the service's environment. It receives only the
 variables Pi and its model providers read: `PATH`, `PATHEXT`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `LANG`, `TZ`, `TERM`, `TMPDIR`/`TEMP`/`TMP`, the Windows
-system variables, proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`,
-`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), `CI`, every `LC_*`, `NODE_*`, `PI_*`,
-`ANTHROPIC_*`, `OPENAI_*` and `GEMINI_*`, and the `*_API_KEY` variables of the
-other providers Pi supports (`GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`,
-`XAI_API_KEY` and similar). `AWS_*`, `AZURE_*` and `GOOGLE_CLOUD_*` stay out by
-default: they hold cloud account credentials, and a bot with code-running tools
-could read them. The provider `*_API_KEY` variables that do pass are readable by
-any tool that runs code, so give a bot that handles restricted input an explicit
-`tools.allow` list without such tools. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never pass, whatever the
-configuration. A bot that needs more, for example Bedrock, Vertex or Azure, lists
-names or prefixes (a trailing `*`) in `envAllow`:
+system variables (names match without regard to case on Windows), proxy and
+certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`), `CI`, and every `LC_*`, `NODE_*`, `PI_*`, `ANTHROPIC_*`,
+`OPENAI_*` and `GEMINI_*`. A name that looks like a secret (it contains `KEY`,
+`TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL`) does not pass by default: provider
+keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GROQ_API_KEY` reach only the
+bots whose `envAllow` names them, so any tool that runs code in another bot cannot
+read them. `AWS_*`, `AZURE_*` and `GOOGLE_CLOUD_*` stay out by default as well:
+they hold cloud account credentials. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never
+pass, whatever the configuration. A bot that needs a key, or more (for example
+Bedrock, Vertex or Azure), lists exact names or prefixes (a trailing `*`) in
+`envAllow`:
 
 ```json
-"beryl": { "channels": ["C012BERYL"], "envAllow": ["AWS_*", "GOOGLE_CLOUD_PROJECT"] }
+"beryl": { "channels": ["C012BERYL"], "envAllow": ["ANTHROPIC_API_KEY", "AWS_*", "GOOGLE_CLOUD_PROJECT"] }
 ```
 
 `envAllow` adds to the default list and is empty by default. It cannot name
@@ -301,7 +302,8 @@ channel, so a Slack redelivery of a message the old owner already received is
 dropped instead of reaching the new owner a second time. An approval or plan click
 id includes the post and the action time, so a second click on the same post is a
 new message. A choice answer is one per question post: a second tap on that post is
-a duplicate, by design (`assistant/test/slack-buttons.test.ts` pins it). A
+a duplicate, and the bot says so in the thread of the question (a redelivery
+of the first tap stays silent). A
 bot handoff has a unique id and is deduplicated only inside the profile it is
 addressed to.
 

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { clipBytes, HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
@@ -68,12 +69,17 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): void {
       && (db.prepare(`PRAGMA index_info('${index.name}')`).all() as { name: string }[]).map(c => c.name).join() === 'profile,delivery');
   if (!legacy()) return;
   addRelayColumns(db);
+  const columnsOf = (index: string) => (db.prepare(`PRAGMA index_info('${index}')`).all() as { name: string }[]).map(c => c.name).join();
+  const kept = (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL").all() as { name: string; sql: string }[])
+    .filter(index => index.name !== 'slack_relay_delivery' && columnsOf(index.name) !== 'profile,delivery').map(index => index.sql);
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
     CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
     INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
+  for (const sql of kept) db.exec(sql);
+  db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
   const restored = counter ? db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq).changes : 0;
   if (counter && !restored) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('slack_relay', ?)").run(counter.seq);
 }
@@ -182,11 +188,30 @@ export class SlackRelay {
     return 'relayed';
   }
 
+  /**
+   * Says back, in the thread of the post, that a second tap on a question already answered was not taken, so it is not lost in
+   * silence. A redelivery of the first tap (same action time) says nothing. Returns whether a notice was staged.
+   */
+  declineSecondAnswer(message: { delivery: string; channel: string; ts: string; thread: string }, text: string): boolean {
+    const first = this.db.prepare('SELECT ts FROM slack_relay WHERE delivery = ? AND channel = ?').get(message.delivery, message.channel) as { ts: string } | undefined;
+    const poster = this.poster;
+    if (!first || first.ts === message.ts || !poster) return false;
+    const destination = this.receiptDestination(poster, message.channel);
+    if (destination === null) return false;
+    immediate(this.db, () => { this.outbox.stage({ id: `declined:${message.delivery}:${message.ts}`, channel: 'slack', kind: 'receipt', payload: { text, thread: message.thread, ...(destination ? { destination } : {}) } }); });
+    this.schedule();
+    return true;
+  }
+
+  private receiptDestination(poster: SlackPoster, channel: string): string | null | undefined {
+    return channel.startsWith('D') || channel === FORWARD_CHANNEL || channel === HOME_CHANNEL ? undefined : poster.nameOf(channel);
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
     if (message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
-    const destination = message.channel.startsWith('D') || message.channel === FORWARD_CHANNEL || message.channel === HOME_CHANNEL ? undefined : poster.nameOf(message.channel);
+    const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, thread: message.thread ?? message.ts, ...(destination ? { destination } : {}) } });
   }
@@ -248,7 +273,7 @@ export class SlackRelay {
     const tables = (this.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ${wanted}`).all() as { name: string }[]).map(t => t.name);
     if (!tables.length) return [];
     const rows = this.db.prepare(`${tables.map(t => `SELECT channel FROM ${t}`).join(' UNION ')} ORDER BY channel`).all() as { channel: string }[];
-    return rows.map(r => r.channel).filter(c => !owned.has(c) && /^[CG][A-Z0-9]{2,20}$/.test(c));
+    return rows.map(r => r.channel).filter(c => !owned.has(c) && slackProjectChannel(c));
   }
 
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */

@@ -65,6 +65,10 @@ export function createSlackBots(options: {
       const id = owners.get(message.channel);
       return id === undefined ? undefined : deliver(id, message, retire);
     },
+    declineSecondAnswer(...args: Parameters<SlackRelay['declineSecondAnswer']>) {
+      const id = owners.get(args[0].channel);
+      return id === undefined ? undefined : byId.get(id)!.relay.declineSecondAnswer(...args);
+    },
     handoff(sender: string | undefined, to: string, summary: string) {
       if (!byId.has(to) || sender === to) return false;
       const id = randomUUID();
@@ -79,20 +83,24 @@ export function createSlackBots(options: {
 export type SlackBots = ReturnType<typeof createSlackBots>;
 
 const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI',
-  'GOOGLE_API_KEY', 'BASETEN_API_KEY', 'CEREBRAS_API_KEY', 'CLOUDFLARE_API_KEY', 'DEEPSEEK_API_KEY', 'FIREWORKS_API_KEY', 'GROQ_API_KEY', 'KIMI_API_KEY', 'META_API_KEY', 'MINIMAX_API_KEY', 'MISTRAL_API_KEY',
-  'MOONSHOT_API_KEY', 'NVIDIA_API_KEY', 'OPENCODE_API_KEY', 'OPENROUTER_API_KEY', 'RADIUS_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'XAI_API_KEY', 'XIAOMI_API_KEY', 'ZAI_API_KEY']);
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI']);
 const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i;
 
-/** The variables a bot inherits; on Windows names are case-insensitive (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling. */
+/**
+ * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) passes only when the bot's own
+ * `envAllow` names it, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
+ * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
+ */
 export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const fold = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
-  const names = new Set([...BOT_ENV_NAMES, ...envAllow.filter(entry => !entry.endsWith('*'))].map(fold));
-  const prefixes = [...BOT_ENV_PREFIXES, ...envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1))].map(fold);
-  return Object.fromEntries(Object.entries(env).filter(([name]) => {
-    const key = fold(name);
-    return !SERVICE_ENV.test(name) && (names.has(key) || prefixes.some(prefix => key.startsWith(prefix)));
-  }));
+  const matcher = (exact: Iterable<string>, prefixes: string[]) => {
+    const names = new Set([...exact].map(fold)), starts = prefixes.map(fold);
+    return (name: string) => names.has(fold(name)) || starts.some(prefix => fold(name).startsWith(prefix));
+  };
+  const standard = matcher(BOT_ENV_NAMES, BOT_ENV_PREFIXES);
+  const granted = matcher(envAllow.filter(entry => !entry.endsWith('*')), envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1)));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (granted(name) || standard(name) && !SECRET_NAME.test(name))));
 }
 
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
@@ -164,11 +172,13 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       stopping = true;
       for (const timer of retries.values()) clearTimeout(timer);
       retries.clear();
-      for (const child of children.values()) {
-        child.stdin?.end();
+      const running = [...children.values()];
+      children.clear();
+      for (const child of running) {
         const killer = setTimeout(() => child.kill('SIGTERM'), BOT_STOP_GRACE_MS);
         killer.unref();
         child.once('close', () => clearTimeout(killer));
+        child.stdin?.end();
       }
     },
   };

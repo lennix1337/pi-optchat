@@ -5,7 +5,7 @@ export type BotConfig = { channels: string[]; name?: string; icon?: string; tool
 export type BotsConfig = Record<string, BotConfig>;
 export const BOT_REFRESH_TOKENS = 100_000;
 export const profileId = (value: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value);
-export const slackProjectChannel = (value: unknown): value is string => typeof value === 'string' && /^[CG][A-Z0-9]{2,20}$/.test(value);
+export const slackProjectChannel = (value: unknown): value is string => typeof value === 'string' && /^[CG][A-Z0-9]{2,63}$/.test(value);
 const keys = (value: Record<string, unknown>, permitted: readonly string[]) => Object.keys(value).every(key => permitted.includes(key));
 const bounded = (value: unknown, limit: number): value is string => typeof value === 'string' && !!value.trim() && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
 const list = (value: unknown, valid: (item: unknown) => boolean) => Array.isArray(value) && value.every(valid) && new Set(value).size === value.length;

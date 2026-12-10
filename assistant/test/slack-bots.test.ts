@@ -1027,3 +1027,101 @@ test('a relay opens a legacy database that an interrupted rebuild left a spare t
   t.after(() => relay.close());
   assert.equal(relay.enqueue({ delivery: 'Ev1', sender: 'U', channel: 'C0ONE', ts: '1.1', text: 'x' }), 'duplicate', 'the row survived the rebuild');
 });
+
+test('a choice tapped in a bot channel reaches that bot over HTTP and retires the post; a second tap is answered in the thread, a redelivery is not', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  f.ledger.authorize('slack', team, operator, 'operador', f.authority);
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  const fetchSlack: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body)); calls.push({ url: String(url), body });
+    return Response.json({ ok: true, ts: '1793000000.9', channel: body.channel });
+  };
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: () => {} });
+  t.after(() => fleet.close());
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, bots: fleet, reviewLink: id => id });
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack }), bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const atlas = fleet.byId.get('atlas')!;
+  const inbox = async () => (await (await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox`, { headers: { Authorization: `Bearer ${atlas.token}`, 'X-OptChat-Bot': 'atlas' } })).json() as { messages: { text: string }[] }).messages.map(m => m.text);
+  const tap = (label: string, at: string) => channel.accept({ type: 'block_actions', team: { id: team }, api_app_id: appId, user: { id: operator }, channel: { id: 'CATLAS' },
+    container: { type: 'message', message_ts: '1793000000.5', channel_id: 'CATLAS', thread_ts: '1793000000.1' }, message: { ts: '1793000000.5', text: 'Qual caminho?' },
+    actions: [{ action_id: 'optchat_choice_0', value: label, action_ts: at }] }).outcome;
+  const said = () => calls.filter(c => c.url.endsWith('chat.postMessage') && /já tem resposta/.test(String(c.body.text)));
+
+  assert.equal(tap('Caminho A', '1793000001.1'), 'relayed');
+  assert.deepEqual(await inbox(), ['Sobre "Qual caminho?": Caminho A']);
+  await atlas.relay.idle();
+  assert.deepEqual(calls.filter(c => c.url.endsWith('chat.update')).map(c => [c.body.channel, c.body.ts]), [['CATLAS', '1793000000.5']]);
+  assert.equal(tap('Caminho A', '1793000001.1'), 'duplicate');
+  await atlas.relay.idle();
+  assert.equal(said().length, 0, 'a redelivery of the first tap says nothing');
+  assert.equal(tap('Caminho B', '1793000002.2'), 'duplicate');
+  await atlas.relay.idle();
+  assert.deepEqual(said().map(c => [c.body.channel, c.body.thread_ts, c.body.username]), [['CATLAS', '1793000000.1', 'Atlas']], 'the second tap is answered in the question thread by its bot');
+  assert.deepEqual(await inbox(), ['Sobre "Qual caminho?": Caminho A'], 'the second tap reached nobody');
+});
+
+test('a relay opening a legacy database keeps its other indexes and rebuilds in one transaction, so a failed copy leaves the old table whole', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const legacy = (name: string, text: string) => {
+    const databasePath = join(f.dir, name);
+    const old = new DatabaseSync(databasePath);
+    old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text ${text}, received_at TEXT NOT NULL, UNIQUE(profile, delivery));
+      CREATE INDEX slack_relay_by_ts ON slack_relay(ts);
+      CREATE INDEX slack_relay_delivery ON slack_relay(delivery);
+      INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', ${text === 'TEXT' ? 'NULL' : "'x'"}, 'x')`);
+    old.close();
+    return databasePath;
+  };
+  const kept = legacy('kept.sqlite', 'TEXT NOT NULL');
+  const relay = new SlackRelay({ databasePath: kept, profileId: 'main' });
+  relay.close();
+  const db = new DatabaseSync(kept);
+  const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL ORDER BY name").all() as { name: string }[]).map(i => i.name);
+  assert.deepEqual(indexes, ['slack_relay_by_ts', 'slack_relay_delivery']);
+  assert.equal((db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name).join(), 'delivery,channel');
+  db.close();
+
+  const broken = legacy('broken.sqlite', 'TEXT');
+  assert.throws(() => new SlackRelay({ databasePath: broken, profileId: 'main' }));
+  const after = new DatabaseSync(broken);
+  t.after(() => after.close());
+  assert.equal((after.prepare('SELECT count(*) AS n FROM slack_relay').get() as { n: number }).n, 1, 'the old rows are still there');
+  assert.deepEqual((after.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'slack_relay_next%'").all()), [], 'no half-built table is left');
+  assert.equal((after.prepare("PRAGMA index_list(slack_relay)").all() as { name: string }[]).some(i => i.name === 'slack_relay_by_ts'), true, 'the old table keeps its indexes');
+});
+
+test('stopping bots registers the kill timer before closing input, so a bot that exits at once is not killed later; a stopped service launches nothing', async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const killed: string[] = [];
+  const spawned: InstanceType<typeof ChildProcess>[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    const input = new PassThrough();
+    const end = input.end.bind(input);
+    input.end = ((...args: unknown[]) => { const result = end(...args as []); child.emit('close', 0); return result; }) as typeof input.end;
+    child.stdin = input;
+    child.kill = (signal?: NodeJS.Signals | number) => { killed.push(String(signal)); return true; };
+    spawned.push(child);
+    return child as never;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.launch('atlas', bots.atlas, () => true);
+  processes.stop();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(killed, [], 'the bot closed when its input ended and no kill follows');
+  processes.launch('beryl', bots.beryl, () => true);
+  assert.equal(spawned.length, 1, 'no bot starts after stop');
+});
+
+test('a Slack channel id longer than the usual eleven characters is a project channel and is held when its bot is lost', async () => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const long = 'C' + '0123456789ABCDEFGHIJ'.repeat(2);
+  assert.deepEqual(heldByFleet({ heldChannels: () => [] }, { invalid: true, held: [long, 'C'.repeat(80)] }, () => {}), [long]);
+});
