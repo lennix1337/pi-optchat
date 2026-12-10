@@ -29,13 +29,17 @@ test('closing or dropping needs a merged PR or commit link, or the operator quot
   try {
     const a = addCommitment(dir, { text: 'a', source: '1', next: 'x' }, T0), b = addCommitment(dir, { text: 'b', source: '1', next: 'x' }, T0);
     const c = addCommitment(dir, { text: 'c', source: '1', next: 'x' }, T0);
-    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'done', evidence: 'tests pass, looks done' }, T0), /merged PR or commit link/);
-    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped' }, T0), /merged PR or commit link/);
+    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'done', evidence: 'tests pass, looks done' }, T0), /PR or commit link that shipped it/);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped' }, T0), /PR or commit link that shipped it/);
     assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator asked why it is here' }, T0), /operator's order quoted/);
     updateCommitment(dir, { id: a.id, status: 'done', evidence: 'merged https://github.com/o/r/commit/abc1234' }, T0);
     updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove"' }, T0);
     updateCommitment(dir, { id: c.id, status: 'done', evidence: 'https://github.com/o/r/pull/7 MERGED' }, T0);
     assert.deepEqual(readCommitments(dir).map(i => i.status), ['done', 'dropped', 'done']);
+    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'dropped', evidence: 'never mind' }, T0), /PR or commit link that shipped it/, 'done -> dropped needs proof too');
+    const d = addCommitment(dir, { text: 'd', source: '1', next: 'x', links: { prs: ['o/r#9'] } }, T0);
+    assert.throws(() => updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/7' }, T0), /linked PRs/, 'an unrelated PR does not close a PR-linked item');
+    updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/9 merged' }, T0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

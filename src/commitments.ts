@@ -66,9 +66,18 @@ const MAX_LINKED = 5;
 const MAX_SEEN = 20;
 const PR_REF = /^[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 export const closed = (s: CommitmentStatus) => s === 'done' || s === 'dropped';
-/** Closing or dropping a commitment cites a merged PR or commit link, or quotes the operator's order. */
+/** Closing or dropping a commitment cites the PR or commit that shipped it (one of its linked PRs when it has any), or quotes the operator's order. */
 export const CLOSE_PROOF = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})|\b(?:operator|operador)\s*:\s*["“][^"”]{2,}["”]/i;
-const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the merged PR or commit link (https://github.com/owner/repo/pull/N) or the operator\'s order quoted as operator: "his words".';
+const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“][^"”]{2,}["”]/i;
+const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
+const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any) or the operator\'s order quoted as operator: "his words".';
+export function closeProven(evidence: string, prs: readonly string[] = []) {
+  if (OPERATOR_QUOTE.test(evidence)) return true;
+  if (!CLOSE_PROOF.test(evidence)) return false;
+  if (!prs.length) return true;
+  const linked = new Set(prs.map(pr => pr.toLowerCase()));
+  return [...evidence.matchAll(PR_URL)].some(([, repo, n]) => linked.has(`${repo}#${n}`.toLowerCase())) || /\/commit\/[0-9a-f]{7,40}/i.test(evidence);
+}
 const clip = (s: string, max = MAX_TEXT) => clean(s, max);
 
 const isText = (value: unknown): value is string => typeof value === 'string';
@@ -204,7 +213,7 @@ export function updateCommitment(dir: string, input: UpdateInput, now = Date.now
   const old = items.find(c => c.id === input.id);
   if (!old) throw new Error(`No commitment ${input.id}`);
   if (input.status === 'done' && !input.evidence && !old.evidence) throw new Error('Closing as done needs evidence: what was observed that proves it.');
-  if (input.status && closed(input.status) && !closed(old.status) && !CLOSE_PROOF.test(input.evidence ?? '')) throw new Error(CLOSE_REFUSAL);
+  if (input.status && closed(input.status) && input.status !== old.status && !closeProven(input.evidence ?? old.evidence ?? '', old.links?.prs)) throw new Error(CLOSE_REFUSAL);
   const at = iso(now), due = dueAt(input, now), choices = choicesOf(input.choices), links = linksOf(input.links, old.links);
   const project = projectOf(input.project), { choices: oldChoices, links: _links, project: oldProject, ...rest } = old;
   const updated: Commitment = {
