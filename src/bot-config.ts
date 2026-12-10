@@ -1,7 +1,7 @@
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export type BotTools = { allow?: string[]; deny?: string[] };
-export type BotConfig = { channels: string[]; name?: string; icon?: string; tools?: BotTools; mcp?: string[] | false; refreshTokens?: number };
+export type BotConfig = { channels: string[]; name?: string; icon?: string; tools?: BotTools; mcp?: string[] | false; refreshTokens?: number; envAllow?: string[] };
 export type BotsConfig = Record<string, BotConfig>;
 export const BOT_REFRESH_TOKENS = 100_000;
 export const profileId = (value: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value);
@@ -11,6 +11,8 @@ const bounded = (value: unknown, limit: number): value is string => typeof value
 const list = (value: unknown, valid: (item: unknown) => boolean) => Array.isArray(value) && value.every(valid) && new Set(value).size === value.length;
 const tool = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(value);
 const server = (value: unknown) => bounded(value, 128);
+export const SERVICE_ENV = /^(SLACK_|OPTCHAT_ASSISTANT_)/;
+const envName = (value: unknown) => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}\*?$/.test(value) && !SERVICE_ENV.test(value);
 const icon = (value: unknown) => bounded(value, 2048) && (/^:[a-z0-9_+-]+:$/.test(value) || URL.canParse(value) && new URL(value).protocol === 'https:');
 
 export function validateBots(value: unknown, coordinator: string): void {
@@ -18,12 +20,13 @@ export function validateBots(value: unknown, coordinator: string): void {
   if (!record(value)) throw new Error('bots must be an object keyed by profile id');
   const channels = new Set<string>();
   for (const [id, bot] of Object.entries(value)) {
-    if (!profileId(id) || id === coordinator || !record(bot) || !keys(bot, ['channels', 'name', 'icon', 'tools', 'mcp', 'refreshTokens'])
+    if (!profileId(id) || id === coordinator || !record(bot) || !keys(bot, ['channels', 'name', 'icon', 'tools', 'mcp', 'refreshTokens', 'envAllow'])
       || !list(bot.channels, slackProjectChannel)
       || bot.name !== undefined && !bounded(bot.name, 80)
       || bot.icon !== undefined && !icon(bot.icon)
       || bot.tools !== undefined && (!record(bot.tools) || !keys(bot.tools, ['allow', 'deny'])
         || bot.tools.allow !== undefined && !list(bot.tools.allow, tool) || bot.tools.deny !== undefined && !list(bot.tools.deny, tool))
+      || bot.envAllow !== undefined && !list(bot.envAllow, envName)
       || bot.mcp !== undefined && bot.mcp !== false && !list(bot.mcp, server)
       || bot.refreshTokens !== undefined && (!Number.isSafeInteger(bot.refreshTokens) || Number(bot.refreshTokens) <= 0)) {
       throw new Error('Invalid bots entry: expected a distinct profile id, Slack channel IDs and valid bot settings');

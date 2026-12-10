@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
+import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, SERVICE_ENV, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { profilePath } from '../../../src/profile-home.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
@@ -84,8 +84,10 @@ const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SH
   'MOONSHOT_API_KEY', 'NVIDIA_API_KEY', 'OPENCODE_API_KEY', 'OPENROUTER_API_KEY', 'RADIUS_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'XAI_API_KEY', 'XIAOMI_API_KEY', 'ZAI_API_KEY']);
 const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
 
-export function botInheritedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => BOT_ENV_NAMES.has(name) || BOT_ENV_PREFIXES.some(prefix => name.startsWith(prefix))));
+export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = []): NodeJS.ProcessEnv {
+  const names = new Set([...BOT_ENV_NAMES, ...envAllow.filter(entry => !entry.endsWith('*'))]);
+  const prefixes = [...BOT_ENV_PREFIXES, ...envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1))];
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (names.has(name) || prefixes.some(prefix => name.startsWith(prefix)))));
 }
 
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
@@ -105,7 +107,7 @@ export function botLaunch(coordinator: string, id: string, bot: BotConfig, servi
   if (bot.mcp !== undefined) args.push('--no-mcp');
   if (Array.isArray(bot.mcp) && bot.mcp.length) args.push('-e', fileURLToPath(new URL('../../../src/bot-mcp.ts', import.meta.url)));
   return { args, cwd: dir, env: {
-    ...botInheritedEnv(process.env), PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
+    ...botInheritedEnv(process.env, bot.envAllow), PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
     OPTCHAT_REFRESH_TOKENS: String(bot.refreshTokens ?? BOT_REFRESH_TOKENS), OPTCHAT_BOT_ENDPOINT: service.endpoint,
     OPTCHAT_BOT_TOKEN: botToken(service.token, id), OPTCHAT_BOT_CONFIG: JSON.stringify(bot),
   } };

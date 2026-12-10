@@ -31,8 +31,11 @@ test('profile config validates bot ids, channel ownership, tool policies and ref
   assert.equal(loadConfig(dir).bots, undefined);
   write(bots);
   assert.deepEqual(loadConfig(dir).bots, bots);
+  const withEnv = { ...bots, atlas: { ...bots.atlas, envAllow: ['AWS_*', 'MY_PROXY'] } };
+  write(withEnv);
+  assert.deepEqual(loadConfig(dir).bots, withEnv);
   const base = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
-  for (const invalid of [null, { '../atlas': bots.atlas }, { coordinator: bots.atlas }, { atlas: bots.atlas, beryl: { channels: ['CATLAS'] } }, { atlas: { channels: ['DATLAS'] } }, { atlas: { ...bots.atlas, refreshTokens: 0 } }, { atlas: { ...bots.atlas, tools: { deny: ['read,bash'] } } }, { atlas: { ...bots.atlas, mcp: true } }, { atlas: { channels: ['CATLAS'], tools: { deny: ['bash'] } } }]) {
+  for (const invalid of [null, { '../atlas': bots.atlas }, { coordinator: bots.atlas }, { atlas: bots.atlas, beryl: { channels: ['CATLAS'] } }, { atlas: { channels: ['DATLAS'] } }, { atlas: { ...bots.atlas, refreshTokens: 0 } }, { atlas: { ...bots.atlas, tools: { deny: ['read,bash'] } } }, { atlas: { ...bots.atlas, mcp: true } }, { atlas: { channels: ['CATLAS'], tools: { deny: ['bash'] } } }, { atlas: { ...bots.atlas, envAllow: ['SLACK_BOT_TOKEN'] } }, { atlas: { ...bots.atlas, envAllow: ['OPTCHAT_ASSISTANT_*'] } }, { atlas: { ...bots.atlas, envAllow: ['bad name'] } }, { atlas: { ...bots.atlas, envAllow: '*' } }]) {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...base, bots: invalid }));
     assert.throws(() => loadConfig(dir), /bots/);
   }
@@ -60,6 +63,20 @@ test('a bot process inherits only what Pi and its providers read, never other se
   for (const name of ['SLACK_BOT_TOKEN', 'OPTCHAT_ASSISTANT_STOP_FILE', 'DATABASE_URL']) assert.equal(env[name], undefined, name);
   assert.equal(env.PATH, process.env.PATH);
   assert.equal(env.OPTCHAT_PROFILE, 'atlas');
+});
+
+test('envAllow adds names and prefixes to the default allowlist, and service secrets never pass', async t => {
+  const { dir } = profiles(t);
+  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parent = { PATH: '/usr/bin', AWS_PROFILE: 'p', AWS_REGION: 'r', AZURE_TENANT_ID: 't', MY_PROXY: 'x', MY_OTHER: 'y', SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_TOKEN: 'secret' };
+  assert.deepEqual(Object.keys(botInheritedEnv(parent)), ['PATH'], 'default stays closed');
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['AWS_*', 'MY_PROXY', 'SLACK_*', 'OPTCHAT_ASSISTANT_TOKEN'])).sort(), ['AWS_PROFILE', 'AWS_REGION', 'MY_PROXY', 'PATH']);
+  const saved = { ...process.env };
+  Object.assign(process.env, { AWS_PROFILE: 'p', MY_OTHER: 'y' });
+  t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
+  const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', { ...bots.atlas, envAllow: ['AWS_*'] }, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
+  assert.equal(env.AWS_PROFILE, 'p');
+  assert.equal(env.MY_OTHER, undefined);
 });
 
 test('two bot profiles keep their own originals and undo boundaries', async t => {

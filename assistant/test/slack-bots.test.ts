@@ -932,3 +932,15 @@ test('a relay whose database cannot be migrated closes its handle before the con
   assert.throws(() => new SlackRelay({ databasePath, profileId: PROFILE }));
   assert.equal(openHandles(), 0);
 });
+
+test('a click is identified by channel, post and action time: a repeat of that id in another profile is a duplicate, a later click on the same post is not', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const coordinator = new SlackRelay({ databasePath, profileId: PROFILE });
+  const bot = new SlackRelay({ databasePath, profileId: 'atlas' });
+  t.after(() => { coordinator.close(); bot.close(); });
+  const click = (at: string) => ({ delivery: `click:C0ATLAS:9.9:${at}`, sender: 'U0OWNER', channel: 'C0ATLAS', ts: at, thread: '9.9', text: 'Caminho A' });
+  assert.equal(coordinator.enqueue(click('5.1')), 'relayed');
+  assert.equal(bot.enqueue(click('5.1')), 'duplicate', 'the same click delivered again after a channel changed owner');
+  assert.equal(bot.enqueue(click('5.2')), 'relayed', 'a second click on the same post has its own action time');
+});

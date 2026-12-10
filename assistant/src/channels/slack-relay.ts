@@ -161,7 +161,7 @@ export class SlackRelay {
    * answers commit in one transaction, so a crash after the commit still sends them, once, and a crash before it sends nothing.
    * A Slack event or click is a duplicate in its channel whichever profile holds it now: `reconcileSlackInbox` moves rows between
    * profiles and keeps their channel, so a per-profile check would take a redelivery of a consumed message as new. The same id in
-   * another channel is a different message. A handoff is addressed to one profile, so its id is a duplicate only in that profile.
+   * another channel is a different message. A click id carries its channel, post and action time, so a repeat of that id is the same click and a later click on the same post is new. A handoff is addressed to one profile, so its id is a duplicate only in that profile.
    */
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;

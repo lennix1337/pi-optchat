@@ -269,9 +269,37 @@ run code or delegate work can exercise other capabilities. This policy is not an
 OS sandbox. Omit `mcp` to inherit Pi’s normal MCP configuration, or set it to an
 array of allowed server names. An empty array or `false` disables MCP.
 
+A bot process does not inherit the service's environment. It receives only the
+variables Pi and its model providers read: `PATH`, `PATHEXT`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `LANG`, `TZ`, `TERM`, `TMPDIR`/`TEMP`/`TMP`, the Windows
+system variables, proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), `CI`, every `LC_*`, `NODE_*`, `PI_*`,
+`ANTHROPIC_*`, `OPENAI_*` and `GEMINI_*`, and the `*_API_KEY` variables of the
+other providers Pi supports (`GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`,
+`XAI_API_KEY` and similar). `AWS_*`, `AZURE_*` and `GOOGLE_CLOUD_*` stay out by
+default: they hold cloud account credentials, and a bot with code-running tools
+could read them. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never pass, whatever the
+configuration. A bot that needs more, for example Bedrock, Vertex or Azure, lists
+names or prefixes (a trailing `*`) in `envAllow`:
+
+```json
+"beryl": { "channels": ["C012BERYL"], "envAllow": ["AWS_*", "GOOGLE_CLOUD_PROJECT"] }
+```
+
+`envAllow` adds to the default list and is empty by default. It cannot name
+`SLACK_*` or `OPTCHAT_ASSISTANT_*` variables; such a config is invalid.
+
 When a channel changes bot owners, the assistant moves unread inbox messages to
 the new owner at startup. Already read messages are not moved. Bots cannot read
 queued messages from channels they no longer own.
+
+A Slack event or click is deduplicated by its delivery id and channel across all
+profiles, on purpose: moving a channel to another owner keeps the message's
+channel, so a Slack redelivery of a message the old owner already received is
+dropped instead of reaching the new owner a second time. A click id includes the
+post and the action time, so a second click on the same post is a new message. A
+bot handoff has a unique id and is deduplicated only inside the profile it is
+addressed to.
 
 `bot_handoff` queues a short summary for a configured peer, bounded by the same
 8 KiB envelope as other handoffs. It does not copy conversation history or post
