@@ -115,6 +115,16 @@ test('a login written with fullwidth characters is withheld too, since a consume
   assert.ok('HTTPS_PROXY' in botInheritedEnv({ HTTPS_PROXY: 'proxy.test:3128' }), 'a plain proxy stays');
 });
 
+test('a scheme-less login is withheld from every default variable, not only from the proxy ones', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  for (const name of ['SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'TMPDIR', 'LANGUAGE']) {
+    assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' })), `${name} carries a login`);
+    assert.equal(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' }, [name]), true, 'envAllow still grants it');
+  }
+  const paths = { PATH: '/usr/bin:/opt/node@20/bin', SSL_CERT_DIR: '/etc/ssl/certs:/opt/ca@2', HOME: '/home/user@corp', TEMP: 'C:\\Users\\a@b\\Temp' };
+  assert.deepEqual(Object.keys(botInheritedEnv(paths)).sort(), Object.keys(paths).sort(), 'paths with an @ carry no login');
+});
+
 test('a default variable withheld for its login is reported by name, never by value', async t => {
   const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const dir = mkdtempSync(join(tmpdir(), 'optchat-withheld-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

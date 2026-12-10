@@ -118,7 +118,8 @@ function migrationWarning({ dropped, renamed, lost }: Migrated): string | undefi
 /**
  * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen on channels a bot ever owned (their retention restarts at the handoff), with fresh sequence numbers beyond its checkpoint. A channel with
  * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
- * handoff to a bot that no longer exists also goes to `main`.
+ * handoff to a bot that no longer exists also goes to `main`. Call it only before any bot of the fleet is launched: it reads each bot's cursor file inside
+ * the write transaction, and a running bot could advance that cursor afterwards (`createSlackBots` is the one caller and a test pins the order).
  */
 export function reconcileSlackInbox(databasePath: string, main: string, owners: ReadonlyMap<string, string>, bots: ReadonlySet<string>, checkpoint: (profile: string) => number, warn: (text: string) => void = console.warn): number {
   const db = new DatabaseSync(databasePath);

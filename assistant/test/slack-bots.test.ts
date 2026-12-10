@@ -1610,6 +1610,28 @@ test('an unread row that goes to another bot and comes back before it was read i
   assert.deepEqual(again.byId.get('atlas')!.relay.after(0, 10, again.inboxScope('atlas')).map(m => m.text), ['unread twice moved']);
 });
 
+test('a message moved to another bot, read and pruned there, is still a duplicate when the channel goes back and Slack redelivers it', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'handoff-read-back.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const open = (bots: Record<string, { channels: string[] }>) => createSlackBots({ ...options, bots });
+  const atlas = open({ atlas: { channels: ['CRBACK'] } });
+  assert.equal(atlas.enqueue(entry('CRBACK', '1.1', 'moves, is read by beryl')), 'relayed');
+  atlas.close();
+  const beryl = open({ beryl: { channels: ['CRBACK'] } });
+  const read = beryl.byId.get('beryl')!.relay.after(0, 10, beryl.inboxScope('beryl'));
+  assert.deepEqual(read.map(m => m.text), ['moves, is read by beryl']);
+  beryl.byId.get('beryl')!.relay.acknowledge('beryl', read[0]!.seq);
+  beryl.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.prepare('DELETE FROM slack_relay WHERE profile = ?').run('beryl');
+  const again = open({ atlas: { channels: ['CRBACK'] } }); t.after(() => again.close());
+  assert.equal(again.enqueue(entry('CRBACK', '1.1', 'moves, is read by beryl')), 'duplicate', 'atlas gets the id back from beryl, so the redelivery does not run the message twice');
+  assert.equal(again.byId.get('atlas')!.relay.after(0, 10, again.inboxScope('atlas')).length, 0);
+});
+
 test('a bot whose cursor file is missing and whose database has no slack_acked gets the same rows after a move as it would read itself', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
