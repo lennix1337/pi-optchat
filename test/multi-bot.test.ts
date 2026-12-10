@@ -124,8 +124,18 @@ test('a scheme-less login is withheld from every default variable, not only from
   const named = { PATH: 'foo@bar', HOME: 'user@host', TMPDIR: 'a@c', USERPROFILE: 'u@h', USER: 'me@corp' };
   assert.deepEqual(Object.keys(botInheritedEnv(named)).sort(), Object.keys(named).sort(), 'a path or account variable keeps a value shaped like a login: the bot needs it to start');
   for (const name of ['PATH', 'HOME', 'TMPDIR', 'USER', 'SHELL']) assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test' })), `${name} carries a password login`);
+  for (const name of ['PATH', 'TMPDIR', 'HOME']) for (const login of ['/usr/bin:user:pass@host.test', '/usr/bin:user:pass＠host.test', '/usr/bin:user：pass＠host.test:3128', 'user:pass＠host.test', 'C:\\Windows;user:pass＠host.test']) {
+    assert.ok(!(name in botInheritedEnv({ [name]: login })), `${name}=${login} carries a login, also behind a list separator or written with fullwidth characters`);
+  }
   const paths = { PATH: '/usr/bin:/opt/node@20/bin', SSL_CERT_DIR: '/etc/ssl/certs:/opt/ca@2', HOME: '/home/user@corp', TEMP: 'C:\\Users\\a@b\\Temp' };
   assert.deepEqual(Object.keys(botInheritedEnv(paths)).sort(), Object.keys(paths).sort(), 'paths with an @ carry no login');
+});
+
+test('service variables never reach a bot, whatever the case and even when envAllow names them', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parent = { PATH: '/usr/bin', slack_bot_token: 's', Slack_App_Token: 's', SLACK_SIGNING_SECRET: 's', optchat_assistant_token: 's', OPTCHAT_ASSISTANT_STOP_FILE: '/x' };
+  assert.deepEqual(Object.keys(botInheritedEnv(parent)), ['PATH']);
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['slack_bot_token', 'Slack_App_Token', 'SLACK_*', 'OPTCHAT_ASSISTANT_*', 'optchat_assistant_token', 'OPTCHAT_ASSISTANT_STOP_FILE'])), ['PATH']);
 });
 
 test('a default variable withheld for its login is reported by name, never by value', async t => {

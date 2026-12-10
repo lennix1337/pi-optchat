@@ -91,7 +91,7 @@ const USERINFO_AT_HOST = /^[^\s/\\?#:@]+(?::[^\s/\\?#]*)?@(?:\[[0-9a-f:.]+\]|[^\
 const proxyLogin = (value: string) => value.split(/[\s,;]+/).some(item => USERINFO_AT_HOST.test(item));
 const PATH_NAMES = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|TMPDIR|TEMP|TMP|SYSTEMROOT|WINDIR|USERPROFILE|APPDATA|LOCALAPPDATA|COMSPEC)$/i;
 const PASSWORD_AT_HOST = /^[^\s/\\?#:@]+:[^\s/\\?#]+@(?:\[[0-9a-f:.]+\]|[^\s/\\?#:@]+)(?::\d+)?$/i;
-const withPassword = (value: string) => value.split(/[\s,;]+/).some(item => PASSWORD_AT_HOST.test(item));
+const withPassword = (value: string) => value.split(/[\s,;]+/).some(item => item.split(':').some((_, from, parts) => PASSWORD_AT_HOST.test(parts.slice(from).join(':'))));
 const loginIn = (name: string, value: string) => URL_LOGIN.test(value) || (PATH_NAMES.test(name) ? withPassword(value) : proxyLogin(value));
 const embedsLogin = (name: string, value = '') => loginIn(name, value) || loginIn(name, value.normalize('NFKC'));
 
