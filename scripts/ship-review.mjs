@@ -207,23 +207,24 @@ export function remotePaths(diff, names) {
   return [...paths.values()];
 }
 
-/** Rounds already run on this PR: the counter of its last Revisor block, 2 for a block written before the counter existed. */
+/** Rounds already run on this PR: the counter of its last Revisor block, 1 for a block written before the counter existed. */
 export const reviewRounds = body => {
   const last = [...(body ?? '').matchAll(SECTION)].at(-1);
   if (!last) return 0;
   const counted = new RegExp(`^${REVISOR_ROUND}(\\d+)`, 'm').exec(last[0]);
-  return counted ? Number(counted[1]) : 2;
+  return counted ? Number(counted[1]) : 1;
 };
 
 /** From the last allowed round on, majors become minors: the Revisor's points stay in the PR and the merge goes ahead. */
 export function capRounds(result, round) {
-  if (round < REVISOR_MAX_ROUNDS || result.verdict !== 'changes') return { ...result, round };
+  if (round < REVISOR_MAX_ROUNDS || result.verdict !== 'changes' || result.findings.some(f => f.severity === 'blocker')) return { ...result, round };
   return { ...result, round, verdict: 'approve', findings: result.findings.map(f => f.severity === 'major' ? { ...f, severity: 'minor' } : f) };
 }
 
 export function reviewBody(body, result) {
   const lines = [];
-  if (result.round) lines.push(`${REVISOR_ROUND}${result.round} de ${REVISOR_MAX_ROUNDS}${result.round >= REVISOR_MAX_ROUNDS ? ' (limite: os pontos que sobraram ficam como aviso)' : ''}`);
+  const round = result.round ?? reviewRounds(body);
+  if (round) lines.push(`${REVISOR_ROUND}${round} de ${REVISOR_MAX_ROUNDS}${round >= REVISOR_MAX_ROUNDS ? ' (limite: os pontos que sobraram ficam como aviso)' : ''}`);
   if (result.verdict === 'changes' || result.verdict === 'block') lines.push(REVISOR_WAITING);
   if (result.model) lines.push(`Modelo do Revisor: ${result.model}`);
   if (result.reason) lines.push(`Revisão de modelo pulada: ${scrub(result.reason)}`);

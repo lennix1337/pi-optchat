@@ -424,5 +424,11 @@ test('after three Revisor rounds its majors stay as notes and the merge guard le
   assert.deepEqual(openMajors(body), []);
   assert.equal(capRounds({ verdict: 'block', findings: [] }, 5).verdict, 'block', 'a blocker never expires');
   const legacy = '<!-- ship:revisor:start -->\n## Revisor\n\n- [model_review:major] x.ts:1: velho\n<!-- ship:revisor:end -->';
-  assert.equal(reviewRounds(legacy), 2, 'a block from before the counter counts as two rounds');
+  assert.equal(reviewRounds(legacy), 1, 'a block from before the counter counts as one round');
+  const withBlocker = capRounds({ verdict: 'changes', findings: [major, { ...major, severity: 'blocker' as const }] }, 3);
+  assert.equal(withBlocker.verdict, 'changes', 'a blocker keeps the verdict at the cap');
+  assert.equal(withBlocker.findings[0].severity, 'major');
+  assert.equal(capRounds(changes, 4).verdict, 'approve', 'past the cap the majors stay notes');
+  const skipped = reviewBody(second, { verdict: 'approve', findings: [], reason: 'sem modelo' });
+  assert.equal(reviewRounds(skipped), 2, 'a result without a round keeps the counter of the block it replaces');
 });
