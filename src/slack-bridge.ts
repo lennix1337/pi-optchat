@@ -1107,7 +1107,7 @@ export class SlackBridge {
     try { await this.options.request(owner, '/v1/slack/upload', { path, threadTs, ...(channel ? { channel } : {}) }); }
     catch (error) {
 
-      const why = error instanceof HttpError && error.status === 502 ? 'Slack or the service refused it (any file up to 50 MB at an absolute path in /tmp, ~/projetos, ~/scratch, ~/Downloads, ~/Documents or ~/.optchat*, never a credential file or a text holding a secret; the Slack app needs the files:write scope)' : error instanceof Error ? error.message : String(error);
+      const why = error instanceof HttpError && error.status === 502 ? 'Slack or the service refused it (any file up to 50 MB at an absolute path in /tmp, ~/projetos, ~/scratch, ~/Downloads or ~/Documents, never a credential file or a text holding a secret; the Slack app needs the files:write scope)' : error instanceof Error ? error.message : String(error);
       throw new Error(`The message was sent, but the file ${path} was not: ${why}`);
     }
   }
@@ -1218,7 +1218,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     parameters: Type.Object({
       text: Type.String({ minLength: 1, maxLength: 20000 }),
       channel: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,79}$', description: 'Project channel name without #, or dm; omit to follow the work.' })),
-      files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 4, description: 'Absolute paths of generated files (in /tmp, ~/projetos, ~/scratch, ~/Downloads, ~/Documents or ~/.optchat*) (pictures, PDF, Markdown, CSV, ZIP...; 50 MB each; credential files and texts holding secrets are refused) to attach under the message.' })),
+      files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 4, description: 'Absolute paths of generated files (in /tmp, ~/projetos, ~/scratch, ~/Downloads or ~/Documents) (pictures, PDF, Markdown, CSV, ZIP...; 50 MB each; credential files and texts holding secrets are refused) to attach under the message.' })),
       choices: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 75 }), { minItems: 2, maxItems: 5, description: 'One-tap answer buttons under the message (2-5 short labels, the recommended one first; a denial such as "N\u00e3o" or "Parar" shows in red). The tap comes back as his reply. Use when you ask him to pick.' })),
       topic: Type.Optional(Type.String({ pattern: '^[\\w.#:/-]{1,80}$', description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
     }, { additionalProperties: false }),

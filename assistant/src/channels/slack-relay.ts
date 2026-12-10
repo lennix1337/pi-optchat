@@ -358,7 +358,7 @@ const MAX_DOWNLOAD = 50 * 1024 * 1024;
 const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
 const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
 const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
-const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents', '.optchat', '.optchat-assistant'];
+const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
 const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))].flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
 const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
 const MAX_UPLOAD = 50 * 1024 * 1024;
