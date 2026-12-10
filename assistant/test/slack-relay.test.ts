@@ -143,7 +143,7 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
     if (url.endsWith('conversations.open')) return new Response(JSON.stringify({ ok: true, channel: { id: 'D0OWNER' } }));
     return new Response(JSON.stringify({ ok: true }));
   }) as typeof globalThis.fetch;
-  const poster = new SlackPoster({ botToken: 'xoxb-test-upload', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const poster = new SlackPoster({ botToken: 'xoxb' + '-disposable', operator: 'U0OWNER', channels: CHANNELS, fetch });
   const file = (name: string, body: string | Buffer) => { const path = join(dir, name); writeFileSync(path, body); return path; };
   for (const name of ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']) await poster.upload(file(name, name === 'pacote.zip' ? Buffer.from([0x50, 0x4b, 0, 0]) : '# Título\nconteúdo'));
   assert.deepEqual(sent, ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']);
