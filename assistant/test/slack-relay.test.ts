@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SlackChannel } from '../src/channels/slack.ts';
@@ -128,11 +128,41 @@ test('the poster uploads a picture through the external flow into a channel thre
   await poster.upload(png);
   assert.equal(JSON.parse(calls.at(-1)!.body).channel_id, 'D0OWNER', 'without a channel the DM is opened by the operator id');
   const before = calls.length;
-  await assert.rejects(poster.upload(secret), /file_type_not_allowed/);
+  await assert.rejects(poster.upload(secret), /file_is_credential/);
   await assert.rejects(poster.upload('relativo.png'), /file_type_not_allowed/);
   await assert.rejects(poster.upload(join(dir, 'nada.png')), /file_not_found/);
   await assert.rejects(poster.upload(png, { channel: 'C0DENTAI' }), /unknown_channel/);
   assert.equal(calls.length, before, 'a refused file never reaches Slack');
+});
+
+test('the poster attaches any generated file, PDF and Markdown included, but never a credential file or a text holding a secret', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-upload-any-'));
+  const sent: string[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    if (url.endsWith('files.getUploadURLExternal')) { sent.push(new URLSearchParams(String(init.body)).get('filename') ?? ''); return new Response(JSON.stringify({ ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F0ONE' })); }
+    if (url.endsWith('conversations.open')) return new Response(JSON.stringify({ ok: true, channel: { id: 'D0OWNER' } }));
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+  const poster = new SlackPoster({ botToken: 'xoxb' + '-disposable', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const file = (name: string, body: string | Buffer) => { const path = join(dir, name); writeFileSync(path, body); return path; };
+  for (const name of ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']) await poster.upload(file(name, name === 'pacote.zip' ? Buffer.from([0x50, 0x4b, 0, 0]) : '# Título\nconteúdo'));
+  assert.deepEqual(sent, ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']);
+  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'gcp-credentials.json', 'service-account.json', '.bash_history', 'terraform.tfstate', 'app.sqlite', 'kubeconfig', '.bashrc', '.zshrc', '.s3cfg', '.vault-token', 'AuthKey.p8', 'vpn.ovpn']) await assert.rejects(poster.upload(file(name, 'x')), /file_is_credential/, name);
+  for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_is_credential/, folder); }
+  const link = join(dir, 'inocente.md'); symlinkSync(join(dir, '.ssh', 'config'), link);
+  await assert.rejects(poster.upload(link), /file_is_credential/, 'a symlink is judged by the file it points to');
+  await assert.rejects(poster.upload('/dev/zero'), /file_outside_generated_folders/, 'devices are refused by path');
+  await assert.rejects(poster.upload('/proc/self/environ'), /file_outside_generated_folders/);
+  mkdirSync(join(dir, '.git')); await assert.rejects(poster.upload(file('.git/config', '[core]')), /file_is_credential/);
+  await assert.rejects(poster.upload('/etc/hostname'), /file_outside_generated_folders/, 'only the generated-file folders can leave');
+  await assert.rejects(poster.upload(join(dir, 'sem-permissao.md')), /file_not_found/);
+  await assert.rejects(poster.upload(dir), /file_not_regular/, 'a directory is not a file');
+  const token = 'ghp_' + 'a'.repeat(36);
+  await assert.rejects(poster.upload(file('vazou.md', `token: ${token}`)), /file_has_secret/);
+  await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
+  const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
+  await assert.rejects(poster.upload(big), /file_size_not_allowed/);
+  assert.equal(sent.length, 5, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {

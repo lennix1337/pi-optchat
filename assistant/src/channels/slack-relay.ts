@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, extname, isAbsolute, join } from 'node:path';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
 import { renderGraph, type HomeGraph } from './home-graph.ts';
@@ -353,9 +355,13 @@ const POST_URL = 'https://slack.com/api/chat.postMessage';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
-/** What the assistant may attach to a post: pictures and PDFs, at most 10 MB, so a path can never leak a secret file. */
-export const UPLOAD_TYPES = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf']);
-const MAX_UPLOAD = 10 * 1024 * 1024;
+const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
+const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
+const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
+const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
+const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))].flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
+const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
+const MAX_UPLOAD = 50 * 1024 * 1024;
 const PART = 3900;
 // external: Slack section block text is limited to 3,000 characters.
 const SECTION_MAX = 3000;
@@ -677,18 +683,30 @@ export class SlackPoster {
     await this.call(POST_URL, { channel: post.channel, thread_ts: post.ts, text, unfurl_links: false, unfurl_media: false });
   }
 
-  /** Attaches a local picture or PDF to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
+  /** Attaches any local generated file (PDF, Markdown, CSV, ZIP, pictures...) up to 50 MB to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
   async upload(path: string, options: { channel?: string; threadTs?: string } = {}): Promise<{ file: string }> {
     const destination = options.channel === undefined ? undefined : this.destination(options.channel) ?? null;
     if (destination === null) throw new OutboxRefused('unknown_channel');
-    if (!isAbsolute(path) || !UPLOAD_TYPES.has(extname(path).toLowerCase())) throw new OutboxRefused('file_type_not_allowed');
-    let size: number;
-    try { size = statSync(path).size; } catch { throw new OutboxRefused('file_not_found'); }
-    if (size === 0 || size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
+    if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
+    let real: string;
+    try { real = realpathSync(path); } catch { throw new OutboxRefused('file_not_found'); }
+    if (!inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
+    if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
+    let bytes: Buffer;
+    let fd: number;
+    try { fd = openSync(real, 'r'); } catch { throw new OutboxRefused('file_not_found'); }
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile()) throw new OutboxRefused('file_not_regular');
+      if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
+      bytes = readFileSync(fd);
+    } finally { closeSync(fd); }
+    const text = bytes.toString('latin1');
+    if (scrubSecrets(text) !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');
-    return { file: await this.uploadBytes(readFileSync(path), name, target, options.threadTs) };
+    return { file: await this.uploadBytes(bytes, name, target, options.threadTs) };
   }
 
   private async uploadBytes(bytes: Buffer, name: string, target?: string, threadTs?: string): Promise<string> {
