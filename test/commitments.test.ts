@@ -19,8 +19,23 @@ test('a commitment is added, shown in the turn block with age and deadline in UT
     assert.match(block, /Open commitments \(1/);
     assert.match(block, new RegExp(`${c.id} \\[optchat · open · 30m old, due 19:30 \\(in 1h\\)\\] Merge PR #31 after CI — next: wait CI`));
     assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /needs evidence/);
-    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED abc123' }, T0 + 60_000);
+    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED https://github.com/o/r/pull/31' }, T0 + 60_000);
     assert.equal(commitmentsContext(readCommitments(dir), T0 + 120_000), '', 'nothing open, nothing in the prompt');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('closing or dropping needs a merged PR or commit link, or the operator quoted', () => {
+  const dir = temp();
+  try {
+    const a = addCommitment(dir, { text: 'a', source: '1', next: 'x' }, T0), b = addCommitment(dir, { text: 'b', source: '1', next: 'x' }, T0);
+    const c = addCommitment(dir, { text: 'c', source: '1', next: 'x' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'done', evidence: 'tests pass, looks done' }, T0), /merged PR or commit link/);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped' }, T0), /merged PR or commit link/);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator asked why it is here' }, T0), /operator's order quoted/);
+    updateCommitment(dir, { id: a.id, status: 'done', evidence: 'merged https://github.com/o/r/commit/abc1234' }, T0);
+    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove"' }, T0);
+    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'https://github.com/o/r/pull/7 MERGED' }, T0);
+    assert.deepEqual(readCommitments(dir).map(i => i.status), ['done', 'dropped', 'done']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

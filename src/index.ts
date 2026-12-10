@@ -89,7 +89,7 @@ import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { registerPackagePiiGuard } from './package-pii-guard.ts';
 import { registerSelfBuildGuard } from './self-build-guard.ts';
 import { registerSuiteOnceGuard } from './suite-once-guard.ts';
-import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, signalWakeText, wakeText, wakeTurn } from './heartbeat.ts';
+import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
 import { nextQueueItem, queueFile } from './heartbeat-queue.ts';
@@ -647,8 +647,9 @@ export default function optchat(host: ExtensionAPI) {
         const top = beat.obligations ?? liveObligations({ ...obligationSource(profile), now: Date.now() });
         const pace = paceWakeNote(paceForecasts(readQuotaHistory(profile.dir), Date.now()));
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
+        const parked = parkedTakeoverNote(profile.children.runs(), Date.now());
         const text = wakeTurn(beat.trigger === 'signal' ? signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top)
-          : wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote) + (note ? `\n${note}` : '') + (pace ? `\n${pace}` : ''), previousWake(profile.dir), beat.unchanged, instructions)
+          : wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote) + (note ? `\n${note}` : '') + (pace ? `\n${pace}` : '') + (parked ? `\n${parked}` : ''), previousWake(profile.dir), beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))

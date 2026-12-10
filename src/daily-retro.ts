@@ -47,6 +47,7 @@ export function retroPrompt(date: string, machine: string[] = [], forge?: RetroF
     'Run the `retro` skill (~/.agents/skills/retro/SKILL.md) over today\'s work in this chat and hunt for what went badly, each with its evidence:',
     'slow deliveries, low-quality merges, replies he had to correct, Slack/Home friction, and every wake that ended without shipping a change.',
     'Measure before judging (operator 21/11: "era pra achar ainda mais coisas pra corrigir e melhorar, velocidade, qualidade, entregas mais precisas, mas agora vc só fica relatando oq fez no dia"): order -> merge time, tool calls and retries per delivery, red CI and reverted or re-fixed merges, claims the claim check caught, hits of `npm run -s corrections -- --since 1d` over the day.',
+    'Every apology or admitted mistake in today\'s replies ("desculpa", "errei", "falhei", "WRONG") is a finding: ship a guard or test that makes it impossible to repeat, never a promise (operator 10/12: "Pode, faz as 3").',
     'Find at least three NEW problems in speed, quality and precision. Fixes already shipped during the day are not retro findings and never go in the DM; a retro that only lists them failed.',
     'For each one, find why it happened and ship the fix now, without asking: harness code (PR + auto-merge), the active profile AGENTS.md, skills, and autonomy.json',
     '(edit/write of the file; rules for deploy, production writes, paid runs, messages, consent, publish, force-push, installs, `*` and the default stay his and need his tap).',

@@ -1188,3 +1188,15 @@ test('the daily wake cap still holds with a shortened interval', async () => {
   assert.match(h.notes.join('\n'), /1 wake.*24 h/);
   rmSync(h.dir, { recursive: true, force: true });
 });
+
+test('a wake takes over workers parked for quota instead of waiting for them', async () => {
+  const { parkedTakeoverNote } = await import('../src/heartbeat.ts');
+  const now = Date.parse('2026-12-10T21:00:00Z');
+  const run = (id: string, parked?: { until: number; queued?: boolean }) => ({ id, task: `Goal: build the ${id} panel\nmore`, parked: parked && { ...parked, reason: 'quota', provider: 'openai-codex', attempts: 1 } });
+  assert.equal(parkedTakeoverNote([run('a1')], now), '', 'no parked worker, no note');
+  const note = parkedTakeoverNote([run('f93d4720', { until: now + 14 * 3_600_000, queued: true }), run('a1')], now);
+  assert.match(note, /f93d4720/);
+  assert.match(note, /Goal: build the f93d4720 panel/);
+  assert.doesNotMatch(note, /a1/);
+  assert.match(note, /Do not wait.*do its task yourself in this wake/s);
+});

@@ -18,6 +18,7 @@ import { runProbes } from './commitment-probe.ts';
 import { readCommitments } from './commitments.ts';
 import { divert, type Patrol } from './patrol-divert.ts';
 import { heapGrowth, heapGrowthLine, recordHeapSample, rssLine, type HeapSample } from './heap-trend.ts';
+import { untilText } from './quota-hold.ts';
 import { formatObligations, liveObligations, nextObligationAt, urgentObligations, type Obligation, type ObligationsInput } from './obligations.ts';
 import { projectDigests, signals as findSignals, stalledMissions, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
 import type { StagedEntry } from './predictions.ts';
@@ -226,6 +227,14 @@ export interface HeartbeatInstructions { delivery?: string; brainstorm?: string;
 export function wakeTurn(wake: string, previous?: WakeRecord, unchanged = false, instructions: HeartbeatInstructions = {}) {
   return [wake, ...previous ? [previousWakeNote(previous)] : [], ...unchanged ? [instructions.newWork ?? NEW_WORK_NOTE] : [],
     instructions.silence ?? WAKE_SILENCE, 'Write your final report in Portuguese (pt-BR), with every time in Brasília time (UTC-3, e.g. 15:41).'].join('\n');
+}
+
+/** Workers waiting for quota hold their task for hours: the wake does that task itself instead of waiting for them. */
+export function parkedTakeoverNote(runs: readonly { id: string; task: string; parked?: { until: number; provider: string } }[], now: number) {
+  const parked = runs.filter(run => run.parked);
+  if (!parked.length) return '';
+  return `Workers parked for quota (they hold their task, and its worktree, until the account resets):\n${parked.map(run =>
+    `- ${run.id} (${run.parked!.provider}, until ${untilText(run.parked!.until, now)}): ${run.task.split('\n').find(line => line.trim())?.trim().slice(0, 160) ?? ''}`).join('\n')}\nDo not wait for them: for each one whose task is still wanted, do its task yourself in this wake, in a worktree of your own, through to a commit or PR; or retarget it to a route that has quota.`;
 }
 
 /** What the woken main agent reads: the suggestion, the operator's configured jobs, and the limits of a turn nobody is watching. */
