@@ -68,13 +68,13 @@ const threadTs = (value: unknown) => value === null || typeof value === 'string'
 
 const sendChoices = (v: unknown) => Array.isArray(v) && v.length >= CHOICE_MIN && v.length <= CHOICE_MAX && v.every(c => boundedText(CHOICE_LABEL_MAX)(c)) && new Set(v).size === v.length;
 
-async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, bot?: string): Promise<void> {
+async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, bot?: string, coordinator?: SlackBridge['relay']): Promise<void> {
   if (req.method === 'POST' && url.pathname === '/v1/slack/handoff' && slack.bots) {
     query(url, []);
     const body = await readBody(req);
     shape(body, { to: v => typeof v === 'string' && validProfileId(v), summary: boundedText(HANDOFF_MAX_BYTES) });
     const { to, summary } = body as { to: string; summary: string };
-    if (!slack.bots.handoff(bot, to, summary)) throw new BadRequest();
+    if (!slack.bots.handoff(bot, to, summary, coordinator)) throw new BadRequest();
     send(res, 200, { queued: true }); return;
   }
   if (req.method === 'GET' && url.pathname === '/v1/slack/inbox') {
@@ -171,7 +171,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const route = typeof bot === 'string' ? fleet?.byId.get(bot) : undefined;
       if (!route || typeof bot !== 'string' || !authenticate(req.headers.authorization, route.token)) { send(res, 401, { error: 'Unauthorized' }); return; }
       if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
-      await slackRoute(req, res, url, { ...route, bots: fleet }, bot); return;
+      await slackRoute(req, res, url, { ...route, bots: fleet }, bot, slack!.relay); return;
     }
     if (!authenticate(req.headers.authorization, token)) { send(res, 401, { error: 'Unauthorized' }); return; }
     if (url.pathname === '/v1/briefing' && briefings && (req.method === 'GET' || req.method === 'POST')) {
