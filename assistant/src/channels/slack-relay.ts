@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -173,6 +173,10 @@ function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
   if (!scope) return ['', []];
   const only = 'only' in scope;
   return [` AND channel ${only ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))`, [JSON.stringify(only ? scope.only : scope.except)]];
+}
+
+function openedPath(fd: number): string | undefined {
+  try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return undefined; }
 }
 
 export class SlackRelay {
@@ -698,10 +702,8 @@ export class SlackPoster {
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
-      let again: string;
-      try { again = realpathSync(real); } catch { throw new OutboxRefused('file_changed'); }
-      const onDisk = statSync(again);
-      if (again !== real || onDisk.ino !== info.ino || onDisk.dev !== info.dev) throw new OutboxRefused('file_changed');
+      const opened = openedPath(fd);
+      if (opened !== undefined && (!inGeneratedFolder(opened) || secretPath(opened))) throw new OutboxRefused('file_changed');
       if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
