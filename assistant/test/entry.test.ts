@@ -66,7 +66,8 @@ async function stop(c: ReturnType<typeof child>) {
 function configExamples(base: { version: number; profileId: string; databasePath: string; endpoint: string; token: string }) {
   const invalid = ['{', JSON.stringify({ ...base, extra: true }), JSON.stringify({ ...base, version: 2 }), JSON.stringify({ ...base, endpoint: 'http://localhost:80' }), JSON.stringify({ ...base, endpoint: 'http://127.0.0.1:65536' }), JSON.stringify({ ...base, databasePath: ':memory:' }), JSON.stringify({ ...base, databasePath: 'relative.db' }), JSON.stringify({ ...base, profileId: ' ' }), JSON.stringify({ ...base, token: 'bad token' }), JSON.stringify(base) + ' '.repeat(8193)];
   const slack = { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'] };
-  invalid.push(...[{ ...slack, appToken: 'xoxb-bot' }, { ...slack, team: 't0test' }, { ...slack, appId: '' }, { ...slack, operators: [] }, { ...slack, operators: ['U0OWNER', 'bob'] }, { ...slack, extra: 1 }, { ...slack, botToken: 'xapp-not-bot' }, { ...slack, botToken: '' }, null]
+  invalid.push(...[{ ...slack, appToken: 'xoxb-bot' }, { ...slack, team: 't0test' }, { ...slack, appId: '' }, { ...slack, operators: [] }, { ...slack, operators: ['U0OWNER', 'bob'] }, { ...slack, extra: 1 }, { ...slack, botToken: 'xapp-not-bot' }, { ...slack, botToken: '' }, null,
+    { ...slack, persona: { name: 'Atlas' } }, { ...slack, botToken: 'xoxb-1', persona: { icon: 'http://x.test/a.png' } }, { ...slack, botToken: 'xoxb-1', persona: { name: '' } }, { ...slack, botToken: 'xoxb-1', persona: { extra: 1 } }, { ...slack, botToken: 'xoxb-1', persona: {} }]
     .map(value => JSON.stringify({ ...base, slack: value })));
   invalid.push(...[{ local: 'yes' }, { local: true, web: true }, {}, [], null].map(value => JSON.stringify({ ...base, notifications: value })));
   const google = { connections: ['pessoal'], timeZone: 'America/Sao_Paulo', dailyAt: '07:00' };
@@ -98,6 +99,10 @@ test('help is side-effect free; invalid configs cannot open a database', async (
     for (const weekly of [true, {}, { day: 'fri' }, { at: '20:30' }, { day: 'sun', at: '18:00' }]) {
       writeFileSync(config, JSON.stringify({ ...base, google: { ...google, weekly } }));
       assert.doesNotThrow(() => readConfig(config), JSON.stringify(weekly));
+    }
+    for (const persona of [{ name: 'Atlas' }, { icon: ':compass:' }, { name: 'Atlas', icon: 'https://x.test/a.png' }]) {
+      writeFileSync(config, JSON.stringify({ ...base, slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-1', persona } }));
+      assert.deepEqual(readConfig(config).slack?.persona, persona);
     }
 
     writeFileSync(config, invalid[1]);

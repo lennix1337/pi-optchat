@@ -86,7 +86,7 @@ Operation (start/stop/health/backup/restore, opt-in autostart): node assistant/s
 `;
 
 /** `channels` maps project names to channel ids; the bot reads the operator's messages there and posts reports by name. */
-export type SlackConfig = { appToken: string; team: string; appId: string; operators: string[]; botToken?: string; channels?: Record<string, string> };
+export type SlackConfig = { appToken: string; team: string; appId: string; operators: string[]; botToken?: string; channels?: Record<string, string>; persona?: { name?: string; icon?: string } };
 export type NotificationsConfig = { local: boolean };
 export type EventsConfig = { sources: Record<string, import('./http/hooks.ts').HookSource> };
 export type GoogleConfig = { connections: string[]; timeZone: string; dailyAt: string; meetingPrep?: boolean; weekly?: WeeklyConfig; bills?: boolean; trustedSenders?: string[] };
@@ -133,14 +133,24 @@ function validNotifications(value: unknown): value is NotificationsConfig {
 
 const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, webOrigins: validWebOrigins, voice: validVoiceConfig, executor: validExecutorConfig, routines: value => value === true, events: validEvents, learning: value => value === true, signals: value => value === true };
 
+function validPersona(value: unknown): value is { name?: string; icon?: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const p = value as Record<string, unknown>;
+  if (!Object.keys(p).every(key => key === 'name' || key === 'icon') || (p.name === undefined && p.icon === undefined)) return false;
+  const name = p.name === undefined || (typeof p.name === 'string' && p.name.trim() !== '' && p.name.length <= 80);
+  const icon = p.icon === undefined || (typeof p.icon === 'string' && p.icon.length <= 2048 && (/^:[a-z0-9_+-]+:$/.test(p.icon) || URL.canParse(p.icon) && new URL(p.icon).protocol === 'https:'));
+  return name && icon;
+}
+
 function validSlack(value: unknown): value is SlackConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
   const keys = Object.keys(s);
-  const allowed = ['appId', 'appToken', 'botToken', 'channels', 'operators', 'team'];
+  const allowed = ['appId', 'appToken', 'botToken', 'channels', 'operators', 'persona', 'team'];
   if (!keys.every(key => allowed.includes(key)) || !['appId', 'appToken', 'operators', 'team'].every(key => keys.includes(key))) return false;
   if ('botToken' in s && !(typeof s.botToken === 'string' && /^xoxb-[\x21-\x7e]+$/.test(s.botToken))) return false;
   if ('channels' in s && !('botToken' in s && validSlackChannels(s.channels))) return false;
+  if ('persona' in s && !('botToken' in s && validPersona(s.persona))) return false;
   return typeof s.appToken === 'string' && /^xapp-[\x21-\x7e]+$/.test(s.appToken) &&
     typeof s.team === 'string' && /^T[A-Z0-9]{2,20}$/.test(s.team) &&
     typeof s.appId === 'string' && /^A[A-Z0-9]{2,20}$/.test(s.appId) &&
@@ -411,7 +421,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       prepareDatabase(relayPath);
       const relay = new SlackRelay({ databasePath: relayPath, profileId: config.profileId });
       openRelay = relay;
-      const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}) };
+      const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}), ...(settings.persona ? { persona: settings.persona } : {}) };
       const { startSlackFleet, heldByFleet } = await import('./channels/slack-bots.ts');
       const fleet = startSlackFleet({ service: config, databasePath: relayPath, poster: posterOptions, warn: message => console.warn(message) });
       const bots = fleet?.bots;
