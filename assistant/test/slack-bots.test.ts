@@ -1610,6 +1610,21 @@ test('an unread row that goes to another bot and comes back before it was read i
   assert.deepEqual(again.byId.get('atlas')!.relay.after(0, 10, again.inboxScope('atlas')).map(m => m.text), ['unread twice moved']);
 });
 
+test('an unread row survives several owner changes through a third bot and back, and is delivered once', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'handoff-cycle.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const open = (bots: Record<string, { channels: string[] }>) => createSlackBots({ ...options, bots });
+  const first = open({ atlas: { channels: ['CCYCLE'] } });
+  assert.equal(first.enqueue(entry('CCYCLE', '1.1', 'travels')), 'relayed');
+  first.close();
+  for (const id of ['beryl', 'cobalt', 'atlas', 'beryl', 'atlas', 'cobalt', 'atlas']) open({ [id]: { channels: ['CCYCLE'] } }).close();
+  const last = open({ atlas: { channels: ['CCYCLE'] } }); t.after(() => last.close());
+  assert.deepEqual(last.byId.get('atlas')!.relay.after(0, 10, last.inboxScope('atlas')).map(m => m.text), ['travels']);
+  assert.equal(last.enqueue(entry('CCYCLE', '1.1', 'travels')), 'duplicate');
+});
+
 test('a message moved to another bot, read and pruned there, is still a duplicate when the channel goes back and Slack redelivers it', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());

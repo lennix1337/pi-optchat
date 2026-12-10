@@ -117,10 +117,12 @@ test('a login written with fullwidth characters is withheld too, since a consume
 
 test('a scheme-less login is withheld from every default variable, not only from the proxy ones', async () => {
   const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
-  for (const name of ['SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'TMPDIR', 'LANGUAGE']) {
+  for (const name of ['SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'LANGUAGE']) {
     assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' })), `${name} carries a login`);
     assert.equal(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' }, [name]), true, 'envAllow still grants it');
   }
+  const named = { PATH: 'foo@bar', HOME: 'user@host', TMPDIR: 'a:b@c', USERPROFILE: 'u@h', USER: 'me@corp' };
+  assert.deepEqual(Object.keys(botInheritedEnv(named)).sort(), Object.keys(named).sort(), 'a path or account variable keeps a value shaped like a login: the bot needs it to start');
   const paths = { PATH: '/usr/bin:/opt/node@20/bin', SSL_CERT_DIR: '/etc/ssl/certs:/opt/ca@2', HOME: '/home/user@corp', TEMP: 'C:\\Users\\a@b\\Temp' };
   assert.deepEqual(Object.keys(botInheritedEnv(paths)).sort(), Object.keys(paths).sort(), 'paths with an @ carry no login');
 });
