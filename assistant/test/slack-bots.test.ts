@@ -1592,6 +1592,8 @@ test('a handoff does not redeliver a row whose id the new owner already consumed
   db.prepare("INSERT INTO slack_seen (profile, delivery, channel, at) VALUES ('beryl', '1.1', 'CMOVE', ?)").run(Date.now());
   const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } }); t.after(() => second.close());
   assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 10, second.inboxScope('beryl')).map(m => m.text), ['still unread'], 'the id beryl already consumed is not delivered again');
+  const keptByAtlas = (db.prepare("SELECT delivery FROM slack_seen WHERE profile = 'atlas' AND channel = 'CMOVE' ORDER BY delivery").all() as { delivery: string }[]).map(r => r.delivery);
+  assert.deepEqual(keptByAtlas, ['1.1'], 'the old owner forgets only the id of the row that moved, not the one the new owner had already consumed');
 });
 
 test('an unread row that goes to another bot and comes back before it was read is delivered, not dropped as already seen', async t => {
