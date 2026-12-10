@@ -1862,3 +1862,15 @@ test('a channel that changes owner passes on the deliveries its old owner saw, e
   const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CGONE'] } } }); t.after(() => second.close());
   assert.equal(second.enqueue(entry('CGONE', '1.1', 'read by atlas', 'EvGone')), 'duplicate');
 });
+
+test('the default poster sends the configured persona, and nothing extra without one', async () => {
+  const sent = async (persona?: { name?: string; icon?: string }) => {
+    const posts: Record<string, unknown>[] = [];
+    const fetchSlack: typeof fetch = async (_, init) => { const body = JSON.parse(String(init?.body)); posts.push(body); return Response.json({ ok: true, ts: '1793000000.1', channel: body.channel }); };
+    await new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, ...(persona ? { persona } : {}) }).send('hello');
+    return posts.map(({ username, icon_emoji, icon_url }) => [username, icon_emoji, icon_url]);
+  };
+  assert.deepEqual(await sent({ name: 'Jarvis', icon: ':robot_face:' }), [['Jarvis', ':robot_face:', undefined]]);
+  assert.deepEqual(await sent({ icon: 'https://example.test/jarvis.png' }), [[undefined, undefined, 'https://example.test/jarvis.png']]);
+  assert.deepEqual(await sent(), [[undefined, undefined, undefined]]);
+});
