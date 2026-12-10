@@ -145,7 +145,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     if (legacy) db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT channel FROM slack_seen WHERE profile <> ? AND channel <> ?').run(main, HANDOFF_CHANNEL);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     const copySeen = () => {
-  db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.channel IN (SELECT channel FROM slack_assigned) AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
+      db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.channel IN (SELECT channel FROM slack_assigned) AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
     };
     if (!sources.length) { copySeen(); return 0; }
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
