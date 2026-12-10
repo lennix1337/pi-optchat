@@ -59,11 +59,7 @@ function addRelayColumns(db: DatabaseSync): void {
   }
 }
 
-// A delivery id names one message in one channel, so the table is unique on (profile, channel, delivery). Older databases
-// are unique on (profile, delivery), which drops the second of two messages that share an id across channels: the table is
-// rebuilt with every row and its sequence number, and the autoincrement counter is kept so no cursor is ever overtaken.
-// The rebuild runs in one immediate transaction (the caller's when `inTransaction`), so concurrent starts rebuild it once.
-function migrateRelayKey(db: DatabaseSync, inTransaction: boolean): void {
+function rebuildRelayWithChannelKey(db: DatabaseSync, inTransaction: boolean): void {
   const legacy = () => (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number; origin: string }[])
     .some(index => index.unique && index.origin === 'u'
       && (db.prepare(`PRAGMA index_info('${index.name}')`).all() as { name: string }[]).map(c => c.name).join() === 'profile,delivery');
@@ -101,7 +97,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)').run(ownerJson);
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return;
-    migrateRelayKey(db, true);
+    rebuildRelayWithChannelKey(db, true);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
@@ -145,7 +141,7 @@ export class SlackRelay {
     this.db.exec(`PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
     addRelayColumns(this.db);
-    migrateRelayKey(this.db, false);
+    rebuildRelayWithChannelKey(this.db, false);
     const lookup = (this.db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name).join();
     if (lookup && lookup !== 'delivery,channel') this.db.exec('DROP INDEX slack_relay_delivery');
     this.db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
