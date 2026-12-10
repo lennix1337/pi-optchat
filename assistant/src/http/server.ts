@@ -92,7 +92,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     shape(body, { text: boundedText(40_000), threadTs, ...optionalFields(body, { channel: known, approval: (v: unknown) => typeof v === 'boolean', broadcast: (v: unknown) => typeof v === 'boolean', sessionAllow: boundedText(SESSION_ALLOW_MAX), choices: sendChoices }) });
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     const input = body as { text: string; threadTs: string | null; channel?: string; approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: string[] };
-    if (bot !== undefined && !input.channel) throw new BadRequest();
+    if (bot !== undefined && (!input.channel || slack.bots?.owners.get(slack.poster.channelId(input.channel) ?? '') !== bot)) throw new BadRequest();
     const destination = input.channel ?? 'dm';
     try { send(res, 200, await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}) }))); }
     catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }

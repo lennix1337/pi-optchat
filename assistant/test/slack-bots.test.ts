@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { SlackChannel } from '../src/channels/slack.ts';
 import { HANDOFF_CHANNEL, SlackPoster, SlackRelay, type RelayMessage } from '../src/channels/slack-relay.ts';
+import type { SlackBots } from '../src/channels/slack-bots.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -253,7 +254,7 @@ test('a crashed bot retries unread messages with backoff, but not consumed messa
     const child = new ChildProcess();
     child.stdin = new PassThrough();
     children.push(child);
-    return child;
+    return child as never;
   });
   const fleet = createSlackBots({ bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token,
     profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: processes.launch });
@@ -515,7 +516,7 @@ test('a usable bots config holds only the adopted channels no bot owns, and neve
   seed.exec("CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY); INSERT OR IGNORE INTO slack_adopted VALUES ('C0BOTONE12'), ('C0BOTLOST1')");
   seed.close();
   const warnings: string[] = [];
-  const fleet = { bots: { owners: new Map([['C0BOTONE12', 'bot-one']]) } as unknown as Parameters<typeof heldByFleet>[1] extends infer F ? NonNullable<F>['bots'] : never };
+  const fleet = { bots: { owners: new Map([['C0BOTONE12', 'bot-one']]) } as unknown as SlackBots };
   assert.deepEqual(heldByFleet(relay, fleet, text => warnings.push(text)), ['C0BOTLOST1']);
   assert.deepEqual(warnings, []);
 });
@@ -670,4 +671,155 @@ test('a delivery is a duplicate in any profile, while other deliveries still rea
   assert.deepEqual(rows.map(r => `${r.profile}:${r.delivery}`), [`${PROFILE}:Ev1`, 'atlas:Ev2', `${PROFILE}:Ev3`]);
   const indexes = db.prepare('PRAGMA index_list(slack_relay)').all().map(r => r.name);
   assert.ok(indexes.includes('slack_relay_delivery'), 'the delivery lookup is indexed');
+});
+
+test('a handoff id is a duplicate only in the profile it was queued for; Slack events stay duplicates in any profile', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const a = new SlackRelay({ databasePath, profileId: 'atlas' });
+  const b = new SlackRelay({ databasePath, profileId: 'beryl' });
+  t.after(() => { a.close(); b.close(); });
+  const handoff = { delivery: 'reused-id', sender: 'main', channel: HANDOFF_CHANNEL, ts: '', text: 'summary' };
+  assert.equal(a.enqueue(handoff), 'relayed');
+  assert.equal(b.enqueue(handoff), 'relayed', 'the same handoff id for another profile is another message');
+  assert.equal(a.enqueue(handoff), 'duplicate', 'and a redelivery to the same profile is still dropped');
+  const click = { delivery: 'click:C0ONE:1.1:2.2', sender: 'U0OWNER', channel: 'C0ONE', ts: '2.2', text: 'yes' };
+  assert.equal(a.enqueue(click), 'relayed');
+  assert.equal(b.enqueue(click), 'duplicate', 'a click already queued for the former owner is not queued again for the new one');
+});
+
+test('moving a legacy table keeps the sequence counter when the table is empty, with or without a counter row', t => {
+  const legacy = (name: string) => {
+    const f = channelFixture(); t.after(() => f.close());
+    const databasePath = join(f.dir, `${name}.sqlite`);
+    const old = new DatabaseSync(databasePath);
+    old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery))`);
+    return { old, databasePath };
+  };
+  const next = (databasePath: string) => {
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+    try { assert.equal(relay.enqueue({ delivery: 'EvNew', sender: 'U0OWNER', channel: 'C0ONE', ts: '9.9', text: 'new' }), 'relayed'); } finally { relay.close(); }
+    const db = new DatabaseSync(databasePath);
+    try { return Number(db.prepare("SELECT seq FROM slack_relay WHERE delivery = 'EvNew'").get()!.seq); } finally { db.close(); }
+  };
+  const used = legacy('used');
+  const insert = used.old.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const n of [1, 2, 3, 4, 5]) insert.run(PROFILE, `Ev${n}`, 'U0OWNER', 'C0ONE', `${n}.1`, 'x', 'x');
+  used.old.exec('DELETE FROM slack_relay');
+  used.old.close();
+  assert.equal(next(used.databasePath), 6, 'rows 1-5 were handed out and consumed, so the next one is 6, never 1');
+  const fresh = legacy('fresh');
+  fresh.old.close();
+  assert.equal(next(fresh.databasePath), 1, 'a table that never held a row starts at 1');
+});
+
+test('relays opening one legacy database at the same time rebuild it once and lose nothing', async t => {
+  const { spawn } = await import('node:child_process');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery))`);
+  const insert = old.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  old.exec('BEGIN');
+  for (let n = 1; n <= 2000; n++) insert.run('atlas', `Ev${n}`, 'U0OWNER', 'C0ONE', `${n}.1`, 'x'.repeat(200), 'x');
+  old.exec('COMMIT');
+  old.exec('DELETE FROM slack_relay WHERE seq > 1990');
+  old.close();
+  const module = new URL('../src/channels/slack-relay.ts', import.meta.url).href;
+  const script = `const { SlackRelay } = await import(${JSON.stringify(module)}); while (Date.now() < Number(process.argv[1])) {} new SlackRelay({ databasePath: ${JSON.stringify(databasePath)}, profileId: process.argv[2] }).close();`;
+  const start = String(Date.now() + 1500);
+  const run = (profile: string) => new Promise<{ code: number | null; stderr: string }>(resolve => {
+    const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', '--input-type=module', '-e', script, start, profile], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', code => resolve({ code, stderr }));
+  });
+  const results = await Promise.all(['atlas', 'beryl', 'gamma'].map(run));
+  assert.deepEqual(results, results.map(() => ({ code: 0, stderr: '' })));
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.equal(db.prepare('SELECT count(*) AS n FROM slack_relay').get()!.n, 1990, 'no row lost or duplicated');
+  assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get()!.seq, 2000, 'the counter is the old one, once');
+  const relay = new SlackRelay({ databasePath, profileId: 'atlas' });
+  t.after(() => relay.close());
+  relay.enqueue({ delivery: 'EvNew', sender: 'U0OWNER', channel: 'C0ONE', ts: '9.9', text: 'new' });
+  assert.equal(db.prepare("SELECT seq FROM slack_relay WHERE delivery = 'EvNew'").get()!.seq, 2001);
+});
+
+test('a fleet whose bots cannot start holds the channels its config names, though no assignment table exists yet', async t => {
+  const { startSlackFleet, heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), JSON.stringify({ bots: { atlas: { channels: ['CATLAS'], name: 'Atlas', icon: ':compass:' } } }));
+  const warnings: string[] = [];
+  const fleet = startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster: { botToken: 'not-a-token', operator }, warn: text => warnings.push(text) });
+  assert.equal(fleet?.invalid, true);
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  assert.deepEqual(heldByFleet(relay, fleet, text => warnings.push(text)), ['CATLAS'], 'the warning says the channels are held, so they are');
+  assert.match(warnings.at(-1)!, /held out of task intake until it is fixed: CATLAS/);
+});
+
+test('no bot starts until every bot is built, and a failure while building starts none', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const launches: string[] = [];
+  const profileDirectory = (id: string) => join(f.dir, id);
+  const options = { bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token, poster: { botToken: 'xoxb-fake', operator }, launch: (id: string) => { launches.push(id); } };
+  const first = createSlackBots({ ...options, profileDirectory });
+  assert.equal(first.enqueue(entry('CATLAS', '1.1', 'waiting')), 'relayed');
+  first.close();
+  launches.length = 0;
+  const failing = (id: string) => { if (id === 'beryl') throw new Error('unreadable cursor'); return profileDirectory(id); };
+  assert.throws(() => createSlackBots({ ...options, profileDirectory: failing }), /unreadable cursor/);
+  assert.deepEqual(launches, [], 'atlas has unread messages but must not start while beryl failed to build');
+  const restarted = createSlackBots({ ...options, profileDirectory }); t.after(() => restarted.close());
+  assert.deepEqual(launches, ['atlas']);
+});
+
+test('a bot sends only to channels it owns, even when its poster knows one that another bot owns', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const posts: string[] = [];
+  const fetchSlack = async (_url: unknown, init?: RequestInit) => {
+    posts.push(String(JSON.parse(String(init?.body)).channel));
+    return new Response(JSON.stringify({ ok: true, ts: '1793000000.2', channel: posts.at(-1) }));
+  };
+  const fleet = createSlackBots({
+    bots: { atlas: { channels: ['CSHARED'] }, beryl: { channels: ['CSHARED', 'CBERYL'] } }, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token,
+    profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack as typeof fetch }, launch: () => {},
+  });
+  t.after(() => fleet.close());
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }); t.after(() => relay.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack as typeof fetch }), bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/send`;
+  const send = (bot: string, channel: string) => fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${fleet.byId.get(bot)!.token}`, 'X-OptChat-Bot': bot, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'reply', channel, threadTs: null }) });
+  assert.equal(fleet.owners.get('CSHARED'), 'beryl');
+  assert.equal((await send('atlas', 'CSHARED')).status, 400, 'atlas does not own CSHARED, whatever its poster knows');
+  assert.equal((await send('beryl', 'CSHARED')).status, 200);
+  assert.equal((await send('beryl', 'CBERYL')).status, 200);
+  assert.deepEqual(posts, ['CSHARED', 'CBERYL']);
+});
+
+test('a handoff text is capped at the handoff limit when queued, and the coordinator token is refused with a bot header', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const fleet = createSlackBots({ bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} });
+  t.after(() => fleet.close());
+  const relay = fleet.byId.get('atlas')!.relay;
+  assert.equal(relay.enqueue({ delivery: 'big', sender: PROFILE, channel: HANDOFF_CHANNEL, ts: '', text: 'é'.repeat(20_000) }), 'relayed');
+  const [stored] = relay.after(0, 5, { only: [HANDOFF_CHANNEL] });
+  assert.ok(Buffer.byteLength(stored!.text, 'utf8') <= 8192, 'an oversized handoff never reaches the bot whole');
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }), bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const inbox = (bearer: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox`, { headers: { Authorization: `Bearer ${bearer}`, 'X-OptChat-Bot': 'atlas' } });
+  assert.equal((await inbox(token)).status, 401, 'the service token does not pass as a bot token');
+  assert.equal((await inbox(fleet.byId.get('atlas')!.token)).status, 200);
 });

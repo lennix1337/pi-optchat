@@ -30,6 +30,7 @@ export function createSlackBots(options: {
     : { only: [HANDOFF_CHANNEL, ...[...owners].flatMap(([channel, owner]) => owner === id ? [channel] : [])] };
   const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(checkpoint(id), inboxScope(id));
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
+  let toLaunch: string[] = [];
   try {
     for (const [id, bot] of Object.entries(options.bots)) {
       const channels: Record<string, string> = {};
@@ -45,14 +46,13 @@ export function createSlackBots(options: {
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
     reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint);
-    for (const [id, { relay, poster }] of byId) {
-      relay.attach(poster);
-      if (hasUnread(id)) launch(id);
-    }
+    for (const { relay, poster } of byId.values()) relay.attach(poster);
+    toLaunch = [...byId.keys()].filter(hasUnread);
   } catch (error) {
     for (const { relay } of byId.values()) relay.close();
     throw error;
   }
+  for (const id of toLaunch) launch(id);
   const deliver = (id: string, message: QueuedMessage, retire?: RetireRequest) => {
     const result = byId.get(id)!.relay.enqueue(message, retire);
     if (result === 'relayed') launch(id);
@@ -78,6 +78,12 @@ export function createSlackBots(options: {
 
 export type SlackBots = ReturnType<typeof createSlackBots>;
 
+const SERVICE_ONLY_ENV = /^(SLACK_|OPTCHAT_ASSISTANT_)/;
+
+function botInheritedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ONLY_ENV.test(name)));
+}
+
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
   const dir = profilePath(id);
   if (dir === coordinator) throw new Error('Cannot launch the coordinator as a bot');
@@ -95,7 +101,7 @@ export function botLaunch(coordinator: string, id: string, bot: BotConfig, servi
   if (bot.mcp !== undefined) args.push('--no-mcp');
   if (Array.isArray(bot.mcp) && bot.mcp.length) args.push('-e', fileURLToPath(new URL('../../../src/bot-mcp.ts', import.meta.url)));
   return { args, cwd: dir, env: {
-    ...process.env, PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
+    ...botInheritedEnv(process.env), PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
     OPTCHAT_REFRESH_TOKENS: String(bot.refreshTokens ?? BOT_REFRESH_TOKENS), OPTCHAT_BOT_ENDPOINT: service.endpoint,
     OPTCHAT_BOT_TOKEN: botToken(service.token, id), OPTCHAT_BOT_CONFIG: JSON.stringify(bot),
   } };
@@ -150,18 +156,18 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
 /** Channels kept out of task intake: those a bot lost, plus every assigned channel when the bots config is invalid. */
 export function heldByFleet(
   relay: { heldChannels(owned?: ReadonlySet<string>, withAssigned?: boolean): string[] },
-  fleet: { invalid?: boolean; bots?: SlackBots } | undefined,
+  fleet: { invalid?: boolean; held?: readonly string[]; bots?: SlackBots } | undefined,
   warn: (text: string) => void,
 ): string[] {
   const bots = fleet?.bots;
-  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : relay.heldChannels(undefined, fleet?.invalid === true);
+  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : [...new Set([...relay.heldChannels(undefined, fleet?.invalid === true), ...fleet?.held ?? []])].sort();
   if (fleet?.invalid && held.length) warn(`Slack bots config invalid: channels held out of task intake until it is fixed: ${held.join(', ')}.`);
   return held;
 }
 
 export function startSlackFleet(options: {
   service: Service & { profileId: string }; databasePath: string; poster: PosterOptions; warn: (text: string) => void;
-}): { invalid: true; bots: undefined; stop(): void } | { invalid?: undefined; bots: SlackBots; stop(): void } | undefined {
+}): { invalid: true; held?: readonly string[]; bots: undefined; stop(): void } | { invalid?: undefined; bots: SlackBots; stop(): void } | undefined {
   const { profileId: main, token } = options.service;
   if (!profileId(main)) return undefined;
   const coordinator = profilePath(main);
@@ -189,6 +195,6 @@ export function startSlackFleet(options: {
   } catch (error) {
     processes.stop();
     options.warn(`Slack bots disabled: the bots could not start (${error instanceof Error ? error.message : String(error)}). Until the next start succeeds the bots stay off and their channels are held out of task intake.`);
-    return { invalid: true as const, bots: undefined, stop() {} };
+    return { invalid: true as const, held: Object.values(bots).flatMap(bot => bot.channels), bots: undefined, stop() {} };
   }
 }

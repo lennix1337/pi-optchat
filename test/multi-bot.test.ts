@@ -47,6 +47,19 @@ test('bot policy removes denied tools from Pi active set and deny wins over allo
   assert.deepEqual(active, ['read']);
 });
 
+test('a bot process does not inherit the service-only variables of its parent', async t => {
+  const { dir } = profiles(t);
+  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+  const saved = { slack: process.env.SLACK_BOT_TOKEN, stop: process.env.OPTCHAT_ASSISTANT_STOP_FILE };
+  process.env.SLACK_BOT_TOKEN = 'parent-secret';
+  process.env.OPTCHAT_ASSISTANT_STOP_FILE = '/tmp/stop';
+  t.after(() => { for (const [name, value] of [['SLACK_BOT_TOKEN', saved.slack], ['OPTCHAT_ASSISTANT_STOP_FILE', saved.stop]] as const) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
+  assert.equal(env.SLACK_BOT_TOKEN, undefined);
+  assert.equal(env.OPTCHAT_ASSISTANT_STOP_FILE, undefined);
+  assert.equal(env.PATH, process.env.PATH, 'what the Pi process needs to run still passes');
+});
+
 test('two bot profiles keep their own originals and undo boundaries', async t => {
   const { dir } = profiles(t);
   const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
