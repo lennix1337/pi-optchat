@@ -184,7 +184,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
         }, BOT_STOP_GRACE_MS);
         killer.unref();
         child.once('close', () => clearTimeout(killer));
-        child.stdin?.end();
+        try { child.stdin?.end(); } catch { continue; }
       }
     },
   };

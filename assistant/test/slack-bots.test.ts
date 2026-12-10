@@ -1285,3 +1285,87 @@ test('migrating an older database warns with the number of duplicate rows it dro
   assert.equal(viaReconcile.length, 1);
   assert.match(viaReconcile[0]!, /dropped 1 duplicate/);
 });
+
+test('a delivery stays a duplicate after its row is gone, and rows already in an older database count as seen', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'seen.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: 'main' });
+  t.after(() => relay.close());
+  assert.equal(relay.enqueue(entry('C0ONE', '1.1', 'first')), 'relayed');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  assert.equal(relay.enqueue(entry('C0ONE', '1.1', 'first')), 'duplicate', 'a redelivery after the row was removed is not new');
+  assert.equal(relay.enqueue(entry('C0TWO', '1.1', 'first')), 'relayed', 'the same id in another channel is another message');
+  const older = join(f.dir, 'older-seen.sqlite');
+  const old = new DatabaseSync(older);
+  old.exec(`${OLDER_TABLE.replace('%s', '')} INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev9', 'U', 'C0ONE', '1.1', 'old', 'x')`);
+  old.close();
+  const migrated = new SlackRelay({ databasePath: older, profileId: 'main' });
+  t.after(() => migrated.close());
+  const gone = new DatabaseSync(older);
+  t.after(() => gone.close());
+  gone.exec('DELETE FROM slack_relay');
+  assert.equal(migrated.enqueue({ ...entry('C0ONE', '1.1', 'old'), delivery: 'Ev9' }), 'duplicate', 'a row from before the seen list is remembered too');
+});
+
+test('migrating duplicate rows keeps every row whose content differs under a new delivery id, and drops only identical copies', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const path = join(f.dir, 'differing.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(OLDER_TABLE.replace('%s', ''));
+  const insert = old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', ?, ?, 'x')");
+  insert.run('1.1', 'original'); insert.run('1.1', 'original'); insert.run('1.2', 'different');
+  old.close();
+  const warnings: string[] = [];
+  const relay = new SlackRelay({ databasePath: path, profileId: 'main', warn: text => warnings.push(text) });
+  t.after(() => relay.close());
+  assert.deepEqual(relay.after(0, 10).map(m => m.text), ['original', 'different'], 'the different message is not lost');
+  assert.equal(relay.enqueue({ ...entry('C0ONE', '1.1', 'original'), delivery: 'Ev1' }), 'duplicate');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /dropped 1 duplicate/);
+  assert.match(warnings[0]!, /kept 1 row\(s\) whose content differed/);
+});
+
+test('stopping bots survives a bot whose input cannot be closed, and every bot still gets its kill timers', async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const killed: string[] = [];
+  const spawned: InstanceType<typeof ChildProcess>[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    const input = new PassThrough();
+    if (!spawned.length) input.end = (() => { throw new Error('write EPIPE'); }) as typeof input.end;
+    child.stdin = input;
+    child.kill = (signal?: NodeJS.Signals | number) => { killed.push(`${spawned.indexOf(child)}:${String(signal)}`); return true; };
+    spawned.push(child);
+    return child as never;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.launch('atlas', bots.atlas, () => true);
+  processes.launch('beryl', bots.beryl, () => true);
+  assert.doesNotThrow(() => processes.stop());
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM']);
+});
+
+test('the inbox route records a bot cursor only up to the newest row of that bot, not of another profile', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} });
+  t.after(() => fleet.close());
+  const coordinatorRelay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => coordinatorRelay.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: coordinatorRelay, bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  fleet.enqueue(entry('CATLAS', '1.1', 'atlas row'));
+  fleet.enqueue(entry('CBERYL', '2.1', 'beryl row'));
+  fleet.enqueue(entry('CBERYL', '2.2', 'another beryl row'));
+  const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox?after=3`, { headers: { Authorization: `Bearer ${fleet.byId.get('atlas')!.token}`, 'X-OptChat-Bot': 'atlas' } });
+  assert.equal(response.status, 200);
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.equal((db.prepare("SELECT seq FROM slack_acked WHERE profile = 'atlas'").get() as { seq: number }).seq, 1, 'atlas owns row 1 only, so it cannot confirm rows 2 and 3');
+});

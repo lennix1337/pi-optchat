@@ -54,6 +54,8 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
 
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
 
+const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts';
+
 const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts';
 
 function addRelayColumns(db: DatabaseSync): void {
@@ -63,20 +65,24 @@ function addRelayColumns(db: DatabaseSync): void {
   }
 }
 
-function rebuildRelayWithChannelKey(db: DatabaseSync): number {
+function rebuildRelayWithChannelKey(db: DatabaseSync): { dropped: number; renamed: number } {
   const columnsOf = (index: string) => (db.prepare(`PRAGMA index_info('${index}')`).all() as { name: string }[]).map(c => c.name);
   const uniques = (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number }[]).filter(index => index.unique).map(index => ({ name: index.name, columns: columnsOf(index.name) }));
   const looser = (columns: string[]) => columns.includes('delivery') && !columns.includes('channel');
-  if (uniques.some(index => index.columns.join() === 'profile,channel,delivery') && !uniques.some(index => looser(index.columns))) return 0;
+  if (uniques.some(index => index.columns.join() === 'profile,channel,delivery') && !uniques.some(index => looser(index.columns))) return { dropped: 0, renamed: 0 };
   addRelayColumns(db);
-  const duplicates = Number((db.prepare('SELECT COUNT(*) - (SELECT COUNT(*) FROM (SELECT 1 FROM slack_relay GROUP BY profile, channel, delivery)) AS n FROM slack_relay').get() as { n: number }).n);
+  const count = (sql: string) => Number((db.prepare(sql).get() as { n: number }).n);
+  const total = count('SELECT COUNT(*) AS n FROM slack_relay');
+  const distinct = count(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM slack_relay GROUP BY ${IDENTICAL_ROW})`);
+  const keys = count('SELECT COUNT(*) AS n FROM (SELECT 1 FROM slack_relay GROUP BY profile, channel, delivery)');
   const dropped = new Set(uniques.filter(index => looser(index.columns)).map(index => index.name));
   const kept = (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL").all() as { name: string; sql: string }[])
     .filter(index => index.name !== 'slack_relay_delivery' && !dropped.has(index.name)).map(index => index.sql);
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
     CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
-    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY profile, channel, delivery) ORDER BY seq;
+    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts
+      FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY profile, channel, delivery ORDER BY seq) AS n FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY ${IDENTICAL_ROW})) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
   for (const sql of kept) {
@@ -85,11 +91,12 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): number {
   db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
   const restored = counter ? db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq).changes : 0;
   if (counter && !restored) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('slack_relay', ?)").run(counter.seq);
-  return duplicates;
+  return { dropped: total - distinct, renamed: distinct - keys };
 }
 
-function droppedRowsWarning(count: number): string {
-  return `Slack relay: migrating the old database dropped ${count} duplicate message row(s) that shared a profile, channel and delivery id; the oldest copy of each was kept.`;
+function migrationWarning({ dropped, renamed }: { dropped: number; renamed: number }): string | undefined {
+  if (!dropped && !renamed) return undefined;
+  return `Slack relay: migrating the old database dropped ${dropped} duplicate message row(s) that were identical copies${renamed ? `, and kept ${renamed} row(s) whose content differed under a delivery id ending in ~<seq>` : ''}.`;
 }
 
 /**
@@ -105,7 +112,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
   const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
   const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
-  let migrated = 0;
+  let migrated = { dropped: 0, renamed: 0 };
   const reconciled = immediate(db, () => {
     db.exec('CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY)');
     db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
@@ -126,7 +133,8 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     const removed = db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(...args);
     return Number(removed.changes) - Number(inserted.changes);
   });
-  if (migrated) warn(droppedRowsWarning(migrated));
+  const notice = migrationWarning(migrated);
+  if (notice) warn(notice);
   return reconciled;
   } finally {
     db.close();
@@ -161,8 +169,17 @@ export class SlackRelay {
     try {
       this.db.exec(`PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
-      const dropped = immediate(this.db, () => { addRelayColumns(this.db); const count = rebuildRelayWithChannelKey(this.db); this.db.exec(SLACK_ACKED); return count; });
-      if (dropped) (options.warn ?? console.warn)(droppedRowsWarning(dropped));
+      const migrated = immediate(this.db, () => {
+        addRelayColumns(this.db);
+        const result = rebuildRelayWithChannelKey(this.db);
+        this.db.exec(SLACK_ACKED);
+        const fresh = !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_seen'").get();
+        this.db.exec('CREATE TABLE IF NOT EXISTS slack_seen (delivery TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (delivery, channel))');
+        if (fresh) this.db.prepare('INSERT OR IGNORE INTO slack_seen (delivery, channel) SELECT delivery, channel FROM slack_relay WHERE channel <> ?').run(HANDOFF_CHANNEL);
+        return result;
+      });
+      const notice = migrationWarning(migrated);
+      if (notice) (options.warn ?? console.warn)(notice);
       const lookup = (this.db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name).join();
       if (lookup && lookup !== 'delivery,channel') this.db.exec('DROP INDEX slack_relay_delivery');
       this.db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
@@ -178,18 +195,22 @@ export class SlackRelay {
   /**
    * Queues an operator message. The message, its offline receipt and the `retire` update of the approval post it
    * answers commit in one transaction, so a crash after the commit still sends them, once, and a crash before it sends nothing.
-   * A Slack event or click is a duplicate in its channel whichever profile holds it now: `reconcileSlackInbox` moves rows between
-   * profiles and keeps their channel, so a per-profile check would take a redelivery of a consumed message as new. The same id in
+   * A Slack event or click is a duplicate in its channel whichever profile holds it now, and after its row is gone: every
+   * delivery is also recorded in `slack_seen`, so a per-profile or per-row check would take a redelivery as new. The same id in
    * another channel is a different message. An approval or plan click id carries its channel, post and action time, so a later click on the same post is new; a choice answer is one per question post, so a second tap on it is a duplicate. A handoff is addressed to one profile, so its id is a duplicate only in that profile.
    */
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
       const handoff = message.channel === HANDOFF_CHANNEL;
-      if (this.db.prepare(`SELECT 1 FROM slack_relay WHERE delivery = ? AND channel = ?${handoff ? ' AND profile = ?' : ''}`).get(message.delivery, message.channel, ...handoff ? [this.profileId] : [])) return false;
+      const seen = handoff
+        ? this.db.prepare('SELECT 1 FROM slack_relay WHERE delivery = ? AND channel = ? AND profile = ?').get(message.delivery, message.channel, this.profileId)
+        : this.db.prepare('SELECT 1 FROM slack_seen WHERE delivery = ? AND channel = ?').get(message.delivery, message.channel);
+      if (seen) return false;
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? clipBytes(message.text, HANDOFF_MAX_BYTES) : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
       if (!result.changes) return false;
+      if (!handoff) this.db.prepare('INSERT OR IGNORE INTO slack_seen (delivery, channel) VALUES (?, ?)').run(message.delivery, message.channel);
       this.stageReceipt(message);
       if (retire && this.poster) this.outbox.stage({ id: `retire:${message.delivery}`, channel: 'slack', kind: 'retire', payload: retire });
       return true;
@@ -264,9 +285,9 @@ export class SlackRelay {
     return this.closed ? [] : this.after(seq, limit, scope);
   }
 
-  /** Records, in the database the owner change reads, that `profile` has confirmed everything up to `seq`. */
+  /** Records, in the database the owner change reads, that `profile` has confirmed everything up to `seq`, never beyond that profile's own newest row. */
   acknowledge(profile: string, seq: number): void {
-    this.db.prepare('INSERT INTO slack_acked (profile, seq) VALUES (?, MIN(?, COALESCE((SELECT MAX(seq) FROM slack_relay), 0))) ON CONFLICT(profile) DO UPDATE SET seq = MAX(seq, excluded.seq)').run(profile, seq);
+    this.db.prepare('INSERT INTO slack_acked (profile, seq) VALUES (?, MIN(?, COALESCE((SELECT MAX(seq) FROM slack_relay WHERE profile = ?), 0))) ON CONFLICT(profile) DO UPDATE SET seq = MAX(seq, excluded.seq)').run(profile, seq, profile);
   }
 
   /** Checks for unconsumed rows without marking a reader as present. */
