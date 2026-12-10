@@ -78,13 +78,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # The suite took 4m11s of a ~5-min job (PR #94), the slowest leg before every merge; two shards halve the wait.
+    # The suite took 4m11s of a ~5-min job (PR #94), the slowest leg before every merge; three shards keep each leg under the 10-min step limit (shard 1 grew 6.7 -> 8.9 min, then hit it on main 31cd9e71).
     # A hang (PR #81, 26 min, log lost) must fail fast.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -103,7 +103,7 @@ jobs:
       # one whose handle never closes fails at the step limit, which keeps the log (a job-level cancel lost it,
       # PR #179). No --test-force-exit: it would pass the leak.
       # The hang reporter lists unfinished test files on stderr before the step is killed.
-      - run: node --experimental-transform-types --import ./test/support.ts --test --test-shard=${{ matrix.shard }}/2 --test-timeout=420000 --test-reporter=tap --test-reporter-destination=stdout --test-reporter=./scripts/ci-hang-reporter.mjs --test-reporter-destination=stderr "test/*.test.ts"
+      - run: node --experimental-transform-types --import ./test/support.ts --test --test-shard=${{ matrix.shard }}/3 --test-timeout=420000 --test-reporter=tap --test-reporter-destination=stdout --test-reporter=./scripts/ci-hang-reporter.mjs --test-reporter-destination=stderr "test/*.test.ts"
         timeout-minutes: 10
       - if: matrix.shard == 2
         run: npm run test:pi-compat
