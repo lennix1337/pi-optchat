@@ -561,6 +561,14 @@ test('a full local model dry-run neither consults GitHub nor changes Git state',
   assert.equal(ship(fx, [...BODY, '--review-model']).code, 2);
 });
 
+test('Ship hardening: --review-model with --pr names the local route in the refusal', t => {
+  const fx = fixture(); t.after(fx.close);
+  const r = ship(fx, ['--dry-run', '--review-model', '--pr', '12']);
+  assert.equal(r.code, 2);
+  assert.equal(r.out.error, 'conflicting_args');
+  assert.match(String(r.out.hint), /sem --pr.*worktree da branch.*--dry-run --review-model.*-m.*-b/s);
+});
+
 for (const staged of [false, true]) test(`Ship hardening: model dry-run refuses check changes to ${staged ? 'index bytes with the same porcelain' : 'porcelain status'}`, t => {
   const fx = fixture(); t.after(fx.close);
   const script = staged ? 'git update-index --assume-unchanged README.md' : 'node check-fixture.cjs';
