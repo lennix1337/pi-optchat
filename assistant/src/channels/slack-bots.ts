@@ -188,6 +188,7 @@ export function startSlackFleet(options: {
     return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };
   } catch (error) {
     processes.stop();
-    throw error;
+    options.warn(`Slack bots disabled: the bots could not start (${error instanceof Error ? error.message : String(error)}). Until the next start succeeds the bots stay off and their channels are held out of task intake.`);
+    return { invalid: true as const, bots: undefined, stop() {} };
   }
 }

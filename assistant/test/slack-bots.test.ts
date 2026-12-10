@@ -538,6 +538,40 @@ test('a failed hand-back with no bots configured warns and keeps the service sta
   assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
 });
 
+test('a valid bots config whose bots cannot start warns, holds the channels and keeps the service starting', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE VIEW slack_assigned AS SELECT 'C0GONE' AS channel");
+  seed.close();
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), JSON.stringify({ bots: { atlas: { channels: ['CATLAS'], name: 'Atlas', icon: ':compass:' } } }));
+  const warnings: string[] = [];
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  const fleet = startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) });
+  assert.equal(fleet?.invalid, true, 'a start failure is flagged so every assigned channel is held');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /the bots could not start \(.+\).*channels are held out of task intake/);
+  assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
+});
+
+test('the same delivery id in two channels is two messages, and a redelivery in the same channel is a duplicate in any profile', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const a = new SlackRelay({ databasePath, profileId: PROFILE });
+  const b = new SlackRelay({ databasePath, profileId: 'atlas' });
+  t.after(() => { a.close(); b.close(); });
+  const message = (channel: string) => ({ delivery: 'EvShared', sender: 'U0OWNER', channel, ts: '1.1', text: 'hello' });
+  assert.equal(a.enqueue(message('C0ONE')), 'relayed');
+  assert.equal(b.enqueue(message('C0TWO')), 'relayed', 'the same id in another channel is not dropped');
+  assert.equal(b.enqueue(message('C0ONE')), 'duplicate', 'the same id in the same channel is a redelivery, whichever profile holds it');
+  assert.equal(a.enqueue(message('C0TWO')), 'duplicate');
+});
+
 test('a delivery is a duplicate in any profile, while other deliveries still reach their own profile', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');

@@ -128,13 +128,14 @@ export class SlackRelay {
   /**
    * Queues an operator message. The message, its offline receipt and the `retire` update of the approval post it
    * answers commit in one transaction, so a crash after the commit still sends them, once, and a crash before it sends nothing.
-   * A delivery is a duplicate whichever profile holds it now: `reconcileSlackInbox` moves rows between profiles, so a
-   * per-profile check would take a redelivery of a moved message as new.
+   * A delivery is a duplicate in its channel whichever profile holds it now: `reconcileSlackInbox` moves rows between profiles
+   * and keeps their channel, so a per-profile check would take a redelivery of a moved message as new, while the same id
+   * in another channel is a different message and is never dropped.
    */
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
-      if (this.db.prepare('SELECT 1 FROM slack_relay WHERE delivery = ?').get(message.delivery)) return false;
+      if (this.db.prepare('SELECT 1 FROM slack_relay WHERE delivery = ? AND channel = ?').get(message.delivery, message.channel)) return false;
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
       if (!result.changes) return false;
