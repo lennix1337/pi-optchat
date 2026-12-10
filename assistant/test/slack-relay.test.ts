@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SlackChannel } from '../src/channels/slack.ts';
@@ -133,6 +133,25 @@ test('the poster uploads a picture through the external flow into a channel thre
   await assert.rejects(poster.upload(join(dir, 'nada.png')), /file_not_found/);
   await assert.rejects(poster.upload(png, { channel: 'C0DENTAI' }), /unknown_channel/);
   assert.equal(calls.length, before, 'a refused file never reaches Slack');
+});
+
+test('the poster attaches any generated file, PDF and Markdown included, but never a credential file or a text holding a secret', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-upload-any-'));
+  const sent: string[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    if (url.endsWith('files.getUploadURLExternal')) { sent.push(new URLSearchParams(String(init.body)).get('filename') ?? ''); return new Response(JSON.stringify({ ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F0ONE' })); }
+    if (url.endsWith('conversations.open')) return new Response(JSON.stringify({ ok: true, channel: { id: 'D0OWNER' } }));
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+  const poster = new SlackPoster({ botToken: 'xoxb-test-upload', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const file = (name: string, body: string | Buffer) => { const path = join(dir, name); writeFileSync(path, body); return path; };
+  for (const name of ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']) await poster.upload(file(name, name === 'pacote.zip' ? Buffer.from([0x50, 0x4b, 0, 0]) : '# Título\nconteúdo'));
+  assert.deepEqual(sent, ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']);
+  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'credentials.json']) await assert.rejects(poster.upload(file(name, 'x')), /file_type_not_allowed/, name);
+  mkdirSync(join(dir, '.ssh'));
+  await assert.rejects(poster.upload(file('.ssh/config', 'Host x')), /file_type_not_allowed/);
+  await assert.rejects(poster.upload(file('vazou.md', 'token: ghp_' + 'a'.repeat(36))), /file_has_secret/);
+  assert.equal(sent.length, 5, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {
