@@ -50,6 +50,37 @@ const RETRYABLE_SLACK_ERRORS = new Set(['ratelimited', 'internal_error', 'servic
 /** Replaces an approval post with its decided text (no buttons), queued with the click that decided it. */
 export type RetireRequest = { channel: string; ts: string; text: string; blocks?: unknown[] };
 
+const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts';
+
+function addRelayColumns(db: DatabaseSync): void {
+  const columns = db.prepare('PRAGMA table_info(slack_relay)').all() as { name: string }[];
+  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT']]) {
+    if (!columns.some(c => c.name === name)) db.exec(`ALTER TABLE slack_relay ADD COLUMN ${name} ${type}`);
+  }
+}
+
+// A delivery id names one message in one channel, so the table is unique on (profile, channel, delivery). Older databases
+// are unique on (profile, delivery), which drops the second of two messages that share an id across channels: the table is
+// rebuilt with every row and its sequence number, and the autoincrement counter is kept so no cursor is ever overtaken.
+// The rebuild runs in one immediate transaction (the caller's when `inTransaction`), so concurrent starts rebuild it once.
+function migrateRelayKey(db: DatabaseSync, inTransaction: boolean): void {
+  const legacy = () => (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number; origin: string }[])
+    .some(index => index.unique && index.origin === 'u'
+      && (db.prepare(`PRAGMA index_info('${index.name}')`).all() as { name: string }[]).map(c => c.name).join() === 'profile,delivery');
+  if (!legacy()) return;
+  const rebuild = () => {
+    if (!legacy()) return;
+    addRelayColumns(db);
+    const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
+    db.exec(`CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
+      INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay;
+      DROP TABLE slack_relay;
+      ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
+    if (counter) db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq);
+  };
+  if (inTransaction) rebuild(); else immediate(db, rebuild);
+}
+
 /**
  * Moves unread rows to the current owner of their channel, with fresh sequence numbers beyond its checkpoint. A channel with
  * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
@@ -70,6 +101,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)').run(ownerJson);
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return;
+    migrateRelayKey(db, true);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, checkpoint(profile)])));
@@ -77,7 +109,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     const args = [...targetArgs, cursors];
     db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts)
       SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
-      ${pending} ORDER BY r.seq ON CONFLICT(profile, delivery) DO NOTHING`).run(...targetArgs, ...args);
+      ${pending} ORDER BY r.seq ON CONFLICT(profile, channel, delivery) DO NOTHING`).run(...targetArgs, ...args);
     db.prepare(`DELETE FROM slack_relay WHERE seq IN (SELECT r.seq ${pending})`).run(...args);
   });
   } finally {
@@ -111,12 +143,12 @@ export class SlackRelay {
     this.lastRead = this.now();
     this.db = new DatabaseSync(options.databasePath);
     this.db.exec(`PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery));`);
-    const columns = this.db.prepare('PRAGMA table_info(slack_relay)').all() as { name: string }[];
-    if (!columns.some(c => c.name === 'files')) this.db.exec('ALTER TABLE slack_relay ADD COLUMN files TEXT');
-    if (!columns.some(c => c.name === 'operator_text')) this.db.exec('ALTER TABLE slack_relay ADD COLUMN operator_text TEXT');
-    if (!columns.some(c => c.name === 'undo_ts')) this.db.exec('ALTER TABLE slack_relay ADD COLUMN undo_ts TEXT');
-    this.db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery)');
+      CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
+    addRelayColumns(this.db);
+    migrateRelayKey(this.db, false);
+    const lookup = (this.db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name).join();
+    if (lookup && lookup !== 'delivery,channel') this.db.exec('DROP INDEX slack_relay_delivery');
+    this.db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
     this.outbox = new Outbox(this.db, options.profileId, { now: this.now, ...options.outbox });
 
     this.outbox.recover();

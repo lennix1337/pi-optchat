@@ -572,6 +572,87 @@ test('the same delivery id in two channels is two messages, and a redelivery in 
   assert.equal(a.enqueue(message('C0TWO')), 'duplicate');
 });
 
+test('the same delivery id in two channels of one profile is two rows, and its lookup is indexed', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  const message = (channel: string) => ({ delivery: 'EvShared', sender: 'U0OWNER', channel, ts: '1.1', text: channel });
+  assert.equal(relay.enqueue(message('C0ONE')), 'relayed');
+  assert.equal(relay.enqueue(message('C0TWO')), 'relayed', 'the second channel is not dropped by the table key');
+  assert.equal(relay.enqueue(message('C0TWO')), 'duplicate');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT channel FROM slack_relay ORDER BY seq').all().map(r => r.channel), ['C0ONE', 'C0TWO']);
+  const plan = db.prepare('EXPLAIN QUERY PLAN SELECT 1 FROM slack_relay WHERE delivery = ? AND channel = ?').all('EvShared', 'C0ONE').map(r => String(r.detail)).join(' ');
+  assert.match(plan, /USING (COVERING )?INDEX/, 'the duplicate check is not a table scan');
+});
+
+test('a database keyed on (profile, delivery) is rebuilt with every row, its sequence numbers and its counter', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery));
+    CREATE INDEX slack_relay_delivery ON slack_relay(delivery)`);
+  const insert = old.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  insert.run(PROFILE, 'Ev1', 'U0OWNER', 'C0ONE', '1.1', null, 'one', '2026-01-01T00:00:00Z');
+  insert.run('atlas', 'Ev2', 'U0OWNER', 'C0TWO', '2.2', '1.1', 'two', '2026-01-01T00:00:01Z');
+  insert.run(PROFILE, 'Ev3', 'U0OWNER', 'C0ONE', '3.3', null, 'gone', '2026-01-01T00:00:02Z');
+  old.exec('DELETE FROM slack_relay WHERE delivery = \'Ev3\'');
+  old.close();
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => relay.close());
+  assert.equal(relay.enqueue({ delivery: 'Ev1', sender: 'U0OWNER', channel: 'C0TWO', ts: '4.4', text: 'same id, other channel' }), 'relayed');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT seq, profile, delivery, channel, thread, text FROM slack_relay ORDER BY seq').all().map(r => ({ ...r })), [
+    { seq: 1, profile: PROFILE, delivery: 'Ev1', channel: 'C0ONE', thread: null, text: 'one' },
+    { seq: 2, profile: 'atlas', delivery: 'Ev2', channel: 'C0TWO', thread: '1.1', text: 'two' },
+    { seq: 4, profile: PROFILE, delivery: 'Ev1', channel: 'C0TWO', thread: null, text: 'same id, other channel' },
+  ], 'rows keep their seq, and the counter stays past the deleted row 3');
+  const keys = (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number }[]).filter(i => i.unique)
+    .map(i => (db.prepare(`PRAGMA index_info('${i.name}')`).all() as { name: string }[]).map(c => c.name).join());
+  assert.deepEqual(keys, ['profile,channel,delivery']);
+  assert.deepEqual((db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name), ['delivery', 'channel'], 'the old lookup index is replaced by one the duplicate check can use');
+  const reopened = new SlackRelay({ databasePath, profileId: PROFILE });
+  t.after(() => reopened.close());
+  assert.equal(db.prepare('SELECT count(*) AS n FROM slack_relay').get()!.n, 3, 'a second start does not rebuild again');
+});
+
+test('moving rows to one owner keeps two messages that share a delivery id in different channels', async t => {
+  const { reconcileSlackInbox } = await import('../src/channels/slack-relay.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const seed = new SlackRelay({ databasePath, profileId: PROFILE });
+  seed.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const insert = db.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insert.run('atlas', 'EvShared', 'U0OWNER', 'C0ONE', '1.1', 'one', '2026-01-01T00:00:00Z');
+  insert.run('beta', 'EvShared', 'U0OWNER', 'C0TWO', '1.1', 'two', '2026-01-01T00:00:01Z');
+  insert.run('beta', 'EvShared', 'U0OWNER', 'C0ONE', '1.1', 'one again', '2026-01-01T00:00:02Z');
+  reconcileSlackInbox(databasePath, PROFILE, new Map(), new Set(), () => 0);
+  assert.deepEqual(db.prepare('SELECT profile, channel, text FROM slack_relay ORDER BY seq').all().map(r => ({ ...r })), [
+    { profile: PROFILE, channel: 'C0ONE', text: 'one' },
+    { profile: PROFILE, channel: 'C0TWO', text: 'two' },
+  ], 'both channels survive; only the true redelivery (same channel and id) is dropped');
+});
+
+test('moving rows rebuilds a database keyed on (profile, delivery) first, so no message is lost', async t => {
+  const { reconcileSlackInbox } = await import('../src/channels/slack-relay.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery));
+    INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('atlas', 'EvShared', 'U0OWNER', 'C0ONE', '1.1', 'one', 'x'), ('beta', 'EvShared', 'U0OWNER', 'C0TWO', '1.1', 'two', 'y')`);
+  reconcileSlackInbox(databasePath, PROFILE, new Map(), new Set(), () => 0);
+  assert.deepEqual(db.prepare('SELECT profile, channel, text FROM slack_relay ORDER BY seq').all().map(r => ({ ...r })), [
+    { profile: PROFILE, channel: 'C0ONE', text: 'one' },
+    { profile: PROFILE, channel: 'C0TWO', text: 'two' },
+  ]);
+});
+
 test('a delivery is a duplicate in any profile, while other deliveries still reach their own profile', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');
