@@ -128,7 +128,7 @@ test('the poster uploads a picture through the external flow into a channel thre
   await poster.upload(png);
   assert.equal(JSON.parse(calls.at(-1)!.body).channel_id, 'D0OWNER', 'without a channel the DM is opened by the operator id');
   const before = calls.length;
-  await assert.rejects(poster.upload(secret), /file_type_not_allowed/);
+  await assert.rejects(poster.upload(secret), /file_is_credential/);
   await assert.rejects(poster.upload('relativo.png'), /file_type_not_allowed/);
   await assert.rejects(poster.upload(join(dir, 'nada.png')), /file_not_found/);
   await assert.rejects(poster.upload(png, { channel: 'C0DENTAI' }), /unknown_channel/);
@@ -147,10 +147,14 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   const file = (name: string, body: string | Buffer) => { const path = join(dir, name); writeFileSync(path, body); return path; };
   for (const name of ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']) await poster.upload(file(name, name === 'pacote.zip' ? Buffer.from([0x50, 0x4b, 0, 0]) : '# Título\nconteúdo'));
   assert.deepEqual(sent, ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']);
-  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'gcp-credentials.json', 'service-account.json', '.bash_history', 'terraform.tfstate', 'app.sqlite', 'kubeconfig']) await assert.rejects(poster.upload(file(name, 'x')), /file_type_not_allowed/, name);
-  for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_type_not_allowed/, folder); }
+  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'gcp-credentials.json', 'service-account.json', '.bash_history', 'terraform.tfstate', 'app.sqlite', 'kubeconfig', '.bashrc', '.zshrc', '.s3cfg']) await assert.rejects(poster.upload(file(name, 'x')), /file_is_credential/, name);
+  for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_is_credential/, folder); }
   const link = join(dir, 'inocente.md'); symlinkSync(join(dir, '.ssh', 'config'), link);
-  await assert.rejects(poster.upload(link), /file_type_not_allowed/, 'a symlink is judged by the file it points to');
+  await assert.rejects(poster.upload(link), /file_is_credential/, 'a symlink is judged by the file it points to');
+  await assert.rejects(poster.upload('/dev/zero'), /file_is_credential/, 'devices are refused by path');
+  await assert.rejects(poster.upload('/proc/self/environ'), /file_is_credential/);
+  mkdirSync(join(dir, '.git')); await assert.rejects(poster.upload(file('.git/config', '[core]')), /file_is_credential/);
+  await assert.rejects(poster.upload(dir), /file_not_regular/, 'a directory is not a file');
   const token = 'ghp_' + 'a'.repeat(36);
   await assert.rejects(poster.upload(file('vazou.md', `token: ${token}`)), /file_has_secret/);
   await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
