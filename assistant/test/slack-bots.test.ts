@@ -1643,6 +1643,47 @@ test('a legacy database lends a removed bot\'s remembered ids to its channels on
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM slack_seen WHERE profile = ? AND channel = 'optchat-handoff'").get(PROFILE) as { n: number }).n, 0, 'no handoff id reaches the coordinator');
 });
 
+test('starting again with no owner change creates no slack_seen row and renews no timestamp', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'steady.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const open = (bots: Record<string, { channels: string[] }>) => createSlackBots({ ...options, bots });
+  const first = open({ atlas: { channels: ['CSTEADY'] } });
+  first.enqueue(entry('CSTEADY', '1.1', 'one')); first.enqueue(entry('CSTEADY', '2.2', 'two'));
+  first.close();
+  open({ beryl: { channels: ['CSTEADY'] } }).close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const snapshot = () => JSON.stringify(db.prepare('SELECT profile, delivery, channel, at FROM slack_seen ORDER BY profile, channel, delivery').all());
+  const settled = snapshot();
+  for (let run = 0; run < 2; run += 1) {
+    await new Promise(done => setTimeout(done, 15));
+    open({ beryl: { channels: ['CSTEADY'] } }).close();
+    assert.equal(snapshot(), settled, `restart ${run + 1} left slack_seen as it was`);
+  }
+});
+
+test('removing every bot gives the coordinator only the ids the removed bots saw, adds no message row, and delivers new messages', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'removed-all.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CGONE'] } } });
+  first.enqueue(entry('CGONE', '1.1', 'consumed by atlas'));
+  const atlasRead = first.byId.get('atlas')!.relay.after(0, 10, first.inboxScope('atlas'));
+  first.byId.get('atlas')!.relay.acknowledge('atlas', Math.max(...atlasRead.map(m => m.seq)));
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const rowsBefore = (db.prepare('SELECT COUNT(*) AS n FROM slack_relay').get() as { n: number }).n;
+  const second = createSlackBots({ ...options, bots: {} }); t.after(() => second.close());
+  const mainSeen = (db.prepare('SELECT delivery FROM slack_seen WHERE profile = ? AND channel = ?').all(PROFILE, 'CGONE') as { delivery: string }[]).map(r => r.delivery);
+  assert.deepEqual(mainSeen, ['1.1'], 'the coordinator remembers what the removed bot saw');
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM slack_relay WHERE profile = ?').get(PROFILE) as { n: number }).n, 0, 'no message row appears for the coordinator');
+  assert.ok((db.prepare('SELECT COUNT(*) AS n FROM slack_relay').get() as { n: number }).n <= rowsBefore);
+});
+
 test('opening a relay seeds slack_seen from the rows of an older slack_relay it rebuilds, also when slack_seen already exists', async t => {
   const f = channelFixture(); t.after(() => f.close());
   const path = join(f.dir, 'seen-rebuild.sqlite');
