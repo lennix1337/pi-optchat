@@ -565,8 +565,8 @@ test('Ship hardening: --review-model with --pr names the local route in the refu
   const fx = fixture(); t.after(fx.close);
   const r = ship(fx, ['--dry-run', '--review-model', '--pr', '12']);
   assert.equal(r.code, 2);
-  assert.match(String(r.out.hint), /sem --pr.*worktree da branch.*-m.*-b/s);
-  assert.match(String(r.out.hint), /worktree da branch.*-m.*-b/s);
+  assert.equal(r.out.error, 'conflicting_args');
+  assert.match(String(r.out.hint), /sem --pr.*worktree da branch.*--dry-run --review-model.*-m.*-b/s);
 });
 
 for (const staged of [false, true]) test(`Ship hardening: model dry-run refuses check changes to ${staged ? 'index bytes with the same porcelain' : 'porcelain status'}`, t => {
