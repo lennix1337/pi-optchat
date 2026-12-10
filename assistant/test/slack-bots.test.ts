@@ -560,7 +560,7 @@ test('a valid bots config whose bots cannot start warns, holds the channels and 
   assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
 });
 
-test('the same delivery id in two channels is two messages, and a redelivery in the same channel is a duplicate in any profile', t => {
+test('the same delivery id in two channels is two messages, and a redelivery in the same channel is a duplicate in its profile', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');
   const a = new SlackRelay({ databasePath, profileId: PROFILE });
@@ -569,8 +569,10 @@ test('the same delivery id in two channels is two messages, and a redelivery in 
   const message = (channel: string) => ({ delivery: 'EvShared', sender: 'U0OWNER', channel, ts: '1.1', text: 'hello' });
   assert.equal(a.enqueue(message('C0ONE')), 'relayed');
   assert.equal(b.enqueue(message('C0TWO')), 'relayed', 'the same id in another channel is not dropped');
-  assert.equal(b.enqueue(message('C0ONE')), 'duplicate', 'the same id in the same channel is a redelivery, whichever profile holds it');
-  assert.equal(a.enqueue(message('C0TWO')), 'duplicate');
+  assert.equal(b.enqueue(message('C0ONE')), 'relayed', 'the same id in the same channel for another profile is another message');
+  assert.equal(a.enqueue(message('C0ONE')), 'duplicate', 'the same id in the same channel for the same profile is a redelivery');
+  assert.equal(a.enqueue(message('C0TWO')), 'relayed');
+  assert.equal(b.enqueue(message('C0TWO')), 'duplicate');
 });
 
 test('the same delivery id in two channels of one profile is two rows, and its lookup is indexed', t => {
@@ -654,7 +656,7 @@ test('moving rows rebuilds a database keyed on (profile, delivery) first, so no 
   ]);
 });
 
-test('a delivery is a duplicate in any profile, while other deliveries still reach their own profile', t => {
+test('a delivery is a duplicate in its own profile, while other deliveries still reach their own profile', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');
   const a = new SlackRelay({ databasePath, profileId: PROFILE });
@@ -662,18 +664,19 @@ test('a delivery is a duplicate in any profile, while other deliveries still rea
   t.after(() => { a.close(); b.close(); });
   const message = (delivery: string) => ({ delivery, sender: 'U0OWNER', channel: 'C0ATLAS', ts: '1.1', text: delivery });
   assert.equal(a.enqueue(message('Ev1')), 'relayed');
-  assert.equal(b.enqueue(message('Ev1')), 'duplicate', 'a Slack redelivery of an event already queued elsewhere is not queued twice');
+  assert.equal(a.enqueue(message('Ev1')), 'duplicate', 'a Slack redelivery of an event already queued is not queued twice');
+  assert.equal(b.enqueue(message('Ev1')), 'relayed', 'the same event for another profile is another message');
   assert.equal(b.enqueue(message('Ev2')), 'relayed', 'a new event for the other profile is not dropped');
   assert.equal(a.enqueue(message('Ev3')), 'relayed');
   const db = new DatabaseSync(databasePath);
   t.after(() => db.close());
   const rows = db.prepare('SELECT profile, delivery FROM slack_relay ORDER BY seq').all();
-  assert.deepEqual(rows.map(r => `${r.profile}:${r.delivery}`), [`${PROFILE}:Ev1`, 'atlas:Ev2', `${PROFILE}:Ev3`]);
+  assert.deepEqual(rows.map(r => `${r.profile}:${r.delivery}`), [`${PROFILE}:Ev1`, 'atlas:Ev1', 'atlas:Ev2', `${PROFILE}:Ev3`]);
   const indexes = db.prepare('PRAGMA index_list(slack_relay)').all().map(r => r.name);
   assert.ok(indexes.includes('slack_relay_delivery'), 'the delivery lookup is indexed');
 });
 
-test('a handoff id is a duplicate only in the profile it was queued for; Slack events stay duplicates in any profile', t => {
+test('a handoff id and a click id are each a duplicate only in the profile they were queued for', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');
   const a = new SlackRelay({ databasePath, profileId: 'atlas' });
@@ -685,7 +688,8 @@ test('a handoff id is a duplicate only in the profile it was queued for; Slack e
   assert.equal(a.enqueue(handoff), 'duplicate', 'and a redelivery to the same profile is still dropped');
   const click = { delivery: 'click:C0ONE:1.1:2.2', sender: 'U0OWNER', channel: 'C0ONE', ts: '2.2', text: 'yes' };
   assert.equal(a.enqueue(click), 'relayed');
-  assert.equal(b.enqueue(click), 'duplicate', 'a click already queued for the former owner is not queued again for the new one');
+  assert.equal(a.enqueue(click), 'duplicate', 'a click delivered again to the same profile is dropped');
+  assert.equal(b.enqueue(click), 'relayed', 'the same click id for another profile is another message');
 });
 
 test('moving a legacy table keeps the sequence counter when the table is empty, with or without a counter row', t => {
@@ -933,7 +937,7 @@ test('a relay whose database cannot be migrated closes its handle before the con
   assert.equal(openHandles(), 0);
 });
 
-test('a click is identified by channel, post and action time: a repeat of that id in another profile is a duplicate, a later click on the same post is not', t => {
+test('a click is identified by channel, post and action time: a repeat of that id in the same profile is a duplicate, a later click on the same post is not', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'relay.sqlite');
   const coordinator = new SlackRelay({ databasePath, profileId: PROFILE });
@@ -941,8 +945,8 @@ test('a click is identified by channel, post and action time: a repeat of that i
   t.after(() => { coordinator.close(); bot.close(); });
   const click = (at: string) => ({ delivery: `click:C0ATLAS:9.9:${at}`, sender: 'U0OWNER', channel: 'C0ATLAS', ts: at, thread: '9.9', text: 'Caminho A' });
   assert.equal(coordinator.enqueue(click('5.1')), 'relayed');
-  assert.equal(bot.enqueue(click('5.1')), 'duplicate', 'the same click delivered again after a channel changed owner');
-  assert.equal(bot.enqueue(click('5.2')), 'relayed', 'a second click on the same post has its own action time');
+  assert.equal(coordinator.enqueue(click('5.1')), 'duplicate', 'the same click delivered again');
+  assert.equal(coordinator.enqueue(click('5.2')), 'relayed', 'a second click on the same post has its own action time');
 });
 
 test('a reconcile and relays opening one legacy database at the same time rebuild it once and lose nothing', async t => {
@@ -1437,4 +1441,52 @@ test('a message moved to a new owner by a channel change stays a duplicate after
   t.after(() => db.close());
   db.exec('DELETE FROM slack_relay');
   assert.equal(second.enqueue(entry('CMOVE', '1.1', 'moved')), 'duplicate');
+});
+
+test('a delivery is remembered per profile: the same id and channel in another profile is a new message', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'per-profile.sqlite');
+  const atlas = new SlackRelay({ databasePath, profileId: 'atlas' }); t.after(() => atlas.close());
+  const beryl = new SlackRelay({ databasePath, profileId: 'beryl' }); t.after(() => beryl.close());
+  assert.equal(atlas.enqueue(entry('C0ONE', '1.1', 'first')), 'relayed');
+  assert.equal(atlas.enqueue(entry('C0ONE', '1.1', 'first')), 'duplicate');
+  assert.equal(beryl.enqueue(entry('C0ONE', '1.1', 'first')), 'relayed');
+});
+
+test('a kill that throws does not escape the stop timers, and the SIGKILL still follows a failed SIGTERM', async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const signals: string[] = [];
+  const warnings: string[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, text => warnings.push(text), () => {
+    const child = new ChildProcess();
+    child.stdin = new PassThrough();
+    child.kill = (signal?: NodeJS.Signals | number) => { signals.push(String(signal)); if (signal === 'SIGTERM') throw new Error('kill EPERM'); return true; };
+    return child as never;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.launch('atlas', bots.atlas, () => true);
+  processes.stop();
+  assert.doesNotThrow(() => t.mock.timers.tick(5_000));
+  assert.doesNotThrow(() => t.mock.timers.tick(5_000));
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.match(warnings.join('\n'), /atlas.*EPERM/);
+});
+
+test('the migration also remembers the renamed delivery id of a kept differing row', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const path = join(f.dir, 'renamed-id-seen.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(OLDER_TABLE.replace('%s', ''));
+  const insert = old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', ?, ?, 'x')");
+  insert.run('1.1', 'original'); insert.run('1.2', 'different');
+  old.close();
+  const relay = new SlackRelay({ databasePath: path, profileId: 'main', warn: () => {} });
+  t.after(() => relay.close());
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  const kept = (db.prepare('SELECT delivery FROM slack_relay ORDER BY seq').all() as { delivery: string }[]).map(r => r.delivery);
+  db.exec('DELETE FROM slack_relay');
+  for (const delivery of kept) assert.equal(relay.enqueue({ ...entry('C0ONE', '1.1', 'x'), delivery }), 'duplicate', delivery);
 });

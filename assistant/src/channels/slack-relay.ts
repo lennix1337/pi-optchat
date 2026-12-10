@@ -54,7 +54,12 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
 
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
 
-const SEEN_SHARED = '*';
+function ensureSeen(db: DatabaseSync, now: number): void {
+  const fresh = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_seen'").get();
+  db.exec('CREATE TABLE IF NOT EXISTS slack_seen (profile TEXT NOT NULL, delivery TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile, delivery, channel))');
+  if (fresh) db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT profile, delivery, channel, ? FROM slack_relay').run(now);
+  db.prepare('DELETE FROM slack_seen WHERE at < ?').run(now - SEEN_RETENTION_MS);
+}
 
 const SEEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -104,7 +109,7 @@ function migrationWarning({ dropped, renamed }: { dropped: number; renamed: numb
 }
 
 /**
- * Moves unread rows to the current owner of their channel, with fresh sequence numbers beyond its checkpoint. A channel with
+ * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen, with fresh sequence numbers beyond its checkpoint. A channel with
  * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
  * handoff to a bot that no longer exists also goes to `main`.
  */
@@ -126,8 +131,10 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return 0;
     migrated = rebuildRelayWithChannelKey(db);
+    ensureSeen(db, Date.now());
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return 0;
+    db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? ${moved}`).run(...targetArgs, Date.now(), ...targetArgs);
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
     const pending = `${moved} AND r.seq > (SELECT value FROM json_each(?) WHERE key = r.profile)`;
     const args = [...targetArgs, cursors];
@@ -174,12 +181,9 @@ export class SlackRelay {
       this.db.exec(`PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
       const migrated = immediate(this.db, () => {
-        const fresh = !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_seen'").get();
-        this.db.exec('CREATE TABLE IF NOT EXISTS slack_seen (profile TEXT NOT NULL, delivery TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile, delivery, channel))');
-        if (fresh) this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT CASE WHEN channel = ? THEN profile ELSE ? END, delivery, channel, ? FROM slack_relay').run(HANDOFF_CHANNEL, SEEN_SHARED, this.now());
-        this.db.prepare('DELETE FROM slack_seen WHERE at < ?').run(this.now() - SEEN_RETENTION_MS);
         addRelayColumns(this.db);
         const result = rebuildRelayWithChannelKey(this.db);
+        ensureSeen(this.db, this.now());
         this.db.exec(SLACK_ACKED);
         return result;
       });
@@ -200,20 +204,19 @@ export class SlackRelay {
   /**
    * Queues an operator message. The message, its offline receipt and the `retire` update of the approval post it
    * answers commit in one transaction, so a crash after the commit still sends them, once, and a crash before it sends nothing.
-   * A Slack event or click is a duplicate in its channel whichever profile holds it now, and after its row is gone: every
-   * delivery is also recorded in `slack_seen` for thirty days, so a per-profile or per-row check would take a redelivery as new. The same id in
+   * A delivery is a duplicate for its profile and channel, also after its row is gone: every delivery is recorded in `slack_seen`
+   * for thirty days. `reconcileSlackInbox` hands a new channel owner the ids the old owner had seen, so a redelivery after a move is still a duplicate. The same id in
    * another channel is a different message. An approval or plan click id carries its channel, post and action time, so a later click on the same post is new; a choice answer is one per question post, so a second tap on it is a duplicate. A handoff is addressed to one profile, so its id is a duplicate only in that profile.
    */
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     const files = message.files?.length ? JSON.stringify(message.files) : null;
     const relayed = immediate(this.db, () => {
       const handoff = message.channel === HANDOFF_CHANNEL;
-      const owner = handoff ? this.profileId : SEEN_SHARED;
-      if (this.db.prepare('SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?').get(owner, message.delivery, message.channel)) return false;
+      if (this.db.prepare('SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?').get(this.profileId, message.delivery, message.channel)) return false;
       const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? clipBytes(message.text, HANDOFF_MAX_BYTES) : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
       if (!result.changes) return false;
-      this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)').run(owner, message.delivery, message.channel, this.now());
+      this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)').run(this.profileId, message.delivery, message.channel, this.now());
       this.stageReceipt(message);
       if (retire && this.poster) this.outbox.stage({ id: `retire:${message.delivery}`, channel: 'slack', kind: 'retire', payload: retire });
       return true;

@@ -176,11 +176,14 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       const running = [...children];
       children.clear();
       for (const [id, child] of running) {
+        const signal = (name: NodeJS.Signals) => {
+          try { child.kill(name); } catch (error) { warn(`Could not send ${name} to Slack bot ${id} (${error instanceof Error ? error.message : String(error)}).`); }
+        };
         const killer = setTimeout(() => {
-          const last = setTimeout(() => child.kill('SIGKILL'), BOT_STOP_GRACE_MS);
+          const last = setTimeout(() => signal('SIGKILL'), BOT_STOP_GRACE_MS);
           last.unref();
           child.once('close', () => clearTimeout(last));
-          child.kill('SIGTERM');
+          signal('SIGTERM');
         }, BOT_STOP_GRACE_MS);
         killer.unref();
         child.once('close', () => clearTimeout(killer));
