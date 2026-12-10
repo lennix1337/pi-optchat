@@ -91,6 +91,20 @@ test('a proxy value with a login withholds the variable in every spelling, with 
   assert.deepEqual(Object.keys(botInheritedEnv({ HTTPS_PROXY: 'user:pass@proxy.test:3128' }, ['HTTPS_PROXY'])), ['HTTPS_PROXY'], 'envAllow still grants it');
 });
 
+test('a default variable withheld for its login is reported by name, never by value', async t => {
+  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-withheld-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const names: string[] = [];
+  botInheritedEnv({ HTTPS_PROXY: 'http://user:s3cret@proxy.test', NO_PROXY: 'localhost', PATH: '/usr/bin' }, [], process.platform, name => names.push(name));
+  assert.deepEqual(names, ['HTTPS_PROXY'], 'only the withheld default is reported');
+  const saved = process.env.HTTPS_PROXY; process.env.HTTPS_PROXY = 'http://user:s3cret@proxy.test'; t.after(() => { if (saved === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved; });
+  const warnings: string[] = [];
+  botLaunch(dir, 'atlas', { channels: ['C1'] }, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }, message => warnings.push(message));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /atlas.*HTTPS_PROXY.*envAllow/);
+  assert.ok(!warnings[0]!.includes('s3cret'), 'the value never reaches the log');
+});
+
 test('the default bot environment is a closed list of names: none looks like a secret, a credential socket or a connection string', async () => {
   const { BOT_ENV_NAMES, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   assert.deepEqual([...BOT_ENV_NAMES].filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|_URL$|DATABASE/i.test(name)), [], 'a default name that could carry a secret');

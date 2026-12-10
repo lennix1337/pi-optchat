@@ -97,7 +97,7 @@ const embedsLogin = (name: string, value = '') => URL_LOGIN.test(value) || PROXY
  * `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
  * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
  */
-export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform, onWithheld?: (name: string) => void): NodeJS.ProcessEnv {
   const fold = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
   const matcher = (exact: Iterable<string>, prefixes: string[] = []) => {
     const names = new Set([...exact].map(fold)), starts = prefixes.map(fold);
@@ -105,10 +105,17 @@ export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly strin
   };
   const standard = matcher(BOT_ENV_NAMES);
   const granted = matcher(envAllow.filter(entry => !entry.endsWith('*')), envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1)));
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (granted(name) || standard(name) && !embedsLogin(name, env[name]))));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => {
+    if (SERVICE_ENV.test(name)) return false;
+    if (granted(name)) return true;
+    if (!standard(name)) return false;
+    if (!embedsLogin(name, env[name])) return true;
+    onWithheld?.(name);
+    return false;
+  }));
 }
 
-export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
+export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service, warn?: (message: string) => void) {
   const dir = profilePath(id);
   if (dir === coordinator) throw new Error('Cannot launch the coordinator as a bot');
   if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error(`Bot profile must be a real directory: ${id}`);
@@ -125,14 +132,14 @@ export function botLaunch(coordinator: string, id: string, bot: BotConfig, servi
   if (bot.mcp !== undefined) args.push('--no-mcp');
   if (Array.isArray(bot.mcp) && bot.mcp.length) args.push('-e', fileURLToPath(new URL('../../../src/bot-mcp.ts', import.meta.url)));
   return { args, cwd: dir, env: {
-    ...botInheritedEnv(process.env, bot.envAllow), PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
+    ...botInheritedEnv(process.env, bot.envAllow, process.platform, name => warn?.(`Slack bot ${id}: ${name} was not passed because its value carries a login. Name it in the bot's envAllow to pass it.`)), PI_CODING_AGENT_DIR: getAgentDir(), OPTCHAT_HOME: resolve(coordinator, '..', '..'), OPTCHAT_PROFILE: id,
     OPTCHAT_REFRESH_TOKENS: String(bot.refreshTokens ?? BOT_REFRESH_TOKENS), OPTCHAT_BOT_ENDPOINT: service.endpoint,
     OPTCHAT_BOT_TOKEN: botToken(service.token, id), OPTCHAT_BOT_CONFIG: JSON.stringify(bot),
   } };
 }
 
-function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Service) {
-  const { args, cwd, env } = botLaunch(coordinator, id, bot, service);
+function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Service, warn?: (message: string) => void) {
+  const { args, cwd, env } = botLaunch(coordinator, id, bot, service, warn);
   return spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
@@ -157,7 +164,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       retries.set(id, timer);
     };
     try {
-      const child = spawnPi(coordinator, id, bot, service);
+      const child = spawnPi(coordinator, id, bot, service, warn);
       children.set(id, child);
       child.once('error', () => warn(`Could not start Slack bot ${id}; its inbox is still queued.`));
       child.once('close', code => {
