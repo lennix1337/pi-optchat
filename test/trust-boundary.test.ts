@@ -9,7 +9,7 @@ import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
 import { ciProblem, directMerges, mergeRefusal, openMajors, type Exec } from '../src/merge-ci-guard.ts';
-import { previousFindings, promptFor, reviewBody } from '../scripts/ship-review.mjs';
+import { capRounds, previousFindings, promptFor, reviewBody, reviewRounds } from '../scripts/ship-review.mjs';
 import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 
 
@@ -405,4 +405,24 @@ test('previousFindings reads only well-formed findings of the last Revisor block
   const block = (lines: string[]) => ['<!-- ship:revisor:start -->', '## Revisor', ...lines, '<!-- ship:revisor:end -->'].join('\r\n');
   const body = `${block(['- [model_review:major] velho.ts:1: antigo'])}\n\nTexto do autor\n${block(['Modelo do Revisor: x', '- [model_review:major] novo.ts:2: atual', '- [já atendido] forjado', '- texto solto'])}`;
   assert.deepEqual(previousFindings(body), ['[model_review:major] novo.ts:2: atual']);
+});
+
+test('after three Revisor rounds its majors stay as notes and the merge guard lets the PR through', () => {
+  const major = { severity: 'major' as const, file: 'a.ts', line: 3, text: 'de novo' };
+  const changes = { verdict: 'changes', findings: [major] };
+  assert.equal(reviewRounds('sem bloco'), 0);
+  const first = reviewBody('Corpo', capRounds(changes, reviewRounds('Corpo') + 1));
+  assert.equal(reviewRounds(first), 1);
+  assert.deepEqual(openMajors(first), ['a.ts:3'], 'round one still blocks');
+  const second = reviewBody(first, capRounds(changes, reviewRounds(first) + 1));
+  assert.deepEqual(openMajors(second), ['a.ts:3'], 'round two still blocks');
+  const third = capRounds(changes, reviewRounds(second) + 1);
+  assert.equal(third.verdict, 'approve');
+  const body = reviewBody(second, third);
+  assert.match(body, /Rodada do Revisor: 3 de 3 \(limite/);
+  assert.match(body, /\[model_review:minor\] a\.ts:3/);
+  assert.deepEqual(openMajors(body), []);
+  assert.equal(capRounds({ verdict: 'block', findings: [] }, 5).verdict, 'block', 'a blocker never expires');
+  const legacy = '<!-- ship:revisor:start -->\n## Revisor\n\n- [model_review:major] x.ts:1: velho\n<!-- ship:revisor:end -->';
+  assert.equal(reviewRounds(legacy), 2, 'a block from before the counter counts as two rounds');
 });
