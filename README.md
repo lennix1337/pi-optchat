@@ -257,7 +257,7 @@ After you move a channel to another bot or remove its bot, that bot cannot see
 older messages and answers that the message is not visible in its history.
 
 Each Pi uses its own `profiles/<bot>/`, including `AGENTS.md` and `status.md`.
-The service creates missing profiles on first use. Models and provider quotas use
+A bot's own Pi creates its profile (`config.json` and `AGENTS.md`) when it first starts; the service only makes the directory and its `sessions` folder. Models and provider quotas use
 the shared Pi agent directory, not copies inside bot profiles. `refreshTokens`
 sets the existing per-turn refresh ceiling in tokens (default `100000`).
 

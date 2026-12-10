@@ -164,6 +164,8 @@ test('Pi CLI boots the two generated RPC specs offline, in their own profiles', 
       assert.deepEqual(records.filter(event => event.type === 'extension_error'), []);
       assert.ok(records.some(event => event.command === 'get_state' && event.success === true), diagnosis());
       assert.match(readFileSync(join(launch.cwd, 'status.md'), 'utf8'), new RegExp(id));
+      assert.match(readFileSync(join(launch.cwd, 'AGENTS.md'), 'utf8'), new RegExp(id), 'the bot Pi creates its own profile files on first start');
+      assert.ok(loadConfig(launch.cwd), 'and its config loads');
     } finally { clearTimeout(deadline); lines.close(); }
   };
   await Promise.all([boot('atlas'), boot('beryl')]);

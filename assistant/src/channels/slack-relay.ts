@@ -78,7 +78,9 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): void {
     INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY profile, channel, delivery) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
-  for (const sql of kept) db.exec(sql);
+  for (const sql of kept) {
+    try { db.exec(sql.replace(/^CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/i, 'CREATE $1INDEX IF NOT EXISTS ')); } catch { continue; }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
   const restored = counter ? db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq).changes : 0;
   if (counter && !restored) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('slack_relay', ?)").run(counter.seq);

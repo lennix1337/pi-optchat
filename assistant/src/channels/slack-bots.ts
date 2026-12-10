@@ -175,7 +175,12 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       const running = [...children.values()];
       children.clear();
       for (const child of running) {
-        const killer = setTimeout(() => child.kill('SIGTERM'), BOT_STOP_GRACE_MS);
+        const killer = setTimeout(() => {
+          const last = setTimeout(() => child.kill('SIGKILL'), BOT_STOP_GRACE_MS);
+          last.unref();
+          child.once('close', () => clearTimeout(last));
+          child.kill('SIGTERM');
+        }, BOT_STOP_GRACE_MS);
         killer.unref();
         child.once('close', () => clearTimeout(killer));
         child.stdin?.end();
@@ -225,7 +230,8 @@ export function startSlackFleet(options: {
     return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch, warn: options.warn }), stop: processes.stop };
   } catch (error) {
     processes.stop();
-    options.warn(`Slack bots disabled: the bots could not start (${error instanceof Error ? error.message : String(error)}). Until the next start succeeds the bots stay off and their channels are held out of task intake.`);
-    return { invalid: true as const, held: Object.values(bots).flatMap(bot => bot.channels), bots: undefined, stop() {} };
+    const held = Object.values(bots).flatMap(bot => bot.channels);
+    options.warn(`Slack bots disabled: the bots could not start (${error instanceof Error ? error.message : String(error)}). Until the next start succeeds the bots stay off${held.length ? ' and their channels are held out of task intake' : '; no channel is configured for them, so only channels already assigned in the database are held (listed in the next warning, if any)'}.`);
+    return { invalid: true as const, held, bots: undefined, stop() {} };
   }
 }

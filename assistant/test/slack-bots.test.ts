@@ -1190,3 +1190,66 @@ test('an unusable bots config holds the channels a removed bot left rows in, eve
   assert.equal(fleet?.invalid, true);
   assert.deepEqual(heldByFleet(coordinator, fleet, () => {}), ['CGONE0001'], 'the removed bot channel is held; the coordinator own channel is not');
 });
+
+test('a legacy index the rebuilt table cannot hold is skipped and the relay still opens; the other indexes are kept', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'older.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(`${OLDER_TABLE.replace('%s', ' ').replace('received_at TEXT NOT NULL', 'received_at TEXT NOT NULL, note TEXT')} CREATE UNIQUE INDEX slack_relay_once ON slack_relay(profile, delivery);
+    CREATE INDEX slack_relay_by_note ON slack_relay(note); CREATE INDEX slack_relay_by_sender ON slack_relay(sender);
+    INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at, note) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'kept', 'x', 'n')`);
+  old.close();
+  const relay = new SlackRelay({ databasePath, profileId: 'main' });
+  t.after(() => relay.close());
+  assert.deepEqual(relay.after(0, 10).map(m => m.text), ['kept']);
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay'").all() as { name: string }[]).map(i => i.name);
+  assert.ok(names.includes('slack_relay_by_sender') && names.includes('slack_relay_delivery') && !names.includes('slack_relay_by_note'), names.join());
+});
+
+test('a failed bots start with no configured channel does not claim channels are held; the held list comes from the database', async t => {
+  const { startSlackFleet, heldByFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE VIEW slack_assigned AS SELECT 'C0GONE' AS channel");
+  seed.close();
+  mkdirSync(join(f.dir, 'profiles', PROFILE), { recursive: true });
+  writeFileSync(join(f.dir, 'profiles', PROFILE, 'config.json'), JSON.stringify({ bots: { atlas: { channels: [] } } }));
+  const warnings: string[] = [];
+  const fleet = startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster: { botToken: 'xoxb-fake', operator }, warn: text => warnings.push(text) });
+  assert.equal(fleet?.invalid, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /the bots could not start/);
+  assert.match(warnings[0]!, /no channel is configured/);
+  assert.doesNotMatch(warnings[0]!, /channels are held out of task intake/);
+  assert.deepEqual(heldByFleet({ heldChannels: () => [] }, fleet, text => warnings.push(text)), []);
+  assert.equal(warnings.length, 1, 'an empty held list adds no warning');
+});
+
+test('a bot that ignores the end of its input gets SIGTERM and then SIGKILL, and a bot that closes after SIGTERM is not killed', async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const killed: string[] = [];
+  const spawned: InstanceType<typeof ChildProcess>[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    child.stdin = new PassThrough();
+    child.kill = (signal?: NodeJS.Signals | number) => { killed.push(`${spawned.indexOf(child)}:${String(signal)}`); if (signal === 'SIGTERM' && spawned.indexOf(child) === 1) child.emit('close', 0); return true; };
+    spawned.push(child);
+    return child as never;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.launch('atlas', bots.atlas, () => true);
+  processes.launch('beryl', bots.beryl, () => true);
+  processes.stop();
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM']);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM', '0:SIGKILL'], 'only the bot that survived SIGTERM is killed');
+});
