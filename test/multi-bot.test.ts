@@ -71,6 +71,13 @@ test('a bot process inherits only what Pi and its providers read, never other se
   assert.equal(env.OPTCHAT_PROFILE, 'atlas');
 });
 
+test('the default bot environment is a closed list of names: none looks like a secret, a credential socket or a connection string', async () => {
+  const { BOT_ENV_NAMES, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  assert.deepEqual([...BOT_ENV_NAMES].filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|_URL$|DATABASE/i.test(name)), [], 'a default name that could carry a secret');
+  const parent = Object.fromEntries([...BOT_ENV_NAMES].map(name => [name, 'v']));
+  assert.deepEqual(Object.keys(botInheritedEnv({ ...parent, SSH_AUTH_SOCK: '/s', DATABASE_URL: 'u', GITHUB_PAT: 'p', X_API_KEY: 'k' })).sort(), [...BOT_ENV_NAMES].sort(), 'every listed name passes and nothing else does');
+});
+
 test('on Windows a bot inherits Path, SystemRoot and ComSpec whatever their case, and service variables never pass in any case', async () => {
   const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const parent = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', ComSpec: 'cmd.exe', Http_Proxy: 'p', Slack_Bot_Token: 'secret', Optchat_Assistant_Token: 'secret', Temp: 't', Unrelated: 'x' };
