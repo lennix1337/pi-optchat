@@ -1891,3 +1891,19 @@ test('a persona DM goes to the bot DM channel, never to the user id (Slack would
   assert.deepEqual(posts, ['D0BOTDM', 'D0BOTDM']);
   assert.equal(opened, 1);
 });
+
+test('a persona send is refused, not misdelivered, when the bot DM cannot be opened, and retries the open next time', async () => {
+  const posts: unknown[] = [];
+  let opens = 0;
+  const fetchSlack: typeof fetch = async (url, init) => {
+    if (String(url).endsWith('conversations.open')) { opens++; return Response.json(opens === 1 ? { ok: false, error: 'missing_scope' } : { ok: true, channel: { id: 'D0BOTDM' } }); }
+    posts.push(JSON.parse(String(init?.body)).channel);
+    return Response.json({ ok: true, ts: '1793000000.1', channel: 'D0BOTDM' });
+  };
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, persona: { name: 'Jarvis' } });
+  await assert.rejects(poster.send('one'), /slack_missing_scope/);
+  assert.deepEqual(posts, []);
+  await poster.send('two');
+  assert.deepEqual(posts, ['D0BOTDM']);
+  assert.equal(opens, 2);
+});

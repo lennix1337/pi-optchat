@@ -777,13 +777,17 @@ export class SlackPoster {
     return { path, bytes: data.length };
   }
 
-  private dm?: string;
+  private dm?: Promise<string>;
 
-  private async operatorDm(): Promise<string> {
-    if (this.dm) return this.dm;
+  private operatorDm(): Promise<string> {
+    this.dm ??= this.openOperatorDm().catch((error) => { this.dm = undefined; throw error; });
+    return this.dm;
+  }
+
+  private async openOperatorDm(): Promise<string> {
     const id = (await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id;
     if (typeof id !== 'string' || !/^D[A-Z0-9]{2,20}$/.test(id)) throw new OutboxRefused('unknown_channel');
-    return this.dm = id;
+    return id;
   }
 
   private async call(url: string, payload: Record<string, unknown>, form = false): Promise<{ ts?: unknown; channel?: unknown }> {
