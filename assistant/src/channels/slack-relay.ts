@@ -698,7 +698,7 @@ export class SlackPoster {
     if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
     let bytes: Buffer;
     let fd: number;
-    try { fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { throw new OutboxRefused('file_not_found'); }
+    try { fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new OutboxRefused((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found'); }
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
