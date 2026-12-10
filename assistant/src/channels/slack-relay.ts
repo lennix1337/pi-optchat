@@ -354,7 +354,7 @@ const POST_URL = 'https://slack.com/api/chat.postMessage';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
-const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|tfstate(?:\.backup)?|db|sqlite3?))$/i;
+const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
 const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
 const SYSTEM_DIR = /^[\\/](?:proc|sys|dev)[\\/]/;
 const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path) || SYSTEM_DIR.test(path);
@@ -689,7 +689,8 @@ export class SlackPoster {
     try { real = realpathSync(path); } catch { throw new OutboxRefused('file_not_found'); }
     if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
     let bytes: Buffer;
-    const fd = openSync(real, 'r');
+    let fd: number;
+    try { fd = openSync(real, 'r'); } catch { throw new OutboxRefused('file_not_found'); }
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
