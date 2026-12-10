@@ -1391,6 +1391,15 @@ test('nothing to ship is refused, not sent as an empty PR', t => {
   assert.ok(!fx.ghCalls().some(args => args[1] === 'create' || args[1] === 'merge'), 'only the read-only PR lookup ran');
 });
 
+test('nothing to ship on a branch already in its base points at the base PR', t => {
+  const fx = fixture(); t.after(fx.close);
+  fx.setGh({ prs: [{ number: 9, url: 'https://github.com/acme/app/pull/9', state: 'OPEN', headRefName: 'main', baseRefName: 'release', mergeStateStatus: 'BLOCKED', statusCheckRollup: PENDING_CI }] });
+  const r = ship(fx, [...BODY, '--base', 'main']);
+  assert.equal(r.code, 2);
+  assert.equal(r.out.error, 'nothing_to_ship');
+  assert.match(r.out.hint, /PR #9.*--pr 9/);
+});
+
 test('help prints usage and exits 0', t => {
   const fx = fixture(); t.after(fx.close);
   const r = ship(fx, ['--help']);

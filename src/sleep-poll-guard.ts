@@ -9,10 +9,12 @@ export function withoutQuotedText(command: string): string {
     .replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/gu, '""');
 }
 
-/** Refuses a bash call that waits and then asks GitHub: the background shell or gitwatch notice is the result. */
+/** Refuses a bash call that waits and then asks GitHub, or loops until a process exits: the background shell or gitwatch notice is the result. */
 export function sleepPollRefusal(command: string): string | undefined {
   if (process.env.OPTCHAT_SLEEP_POLL_GUARD === 'off') return undefined;
   const text = withoutQuotedText(command);
-  if (!sleepsToWait(text) || !/(?:^|[\s;&|(])gh\s/u.test(text)) return undefined;
+  const asksGitHub = /(?:^|[\s;&|(])gh\s/u.test(text);
+  const waitsForProcess = /\b(?:while|until|for)\b/u.test(text) && /(?:^|[\s;&|(!])(?:pgrep|pidof|kill\s+-0)\b/u.test(text);
+  if (!sleepsToWait(text) || !(asksGitHub || waitsForProcess)) return undefined;
   return 'Não executado: esperar com sleep e consultar de novo gasta turnos. O fim de um shell em background chega como mensagem "[shell …]" e o CI/PR chega pelo gitwatch: siga com outro trabalho ou encerre o turno.';
 }
