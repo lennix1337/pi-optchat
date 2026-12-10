@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
@@ -356,8 +357,10 @@ const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
 const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
 const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
-const SYSTEM_DIR = /^[\\/](?:proc|sys|dev)[\\/]/;
-const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path) || SYSTEM_DIR.test(path);
+const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
+const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents', '.optchat', '.optchat-assistant'];
+const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))].flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
+const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PART = 3900;
 // external: Slack section block text is limited to 3,000 characters.
@@ -687,6 +690,7 @@ export class SlackPoster {
     if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
     let real: string;
     try { real = realpathSync(path); } catch { throw new OutboxRefused('file_not_found'); }
+    if (!inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
     if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
     let bytes: Buffer;
     let fd: number;

@@ -151,9 +151,10 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_is_credential/, folder); }
   const link = join(dir, 'inocente.md'); symlinkSync(join(dir, '.ssh', 'config'), link);
   await assert.rejects(poster.upload(link), /file_is_credential/, 'a symlink is judged by the file it points to');
-  await assert.rejects(poster.upload('/dev/zero'), /file_is_credential/, 'devices are refused by path');
-  await assert.rejects(poster.upload('/proc/self/environ'), /file_is_credential/);
+  await assert.rejects(poster.upload('/dev/zero'), /file_outside_generated_folders/, 'devices are refused by path');
+  await assert.rejects(poster.upload('/proc/self/environ'), /file_outside_generated_folders/);
   mkdirSync(join(dir, '.git')); await assert.rejects(poster.upload(file('.git/config', '[core]')), /file_is_credential/);
+  await assert.rejects(poster.upload('/etc/hostname'), /file_outside_generated_folders/, 'only the generated-file folders can leave');
   await assert.rejects(poster.upload(join(dir, 'sem-permissao.md')), /file_not_found/);
   await assert.rejects(poster.upload(dir), /file_not_regular/, 'a directory is not a file');
   const token = 'ghp_' + 'a'.repeat(36);
