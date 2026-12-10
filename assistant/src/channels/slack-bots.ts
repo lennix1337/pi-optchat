@@ -83,23 +83,23 @@ export function createSlackBots(options: {
 export type SlackBots = ReturnType<typeof createSlackBots>;
 
 const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI', 'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS']);
-const BOT_ENV_PREFIXES = ['LC_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI', 'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS',
+  'LANGUAGE', 'LC_ALL', 'LC_COLLATE', 'LC_CTYPE', 'LC_MESSAGES', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME', 'PI_OFFLINE', 'PI_SKIP_VERSION_CHECK', 'PI_TELEMETRY']);
 const WITHHELD_NAME = /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i;
 
 /**
- * The variables a bot inherits. A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) and any `NODE_*` name beyond
+ * The variables a bot inherits: the listed names only, never a prefix (`PI_PACKAGE_DIR` and `PI_*` debug switches stay out). A name that looks like a secret (`*_API_KEY`, `*_TOKEN`, ...) and any `NODE_*` name beyond
  * `NODE_ENV`, `NODE_EXTRA_CA_CERTS` and `NODE_NO_WARNINGS` (`NODE_OPTIONS` and `NODE_PATH` load code) pass only when the bot's own
  * `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
  * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
  */
 export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const fold = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
-  const matcher = (exact: Iterable<string>, prefixes: string[]) => {
+  const matcher = (exact: Iterable<string>, prefixes: string[] = []) => {
     const names = new Set([...exact].map(fold)), starts = prefixes.map(fold);
     return (name: string) => names.has(fold(name)) || starts.some(prefix => fold(name).startsWith(prefix));
   };
-  const standard = matcher(BOT_ENV_NAMES, BOT_ENV_PREFIXES);
+  const standard = matcher(BOT_ENV_NAMES);
   const granted = matcher(envAllow.filter(entry => !entry.endsWith('*')), envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1)));
   return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (granted(name) || standard(name) && !WITHHELD_NAME.test(name))));
 }

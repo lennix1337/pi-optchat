@@ -1442,6 +1442,36 @@ test('a message moved to a new owner by a channel change stays a duplicate after
   assert.equal(second.enqueue(entry('CMOVE', '1.1', 'moved')), 'duplicate');
 });
 
+test('a delivery handed to a new channel owner is remembered from the handoff on, not from its old sighting', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'renewed-seen.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CMOVE'] } } });
+  assert.equal(first.enqueue(entry('CMOVE', '1.1', 'moved')), 'relayed');
+  first.close();
+  const day = 24 * 60 * 60 * 1000;
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.prepare("UPDATE slack_seen SET at = ? WHERE profile = 'atlas'").run(Date.now() - 29 * day);
+  const before = Date.now();
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } }); t.after(() => second.close());
+  const copied = db.prepare("SELECT at FROM slack_seen WHERE profile = 'beryl' AND channel = 'CMOVE'").get() as { at: number } | undefined;
+  assert.ok(copied, 'the new owner remembers the delivery');
+  assert.ok(copied.at >= before, 'the copy starts its thirty days at the handoff, so a late redelivery is still a duplicate');
+});
+
+test('the retention prune of remembered deliveries has an index on their time', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'seen-index.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: 'main' }); t.after(() => relay.close());
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const indexed = (db.prepare("PRAGMA index_list('slack_seen')").all() as { name: string }[]).map(({ name }) => (db.prepare(`PRAGMA index_info('${name}')`).all() as { name: string }[]).map(c => c.name).join(','));
+  assert.ok(indexed.includes('at'), `an index on slack_seen(at) exists, found ${JSON.stringify(indexed)}`);
+  assert.match((db.prepare('EXPLAIN QUERY PLAN DELETE FROM slack_seen WHERE at < ?').all(0) as { detail: string }[]).map(r => r.detail).join(' '), /USING (COVERING )?INDEX/, 'the prune is not a table scan');
+});
+
 test('a delivery is remembered per profile: the same id and channel in another profile is a new message', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'per-profile.sqlite');

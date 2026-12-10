@@ -57,6 +57,7 @@ const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMAR
 function ensureSeen(db: DatabaseSync, now: number): void {
   const fresh = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_seen'").get();
   db.exec('CREATE TABLE IF NOT EXISTS slack_seen (profile TEXT NOT NULL, delivery TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile, delivery, channel))');
+  db.exec('CREATE INDEX IF NOT EXISTS slack_seen_at ON slack_seen(at)');
   if (fresh) db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT profile, delivery, channel, ? FROM slack_relay').run(now);
   db.prepare('DELETE FROM slack_seen WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
@@ -109,7 +110,7 @@ function migrationWarning({ dropped, renamed }: { dropped: number; renamed: numb
 }
 
 /**
- * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen, with fresh sequence numbers beyond its checkpoint. A channel with
+ * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen (their retention restarts at the handoff), with fresh sequence numbers beyond its checkpoint. A channel with
  * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
  * handoff to a bot that no longer exists also goes to `main`.
  */
@@ -131,8 +132,9 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return 0;
     migrated = rebuildRelayWithChannelKey(db);
-    ensureSeen(db, Date.now());
-    db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, r.at FROM slack_seen AS r WHERE r.channel <> ? AND r.profile <> ${target}`).run(...targetArgs, HANDOFF_CHANNEL, ...targetArgs);
+    const now = Date.now();
+    ensureSeen(db, now);
+    db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return 0;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
