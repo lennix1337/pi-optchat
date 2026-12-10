@@ -202,7 +202,7 @@ test('Revisor passes the default or configured model to Pi with extension discov
 
 const reviewFallbackModels = [
   'openai-codex-account-2/gpt-6.2-sol', 'openai-codex/gpt-6.2-sol',
-  'anthropic-account-2/claude-sonnet-5-5', 'agy/gemini-4-hydrogen-medium',
+  'anthropic-account-2/claude-sonnet-5-5', 'anthropic/claude-sonnet-5-5', 'agy/gemini-4-hydrogen-medium',
 ];
 
 for (const scenario of ['second approves', 'all fail', 'veto stops fallback'] as const) test(`Revisor fallback: ${scenario}`, t => {
@@ -213,7 +213,8 @@ for (const scenario of ['second approves', 'all fail', 'veto stops fallback'] as
   if (scenario === 'all fail') {
     outcomes[models[1]] = { stdout: 'not a review' };
     outcomes[models[2]] = { code: 12 };
-    outcomes[models[3]] = { stdout: '{}' };
+    outcomes[models[3]] = { code: 1 };
+    outcomes[models[4]] = { stdout: '{}' };
     fx.setGh({ prs: [openFixturePr(fx, { autoMergeRequest: { enabledAt: '2026-01-31T12:00:00Z' } })] });
   } else if (scenario === 'veto stops fallback') {
     outcomes[models[1]] = { stdout: JSON.stringify({ verdict: 'block', findings: [{ severity: 'blocker', text: '[secret] dado sensível' }] }) };
@@ -229,7 +230,7 @@ for (const scenario of ['second approves', 'all fail', 'veto stops fallback'] as
     assert.equal(r.code, 2, r.raw + r.err);
     assert.equal(r.out.error, 'review_unavailable');
     assert.equal(r.out.previous_auto_merge, 'disabled');
-    assert.equal(JSON.parse(r.out.hint), `Revisor indisponível: ${models[0]} (cota/429); ${models[1]} (resposta inválida); ${models[2]} (rc=12); ${models[3]} (resposta inválida).`);
+    assert.equal(JSON.parse(r.out.hint), `Revisor indisponível: ${models[0]} (cota/429); ${models[1]} (resposta inválida); ${models[2]} (rc=12); ${models[3]} (rc=1); ${models[4]} (resposta inválida).`);
     assert.doesNotMatch(r.raw + r.err, /do not repeat this detail|not a review/);
   } else {
     assert.equal(r.out.review_model, models[1]);
@@ -250,7 +251,7 @@ for (const scenario of ['least used', 'least fails', 'missing cache'] as const) 
   const fx = fixture(); t.after(fx.close);
   const profile = join(fx.dir, 'optchat', 'profiles', 'ship-test');
   const log = join(fx.dir, 'models.log');
-  const [codex2, codex, sonnet, hydrogen] = reviewFallbackModels;
+  const [codex2, codex, sonnet, , hydrogen] = reviewFallbackModels;
   if (scenario !== 'missing cache') {
     mkdirSync(profile, { recursive: true });
     writeFileSync(join(profile, 'quota-health.json'), JSON.stringify({ 'Cota dos modelos': {
@@ -1388,6 +1389,15 @@ test('nothing to ship is refused, not sent as an empty PR', t => {
   assert.equal(r.code, 2);
   assert.equal(r.out.error, 'nothing_to_ship');
   assert.ok(!fx.ghCalls().some(args => args[1] === 'create' || args[1] === 'merge'), 'only the read-only PR lookup ran');
+});
+
+test('nothing to ship on a branch already in its base points at the base PR', t => {
+  const fx = fixture(); t.after(fx.close);
+  fx.setGh({ prs: [{ number: 9, url: 'https://github.com/acme/app/pull/9', state: 'OPEN', headRefName: 'main', baseRefName: 'release', mergeStateStatus: 'BLOCKED', statusCheckRollup: PENDING_CI }] });
+  const r = ship(fx, [...BODY, '--base', 'main']);
+  assert.equal(r.code, 2);
+  assert.equal(r.out.error, 'nothing_to_ship');
+  assert.match(r.out.hint, /PR #9.*--pr 9/);
 });
 
 test('help prints usage and exits 0', t => {
