@@ -812,7 +812,7 @@ function parseArgs(argv) {
   }
   if (opts.help) return opts;
   if (opts.reviewModel && (!opts.dryRun || opts.pr !== undefined || opts.sync || opts.skipReview)) {
-    throw refuse('conflicting_args', '--review-model exige --dry-run local, sem --pr, --sync ou --skip-review');
+    throw refuse('conflicting_args', '--review-model exige --dry-run local, sem --pr, --sync ou --skip-review; para revisar uma PR, rode no worktree da branch dela com --dry-run --review-model -m "assunto" -b "descrição" (sem --pr)');
   }
   if ((opts.sync && (opts.skipReview || opts.allowRules)) || (opts.directMain && opts.skipReview)) {
     throw refuse('conflicting_args', '--skip-review exige uma PR para registrar o motivo; --sync não faz revisão');

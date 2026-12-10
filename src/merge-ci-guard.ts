@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commandWords, segments } from './effect-classifier.ts';
+import { REVISOR_WAITING } from './revisor-notice.ts';
 
 /**
  * A pull request is merged only over green CI. A `gh pr merge` is checked here first and runs only when every check on
@@ -65,7 +66,7 @@ export function openMajors(body?: string | null): string[] {
   if (marks.length !== 3 || lines[start] !== '<!-- ship:revisor:start -->' || heading !== start + 1
     || lines[heading] !== '## Revisor' || lines[end] !== '<!-- ship:revisor:end -->') return [MALFORMED_REVISOR];
 
-  const content = lines.slice(heading + 1, end).filter(line => line.trim());
+  const content = lines.slice(heading + 1, end).filter(line => line.trim() && line.trim() !== REVISOR_WAITING);
   if (!content.length) return [MALFORMED_REVISOR];
   return content.flatMap(line => {
     if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line)) return [];

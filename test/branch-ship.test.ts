@@ -356,6 +356,18 @@ test('Dogfood: --pr reviews intermediate patches even though the final diff is c
   assert.ok(!fx.ghCalls().some(args => args[1] === 'merge'));
 });
 
+test('Revisor round two: --pr sends the findings kept in the PR body as previousRound', t => {
+  const fx = fixture(); t.after(fx.close);
+  const block = ['<!-- ship:revisor:start -->', '## Revisor', '', '- [model_review:major] a.ts:3: ponto da rodada um', '<!-- ship:revisor:end -->'].join('\n');
+  fx.setGh({ prs: [openFixturePr(fx, { body: `Descrição neutra\n\n${block}` })] });
+  const log = join(fx.dir, 'reviewer.log');
+  const r = ship(fx, ['--pr', '7'], { FAKE_REVISOR_LOG: log });
+  assert.equal(r.code, 0, r.raw + r.err);
+  const { payload } = readReviewPrompt(log);
+  assert.deepEqual(payload.previousRound, ['[model_review:major] a.ts:3: ponto da rodada um']);
+  assert.equal(payload.body, 'Descrição neutra');
+});
+
 test('Dogfood: --pr refuses a title change after review', t => {
   const fx = fixture(); t.after(fx.close);
   fx.setGh({ prs: [openFixturePr(fx)], settleAfterViews: { count: 1, patch: { title: 'Título diferente' } } });
@@ -559,6 +571,14 @@ test('a full local model dry-run neither consults GitHub nor changes Git state',
   assert.equal(git(fx.work, ['write-tree']), index);
   assert.equal(remoteSha(fx, 'feat/x'), '');
   assert.equal(ship(fx, [...BODY, '--review-model']).code, 2);
+});
+
+test('Ship hardening: --review-model with --pr names the local route in the refusal', t => {
+  const fx = fixture(); t.after(fx.close);
+  const r = ship(fx, ['--dry-run', '--review-model', '--pr', '12']);
+  assert.equal(r.code, 2);
+  assert.equal(r.out.error, 'conflicting_args');
+  assert.match(String(r.out.hint), /sem --pr.*worktree da branch.*--dry-run --review-model.*-m.*-b/s);
 });
 
 for (const staged of [false, true]) test(`Ship hardening: model dry-run refuses check changes to ${staged ? 'index bytes with the same porcelain' : 'porcelain status'}`, t => {
