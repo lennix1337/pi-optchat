@@ -12,7 +12,7 @@ import { memoryDirectory } from '../src/import/job.ts';
 import { Memory } from '../src/memory.ts';
 import { refreshTokens } from '../src/transcript.ts';
 
-const bots = { atlas: { channels: ['CATLAS'], tools: { deny: ['bash', 'powershell', 'write', 'edit', 'codemode', 'shell_start'] }, mcp: false as const, refreshTokens: 23000 }, beryl: { channels: ['CBERYL'], mcp: ['docs'] } };
+const bots = { atlas: { channels: ['CATLAS'], tools: { allow: ['read', 'zoom'], deny: ['bash', 'powershell', 'write', 'edit', 'codemode', 'shell_start'] }, mcp: false as const, refreshTokens: 23000 }, beryl: { channels: ['CBERYL'], mcp: ['docs'] } };
 
 function profiles(t: { after: (fn: () => void) => void }) {
   const home = mkdtempSync(join(tmpdir(), 'optbots-'));
@@ -32,7 +32,7 @@ test('profile config validates bot ids, channel ownership, tool policies and ref
   write(bots);
   assert.deepEqual(loadConfig(dir).bots, bots);
   const base = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
-  for (const invalid of [null, { '../atlas': bots.atlas }, { coordinator: bots.atlas }, { atlas: bots.atlas, beryl: { channels: ['CATLAS'] } }, { atlas: { channels: ['DATLAS'] } }, { atlas: { ...bots.atlas, refreshTokens: 0 } }, { atlas: { ...bots.atlas, tools: { deny: ['read,bash'] } } }, { atlas: { ...bots.atlas, mcp: true } }]) {
+  for (const invalid of [null, { '../atlas': bots.atlas }, { coordinator: bots.atlas }, { atlas: bots.atlas, beryl: { channels: ['CATLAS'] } }, { atlas: { channels: ['DATLAS'] } }, { atlas: { ...bots.atlas, refreshTokens: 0 } }, { atlas: { ...bots.atlas, tools: { deny: ['read,bash'] } } }, { atlas: { ...bots.atlas, mcp: true } }, { atlas: { channels: ['CATLAS'], tools: { deny: ['bash'] } } }]) {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...base, bots: invalid }));
     assert.throws(() => loadConfig(dir), /bots/);
   }
@@ -47,17 +47,19 @@ test('bot policy removes denied tools from Pi active set and deny wins over allo
   assert.deepEqual(active, ['read']);
 });
 
-test('a bot process does not inherit the service-only variables of its parent', async t => {
+test('a bot process inherits only what Pi and its providers read, never other service variables', async t => {
   const { dir } = profiles(t);
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
-  const saved = { slack: process.env.SLACK_BOT_TOKEN, stop: process.env.OPTCHAT_ASSISTANT_STOP_FILE };
-  process.env.SLACK_BOT_TOKEN = 'parent-secret';
-  process.env.OPTCHAT_ASSISTANT_STOP_FILE = '/tmp/stop';
-  t.after(() => { for (const [name, value] of [['SLACK_BOT_TOKEN', saved.slack], ['OPTCHAT_ASSISTANT_STOP_FILE', saved.stop]] as const) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parent = { PATH: '/usr/bin', HOME: '/home/x', LANG: 'C', TMPDIR: '/tmp', NODE_OPTIONS: '--no-warnings', PI_OFFLINE: '1', ANTHROPIC_API_KEY: 'k1', OPENAI_API_KEY: 'k2', GEMINI_API_KEY: 'k3', GOOGLE_CLOUD_PROJECT: 'p', AWS_SECRET_ACCESS_KEY: 'secret', AZURE_CLIENT_SECRET: 'secret', MISTRAL_API_KEY: 'k4', LC_ALL: 'C',
+    SLACK_BOT_TOKEN: 'secret', SLACK_APP_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', OPTCHAT_ASSISTANT_TOKEN: 'secret', DATABASE_URL: 'secret', GITHUB_TOKEN: 'secret', SSH_AUTH_SOCK: '/s' };
+  assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'HOME', 'LANG', 'LC_ALL', 'MISTRAL_API_KEY', 'NODE_OPTIONS', 'OPENAI_API_KEY', 'PATH', 'PI_OFFLINE', 'TMPDIR']);
+  const saved = { ...process.env };
+  Object.assign(process.env, { SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', DATABASE_URL: 'secret' });
+  t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
   const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
-  assert.equal(env.SLACK_BOT_TOKEN, undefined);
-  assert.equal(env.OPTCHAT_ASSISTANT_STOP_FILE, undefined);
-  assert.equal(env.PATH, process.env.PATH, 'what the Pi process needs to run still passes');
+  for (const name of ['SLACK_BOT_TOKEN', 'OPTCHAT_ASSISTANT_STOP_FILE', 'DATABASE_URL']) assert.equal(env[name], undefined, name);
+  assert.equal(env.PATH, process.env.PATH);
+  assert.equal(env.OPTCHAT_PROFILE, 'atlas');
 });
 
 test('two bot profiles keep their own originals and undo boundaries', async t => {

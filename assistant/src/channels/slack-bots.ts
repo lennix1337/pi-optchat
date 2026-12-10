@@ -20,7 +20,7 @@ export type BotRoute = { token: string; relay: SlackRelay; poster: SlackPoster }
 
 export function createSlackBots(options: {
   bots: BotsConfig; databasePath: string; profileId: string; token: string; poster: PosterOptions;
-  profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig, hasUnread: () => boolean) => void;
+  profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig, hasUnread: () => boolean) => void; warn?: (message: string) => void;
 }) {
   const byId = new Map<string, BotRoute>();
   const owners = new Map<string, string>();
@@ -45,7 +45,8 @@ export function createSlackBots(options: {
       const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
-    reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint);
+    const duplicates = reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint);
+    if (duplicates) options.warn?.(`Slack bots: ${duplicates} queued message(s) already had a copy with their new owner and were dropped as duplicates.`);
     for (const { relay, poster } of byId.values()) relay.attach(poster);
     toLaunch = [...byId.keys()].filter(hasUnread);
   } catch (error) {
@@ -69,8 +70,7 @@ export function createSlackBots(options: {
       const id = randomUUID();
       const envelope = handoffEnvelope({ id, from: sender ?? options.profileId, to, summary }, HANDOFF_MAX_BYTES);
       if (envelope.truncated) return false;
-      deliver(to, { delivery: id, sender: sender ?? options.profileId, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text });
-      return true;
+      return deliver(to, { delivery: id, sender: sender ?? options.profileId, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text }) === 'relayed';
     },
     close() { for (const { relay } of byId.values()) relay.close(); },
   };
@@ -78,10 +78,14 @@ export function createSlackBots(options: {
 
 export type SlackBots = ReturnType<typeof createSlackBots>;
 
-const SERVICE_ONLY_ENV = /^(SLACK_|OPTCHAT_ASSISTANT_)/;
+const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI',
+  'GOOGLE_API_KEY', 'BASETEN_API_KEY', 'CEREBRAS_API_KEY', 'CLOUDFLARE_API_KEY', 'DEEPSEEK_API_KEY', 'FIREWORKS_API_KEY', 'GROQ_API_KEY', 'KIMI_API_KEY', 'META_API_KEY', 'MINIMAX_API_KEY', 'MISTRAL_API_KEY',
+  'MOONSHOT_API_KEY', 'NVIDIA_API_KEY', 'OPENCODE_API_KEY', 'OPENROUTER_API_KEY', 'RADIUS_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'XAI_API_KEY', 'XIAOMI_API_KEY', 'ZAI_API_KEY']);
+const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
 
-function botInheritedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ONLY_ENV.test(name)));
+export function botInheritedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => BOT_ENV_NAMES.has(name) || BOT_ENV_PREFIXES.some(prefix => name.startsWith(prefix))));
 }
 
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {
@@ -115,15 +119,18 @@ function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Serv
 export function startBotProcesses(coordinator: string, service: Service, warn: (message: string) => void, spawnPi = spawnBot) {
   const children = new Map<string, ChildProcess>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const backoff = new Map<string, number>();
   let stopping = false;
 
-  function launch(id: string, bot: BotConfig, hasUnread: () => boolean, delay = 1_000) {
+  function launch(id: string, bot: BotConfig, hasUnread: () => boolean) {
     if (stopping || children.has(id) || retries.has(id)) return;
     const retry = () => {
-      if (stopping || !hasUnread()) return;
+      if (stopping || !hasUnread()) { backoff.delete(id); return; }
+      const delay = backoff.get(id) ?? 1_000;
+      backoff.set(id, Math.min(delay * 2, 30_000));
       const timer = setTimeout(() => {
         retries.delete(id);
-        if (!stopping && hasUnread()) launch(id, bot, hasUnread, Math.min(delay * 2, 30_000));
+        if (!stopping && hasUnread()) launch(id, bot, hasUnread);
       }, delay);
       retries.set(id, timer);
     };
@@ -191,7 +198,7 @@ export function startSlackFleet(options: {
   }
   const processes = startBotProcesses(coordinator, options.service, options.warn);
   try {
-    return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch }), stop: processes.stop };
+    return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch, warn: options.warn }), stop: processes.stop };
   } catch (error) {
     processes.stop();
     options.warn(`Slack bots disabled: the bots could not start (${error instanceof Error ? error.message : String(error)}). Until the next start succeeds the bots stay off and their channels are held out of task intake.`);

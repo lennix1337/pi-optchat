@@ -28,6 +28,8 @@ export function validateBots(value: unknown, coordinator: string): void {
       || bot.refreshTokens !== undefined && (!Number.isSafeInteger(bot.refreshTokens) || Number(bot.refreshTokens) <= 0)) {
       throw new Error('Invalid bots entry: expected a distinct profile id, Slack channel IDs and valid bot settings');
     }
+    const tools = bot.tools as BotTools | undefined;
+    if (tools?.allow === undefined && tools?.deny?.length) throw new Error(`Bot ${id} has tools.deny without a tools.allow list; name the tools it may use, since a deny list misses tools Pi or an extension adds`);
     for (const channel of bot.channels as string[]) {
       if (channels.has(channel)) throw new Error(`bots cannot share Slack channel ${channel}`);
       channels.add(channel);

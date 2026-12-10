@@ -816,10 +816,119 @@ test('a handoff text is capped at the handoff limit when queued, and the coordin
   assert.equal(relay.enqueue({ delivery: 'big', sender: PROFILE, channel: HANDOFF_CHANNEL, ts: '', text: 'é'.repeat(20_000) }), 'relayed');
   const [stored] = relay.after(0, 5, { only: [HANDOFF_CHANNEL] });
   assert.ok(Buffer.byteLength(stored!.text, 'utf8') <= 8192, 'an oversized handoff never reaches the bot whole');
-  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }), bots: fleet } });
+  const coordinatorRelay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }); t.after(() => coordinatorRelay.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: coordinatorRelay, bots: fleet } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const inbox = (bearer: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox`, { headers: { Authorization: `Bearer ${bearer}`, 'X-OptChat-Bot': 'atlas' } });
   assert.equal((await inbox(token)).status, 401, 'the service token does not pass as a bot token');
   assert.equal((await inbox(fleet.byId.get('atlas')!.token)).status, 200);
+});
+
+test('moving rows onto a channel owner that already holds a copy drops the copy and says so; a redelivery after the move is still a duplicate', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CSHARED'] }, beryl: { channels: ['CBERYL'] } } });
+  try {
+    first.byId.get('atlas')!.relay.enqueue(entry('CSHARED', '1.1', 'event'));
+    const db = new DatabaseSync(databasePath);
+    db.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) SELECT 'beryl', delivery, sender, channel, ts, text, received_at FROM slack_relay WHERE profile = 'atlas'").run();
+    db.close();
+  } finally { first.close(); }
+  const warnings: string[] = [];
+  const second = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] }, beryl: { channels: ['CSHARED', 'CBERYL'] } }, warn: message => warnings.push(message) });
+  t.after(() => second.close());
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /1 queued message/);
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 20).map(row => row.text), ['event'], 'one copy survives');
+  assert.deepEqual(second.byId.get('atlas')!.relay.after(0, 20), [], 'nothing is left with the old owner');
+  assert.equal(second.byId.get('beryl')!.relay.enqueue(entry('CSHARED', '1.1', 'event')), 'duplicate', 'Slack redelivers the event after the move');
+});
+
+test('a row the owner has already confirmed is not moved, even when its cursor file is stale', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id),
+    poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] }, beryl: { channels: ['CBERYL'] } } });
+  try {
+    first.enqueue(entry('CATLAS', '1.1', 'consumed by the running bot'));
+    first.enqueue(entry('CATLAS', '1.2', 'still unread'));
+    const [consumed] = first.byId.get('atlas')!.relay.after(0, 1);
+    first.byId.get('atlas')!.relay.acknowledge('atlas', consumed!.seq);
+  } finally { first.close(); }
+  const second = createSlackBots({ ...options, bots: { atlas: { channels: ['CNEW'] }, beryl: { channels: ['CATLAS', 'CBERYL'] } } });
+  t.after(() => second.close());
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 20).map(row => row.text), ['still unread'], 'only the unconfirmed row changes owner');
+  assert.deepEqual(second.byId.get('atlas')!.relay.after(0, 20).map(row => row.text), ['consumed by the running bot']);
+});
+
+test('the inbox route records the cursor a bot polls with, never beyond the newest row', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} });
+  t.after(() => fleet.close());
+  const coordinatorRelay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => coordinatorRelay.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: coordinatorRelay, bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  fleet.enqueue(entry('CATLAS', '1.1', 'consumed'));
+  const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/inbox?after=7`, { headers: { Authorization: `Bearer ${fleet.byId.get('atlas')!.token}`, 'X-OptChat-Bot': 'atlas' } });
+  assert.equal(response.status, 200);
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.equal((db.prepare("SELECT seq FROM slack_acked WHERE profile = 'atlas'").get() as { seq: number }).seq, 1, 'a compromised bot cannot confirm rows that do not exist');
+  assert.equal(fleet.enqueue(entry('CATLAS', '1.1', 'consumed')), 'duplicate', 'a row that was read still blocks its redelivery');
+});
+
+test('a bot that keeps exiting without reading its inbox backs off further each time, whatever its exit code or new deliveries', async t => {
+  const { createSlackBots, startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const f = channelFixture(); t.after(() => f.close());
+  const children: InstanceType<typeof ChildProcess>[] = [];
+  const processes = startBotProcesses(f.dir, { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    child.stdin = new PassThrough();
+    children.push(child);
+    return child as never;
+  });
+  const fleet = createSlackBots({ bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token,
+    profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: processes.launch });
+  t.after(() => { processes.stop(); fleet.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const deliver = (id: string) => fleet.enqueue({ delivery: id, sender: operator, channel: 'CATLAS', ts: id, text: id });
+
+  deliver('1.1');
+  children[0]!.emit('close', 0);
+  t.mock.timers.tick(1_000);
+  assert.equal(children.length, 2);
+  children[1]!.emit('close', 0);
+  t.mock.timers.tick(1_999);
+  assert.equal(children.length, 2, 'the second wait is 2s, not 1s');
+  t.mock.timers.tick(1);
+  assert.equal(children.length, 3);
+  children[2]!.emit('close', 0);
+  deliver('1.2');
+  t.mock.timers.tick(3_999);
+  assert.equal(children.length, 3, 'a new delivery does not reset the wait');
+  t.mock.timers.tick(1);
+  assert.equal(children.length, 4);
+});
+
+test('a relay whose database cannot be migrated closes its handle before the constructor throws', { skip: process.platform !== 'linux' }, async t => {
+  const { readdirSync, readlinkSync } = await import('node:fs');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'broken.sqlite');
+  const broken = new DatabaseSync(databasePath);
+  broken.exec('CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY, other TEXT); CREATE VIEW slack_outbox AS SELECT 1 AS id');
+  broken.close();
+  const openHandles = () => readdirSync('/proc/self/fd').filter(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`).startsWith(databasePath); } catch { return false; } }).length;
+  assert.throws(() => new SlackRelay({ databasePath, profileId: PROFILE }));
+  assert.equal(openHandles(), 0);
 });

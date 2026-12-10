@@ -261,9 +261,10 @@ The service creates missing profiles on first use. Models and provider quotas us
 the shared Pi agent directory, not copies inside bot profiles. `refreshTokens`
 sets the existing per-turn refresh ceiling in tokens (default `100000`).
 
-`tools.allow` and `tools.deny` match exact tool names. Deny wins. With no allow
-list, the bot starts with Pi’s usual tools minus the deny list. Use an explicit
-allowlist and `mcp: false` for restricted input; tools and MCP servers that can
+`tools.allow` and `tools.deny` match exact tool names. Deny wins. A `tools.deny`
+without a `tools.allow` is rejected: a deny list misses tools that Pi or an
+extension adds later. Without `tools`, the bot starts with Pi’s usual tools. Use
+an explicit allowlist and `mcp: false` for restricted input; tools and MCP servers that can
 run code or delegate work can exercise other capabilities. This policy is not an
 OS sandbox. Omit `mcp` to inherit Pi’s normal MCP configuration, or set it to an
 array of allowed server names. An empty array or `false` disables MCP.

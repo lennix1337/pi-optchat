@@ -552,7 +552,7 @@ test('a bot RPC session starts with its denied tools absent and writes local sta
   const deny = ['bash', 'powershell', 'edit', 'write', 'codemode', 'shell_start'];
   const oldProfile = process.env.OPTCHAT_PROFILE;
   process.env.OPTCHAT_PROFILE = 'restricted';
-  process.env.OPTCHAT_BOT_CONFIG = JSON.stringify({ channels: ['CTEST'], tools: { deny }, mcp: false });
+  process.env.OPTCHAT_BOT_CONFIG = JSON.stringify({ channels: ['CTEST'], tools: { allow: ['read', 'bot_handoff', ...deny], deny }, mcp: false });
   try {
     const h = await headless('rpc', { flag: 'restricted', realTools: true, later: pi => {
       for (const name of ['powershell', 'codemode']) pi.registerTool({ name, label: name, description: 'fixture', parameters: Type.Object({}), execute: async () => ({ content: [], details: undefined }) });
