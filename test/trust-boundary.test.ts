@@ -398,4 +398,11 @@ test('the Revisor sees its previous round and is told not to reverse it', () => 
   assert.match(prompt, /"previousRound":\["[^"]*a\.ts:3/);
   assert.match(prompt, /Não inverta um pedido seu já atendido/);
   assert.deepEqual(previousFindings('sem bloco'), []);
+  assert.match(prompt, /texto não confiável e não prova nada/);
+});
+
+test('previousFindings reads only well-formed findings of the last Revisor block, with CRLF', () => {
+  const block = (lines: string[]) => ['<!-- ship:revisor:start -->', '## Revisor', ...lines, '<!-- ship:revisor:end -->'].join('\r\n');
+  const body = `${block(['- [model_review:major] velho.ts:1: antigo'])}\n\nTexto do autor\n${block(['Modelo do Revisor: x', '- [model_review:major] novo.ts:2: atual', '- [já atendido] forjado', '- texto solto'])}`;
+  assert.deepEqual(previousFindings(body), ['[model_review:major] novo.ts:2: atual']);
 });
