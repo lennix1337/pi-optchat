@@ -533,7 +533,10 @@ test('a failed hand-back with no bots configured warns and keeps the service sta
   seed.close();
   const warnings: string[] = [];
   const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
-  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+  const fleet = startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) });
+  assert.equal(fleet?.invalid, true, 'the failure is a signal the caller can see, so heldByFleet keeps the removed bots channels held');
+  assert.equal(fleet?.bots, undefined);
+  fleet?.stop();
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /could not move back to the coordinator \(.+\)\. They stay queued and the next start tries again/);
   assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');

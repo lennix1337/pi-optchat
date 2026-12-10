@@ -236,7 +236,8 @@ export function startSlackFleet(options: {
     try {
       reconcileSlackInbox(options.databasePath, main, new Map(), new Set(), id => readSlackCursor(profilePath(id)));
     } catch (error) {
-      options.warn(`Slack bots: messages left by removed bots could not move back to the coordinator (${error instanceof Error ? error.message : String(error)}). They stay queued and the next start tries again.`);
+      options.warn(`Slack bots: messages left by removed bots could not move back to the coordinator (${error instanceof Error ? error.message : String(error)}). They stay queued and the next start tries again. Until then every assigned channel is held out of task intake.`);
+      return { invalid: true as const, bots: undefined, stop() {} };
     }
     return undefined;
   }
