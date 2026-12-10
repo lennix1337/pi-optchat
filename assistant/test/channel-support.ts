@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { after } from 'node:test';
 import { TaskStore } from '../src/store/db.ts';
 import { ChannelLedger } from '../src/channels/inbound.ts';
 import type { Event } from '../src/contracts/events.ts';
@@ -14,6 +15,14 @@ export function slackEnvelope(eventId: string, text: string, eventOver: Record<s
     event: { type: 'message', channel: 'D0OWNER', user: 'U0OWNER', text, ts: '1793000000.000100', ...eventOver }, ...envelopeOver,
   };
 }
+const doomed: string[] = [];
+after(() => { for (const dir of doomed) rmSync(dir, { recursive: true, force: true }); });
+
+/**
+ * A temp directory with a task store and a ledger. `close()` closes those two and leaves the directory for the end of
+ * the file: node:test runs a test's `after` hooks in the order they were registered, so a relay or fleet a test closes
+ * in its own hook is still open when `close()` runs first, and Windows cannot delete a database file that is open.
+ */
 export function channelFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'assistant-channels-'));
   const authority = {};
@@ -38,6 +47,6 @@ export function channelFixture() {
       store.transition(id, 1, 'working', event());
       return store.transition(id, 2, 'needs_input', event());
     },
-    close() { store.close(); ledger.close(); rmSync(dir, { recursive: true, force: true }); },
+    close() { store.close(); ledger.close(); doomed.push(dir); },
   };
 }

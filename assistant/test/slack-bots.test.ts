@@ -984,6 +984,12 @@ test('a held channel name that is not a Slack channel id never reaches task inta
   assert.deepEqual(heldByFleet({ heldChannels: () => [] }, { invalid: true, held: ['C0GOOD123', "C0X'; DROP", 'not a channel'] }, () => {}), ['C0GOOD123']);
 });
 
+test('a fixture directory is still there when the hooks a test registered after its close run', t => {
+  const f = channelFixture();
+  t.after(() => f.close());
+  t.after(() => assert.equal(existsSync(f.dir), true, 'a relay closed by a later hook still has its files'));
+});
+
 test('stopping the service ends each bot by closing its input, then kills one that is still running after the grace period', async t => {
   const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
   const { ChildProcess } = await import('node:child_process');

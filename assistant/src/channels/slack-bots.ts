@@ -84,10 +84,15 @@ const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAME', 'SH
   'MOONSHOT_API_KEY', 'NVIDIA_API_KEY', 'OPENCODE_API_KEY', 'OPENROUTER_API_KEY', 'RADIUS_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY', 'XAI_API_KEY', 'XIAOMI_API_KEY', 'ZAI_API_KEY']);
 const BOT_ENV_PREFIXES = ['LC_', 'NODE_', 'PI_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_'];
 
-export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = []): NodeJS.ProcessEnv {
-  const names = new Set([...BOT_ENV_NAMES, ...envAllow.filter(entry => !entry.endsWith('*'))]);
-  const prefixes = [...BOT_ENV_PREFIXES, ...envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1))];
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !SERVICE_ENV.test(name) && (names.has(name) || prefixes.some(prefix => name.startsWith(prefix)))));
+/** The variables a bot inherits; on Windows names are case-insensitive (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling. */
+export function botInheritedEnv(env: NodeJS.ProcessEnv, envAllow: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const fold = (name: string) => platform === 'win32' ? name.toUpperCase() : name;
+  const names = new Set([...BOT_ENV_NAMES, ...envAllow.filter(entry => !entry.endsWith('*'))].map(fold));
+  const prefixes = [...BOT_ENV_PREFIXES, ...envAllow.filter(entry => entry.endsWith('*')).map(entry => entry.slice(0, -1))].map(fold);
+  return Object.fromEntries(Object.entries(env).filter(([name]) => {
+    const key = fold(name);
+    return !SERVICE_ENV.test(name) && (names.has(key) || prefixes.some(prefix => key.startsWith(prefix)));
+  }));
 }
 
 export function botLaunch(coordinator: string, id: string, bot: BotConfig, service: Service) {

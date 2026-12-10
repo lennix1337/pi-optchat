@@ -11,7 +11,7 @@ const bounded = (value: unknown, limit: number): value is string => typeof value
 const list = (value: unknown, valid: (item: unknown) => boolean) => Array.isArray(value) && value.every(valid) && new Set(value).size === value.length;
 const tool = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(value);
 const server = (value: unknown) => bounded(value, 128);
-export const SERVICE_ENV = /^(SLACK_|OPTCHAT_ASSISTANT_)/;
+export const SERVICE_ENV = /^(SLACK_|OPTCHAT_ASSISTANT_)/i;
 const envName = (value: unknown) => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}\*?$/.test(value) && !SERVICE_ENV.test(value);
 const icon = (value: unknown) => bounded(value, 2048) && (/^:[a-z0-9_+-]+:$/.test(value) || URL.canParse(value) && new URL(value).protocol === 'https:');
 

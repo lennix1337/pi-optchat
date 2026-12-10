@@ -61,8 +61,17 @@ test('a bot process inherits only what Pi and its providers read, never other se
   t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
   const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
   for (const name of ['SLACK_BOT_TOKEN', 'OPTCHAT_ASSISTANT_STOP_FILE', 'DATABASE_URL']) assert.equal(env[name], undefined, name);
-  assert.equal(env.PATH, process.env.PATH);
+  const pathKey = (names: string[]) => names.find(name => name.toUpperCase() === 'PATH');
+  assert.equal(env[pathKey(Object.keys(env))!], process.env[pathKey(Object.keys(process.env))!], 'the bot gets the same PATH under whatever case the platform spells it');
   assert.equal(env.OPTCHAT_PROFILE, 'atlas');
+});
+
+test('on Windows a bot inherits Path, SystemRoot and ComSpec whatever their case, and service variables never pass in any case', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parent = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', ComSpec: 'cmd.exe', Http_Proxy: 'p', Slack_Bot_Token: 'secret', Optchat_Assistant_Token: 'secret', Temp: 't', Unrelated: 'x' };
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, [], 'win32')).sort(), ['ComSpec', 'Http_Proxy', 'Path', 'SystemRoot', 'Temp']);
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['unrelated', 'slack_*'], 'win32')).sort(), ['ComSpec', 'Http_Proxy', 'Path', 'SystemRoot', 'Temp', 'Unrelated']);
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, [], 'linux')), [], 'on POSIX names stay case-sensitive');
 });
 
 test('envAllow adds names and prefixes to the default allowlist, and service secrets never pass', async t => {
