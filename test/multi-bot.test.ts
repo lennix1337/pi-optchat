@@ -73,7 +73,7 @@ test('a bot process inherits only what Pi and its providers read, never other se
 
 test('a default variable whose value is a URL with a login reaches only the bot whose envAllow names it', async () => {
   const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
-  const parent = { HTTPS_PROXY: 'http://user:pass@proxy.test:3128', http_proxy: 'http://token@proxy.test:3128', HTTP_PROXY: 'http://proxy.test:3128', NO_PROXY: 'localhost,10.0.0.0/8', NODE_EXTRA_CA_CERTS: 'https://user:pass@certs.test/ca.pem', PATH: '/usr/bin' };
+  const parent = { HTTPS_PROXY: 'http://user:pass@proxy.test:3128', http_proxy: 'http://token@proxy.test:3128', HTTP_PROXY: 'http://proxy.test:3128', NO_PROXY: 'localhost,10.0.0.0/8', NODE_EXTRA_CA_CERTS: '/etc/ca.pem,https://user:pass@certs.test/ca.pem', SSL_CERT_DIR: '/certs https://u:p@h/', PATH: '/usr/bin' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HTTP_PROXY', 'NO_PROXY', 'PATH'], 'a URL without a login passes, one with a login does not, whatever the name');
   assert.deepEqual(Object.keys(botInheritedEnv(parent, ['HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS'])).sort(), ['HTTPS_PROXY', 'HTTP_PROXY', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY', 'PATH'], 'the bot that names it gets it');
 });

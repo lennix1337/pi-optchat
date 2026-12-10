@@ -86,7 +86,7 @@ export const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAM
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CI', 'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NODE_NO_WARNINGS',
   'LANGUAGE', 'LC_ALL', 'LC_COLLATE', 'LC_CTYPE', 'LC_MESSAGES', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME', 'PI_OFFLINE', 'PI_SKIP_VERSION_CHECK', 'PI_TELEMETRY']);
 
-const embedsLogin = (value = '') => /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value);
+const embedsLogin = (value = '') => /[a-z][a-z0-9+.-]*:\/\/[^\s/?#,;]*@/i.test(value);
 
 /**
  * The variables a bot inherits: the listed names only, never a prefix (`PI_PACKAGE_DIR` and `PI_*` debug switches stay out). A default name whose value is a URL with a login (`https://user:pass@host`) passes only through `envAllow`. The list is the only name rule and holds no secret-looking name (a test fails when one is added); a secret (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `DATABASE_URL`, ...) and any `NODE_*` name beyond
