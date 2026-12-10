@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
@@ -354,14 +354,9 @@ const POST_URL = 'https://slack.com/api/chat.postMessage';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
-const SECRET_FILE = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.git-credentials|credentials(?:\.[^\\/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg))$|(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker)[\\/]/i;
-/** Any generated file (PDF, Markdown, CSV, ZIP, pictures...) may be attached; a credential file, or a text holding a secret, is refused so a path can never leak one. */
-export function uploadRefusal(path: string, bytes: Buffer): 'file_type_not_allowed' | 'file_has_secret' | undefined {
-  if (!isAbsolute(path) || SECRET_FILE.test(path)) return 'file_type_not_allowed';
-  if (bytes.subarray(0, 8192).includes(0)) return undefined;
-  const text = bytes.toString('utf8');
-  return scrubSecrets(text) === text ? undefined : 'file_has_secret';
-}
+const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|tfstate(?:\.backup)?|db|sqlite3?))$/i;
+const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
+const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PART = 3900;
 // external: Slack section block text is limited to 3,000 characters.
@@ -684,17 +679,18 @@ export class SlackPoster {
     await this.call(POST_URL, { channel: post.channel, thread_ts: post.ts, text, unfurl_links: false, unfurl_media: false });
   }
 
-  /** Attaches a local generated file to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
+  /** Attaches any local generated file (PDF, Markdown, CSV, ZIP, pictures...) up to 50 MB to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
   async upload(path: string, options: { channel?: string; threadTs?: string } = {}): Promise<{ file: string }> {
     const destination = options.channel === undefined ? undefined : this.destination(options.channel) ?? null;
     if (destination === null) throw new OutboxRefused('unknown_channel');
-    if (!isAbsolute(path) || SECRET_FILE.test(path)) throw new OutboxRefused('file_type_not_allowed');
-    let size: number;
-    try { size = statSync(path).size; } catch { throw new OutboxRefused('file_not_found'); }
+    if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
+    let real: string, size: number;
+    try { real = realpathSync(path); size = statSync(real).size; } catch { throw new OutboxRefused('file_not_found'); }
+    if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_type_not_allowed');
     if (size === 0 || size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
-    const bytes = readFileSync(path);
-    const refused = uploadRefusal(path, bytes);
-    if (refused) throw new OutboxRefused(refused);
+    const bytes = readFileSync(real);
+    const text = bytes.toString('latin1');
+    if (scrubSecrets(text) !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SlackChannel } from '../src/channels/slack.ts';
@@ -147,10 +147,15 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   const file = (name: string, body: string | Buffer) => { const path = join(dir, name); writeFileSync(path, body); return path; };
   for (const name of ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']) await poster.upload(file(name, name === 'pacote.zip' ? Buffer.from([0x50, 0x4b, 0, 0]) : '# Título\nconteúdo'));
   assert.deepEqual(sent, ['relatorio.pdf', 'plano.md', 'dados.csv', 'pacote.zip', 'notas.txt']);
-  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'credentials.json']) await assert.rejects(poster.upload(file(name, 'x')), /file_type_not_allowed/, name);
-  mkdirSync(join(dir, '.ssh'));
-  await assert.rejects(poster.upload(file('.ssh/config', 'Host x')), /file_type_not_allowed/);
-  await assert.rejects(poster.upload(file('vazou.md', 'token: ghp_' + 'a'.repeat(36))), /file_has_secret/);
+  for (const name of ['.env.production', 'server.pem', 'id_ed25519', '.npmrc', 'gcp-credentials.json', 'service-account.json', '.bash_history', 'terraform.tfstate', 'app.sqlite', 'kubeconfig']) await assert.rejects(poster.upload(file(name, 'x')), /file_type_not_allowed/, name);
+  for (const folder of ['.ssh', '.aws', '.gnupg']) { mkdirSync(join(dir, folder)); await assert.rejects(poster.upload(file(`${folder}/config`, 'x')), /file_type_not_allowed/, folder); }
+  const link = join(dir, 'inocente.md'); symlinkSync(join(dir, '.ssh', 'config'), link);
+  await assert.rejects(poster.upload(link), /file_type_not_allowed/, 'a symlink is judged by the file it points to');
+  const token = 'ghp_' + 'a'.repeat(36);
+  await assert.rejects(poster.upload(file('vazou.md', `token: ${token}`)), /file_has_secret/);
+  await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
+  const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
+  await assert.rejects(poster.upload(big), /file_size_not_allowed/);
   assert.equal(sent.length, 5, 'a refused file never reaches Slack');
 });
 
