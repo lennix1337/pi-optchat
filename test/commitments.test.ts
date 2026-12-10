@@ -39,7 +39,12 @@ test('closing or dropping needs a merged PR or commit link, or the operator quot
     assert.throws(() => updateCommitment(dir, { id: a.id, status: 'dropped', evidence: 'never mind' }, T0), /PR or commit link that shipped it/, 'done -> dropped needs proof too');
     const d = addCommitment(dir, { text: 'd', source: '1', next: 'x', links: { prs: ['o/r#9'] } }, T0);
     assert.throws(() => updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/7' }, T0), /linked PRs/, 'an unrelated PR does not close a PR-linked item');
+    assert.throws(() => updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/x/y/commit/abc1234' }, T0), /linked PRs/, 'a commit of another repo does not close it');
     updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/9 merged' }, T0);
+    const e = addCommitment(dir, { text: 'e', source: '1', next: 'x' }, T0);
+    updateCommitment(dir, { id: e.id, status: 'done', evidence: 'https://github.com/o/r/pull/3' }, T0);
+    updateCommitment(dir, { id: e.id, status: 'open' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: e.id, status: 'dropped' }, T0), /PR or commit link/, 'old proof of done does not justify a drop');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
