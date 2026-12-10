@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -698,8 +698,10 @@ export class SlackPoster {
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
-      const onDisk = lstatSync(real);
-      if (onDisk.ino !== info.ino || onDisk.dev !== info.dev) throw new OutboxRefused('file_changed');
+      let again: string;
+      try { again = realpathSync(real); } catch { throw new OutboxRefused('file_changed'); }
+      const onDisk = statSync(again);
+      if (again !== real || onDisk.ino !== info.ino || onDisk.dev !== info.dev) throw new OutboxRefused('file_changed');
       if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
