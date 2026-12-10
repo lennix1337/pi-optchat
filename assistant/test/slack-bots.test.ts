@@ -1608,6 +1608,41 @@ test('an unread row that goes to another bot and comes back before it was read i
   assert.deepEqual(again.byId.get('atlas')!.relay.after(0, 10, again.inboxScope('atlas')).map(m => m.text), ['unread twice moved']);
 });
 
+test('a bot whose cursor file is missing and whose database has no slack_acked gets the same rows after a move as it would read itself', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'no-cursor.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CNOCUR'] } } });
+  first.enqueue(entry('CNOCUR', '1.1', 'one')); first.enqueue(entry('CNOCUR', '2.2', 'two'));
+  const ownRead = first.byId.get('atlas')!.relay.after(0, 10, first.inboxScope('atlas')).map(m => m.text);
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DROP TABLE slack_acked');
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CNOCUR'] } } }); t.after(() => second.close());
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 10, second.inboxScope('beryl')).map(m => m.text), ownRead, 'no usable checkpoint means the old owner would read these rows again too: the move adds no second delivery');
+  assert.deepEqual(ownRead, ['one', 'two']);
+});
+
+test('a legacy database lends a removed bot\'s remembered ids to its channels only, never to the handoff pseudo-channel, and moves no row for it', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'legacy-handoff.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CGONE'] } } });
+  first.enqueue(entry('CGONE', '1.1', 'seen'));
+  assert.equal(first.handoff(PROFILE, 'atlas', 'summary'), true);
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DROP TABLE slack_assigned; DROP TABLE slack_adopted');
+  const second = createSlackBots({ ...options, bots: {} }); t.after(() => second.close());
+  const assigned = (db.prepare('SELECT channel FROM slack_assigned').all() as { channel: string }[]).map(r => r.channel);
+  assert.deepEqual(assigned, ['CGONE'], 'only a channel a bot saw is inherited');
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM slack_seen WHERE profile = ? AND channel = 'optchat-handoff'").get(PROFILE) as { n: number }).n, 0, 'no handoff id reaches the coordinator');
+});
+
 test('opening a relay seeds slack_seen from the rows of an older slack_relay it rebuilds, also when slack_seen already exists', async t => {
   const f = channelFixture(); t.after(() => f.close());
   const path = join(f.dir, 'seen-rebuild.sqlite');
