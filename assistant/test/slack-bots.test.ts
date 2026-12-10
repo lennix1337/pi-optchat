@@ -1369,3 +1369,53 @@ test('the inbox route records a bot cursor only up to the newest row of that bot
   t.after(() => db.close());
   assert.equal((db.prepare("SELECT seq FROM slack_acked WHERE profile = 'atlas'").get() as { seq: number }).seq, 1, 'atlas owns row 1 only, so it cannot confirm rows 2 and 3');
 });
+
+test('a handoff stays a duplicate for its profile after its row is gone, and the same id for another profile is new', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'handoff-seen.sqlite');
+  const atlas = new SlackRelay({ databasePath, profileId: 'atlas' }); t.after(() => atlas.close());
+  const beryl = new SlackRelay({ databasePath, profileId: 'beryl' }); t.after(() => beryl.close());
+  const handoff = { delivery: 'handoff-1', sender: 'main', channel: HANDOFF_CHANNEL, ts: '1.1', text: 'take over' };
+  assert.equal(atlas.enqueue(handoff), 'relayed');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  assert.equal(atlas.enqueue(handoff), 'duplicate');
+  assert.equal(beryl.enqueue(handoff), 'relayed');
+});
+
+test('the migration remembers the original delivery id of a renamed row, so its redelivery is a duplicate', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const path = join(f.dir, 'renamed-seen.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(OLDER_TABLE.replace('%s', ''));
+  const insert = old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', ?, ?, 'x')");
+  insert.run('1.1', 'original'); insert.run('1.2', 'different');
+  old.close();
+  const relay = new SlackRelay({ databasePath: path, profileId: 'main', warn: () => {} });
+  t.after(() => relay.close());
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  assert.equal(relay.enqueue({ ...entry('C0ONE', '1.1', 'original'), delivery: 'Ev1' }), 'duplicate');
+});
+
+test('remembered deliveries older than thirty days are forgotten when the relay opens, newer ones are kept', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'retention.sqlite');
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.UTC(2025, 0, 1);
+  const first = new SlackRelay({ databasePath, profileId: 'main', now: () => now });
+  first.enqueue(entry('C0ONE', '1.1', 'old'));
+  now += 20 * day;
+  first.enqueue(entry('C0ONE', '2.1', 'newer'));
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  now += 15 * day;
+  const reopened = new SlackRelay({ databasePath, profileId: 'main', now: () => now });
+  t.after(() => reopened.close());
+  assert.equal(reopened.enqueue(entry('C0ONE', '1.1', 'old')), 'relayed', 'thirty-five days later the old delivery is forgotten');
+  assert.equal(reopened.enqueue(entry('C0ONE', '2.1', 'newer')), 'duplicate', 'fifteen days later the newer one is still remembered');
+});
