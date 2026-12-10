@@ -1340,7 +1340,7 @@ test('stopping the fleet ends what a bot started too, on POSIX', { skip: process
   const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
     const child = spawn('sh', ['-c', 'sleep 300 & echo $!; wait'], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
     child.stdout?.once('data', chunk => { grandchild = Number(String(chunk).trim()); });
-    return child;
+    return child as never;
   });
   processes.launch('atlas', bots.atlas, () => false);
   const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20)); };
