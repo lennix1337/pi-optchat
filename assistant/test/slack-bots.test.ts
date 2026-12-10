@@ -1578,6 +1578,49 @@ test('a database from before slack_assigned still hands a removed bot its rememb
   assert.deepEqual(seen, ['1.1'], 'the coordinator, who owns the channel again, remembers what the removed bot saw');
 });
 
+test('a handoff does not redeliver a row whose id the new owner already consumed, and moves the rest', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'handoff-consumed.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CMOVE'] } } });
+  assert.equal(first.enqueue(entry('CMOVE', '1.1', 'consumed by beryl before')), 'relayed');
+  assert.equal(first.enqueue(entry('CMOVE', '2.2', 'still unread')), 'relayed');
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.prepare("INSERT INTO slack_seen (profile, delivery, channel, at) VALUES ('beryl', '1.1', 'CMOVE', ?)").run(Date.now());
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } }); t.after(() => second.close());
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 10, second.inboxScope('beryl')).map(m => m.text), ['still unread'], 'the id beryl already consumed is not delivered again');
+});
+
+test('an unread row that goes to another bot and comes back before it was read is delivered, not dropped as already seen', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'handoff-back.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const open = (bots: Record<string, { channels: string[] }>) => createSlackBots({ ...options, bots });
+  const atlas = open({ atlas: { channels: ['CBACK'] } });
+  assert.equal(atlas.enqueue(entry('CBACK', '1.1', 'unread twice moved')), 'relayed');
+  atlas.close();
+  open({ beryl: { channels: ['CBACK'] } }).close();
+  const again = open({ atlas: { channels: ['CBACK'] } }); t.after(() => again.close());
+  assert.deepEqual(again.byId.get('atlas')!.relay.after(0, 10, again.inboxScope('atlas')).map(m => m.text), ['unread twice moved']);
+});
+
+test('opening a relay seeds slack_seen from the rows of an older slack_relay it rebuilds, also when slack_seen already exists', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const path = join(f.dir, 'seen-rebuild.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(`${OLDER_TABLE.replace('%s', ' UNIQUE')} CREATE TABLE slack_seen (profile TEXT NOT NULL, delivery TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile, delivery, channel));`);
+  old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'row', 'x')").run();
+  old.close();
+  const relay = new SlackRelay({ databasePath: path, profileId: 'main' }); t.after(() => relay.close());
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT profile, delivery, channel FROM slack_seen').all().map(r => `${r.profile}:${r.channel}:${r.delivery}`), ['main:C0ONE:Ev1']);
+});
+
 test('the retention prune of remembered deliveries has an index on their time', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'seen-index.sqlite');
