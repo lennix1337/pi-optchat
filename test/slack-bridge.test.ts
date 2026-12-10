@@ -495,6 +495,9 @@ test('final answer defence removes repeated and unfinished internal blocks', () 
   assert.equal(finalText(replies('Antes <compaction-line>um</compaction-line> meio <compaction-line>dois</compaction-line> depois')), 'Antes  meio  depois');
   assert.equal(finalText(replies('Resposta.\n<compaction-line>unfinished')), 'Resposta.');
   assert.equal(finalText(replies('<compaction-line>secret</compaction-line>')), '');
+  assert.equal(finalText(replies('- O Pi precisa de reload.\n\nCompaction line for 219610-219623 (27/11 ~14:09 BRT):\n\nuser: gitwatch 219610 ...\n\nOpen: #681 CI rerun unread.')), '- O Pi precisa de reload.');
+  assert.equal(finalText(replies('Feito.\nLinha de compactação para 219457: resumo interno')), 'Feito.');
+  assert.equal(finalText(replies('A linha de compactação para 3 mensagens ficou curta.')), 'A linha de compactação para 3 mensagens ficou curta.');
 });
 
 test('a final answer shaped like a memory line is not relayed to the DM', async () => {
