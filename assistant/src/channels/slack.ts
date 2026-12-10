@@ -170,7 +170,7 @@ export class SlackChannel {
   /**
    * A tap on an answer button under a question the bot posted (DM or project channel): the operator's reply, queued as a
    * plain message that names the question, never a command and never an approval. One answer per question post (a second
-   * tap is a duplicate); the post loses its buttons and says which one was chosen.
+   * tap is a duplicate, and is answered in the question's thread); the post loses its buttons and says which one was chosen.
    */
   private choiceClick(relay: SlackRelay, body: Record<string, any>): Received {
     const action = body.actions[0], user = body.user?.id, channel = body.channel?.id ?? body.container?.channel_id, post = body.container?.message_ts, at = action.action_ts, label = action.value;
@@ -182,7 +182,13 @@ export class SlackChannel {
     const lead = question.trim().split('\n')[0]!.slice(0, 120);
     const thread = typeof body.container?.thread_ts === 'string' ? body.container.thread_ts : undefined;
     const retire = { channel, ts: post, text: `${question}\n→ Escolhido: *${label}*` };
-    return { outcome: this.enqueue(relay, { delivery: `${CHOICE_ACTION}:${channel}:${post}`, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: `Sobre "${lead}": ${label}` }, retire) };
+    const delivery = `${CHOICE_ACTION}:${channel}:${post}`;
+    const outcome = this.enqueue(relay, { delivery, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: `Sobre "${lead}": ${label}` }, retire);
+    if (outcome === 'duplicate') {
+      const declined = [{ delivery, channel, ts: at, thread: thread ?? post }, `Esta pergunta já tem resposta (${label} não foi registrada). Para mudar, mande uma mensagem normal.`] as const;
+      this.options.bots?.declineSecondAnswer(...declined) ?? relay.declineSecondAnswer(...declined);
+    }
+    return { outcome };
   }
 
   /**

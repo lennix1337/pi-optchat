@@ -1,20 +1,23 @@
-import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
-import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, LoadedMcpConfig } from '@earendil-works/pi-coding-agent';
+import { createMcpExtension, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { runtimeBot } from './bot-config.ts';
+
+export type McpConfigLoader = (options: { agentDir: string; cwd: string; projectTrusted: boolean }) => LoadedMcpConfig;
+
+/** Pi's MCP config loader. The package does not export it, so it is found beside its public entry and checked before use. */
+export async function piMcpConfigLoader(): Promise<McpConfigLoader> {
+  const entry = import.meta.resolve('@earendil-works/pi-coding-agent');
+  const loaded = await import(new URL('./extensions/mcp/config.js', entry).href) as { loadMcpConfig?: unknown };
+  if (typeof loaded.loadMcpConfig !== 'function') throw new Error('Pi no longer ships its MCP config loader where the bot MCP allowlist expects it; update src/bot-mcp.ts for this Pi version.');
+  return loaded.loadMcpConfig as McpConfigLoader;
+}
 
 /** Loaded in place of Pi's default MCP extension for an explicit server allowlist. */
 export default async function botMcp(pi: ExtensionAPI): Promise<void> {
   const list = runtimeBot()?.mcp;
   if (!Array.isArray(list) || !list.length) return;
   const names = new Set(list);
-  const base = import.meta.resolve('@earendil-works/pi-coding-agent');
-  // external: use Pi's loader for config precedence, trust, OAuth and transports, filtering before any connection.
-  const { createMcpExtension } = await import(new URL('./extensions/mcp/index.js', base).href) as {
-    createMcpExtension(options: { loadConfig(ctx: ExtensionContext): unknown }): ExtensionFactory;
-  };
-  const { loadMcpConfig } = await import(new URL('./extensions/mcp/config.js', base).href) as {
-    loadMcpConfig(options: { agentDir: string; cwd: string; projectTrusted: boolean }): { servers: { name: string }[] };
-  };
+  const loadMcpConfig = await piMcpConfigLoader();
   const extension = createMcpExtension({ loadConfig: ctx => {
     const loaded = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
     return { ...loaded, servers: loaded.servers.filter(server => names.has(server.name)) };

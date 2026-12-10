@@ -244,7 +244,11 @@ inbox, then starts that bot if needed. DMs and channels configured for relay
 that no bot owns go to the coordinator. Other channels keep the existing task
 intake. At service startup, bots with unread inbox items resume without a new
 Slack delivery. Without `bots` (or with `{}`), existing intake and replies stay
-the same. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
+the same. With an unreadable or invalid `bots` config the bots stay off, the
+channels the database already records for a bot (`slack_assigned` or
+`slack_adopted`) stay held: their queued messages wait and nothing is moved to
+the coordinator. A channel with no such record, such as on a first start, is not
+held. The log says the bots are off until the file is fixed. Slack needs `chat:write.customize` to use a custom name and an emoji or HTTPS
 icon. Bot replies stay in their assigned channels; the coordinator owns the DM
 and App Home.
 
@@ -253,20 +257,57 @@ After you move a channel to another bot or remove its bot, that bot cannot see
 older messages and answers that the message is not visible in its history.
 
 Each Pi uses its own `profiles/<bot>/`, including `AGENTS.md` and `status.md`.
-The service creates missing profiles on first use. Models and provider quotas use
+A bot's own Pi creates its profile (`config.json` and `AGENTS.md`) when it first starts; the service only makes the directory and its `sessions` folder. Models and provider quotas use
 the shared Pi agent directory, not copies inside bot profiles. `refreshTokens`
 sets the existing per-turn refresh ceiling in tokens (default `100000`).
 
-`tools.allow` and `tools.deny` match exact tool names. Deny wins. With no allow
-list, the bot starts with Pi’s usual tools minus the deny list. Use an explicit
-allowlist and `mcp: false` for restricted input; tools and MCP servers that can
+`tools.allow` and `tools.deny` match exact tool names. Deny wins. A `tools.deny`
+without a `tools.allow` is rejected: a deny list misses tools that Pi or an
+extension adds later. Without `tools`, the bot starts with Pi’s usual tools. Use
+an explicit allowlist and `mcp: false` for restricted input; tools and MCP servers that can
 run code or delegate work can exercise other capabilities. This policy is not an
 OS sandbox. Omit `mcp` to inherit Pi’s normal MCP configuration, or set it to an
 array of allowed server names. An empty array or `false` disables MCP.
 
+A bot process does not inherit the service's environment. It receives only the
+variables Pi and its model providers read: `PATH`, `PATHEXT`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `LANG`, `TZ`, `TERM`, `TMPDIR`/`TEMP`/`TMP`, the Windows
+system variables (names match without regard to case on Windows), proxy and
+certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`), `CI`, `NODE_ENV`, `NODE_EXTRA_CA_CERTS`, `NODE_NO_WARNINGS`, the locale names (`LANGUAGE`, `LC_ALL`,
+`LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`) and `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`,
+`PI_TELEMETRY`. A default name whose value carries a recognised login passes only through `envAllow`: a URL with `user@` (`http://user:pass@host`), or an item shaped `user[:pass]@host[:port]` (only `user:pass@host` in `PATH`, `HOME`, `TMPDIR` and other path or account variables, where `foo@bar` is ordinary). The check is a best-effort pattern, not a secret scanner; another shape passes; the service log names the variable it withheld, never its value. No other `PI_*`, `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` name passes by default (`ANTHROPIC_BASE_URL`, for example, needs `envAllow`). Other `NODE_*` names (`NODE_OPTIONS`, `NODE_PATH`, ...) can load code or change trust, so only `envAllow` passes them. Only these names pass, so a secret (`*_KEY`,
+`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `SSH_AUTH_SOCK`, `DATABASE_URL`) does not pass by default: provider
+keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GROQ_API_KEY` reach only the
+bots whose `envAllow` names them, so any tool that runs code in another bot cannot
+read them. `AWS_*`, `AZURE_*` and `GOOGLE_CLOUD_*` stay out by default as well:
+they hold cloud account credentials. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never
+pass, whatever the configuration. A bot that needs a key, or more (for example
+Bedrock, Vertex or Azure), lists exact names or prefixes (a trailing `*`) in
+`envAllow`:
+
+```json
+"beryl": { "channels": ["C012BERYL"], "envAllow": ["ANTHROPIC_API_KEY", "AWS_*", "GOOGLE_CLOUD_PROJECT"] }
+```
+
+`envAllow` adds to the default list and is empty by default. It cannot name
+`SLACK_*` or `OPTCHAT_ASSISTANT_*` variables; such a config is invalid.
+
 When a channel changes bot owners, the assistant moves unread inbox messages to
 the new owner at startup. Already read messages are not moved. Bots cannot read
 queued messages from channels they no longer own.
+
+A Slack event or click is deduplicated by its delivery id and channel inside each
+profile, and the id is remembered for 30 days, also after the message was read and
+its row removed. When a channel moves to another owner, the new owner receives the
+ids the old owner had seen, so a Slack redelivery of a message the old owner
+already received is dropped instead of reaching the new owner a second time. An approval or plan click
+id includes the post and the action time, so a second click on the same post is a
+new message. A choice answer is one per question post: a second tap on that post is
+a duplicate, and the bot says so in the thread of the question (a redelivery
+of the first tap stays silent). A
+bot handoff has a unique id and is deduplicated only inside the profile it is
+addressed to.
 
 `bot_handoff` queues a short summary for a configured peer, bounded by the same
 8 KiB envelope as other handoffs. It does not copy conversation history or post

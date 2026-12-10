@@ -81,7 +81,9 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, ['after', 'limit', 'wait']);
     const names = new Map(Object.entries(slack.channels ?? {}).map(([name, id]) => [id, name]));
 
-    const messages = await slack.relay.waitAfter(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
+    const after = numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
+    if (bot !== undefined) slack.relay.acknowledge(bot, after);
+    const messages = await slack.relay.waitAfter(after, numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: slack.poster?.nameOf(m.channel) ?? names.get(m.channel) ?? null })) }); return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {
@@ -92,7 +94,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     shape(body, { text: boundedText(40_000), threadTs, ...optionalFields(body, { channel: known, approval: (v: unknown) => typeof v === 'boolean', broadcast: (v: unknown) => typeof v === 'boolean', sessionAllow: boundedText(SESSION_ALLOW_MAX), choices: sendChoices }) });
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     const input = body as { text: string; threadTs: string | null; channel?: string; approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: string[] };
-    if (bot !== undefined && !input.channel) throw new BadRequest();
+    if (bot !== undefined && (!input.channel || slack.bots?.owners.get(slack.poster.channelId(input.channel) ?? '') !== bot)) throw new BadRequest();
     const destination = input.channel ?? 'dm';
     try { send(res, 200, await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}) }))); }
     catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }

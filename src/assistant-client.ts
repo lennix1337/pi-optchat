@@ -22,7 +22,8 @@ type Connection = { endpoint: string; token: string; bot?: string };
 function botConnection(bot: string): Connection {
   const endpoint = process.env.OPTCHAT_BOT_ENDPOINT;
   const token = process.env.OPTCHAT_BOT_TOKEN;
-  if (!endpoint || !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(endpoint) || !token || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid bot assistant connection.');
+  const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(endpoint ?? '')?.[1];
+  if (!endpoint || !port || Number(port) > 65535 || !token || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid bot assistant connection.');
   return { endpoint, token, bot };
 }
 function config(owner: Pick<AssistantOwner, 'dir'> & { name?: string }): Connection {
