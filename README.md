@@ -298,8 +298,10 @@ queued messages from channels they no longer own.
 A Slack event or click is deduplicated by its delivery id and channel across all
 profiles, on purpose: moving a channel to another owner keeps the message's
 channel, so a Slack redelivery of a message the old owner already received is
-dropped instead of reaching the new owner a second time. A click id includes the
-post and the action time, so a second click on the same post is a new message. A
+dropped instead of reaching the new owner a second time. An approval or plan click
+id includes the post and the action time, so a second click on the same post is a
+new message. A choice answer is one per question post: a second tap on that post is
+a duplicate, by design (`assistant/test/slack-buttons.test.ts` pins it). A
 bot handoff has a unique id and is deduplicated only inside the profile it is
 addressed to.
 
