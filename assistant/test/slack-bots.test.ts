@@ -1928,3 +1928,39 @@ test('a persona send is refused, not misdelivered, when the bot DM cannot be ope
   assert.deepEqual(posts, ['D0BOTDM']);
   assert.equal(opens, 2);
 });
+
+test('GET /v1/fleet lists each bot with name, icon, channels and process state, never tokens or tool config', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const config = { ...bots, beryl: { ...bots.beryl, tools: { deny: ['bash'] }, envAllow: ['SECRET_NAME'] } };
+  const fleet = createSlackBots({ bots: config, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {}, running: id => id === 'atlas' });
+  t.after(() => fleet.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, bots: fleet } });
+  server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/fleet`;
+  assert.equal((await fetch(base)).status, 401);
+  assert.equal((await fetch(base, { headers: { authorization: `Bearer ${token}`, 'x-optchat-bot': 'atlas' } })).status, 401);
+  const response = await fetch(base, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.deepEqual(JSON.parse(text), {
+    coordinator: PROFILE,
+    bots: [
+      { id: 'atlas', name: 'Atlas', icon: ':compass:', channels: ['CATLAS'], running: true, unread: false },
+      { id: 'beryl', name: 'Beryl', icon: 'https://example.test/beryl.png', channels: ['CBERYL'], running: false, unread: false },
+    ],
+  });
+  for (const secret of [token, 'xoxb-fake', 'SECRET_NAME', 'bash']) assert.ok(!text.includes(secret), `fleet JSON leaks ${secret}`);
+});
+
+test('GET /v1/fleet answers an empty fleet when no bots are configured', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE });
+  server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/fleet`, { headers: { authorization: `Bearer ${token}` } });
+  assert.deepEqual(await response.json(), { coordinator: PROFILE, bots: [] });
+});

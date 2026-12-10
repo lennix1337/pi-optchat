@@ -154,6 +154,7 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
   },
 };
 
+const fleetStatus = (profileId: string, slack: SlackBridge | undefined) => ({ coordinator: profileId, bots: slack?.bots?.status() ?? [] });
 type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined };
 async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, web: WebChannel | null, { briefings, slack, executor, journal, events }: OptionalRoutes): Promise<void> {
   try {
@@ -183,6 +184,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       send(res, latest ? 200 : 404, latest ?? { error: 'Not found' }); return;
     }
     if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack); return; }
+    if (req.method === 'GET' && url.pathname === '/v1/fleet') { query(url, []); send(res, 200, fleetStatus(profileId, slack)); return; }
     if (req.method === 'GET' && url.pathname === '/v1/executor' && executor) { query(url, []); send(res, 200, executor()); return; }
     if (journal && url.pathname === '/v1/signals' && (req.method === 'GET' || req.method === 'POST')) {
       query(url, req.method === 'GET' ? ['after', 'limit'] : []);
@@ -262,7 +264,7 @@ export type AssistantServerOptions = OptionalRoutes & {
 
 export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
   if (!text(token) || !text(profileId) || !store.matchesProfile(profileId) || (artifacts && !artifacts.matchesProfile(profileId))) throw new TypeError('Invalid server binding');
-  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection }) : null;
+  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack) }) : null;
   const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, channel, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
   server.requestTimeout = 15_000;
   server.headersTimeout = 15_000;

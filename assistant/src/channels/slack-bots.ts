@@ -21,6 +21,7 @@ export type BotRoute = { token: string; relay: SlackRelay; poster: SlackPoster }
 export function createSlackBots(options: {
   bots: BotsConfig; databasePath: string; profileId: string; token: string; poster: PosterOptions;
   profileDirectory: (id: string) => string; launch: (id: string, bot: BotConfig, hasUnread: () => boolean) => void; warn?: (message: string) => void;
+  running?: (id: string) => boolean;
 }) {
   const byId = new Map<string, BotRoute>();
   const owners = new Map<string, string>();
@@ -78,6 +79,11 @@ export function createSlackBots(options: {
       if (envelope.truncated) return false;
       const message = { delivery: id, sender: from, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text };
       return (toCoordinator ? coordinator.enqueue(message) : deliver(to, message)) === 'relayed';
+    },
+    status() {
+      return Object.entries(options.bots).map(([id, bot]) => ({
+        id, name: bot.name ?? id, icon: bot.icon ?? null, channels: bot.channels, running: options.running?.(id) ?? null, unread: hasUnread(id),
+      }));
     },
     close() { for (const { relay } of byId.values()) relay.close(); },
   };
@@ -194,6 +200,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
 
   return {
     launch,
+    running: (id: string) => children.has(id),
     stop() {
       stopping = true;
       for (const timer of retries.values()) clearTimeout(timer);
@@ -257,7 +264,7 @@ export function startSlackFleet(options: {
   }
   const processes = startBotProcesses(coordinator, options.service, options.warn);
   try {
-    return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch, warn: options.warn }), stop: processes.stop };
+    return { bots: createSlackBots({ bots, databasePath: options.databasePath, profileId: main, token, poster: options.poster, profileDirectory: profilePath, launch: processes.launch, running: processes.running, warn: options.warn }), stop: processes.stop };
   } catch (error) {
     processes.stop();
     const held = Object.values(bots).flatMap(bot => bot.channels);
