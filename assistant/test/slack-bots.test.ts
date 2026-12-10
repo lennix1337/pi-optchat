@@ -888,6 +888,22 @@ test('a row the owner has already confirmed is not moved, even when its cursor f
   assert.deepEqual(second.byId.get('atlas')!.relay.after(0, 20).map(row => row.text), ['consumed by the running bot']);
 });
 
+test('rows change owner before any bot of the fleet is launched, so no bot advances its cursor during the move', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator } };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CATLAS'] }, beryl: { channels: ['CBERYL'] } }, launch: () => {} });
+  try { first.enqueue(entry('CATLAS', '1.1', 'unread')); } finally { first.close(); }
+  const seen: Record<string, number>[] = [];
+  const second = createSlackBots({ ...options, bots: { atlas: { channels: ['CNEW'] }, beryl: { channels: ['CATLAS', 'CBERYL'] } }, launch: id => {
+    const db = new DatabaseSync(databasePath);
+    try { seen.push({ [id]: Number((db.prepare("SELECT COUNT(*) AS n FROM slack_relay WHERE profile = 'beryl' AND channel = 'CATLAS'").get() as { n: number }).n) }); } finally { db.close(); }
+  } });
+  t.after(() => second.close());
+  assert.deepEqual(seen, [{ beryl: 1 }], 'when the first bot starts, the row is already with its new owner');
+});
+
 test('the inbox route records the cursor a bot polls with, never beyond the newest row', async t => {
   const f = channelFixture(); t.after(() => f.close());
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');

@@ -78,6 +78,19 @@ test('a default variable whose value is a URL with a login reaches only the bot 
   assert.deepEqual(Object.keys(botInheritedEnv(parent, ['HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS'])).sort(), ['HTTPS_PROXY', 'HTTP_PROXY', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY', 'PATH'], 'the bot that names it gets it');
 });
 
+test('a proxy value with a login withholds the variable in every spelling, with or without a scheme, and leaves real paths alone', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const logins = ['user:pass@proxy.test:3128', 'user@proxy.test', 'HTTP://USER:PASS@proxy.test', 'socks5h://u:p@10.0.0.1:1080', ' user:pass@proxy.test'];
+  for (const value of logins) {
+    for (const name of ['HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY']) {
+      assert.deepEqual(Object.keys(botInheritedEnv({ [name]: value, PATH: '/usr/bin' })), ['PATH'], `${name}=${value} is withheld`);
+    }
+  }
+  const clean = { PATH: '/opt/homebrew/opt/node@20/bin:/usr/bin', HOME: '/home/dev@corp', HTTPS_PROXY: 'proxy.test:3128', http_proxy: 'http://proxy.test:3128', NO_PROXY: 'localhost,.corp.test' };
+  assert.deepEqual(botInheritedEnv(clean), clean, 'an @ in a path, or a proxy without a login, still passes');
+  assert.deepEqual(Object.keys(botInheritedEnv({ HTTPS_PROXY: 'user:pass@proxy.test:3128' }, ['HTTPS_PROXY'])), ['HTTPS_PROXY'], 'envAllow still grants it');
+});
+
 test('the default bot environment is a closed list of names: none looks like a secret, a credential socket or a connection string', async () => {
   const { BOT_ENV_NAMES, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   assert.deepEqual([...BOT_ENV_NAMES].filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|_URL$|DATABASE/i.test(name)), [], 'a default name that could carry a secret');

@@ -276,7 +276,7 @@ system variables (names match without regard to case on Windows), proxy and
 certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`), `CI`, `NODE_ENV`, `NODE_EXTRA_CA_CERTS`, `NODE_NO_WARNINGS`, the locale names (`LANGUAGE`, `LC_ALL`,
 `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`) and `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`,
-`PI_TELEMETRY`. A default name whose value is a URL with a login (`http://user:pass@host`) passes only through `envAllow`. No other `PI_*`, `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` name passes by default (`ANTHROPIC_BASE_URL`, for example, needs `envAllow`). Other `NODE_*` names (`NODE_OPTIONS`, `NODE_PATH`, ...) can load code or change trust, so only `envAllow` passes them. Only these names pass, so a secret (`*_KEY`,
+`PI_TELEMETRY`. A default name whose value carries a login (`http://user:pass@host`, or `user:pass@host` in a proxy variable) passes only through `envAllow`. No other `PI_*`, `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` name passes by default (`ANTHROPIC_BASE_URL`, for example, needs `envAllow`). Other `NODE_*` names (`NODE_OPTIONS`, `NODE_PATH`, ...) can load code or change trust, so only `envAllow` passes them. Only these names pass, so a secret (`*_KEY`,
 `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `SSH_AUTH_SOCK`, `DATABASE_URL`) does not pass by default: provider
 keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GROQ_API_KEY` reach only the
 bots whose `envAllow` names them, so any tool that runs code in another bot cannot
