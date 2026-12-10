@@ -177,6 +177,9 @@ test('a wake reply shaped like a memory line is caught (03/11 16:35, 13/11 19:34
   assert.equal(memoryShapedReply('tool: bash ran tests; echo: 80 pass'), true);
   assert.equal(memoryShapedReply('Abri a PR #97 e o merge automático está programado.'), false);
   assert.equal(memoryShapedReply('2 PRs mergeadas às 15:30.'), false);
+  assert.equal(memoryShapedReply('Compaction line for 219457 (27/11):\n\n27/11 219457: gitwatch notice 13:41: PR #680 MERGED'), true, '10/12 Slack leak of a compaction answer');
+  assert.equal(memoryShapedReply('Linha de compactação para 219457: PR #680 mesclada.'), true);
+  assert.equal(memoryShapedReply('A compactação da memória terminou e a PR #680 foi mesclada.'), false);
 });
 
 test('a memory-line reply is sent back even after tools ran and after the empty-wake nudge (13/11 19:34: "158821+1|work: ..." reached the operator)', () => {
