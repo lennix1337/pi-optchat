@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 import { scrubSecrets } from '../src/secret-scrub.ts';
 
 const DEFAULT_REVIEW_MODELS = [
@@ -199,9 +200,6 @@ export function remotePaths(diff, names) {
   for (const name of names.split(/\r?\n/).filter(Boolean)) { const file = patchPath(name); if (!paths.has(file)) put(file, false); }
   return [...paths.values()];
 }
-
-/** The PR page says that the merge waits on the Revisor and what to do next; the findings alone read as notes. */
-export const REVISOR_WAITING = '**⚠️ Aguardando correções do Revisor:** o auto-merge fica parado até corrigir os pontos abaixo e rodar `node scripts/ship.mjs --pr <número desta PR>` de novo.';
 
 export function reviewBody(body, result) {
   const lines = [];
