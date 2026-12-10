@@ -91,6 +91,26 @@ test('a coordinator confirms an inherited handoff without posting its result, ev
   assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/send'), []);
 });
 
+test('a machine-notice run that crashed reports to the coordinator, never to the DM of a bot, and a handoff turn that crashed stays silent too', async t => {
+  const crash = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota' } as unknown as AgentMessage];
+  const sends = (f: ReturnType<typeof fixture>) => f.requests.filter(r => r.path === '/v1/slack/send').length;
+  const coordinator = fixture([], { everyAnswer: () => true }); t.after(() => coordinator.close());
+  coordinator.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #57 MERGED');
+  await coordinator.bridge.runEnded(crash);
+  assert.equal(sends(coordinator), 1, 'the coordinator still hears about a crashed machine-notice run');
+  const bot = fixture([], { everyAnswer: () => true }); t.after(() => bot.close());
+  bot.owner.bot = true;
+  bot.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #57 MERGED');
+  await bot.bridge.runEnded(crash);
+  assert.equal(sends(bot), 0, 'a bot posts no per-answer text, machine notice or not');
+  const handoff = fixture([{ seq: 1, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: verifique a fila.' }], { everyAnswer: () => true }); t.after(() => handoff.close());
+  assert.equal(await handoff.bridge.poll(), 1);
+  handoff.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #57 MERGED');
+  await handoff.bridge.runEnded([{ role: 'user', content: handoff.sent[0]!.text, timestamp: Date.now() } as AgentMessage, ...crash]);
+  assert.equal(sends(handoff), 0, 'a handoff turn that crashed posts nothing; the handoff stays unconfirmed and is redelivered');
+  assert.equal(readSlackCursor(handoff.dir), 0);
+});
+
 const TASK_TS = '1793000000.000100';
 const TOPIC_TS = '1793000000.000200';
 
