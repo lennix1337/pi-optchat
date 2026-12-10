@@ -1234,7 +1234,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
 export function registerBotHandoff(pi: Pick<ExtensionAPI, 'registerTool'>, owner: () => SlackOwner | undefined) {
   pi.registerTool({
     name: 'bot_handoff', label: 'Hand off a task to another bot',
-    description: 'Queue a short structured task summary in another bot’s assistant inbox. Include only what the other bot needs, never your memory or credentials.',
+    description: 'Queue a short structured task summary in another bot’s assistant inbox, or in the coordinator’s (`to` = the coordinator profile id) for work only it may do, such as deploys. Include only what the receiver needs, never your memory or credentials.',
     parameters: Type.Object({ to: Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' }), summary: Type.String({ minLength: 1, maxLength: HANDOFF_MAX_BYTES }) }, { additionalProperties: false }),
     async execute(_id, input) {
       const current = owner();

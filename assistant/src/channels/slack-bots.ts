@@ -69,12 +69,15 @@ export function createSlackBots(options: {
       const id = owners.get(args[0].channel);
       return id === undefined ? undefined : byId.get(id)!.relay.declineSecondAnswer(...args);
     },
-    handoff(sender: string | undefined, to: string, summary: string) {
-      if (!byId.has(to) || sender === to) return false;
+    handoff(sender: string | undefined, to: string, summary: string, coordinator?: Pick<SlackRelay, 'enqueue'>) {
+      const from = sender ?? options.profileId;
+      const toCoordinator = to === options.profileId && sender !== undefined && coordinator !== undefined;
+      if ((!byId.has(to) && !toCoordinator) || from === to) return false;
       const id = randomUUID();
-      const envelope = handoffEnvelope({ id, from: sender ?? options.profileId, to, summary }, HANDOFF_MAX_BYTES);
+      const envelope = handoffEnvelope({ id, from, to, summary }, HANDOFF_MAX_BYTES);
       if (envelope.truncated) return false;
-      return deliver(to, { delivery: id, sender: sender ?? options.profileId, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text }) === 'relayed';
+      const message = { delivery: id, sender: from, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text };
+      return (toCoordinator ? coordinator.enqueue(message) : deliver(to, message)) === 'relayed';
     },
     close() { for (const { relay } of byId.values()) relay.close(); },
   };

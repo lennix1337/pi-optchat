@@ -868,6 +868,27 @@ test('a handoff over HTTP answers 400 when its envelope exceeds the limit, queue
   assert.equal(beryl().length, 1);
 });
 
+test('a bot hands off to the coordinator: the row lands in the coordinator inbox, and a coordinator cannot hand off to itself', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} });
+  t.after(() => fleet.close());
+  const coordinatorRelay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => coordinatorRelay.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: coordinatorRelay, bots: fleet } });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/handoff`;
+  const body = JSON.stringify({ to: PROFILE, summary: 'deploy dentai main, please' });
+  const fromAtlas = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${fleet.byId.get('atlas')!.token}`, 'X-OptChat-Bot': 'atlas', 'Content-Type': 'application/json' }, body });
+  assert.equal(fromAtlas.status, 200);
+  const rows = coordinatorRelay.after(0, 5, { only: [HANDOFF_CHANNEL] });
+  assert.equal(rows.length, 1);
+  assert.match(rows[0]!.text, /deploy dentai main/);
+  const fromCoordinator = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body });
+  assert.equal(fromCoordinator.status, 400);
+});
+
 test('moving rows onto a channel owner that already holds a copy drops the copy and says so; a redelivery after the move is still a duplicate', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
