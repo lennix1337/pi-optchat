@@ -94,6 +94,18 @@ test('a proxy value with a login withholds the variable in every spelling, with 
   assert.deepEqual(Object.keys(botInheritedEnv({ HTTPS_PROXY: 'user:pass@proxy.test:3128' }, ['HTTPS_PROXY'])), ['HTTPS_PROXY'], 'envAllow still grants it');
 });
 
+test('a proxy login is withheld exactly when a URL parser reads a login from it, so a password with a bare / ? or # carries none', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parsedLogin = (value: string) => { try { const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`); return url.username !== '' || url.password !== ''; } catch { return false; } };
+  const values = ['http://user:pa/ss@host:3128', 'http://user:pa?ss@host', 'http://user:pa#ss@host', 'user:pa/ss@host:3128', 'user:pa?ss@host', 'user:pa#ss@host',
+    'http://user:pa%2Fss@host:3128', 'http://user:pa%3Fss@host', 'user:pa%2Fss@host:3128', 'user:pa%23ss@host', 'http://us%2Fer:pass@host', 'user:p@ss@host', 'http://user:p%40ss@host'];
+  for (const value of values) {
+    const withheld = !('HTTPS_PROXY' in botInheritedEnv({ HTTPS_PROXY: value }));
+    assert.equal(withheld, parsedLogin(value), `${value}: a URL parser ${parsedLogin(value) ? 'reads a login' : 'reads none'}, and the variable is ${withheld ? 'withheld' : 'passed'}`);
+  }
+  assert.ok(values.some(parsedLogin) && values.some(value => !parsedLogin(value)), 'the sample holds both kinds');
+});
+
 test('a default variable withheld for its login is reported by name, never by value', async t => {
   const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const dir = mkdtempSync(join(tmpdir(), 'optchat-withheld-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

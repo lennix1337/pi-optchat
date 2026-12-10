@@ -88,7 +88,7 @@ export const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAM
 
 const URL_LOGIN = /[a-z][a-z0-9+.-]*:\/\/[^\s/?#,;]*@/i;
 const PROXY_NAME = /PROXY$/i;
-const USERINFO_AT_HOST = /^[^\s/?#:@]+(?::[^\s/?#@]*)?@(?:\[[0-9a-f:.]+\]|[^\s/?#:@]+)(?::\d+)?$/i;
+const USERINFO_AT_HOST = /^[^\s/?#:@]+(?::[^\s/?#]*)?@(?:\[[0-9a-f:.]+\]|[^\s/?#:@]+)(?::\d+)?$/i;
 const proxyLogin = (value: string) => value.split(/[\s,;]+/).some(item => USERINFO_AT_HOST.test(item));
 const embedsLogin = (name: string, value = '') => URL_LOGIN.test(value) || PROXY_NAME.test(name) && proxyLogin(value);
 
