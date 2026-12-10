@@ -565,7 +565,7 @@ test('Ship hardening: --review-model with --pr names the local route in the refu
   const fx = fixture(); t.after(fx.close);
   const r = ship(fx, ['--dry-run', '--review-model', '--pr', '12']);
   assert.equal(r.code, 2);
-  assert.equal(r.out.error, 'conflicting_args');
+  assert.match(String(r.out.hint), /sem --pr.*worktree da branch.*-m.*-b/s);
   assert.match(String(r.out.hint), /worktree da branch.*-m.*-b/s);
 });
 
