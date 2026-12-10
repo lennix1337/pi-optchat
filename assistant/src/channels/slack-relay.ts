@@ -626,7 +626,6 @@ export class SlackPoster {
   async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
     const { name, icon } = this.options.persona ?? {};
     const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
-    // A customized post addressed to a user id lands in the Slackbot notifications DM, so open the bot's own DM first.
     const destination = channel !== undefined ? this.destination(channel) : name || icon ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
     const plan = options.approval || options.choices ? undefined : extractPlan(text);
