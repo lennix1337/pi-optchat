@@ -1498,6 +1498,23 @@ test('a delivery handed to a new channel owner is remembered from the handoff on
   assert.ok(copied.at >= before, 'the copy starts its thirty days at the handoff, so a late redelivery is still a duplicate');
 });
 
+test('a handoff copies remembered deliveries only for channels a bot ever owned, never from a profile that saw an unrelated channel', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'seen-scope.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CMOVE'] } } });
+  assert.equal(first.enqueue(entry('CMOVE', '1.1', 'moved')), 'relayed');
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.prepare("INSERT INTO slack_seen (profile, delivery, channel, at) VALUES ('ghost', 'stray', 'CNEVER', ?), (?, 'old-main', 'CMOVE', ?)").run(Date.now(), PROFILE, Date.now());
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } }); t.after(() => second.close());
+  const copied = (profile: string) => (db.prepare('SELECT delivery, channel FROM slack_seen WHERE profile = ? ORDER BY delivery').all(profile) as { delivery: string; channel: string }[]).map(r => `${r.channel}:${r.delivery}`);
+  assert.deepEqual(copied('beryl'), ['CMOVE:1.1', 'CMOVE:old-main'], 'the new owner gets what the previous owners saw on its channel');
+  assert.deepEqual(copied(PROFILE), ['CMOVE:old-main'], 'the coordinator gets nothing from a profile that saw a channel no bot ever owned');
+});
+
 test('the retention prune of remembered deliveries has an index on their time', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'seen-index.sqlite');

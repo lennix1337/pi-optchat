@@ -110,7 +110,7 @@ function migrationWarning({ dropped, renamed }: { dropped: number; renamed: numb
 }
 
 /**
- * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen (their retention restarts at the handoff), with fresh sequence numbers beyond its checkpoint. A channel with
+ * Moves unread rows to the current owner of their channel, and hands that owner the delivery ids the previous owners had seen on channels a bot ever owned (their retention restarts at the handoff), with fresh sequence numbers beyond its checkpoint. A channel with
  * no bot belongs to `main`, so a message hidden from a bot that lost its channel is never skipped by that bot's cursor; a
  * handoff to a bot that no longer exists also goes to `main`.
  */
@@ -134,7 +134,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     migrated = rebuildRelayWithChannelKey(db);
     const now = Date.now();
     ensureSeen(db, now);
-    db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
+    db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.channel IN (SELECT channel FROM slack_assigned) AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return 0;
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
