@@ -173,9 +173,9 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       stopping = true;
       for (const timer of retries.values()) clearTimeout(timer);
       retries.clear();
-      const running = [...children.values()];
+      const running = [...children];
       children.clear();
-      for (const child of running) {
+      for (const [id, child] of running) {
         const killer = setTimeout(() => {
           const last = setTimeout(() => child.kill('SIGKILL'), BOT_STOP_GRACE_MS);
           last.unref();
@@ -184,7 +184,7 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
         }, BOT_STOP_GRACE_MS);
         killer.unref();
         child.once('close', () => clearTimeout(killer));
-        try { child.stdin?.end(); } catch { continue; }
+        try { child.stdin?.end(); } catch (error) { warn(`Could not close the input of Slack bot ${id} (${error instanceof Error ? error.message : String(error)}); it stops on SIGTERM in ${BOT_STOP_GRACE_MS / 1000} s.`); }
       }
     },
   };

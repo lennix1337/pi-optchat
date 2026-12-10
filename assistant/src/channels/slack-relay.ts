@@ -54,7 +54,7 @@ export type RetireRequest = { channel: string; ts: string; text: string; blocks?
 
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
 
-const SEEN_SHARED = '';
+const SEEN_SHARED = '*';
 
 const SEEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 

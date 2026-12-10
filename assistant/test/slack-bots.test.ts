@@ -1333,7 +1333,8 @@ test('stopping bots survives a bot whose input cannot be closed, and every bot s
   const { PassThrough } = await import('node:stream');
   const killed: string[] = [];
   const spawned: InstanceType<typeof ChildProcess>[] = [];
-  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+  const warnings: string[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, text => warnings.push(text), () => {
     const child = new ChildProcess();
     const input = new PassThrough();
     if (!spawned.length) input.end = (() => { throw new Error('write EPIPE'); }) as typeof input.end;
@@ -1346,6 +1347,8 @@ test('stopping bots survives a bot whose input cannot be closed, and every bot s
   processes.launch('atlas', bots.atlas, () => true);
   processes.launch('beryl', bots.beryl, () => true);
   assert.doesNotThrow(() => processes.stop());
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /atlas.*EPIPE.*SIGTERM/);
   t.mock.timers.tick(5_000);
   assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM']);
 });
@@ -1418,4 +1421,20 @@ test('remembered deliveries older than thirty days are forgotten when the relay 
   t.after(() => reopened.close());
   assert.equal(reopened.enqueue(entry('C0ONE', '1.1', 'old')), 'relayed', 'thirty-five days later the old delivery is forgotten');
   assert.equal(reopened.enqueue(entry('C0ONE', '2.1', 'newer')), 'duplicate', 'fifteen days later the newer one is still remembered');
+});
+
+test('a message moved to a new owner by a channel change stays a duplicate after its rows are gone', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'moved-seen.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CMOVE'] } } });
+  assert.equal(first.enqueue(entry('CMOVE', '1.1', 'moved')), 'relayed');
+  first.close();
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CMOVE'] } } }); t.after(() => second.close());
+  assert.deepEqual(second.byId.get('beryl')!.relay.after(0, 10, second.inboxScope('beryl')).map(m => m.text), ['moved']);
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  assert.equal(second.enqueue(entry('CMOVE', '1.1', 'moved')), 'duplicate');
 });
