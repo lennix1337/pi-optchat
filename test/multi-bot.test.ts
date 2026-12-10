@@ -71,6 +71,13 @@ test('a bot process inherits only what Pi and its providers read, never other se
   assert.equal(env.OPTCHAT_PROFILE, 'atlas');
 });
 
+test('a proxy variable that embeds credentials reaches only the bot whose envAllow names it', async () => {
+  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+  const parent = { HTTPS_PROXY: 'http://user:pass@proxy.test:3128', http_proxy: 'http://token@proxy.test:3128', HTTP_PROXY: 'http://proxy.test:3128', NO_PROXY: 'localhost,10.0.0.0/8', PATH: '/usr/bin' };
+  assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HTTP_PROXY', 'NO_PROXY', 'PATH'], 'a proxy URL without a login passes, one with a login does not');
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['HTTPS_PROXY'])).sort(), ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'PATH'], 'the bot that names it gets it');
+});
+
 test('the default bot environment is a closed list of names: none looks like a secret, a credential socket or a connection string', async () => {
   const { BOT_ENV_NAMES, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   assert.deepEqual([...BOT_ENV_NAMES].filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|_URL$|DATABASE/i.test(name)), [], 'a default name that could carry a secret');
