@@ -69,7 +69,8 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): void {
   if (!legacy()) return;
   addRelayColumns(db);
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
-  db.exec(`CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
+  db.exec(`DROP TABLE IF EXISTS slack_relay_next;
+    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
     INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT ${RELAY_COLUMNS} FROM slack_relay;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);

@@ -983,3 +983,41 @@ test('a held channel name that is not a Slack channel id never reaches task inta
   const { heldByFleet } = await import('../src/channels/slack-bots.ts');
   assert.deepEqual(heldByFleet({ heldChannels: () => [] }, { invalid: true, held: ['C0GOOD123', "C0X'; DROP", 'not a channel'] }, () => {}), ['C0GOOD123']);
 });
+
+test('stopping the service ends each bot by closing its input, then kills one that is still running after the grace period', async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { ChildProcess } = await import('node:child_process');
+  const { PassThrough } = await import('node:stream');
+  const spawned: { child: InstanceType<typeof ChildProcess>; killed: string[] }[] = [];
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = new ChildProcess();
+    const record = { child, killed: [] as string[] };
+    child.stdin = new PassThrough();
+    child.kill = (signal?: NodeJS.Signals | number) => { record.killed.push(String(signal)); return true; };
+    spawned.push(record);
+    return child as never;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.launch('atlas', bots.atlas, () => false);
+  processes.launch('beryl', bots.beryl, () => false);
+  processes.stop();
+  assert.equal(spawned[0]!.child.stdin!.writableEnded, true, 'the input is closed first');
+  t.mock.timers.tick(4_999);
+  assert.deepEqual(spawned.map(s => s.killed), [[], []], 'a bot gets the grace period to finish');
+  spawned[1]!.child.emit('close', 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(spawned.map(s => s.killed), [['SIGTERM'], []], 'only the bot that kept running is killed');
+});
+
+test('a relay opens a legacy database that an interrupted rebuild left a spare table in', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery));
+    CREATE TABLE slack_relay_next (junk TEXT);
+    INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'x', 'x')`);
+  old.close();
+  const relay = new SlackRelay({ databasePath, profileId: 'main' });
+  t.after(() => relay.close());
+  assert.equal(relay.enqueue({ delivery: 'Ev1', sender: 'U', channel: 'C0ONE', ts: '1.1', text: 'x' }), 'duplicate', 'the row survived the rebuild');
+});

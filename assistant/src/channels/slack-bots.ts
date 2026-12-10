@@ -118,6 +118,8 @@ function spawnBot(coordinator: string, id: string, bot: BotConfig, service: Serv
   return spawn(process.execPath, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
+const BOT_STOP_GRACE_MS = 5_000;
+
 export function startBotProcesses(coordinator: string, service: Service, warn: (message: string) => void, spawnPi = spawnBot) {
   const children = new Map<string, ChildProcess>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -157,7 +159,12 @@ export function startBotProcesses(coordinator: string, service: Service, warn: (
       stopping = true;
       for (const timer of retries.values()) clearTimeout(timer);
       retries.clear();
-      for (const child of children.values()) child.stdin?.end();
+      for (const child of children.values()) {
+        child.stdin?.end();
+        const killer = setTimeout(() => child.kill('SIGTERM'), BOT_STOP_GRACE_MS);
+        killer.unref();
+        child.once('close', () => clearTimeout(killer));
+      }
     },
   };
 }
