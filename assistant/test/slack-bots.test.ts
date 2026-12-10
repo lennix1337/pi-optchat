@@ -1313,6 +1313,48 @@ test('a bot that ignores the end of its input gets SIGTERM and then SIGKILL, and
   assert.deepEqual(killed, ['0:SIGTERM', '1:SIGTERM', '0:SIGKILL'], 'only the bot that survived SIGTERM is killed');
 });
 
+test('an invalid bots config on a database with no assignment tables holds nothing, and a legacy database holds only what another profile still has queued', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const empty = new SlackRelay({ databasePath: join(f.dir, 'fresh.sqlite'), profileId: PROFILE });
+  t.after(() => empty.close());
+  assert.deepEqual(empty.heldChannels(undefined, true), [], 'a first start with an invalid config has nothing to hold, and does not throw');
+  assert.deepEqual(empty.heldChannels(new Set(['C0BOTONE12']), true), []);
+  const legacyPath = join(f.dir, 'legacy.sqlite');
+  const seed = new SlackRelay({ databasePath: legacyPath, profileId: 'atlas' });
+  seed.enqueue(entry('C0LEGACY12', '1.1', 'oi'));
+  seed.close();
+  const raw = new DatabaseSync(legacyPath);
+  raw.exec('DROP TABLE IF EXISTS slack_assigned; DROP TABLE IF EXISTS slack_adopted');
+  raw.close();
+  const legacy = new SlackRelay({ databasePath: legacyPath, profileId: PROFILE });
+  t.after(() => legacy.close());
+  assert.deepEqual(legacy.heldChannels(undefined, true), ['C0LEGACY12'], 'a channel another profile still has rows for is held');
+  assert.deepEqual(legacy.heldChannels(), [], 'without the invalid-config flag nothing is held');
+});
+
+test('stopping the fleet ends what a bot started too, on POSIX', { skip: process.platform === 'win32' }, async t => {
+  const { startBotProcesses } = await import('../src/channels/slack-bots.ts');
+  const { spawn } = await import('node:child_process');
+  let grandchild = 0;
+  t.after(() => { try { process.kill(grandchild, 'SIGKILL'); } catch {} });
+  const processes = startBotProcesses('/unused', { endpoint: 'http://127.0.0.1:1', token }, () => {}, () => {
+    const child = spawn('sh', ['-c', 'sleep 300 & echo $!; wait'], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.stdout?.once('data', chunk => { grandchild = Number(String(chunk).trim()); });
+    return child as never;
+  });
+  processes.launch('atlas', bots.atlas, () => false);
+  const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20)); };
+  const alive = () => { try { process.kill(grandchild, 0); return true; } catch { return false; } };
+  await until(() => grandchild > 0);
+  assert.ok(alive(), 'the grandchild runs before the stop');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  processes.stop();
+  t.mock.timers.tick(5_000);
+  t.mock.timers.reset();
+  await until(() => !alive());
+  assert.equal(alive(), false, 'SIGTERM reached the whole process group, not only the child');
+});
+
 test('migrating an older database warns with the number of duplicate rows it dropped, and stays quiet when there were none', async t => {
   const { reconcileSlackInbox } = await import('../src/channels/slack-relay.ts');
   const f = channelFixture(); t.after(() => f.close());
