@@ -674,7 +674,7 @@ async function shipBranch(opts, ctx) {
 
   if (!commitNeeded && aheadCount === 0 && !existingOpen) {
     if (creating) { await git(['switch', base]); await git(['branch', '-d', branch]); }
-    const baseOpen = branch !== base && !creating ? (await viewPr(base))?.pr : undefined;
+    const baseOpen = branch !== base && !creating ? (await viewPr(base).catch(() => undefined))?.pr : undefined;
     throw refuse('nothing_to_ship', baseOpen?.state === 'OPEN'
       ? `nada à frente de ${base}: o HEAD já está nela, que é a PR #${baseOpen.number}; para revisar e enfileirar essa PR rode: node scripts/ship.mjs --pr ${baseOpen.number}`
       : 'nada para commitar, nada à frente da base e nenhuma PR aberta para esta branch');
