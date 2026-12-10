@@ -278,7 +278,9 @@ system variables, proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`,
 other providers Pi supports (`GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`,
 `XAI_API_KEY` and similar). `AWS_*`, `AZURE_*` and `GOOGLE_CLOUD_*` stay out by
 default: they hold cloud account credentials, and a bot with code-running tools
-could read them. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never pass, whatever the
+could read them. The provider `*_API_KEY` variables that do pass are readable by
+any tool that runs code, so give a bot that handles restricted input an explicit
+`tools.allow` list without such tools. `SLACK_*` and `OPTCHAT_ASSISTANT_*` never pass, whatever the
 configuration. A bot that needs more, for example Bedrock, Vertex or Azure, lists
 names or prefixes (a trailing `*`) in `envAllow`:
 

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, SERVICE_ENV, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
+import { BOT_REFRESH_TOKENS, botAllowsTool, profileId, SERVICE_ENV, slackProjectChannel, validateBots, type BotConfig, type BotsConfig } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from '../../../src/handoff-envelope.ts';
 import { profilePath } from '../../../src/profile-home.ts';
 import { readSlackCursor } from '../../../src/slack-cursor.ts';
@@ -169,7 +169,7 @@ export function heldByFleet(
   warn: (text: string) => void,
 ): string[] {
   const bots = fleet?.bots;
-  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : [...new Set([...relay.heldChannels(undefined, fleet?.invalid === true), ...fleet?.held ?? []])].sort();
+  const held = bots ? relay.heldChannels(new Set(bots.owners.keys())) : [...new Set([...relay.heldChannels(undefined, fleet?.invalid === true), ...fleet?.held ?? []])].filter(slackProjectChannel).sort();
   if (fleet?.invalid && held.length) warn(`Slack bots config invalid: channels held out of task intake until it is fixed: ${held.join(', ')}.`);
   return held;
 }

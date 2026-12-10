@@ -944,3 +944,42 @@ test('a click is identified by channel, post and action time: a repeat of that i
   assert.equal(bot.enqueue(click('5.1')), 'duplicate', 'the same click delivered again after a channel changed owner');
   assert.equal(bot.enqueue(click('5.2')), 'relayed', 'a second click on the same post has its own action time');
 });
+
+test('a reconcile and relays opening one legacy database at the same time rebuild it once and lose nothing', async t => {
+  const { spawn } = await import('node:child_process');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const old = new DatabaseSync(databasePath);
+  old.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery))`);
+  const insert = old.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  old.exec('BEGIN');
+  for (let n = 1; n <= 2000; n++) insert.run(PROFILE, `Ev${n}`, 'U0OWNER', 'C0ONE', `${n}.1`, 'x'.repeat(200), 'x');
+  old.exec('COMMIT');
+  old.close();
+  const module = new URL('../src/channels/slack-relay.ts', import.meta.url).href;
+  const wait = 'while (Date.now() < Number(process.argv[1])) {}';
+  const scripts = {
+    reconcile: `const { reconcileSlackInbox } = await import(${JSON.stringify(module)}); ${wait} reconcileSlackInbox(${JSON.stringify(databasePath)}, ${JSON.stringify(PROFILE)}, new Map([['C0ONE', 'atlas']]), new Set(['atlas']), () => 0);`,
+    relay: `const { SlackRelay } = await import(${JSON.stringify(module)}); ${wait} new SlackRelay({ databasePath: ${JSON.stringify(databasePath)}, profileId: process.argv[2] }).close();`,
+  };
+  const start = String(Date.now() + 1500);
+  const run = (kind: keyof typeof scripts, profile: string) => new Promise<{ code: number | null; stderr: string }>(resolve => {
+    const child = spawn(process.execPath, ['--experimental-transform-types', '--no-warnings', '--input-type=module', '-e', scripts[kind], start, profile], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', code => resolve({ code, stderr }));
+  });
+  const results = await Promise.all([run('reconcile', PROFILE), run('relay', 'atlas'), run('relay', PROFILE)]);
+  assert.deepEqual(results, results.map(() => ({ code: 0, stderr: '' })));
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  assert.equal(db.prepare('SELECT count(*) AS n FROM slack_relay').get()!.n, 2000, 'no row lost or duplicated');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM slack_relay WHERE profile = 'atlas'").get()!.n, 2000, 'every row of the channel went to its owner');
+  assert.equal(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get()!.seq, 4000, 'the old counter was kept, then each moved row took a fresh number');
+  assert.equal(db.prepare('SELECT min(seq) AS n FROM slack_relay').get()!.n, 2001, 'no moved row reuses a number the old owner may have read');
+});
+
+test('a held channel name that is not a Slack channel id never reaches task intake', async () => {
+  const { heldByFleet } = await import('../src/channels/slack-bots.ts');
+  assert.deepEqual(heldByFleet({ heldChannels: () => [] }, { invalid: true, held: ['C0GOOD123', "C0X'; DROP", 'not a channel'] }, () => {}), ['C0GOOD123']);
+});

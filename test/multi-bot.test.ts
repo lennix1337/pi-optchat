@@ -79,6 +79,17 @@ test('envAllow adds names and prefixes to the default allowlist, and service sec
   assert.equal(env.MY_OTHER, undefined);
 });
 
+test('a bot connection accepts only a loopback port that exists', async t => {
+  const { assistantConfig } = await import('../src/assistant-client.ts');
+  const saved = { ...process.env };
+  t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
+  Object.assign(process.env, { OPTCHAT_BOT_CONFIG: '{}', OPTCHAT_PROFILE: 'atlas', OPTCHAT_BOT_TOKEN: 'a'.repeat(64) });
+  const connect = (endpoint: string) => { process.env.OPTCHAT_BOT_ENDPOINT = endpoint; return assistantConfig({ dir: '/nowhere', name: 'atlas' }); };
+  assert.equal(connect('http://127.0.0.1:65535').endpoint, 'http://127.0.0.1:65535');
+  assert.equal(connect('http://127.0.0.1:1').endpoint, 'http://127.0.0.1:1');
+  for (const endpoint of ['http://127.0.0.1:65536', 'http://127.0.0.1:99999', 'http://127.0.0.1:0', 'http://127.0.0.1:00080']) assert.throws(() => connect(endpoint), /Invalid bot assistant connection/, endpoint);
+});
+
 test('two bot profiles keep their own originals and undo boundaries', async t => {
   const { dir } = profiles(t);
   const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
