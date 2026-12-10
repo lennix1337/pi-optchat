@@ -1326,6 +1326,21 @@ test('migrating an older database warns with the number of duplicate rows it dro
   assert.match(viaReconcile[0]!, /dropped 1 duplicate/);
 });
 
+test('migrating an older database warns by name about an index it could not recreate, and keeps the rows', async t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const path = join(f.dir, 'index-lost.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(`${OLDER_TABLE.replace('%s', ' UNIQUE')} ALTER TABLE slack_relay ADD COLUMN legacy TEXT; CREATE INDEX slack_relay_legacy ON slack_relay(legacy);`);
+  old.prepare("INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('main', 'Ev1', 'U', 'C0ONE', '1.1', 'row', 'x')").run();
+  old.close();
+  const warnings: string[] = [];
+  const relay = new SlackRelay({ databasePath: path, profileId: 'main', warn: text => warnings.push(text) });
+  t.after(() => relay.close());
+  assert.deepEqual(relay.after(0, 10).map(m => m.text), ['row']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /slack_relay_legacy/, 'the warning names the index that was lost');
+});
+
 test('a delivery stays a duplicate after its row is gone, and rows already in an older database count as seen', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'seen.sqlite');

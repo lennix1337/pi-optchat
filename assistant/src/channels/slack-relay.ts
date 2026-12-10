@@ -75,11 +75,13 @@ function addRelayColumns(db: DatabaseSync): void {
   }
 }
 
-function rebuildRelayWithChannelKey(db: DatabaseSync): { dropped: number; renamed: number } {
+type Migrated = { dropped: number; renamed: number; lost: string[] };
+
+function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
   const columnsOf = (index: string) => (db.prepare(`PRAGMA index_info('${index}')`).all() as { name: string }[]).map(c => c.name);
   const uniques = (db.prepare('PRAGMA index_list(slack_relay)').all() as { name: string; unique: number }[]).filter(index => index.unique).map(index => ({ name: index.name, columns: columnsOf(index.name) }));
   const looser = (columns: string[]) => columns.includes('delivery') && !columns.includes('channel');
-  if (uniques.some(index => index.columns.join() === 'profile,channel,delivery') && !uniques.some(index => looser(index.columns))) return { dropped: 0, renamed: 0 };
+  if (uniques.some(index => index.columns.join() === 'profile,channel,delivery') && !uniques.some(index => looser(index.columns))) return { dropped: 0, renamed: 0, lost: [] };
   addRelayColumns(db);
   const count = (sql: string) => Number((db.prepare(sql).get() as { n: number }).n);
   const total = count('SELECT COUNT(*) AS n FROM slack_relay');
@@ -87,7 +89,7 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): { dropped: number; rename
   const keys = count('SELECT COUNT(*) AS n FROM (SELECT 1 FROM slack_relay GROUP BY profile, channel, delivery)');
   const dropped = new Set(uniques.filter(index => looser(index.columns)).map(index => index.name));
   const kept = (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL").all() as { name: string; sql: string }[])
-    .filter(index => index.name !== 'slack_relay_delivery' && !dropped.has(index.name)).map(index => index.sql);
+    .filter(index => index.name !== 'slack_relay_delivery' && !dropped.has(index.name));
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
     CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
@@ -95,18 +97,22 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): { dropped: number; rename
       FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY profile, channel, delivery ORDER BY seq) AS n FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY ${IDENTICAL_ROW})) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
-  for (const sql of kept) {
-    try { db.exec(sql.replace(/^CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/i, 'CREATE $1INDEX IF NOT EXISTS ')); } catch { continue; }
+  const lost: string[] = [];
+  for (const { name, sql } of kept) {
+    try { db.exec(sql.replace(/^CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/i, 'CREATE $1INDEX IF NOT EXISTS ')); } catch { lost.push(name); }
   }
   db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
   const restored = counter ? db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq).changes : 0;
   if (counter && !restored) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('slack_relay', ?)").run(counter.seq);
-  return { dropped: total - distinct, renamed: distinct - keys };
+  return { dropped: total - distinct, renamed: distinct - keys, lost };
 }
 
-function migrationWarning({ dropped, renamed }: { dropped: number; renamed: number }): string | undefined {
-  if (!dropped && !renamed) return undefined;
-  return `Slack relay: migrating the old database dropped ${dropped} duplicate message row(s) that were identical copies${renamed ? `, and kept ${renamed} row(s) whose content differed under a delivery id ending in ~<seq>` : ''}.`;
+function migrationWarning({ dropped, renamed, lost }: Migrated): string | undefined {
+  const notes = [
+    dropped || renamed ? `migrating the old database dropped ${dropped} duplicate message row(s) that were identical copies${renamed ? `, and kept ${renamed} row(s) whose content differed under a delivery id ending in ~<seq>` : ''}` : '',
+    lost.length ? `could not recreate the index ${lost.join(', ')}, so it is gone from the migrated table` : '',
+  ].filter(Boolean);
+  return notes.length ? `Slack relay: ${notes.join('; ')}.` : undefined;
 }
 
 /**
@@ -122,7 +128,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
   const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
   const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
-  let migrated = { dropped: 0, renamed: 0 };
+  let migrated: Migrated = { dropped: 0, renamed: 0, lost: [] };
   const reconciled = immediate(db, () => {
     db.exec('CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY)');
     db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
