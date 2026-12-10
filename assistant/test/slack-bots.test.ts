@@ -1943,6 +1943,10 @@ test('GET /v1/fleet lists each bot with name, icon, channels and process state, 
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/fleet`;
   assert.equal((await fetch(base)).status, 401);
   assert.equal((await fetch(base, { headers: { authorization: `Bearer ${token}`, 'x-optchat-bot': 'atlas' } })).status, 401);
+  assert.equal((await fetch(base, { headers: { authorization: `Bearer ${fleet.byId.get('atlas')!.token}`, 'x-optchat-bot': 'atlas' } })).status, 404, 'a bot never reads the whole fleet');
+  const [first] = fleet.status();
+  first!.channels.push('CMUTATED');
+  assert.deepEqual(config.atlas.channels, ['CATLAS'], 'the panel gets a copy of the channels');
   const response = await fetch(base, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(response.status, 200);
   const text = await response.text();

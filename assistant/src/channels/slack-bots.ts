@@ -30,6 +30,7 @@ export function createSlackBots(options: {
     ? { except: [...owners.keys()] }
     : { only: [HANDOFF_CHANNEL, ...[...owners].flatMap(([channel, owner]) => owner === id ? [channel] : [])] };
   const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(checkpoint(id), inboxScope(id));
+  const unreadOrNull = (id: string) => { try { return hasUnread(id); } catch { return null; } };
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
   let toLaunch: string[] = [];
   try {
@@ -82,7 +83,7 @@ export function createSlackBots(options: {
     },
     status() {
       return Object.entries(options.bots).map(([id, bot]) => ({
-        id, name: bot.name ?? id, icon: bot.icon ?? null, channels: bot.channels, running: options.running?.(id) ?? null, unread: hasUnread(id),
+        id, name: bot.name ?? id, icon: bot.icon ?? null, channels: [...bot.channels], running: options.running?.(id) ?? null, unread: unreadOrNull(id),
       }));
     },
     close() { for (const { relay } of byId.values()) relay.close(); },

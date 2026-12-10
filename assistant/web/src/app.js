@@ -373,6 +373,7 @@ const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
   $('#setup').hidden = false; $('#task-list').hidden = true; $('#more').hidden = true;
   $('#setup-list').replaceChildren(el('li', 'Verificando localmente\u2026'));
+  void showFleet();
   let body;
   try { body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`); }
   catch (error) {
@@ -391,7 +392,6 @@ async function showSetup() {
     return li;
   }));
   $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${cap.capability}: ${cap.reason}`)));
-  await showFleet();
 }
 async function showFleet() {
   let fleet;
