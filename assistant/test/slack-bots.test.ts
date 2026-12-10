@@ -1530,6 +1530,19 @@ test('a handoff copies remembered deliveries only for channels a bot ever owned,
   assert.deepEqual(copied(PROFILE), ['CMOVE:old-main'], 'the coordinator gets nothing from a profile that saw a channel no bot ever owned');
 });
 
+test('a second answer is declined only against the first answer of the same profile', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'decline-profile.sqlite');
+  const main = new SlackRelay({ databasePath, profileId: 'main' }); t.after(() => main.close());
+  const beryl = new SlackRelay({ databasePath, profileId: 'beryl' }); t.after(() => beryl.close());
+  const idle = { nameOf: () => null } as unknown as Parameters<SlackRelay['attach']>[0];
+  main.attach(idle); beryl.attach(idle);
+  assert.equal(main.enqueue({ delivery: 'Tap1', sender: operator, channel: 'D0OWNER', ts: '1.1', text: 'first' }), 'relayed');
+  const second = { delivery: 'Tap1', channel: 'D0OWNER', ts: '2.2', thread: '1.0' };
+  assert.equal(beryl.declineSecondAnswer(second, 'already answered'), false, 'a row of another profile is no first answer');
+  assert.equal(main.declineSecondAnswer(second, 'already answered'), true, 'the profile that took the first answer declines the second');
+});
+
 test('the retention prune of remembered deliveries has an index on their time', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'seen-index.sqlite');

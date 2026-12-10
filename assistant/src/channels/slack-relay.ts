@@ -241,7 +241,7 @@ export class SlackRelay {
    * silence. A redelivery of the first tap (same action time) says nothing. Returns whether a notice was staged.
    */
   declineSecondAnswer(message: { delivery: string; channel: string; ts: string; thread: string }, text: string): boolean {
-    const first = this.db.prepare('SELECT ts FROM slack_relay WHERE delivery = ? AND channel = ?').get(message.delivery, message.channel) as { ts: string } | undefined;
+    const first = this.db.prepare('SELECT ts FROM slack_relay WHERE profile = ? AND delivery = ? AND channel = ?').get(this.profileId, message.delivery, message.channel) as { ts: string } | undefined;
     const poster = this.poster;
     if (!first || first.ts === message.ts || !poster) return false;
     const destination = this.receiptDestination(poster, message.channel);
