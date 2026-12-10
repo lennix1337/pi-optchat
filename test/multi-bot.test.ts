@@ -121,8 +121,9 @@ test('a scheme-less login is withheld from every default variable, not only from
     assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' })), `${name} carries a login`);
     assert.equal(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' }, [name]), true, 'envAllow still grants it');
   }
-  const named = { PATH: 'foo@bar', HOME: 'user@host', TMPDIR: 'a:b@c', USERPROFILE: 'u@h', USER: 'me@corp' };
+  const named = { PATH: 'foo@bar', HOME: 'user@host', TMPDIR: 'a@c', USERPROFILE: 'u@h', USER: 'me@corp' };
   assert.deepEqual(Object.keys(botInheritedEnv(named)).sort(), Object.keys(named).sort(), 'a path or account variable keeps a value shaped like a login: the bot needs it to start');
+  for (const name of ['PATH', 'HOME', 'TMPDIR', 'USER', 'SHELL']) assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test' })), `${name} carries a password login`);
   const paths = { PATH: '/usr/bin:/opt/node@20/bin', SSL_CERT_DIR: '/etc/ssl/certs:/opt/ca@2', HOME: '/home/user@corp', TEMP: 'C:\\Users\\a@b\\Temp' };
   assert.deepEqual(Object.keys(botInheritedEnv(paths)).sort(), Object.keys(paths).sort(), 'paths with an @ carry no login');
 });

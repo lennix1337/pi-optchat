@@ -90,11 +90,13 @@ const URL_LOGIN = /[a-z][a-z0-9+.-]*:\/\/[^\s/?#,;]*@/i;
 const USERINFO_AT_HOST = /^[^\s/\\?#:@]+(?::[^\s/\\?#]*)?@(?:\[[0-9a-f:.]+\]|[^\s/\\?#:@]+)(?::\d+)?$/i;
 const proxyLogin = (value: string) => value.split(/[\s,;]+/).some(item => USERINFO_AT_HOST.test(item));
 const PATH_NAMES = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|TMPDIR|TEMP|TMP|SYSTEMROOT|WINDIR|USERPROFILE|APPDATA|LOCALAPPDATA|COMSPEC)$/i;
-const loginIn = (name: string, value: string) => URL_LOGIN.test(value) || !PATH_NAMES.test(name) && proxyLogin(value);
+const PASSWORD_AT_HOST = /^[^\s/\\?#:@]+:[^\s/\\?#]+@(?:\[[0-9a-f:.]+\]|[^\s/\\?#:@]+)(?::\d+)?$/i;
+const withPassword = (value: string) => value.split(/[\s,;]+/).some(item => PASSWORD_AT_HOST.test(item));
+const loginIn = (name: string, value: string) => URL_LOGIN.test(value) || (PATH_NAMES.test(name) ? withPassword(value) : proxyLogin(value));
 const embedsLogin = (name: string, value = '') => loginIn(name, value) || loginIn(name, value.normalize('NFKC'));
 
 /**
- * The variables a bot inherits: the listed names only, never a prefix (`PI_PACKAGE_DIR` and `PI_*` debug switches stay out). A default name whose value carries a login (`https://user:pass@host`, or a bare `user:pass@host` item in any variable of the list that does not name a path or an account, where a value like `foo@bar` is ordinary) passes only through `envAllow`. The list is the only name rule and holds no secret-looking name (a test fails when one is added); a secret (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `DATABASE_URL`, ...) and any `NODE_*` name beyond
+ * The variables a bot inherits: the listed names only, never a prefix (`PI_PACKAGE_DIR` and `PI_*` debug switches stay out). A default name whose value carries a login (`https://user:pass@host`, or a bare `user:pass@host` item in any variable of the list ; in a path or account variable only an item with a password counts, since `foo@bar` is an ordinary value there) passes only through `envAllow`. The list is the only name rule and holds no secret-looking name (a test fails when one is added); a secret (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `DATABASE_URL`, ...) and any `NODE_*` name beyond
  * `NODE_ENV`, `NODE_EXTRA_CA_CERTS` and `NODE_NO_WARNINGS` (`NODE_OPTIONS` and `NODE_PATH` load code) pass only when the bot's own
  * `envAllow` names them, so a provider key reaches the bots that need it and no other. On Windows names are case-insensitive
  * (`Path`, `SystemRoot`), so they match by upper case and keep their own spelling.
