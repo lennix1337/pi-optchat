@@ -130,6 +130,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
   const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
   let migrated: Migrated = { dropped: 0, renamed: 0, lost: [] };
   const reconciled = immediate(db, () => {
+    const legacy = !db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'slack_assigned'").get();
     db.exec('CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY)');
     db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
     db.exec(SLACK_ACKED);
@@ -140,6 +141,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     migrated = rebuildRelayWithChannelKey(db);
     const now = Date.now();
     ensureSeen(db, now);
+    if (legacy) db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT channel FROM slack_seen WHERE profile <> ? AND channel <> ?').run(main, HANDOFF_CHANNEL);
     db.prepare(`INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT ${target}, r.delivery, r.channel, ? FROM slack_seen AS r WHERE r.channel <> ? AND r.channel IN (SELECT channel FROM slack_assigned) AND r.profile <> ${target}`).run(...targetArgs, now, HANDOFF_CHANNEL, ...targetArgs);
     const sources = db.prepare(`SELECT DISTINCT r.profile ${moved}`).all(...targetArgs) as { profile: string }[];
     if (!sources.length) return 0;

@@ -1562,6 +1562,22 @@ test('a second answer is declined only against the first answer of the same prof
   assert.equal(main.declineSecondAnswer(second, 'already answered'), true, 'the profile that took the first answer declines the second');
 });
 
+test('a database from before slack_assigned still hands a removed bot its remembered deliveries back', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'seen-legacy.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CGONE'] } } });
+  assert.equal(first.enqueue(entry('CGONE', '1.1', 'seen by a bot')), 'relayed');
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DROP TABLE slack_assigned; DROP TABLE slack_adopted');
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CNEW'] } } }); t.after(() => second.close());
+  const seen = (db.prepare('SELECT delivery FROM slack_seen WHERE profile = ? AND channel = ?').all(PROFILE, 'CGONE') as { delivery: string }[]).map(r => r.delivery);
+  assert.deepEqual(seen, ['1.1'], 'the coordinator, who owns the channel again, remembers what the removed bot saw');
+});
+
 test('the retention prune of remembered deliveries has an index on their time', t => {
   const f = channelFixture(); t.after(() => f.close());
   const databasePath = join(f.dir, 'seen-index.sqlite');
