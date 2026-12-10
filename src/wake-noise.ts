@@ -15,6 +15,7 @@ export function memoryShapedReply(reply: string): boolean {
     || /^(?:<compaction-line>\s*)?\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?\d{3,}(?:[-+]\d*)?\b/u.test(text)
     || /^\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?[A-Za-z][\w.-]*\s+\d{3,}-\d+\b/u.test(text)
     || /^<compaction-line>/.test(text)
+    || /^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}/iu.test(text)
     || /^\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?(?:OptChat\b|wake\b|heartbeat\b)/u.test(text)
     || /\(machine,?\s+(?:notices?,?\s+)?not (?:the )?operator(?:'s)?(?: words)?\)|\(not operator words\)/i.test(text)
     || /\(machine notices?,? not (?:the )?user(?:'s)? words\b/i.test(text);

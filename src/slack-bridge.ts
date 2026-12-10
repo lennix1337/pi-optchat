@@ -147,7 +147,8 @@ export function sameAnswer(sent: string, final: string): boolean {
 }
 
 function withoutCompactionBlocks(text: string): string {
-  const clean = text.replace(/<compaction-line>[\s\S]*?(?:<\/compaction-line>|$)/g, '').trim();
+  const clean = text.replace(/<compaction-line>[\s\S]*?(?:<\/compaction-line>|$)/g, '')
+    .replace(/^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}(?:[-–]\d+)?\s*[:(][\s\S]*$/imu, '').trim();
   return memoryShapedReply(clean) ? '' : clean;
 }
 
