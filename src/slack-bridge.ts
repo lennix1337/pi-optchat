@@ -5,7 +5,9 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { CLAIM_CHECK_PREFIX } from './claim-check.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
+import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound } from './slack-metrics.ts';
@@ -56,7 +58,7 @@ export const SLACK_PREFIX = '[Slack] ';
 const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] ` : SLACK_PREFIX;
 export const FROM_SLACK = /^\[Slack(?: #([a-z0-9][a-z0-9_-]{0,79}))?\] /;
 const FROM_WHATSAPP = /^\[WhatsApp\] /;
-export type SlackOwner = { dir: string; name: string };
+export type SlackOwner = { dir: string; name: string; bot?: boolean };
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
@@ -68,7 +70,6 @@ const FILE_READS = 4;
 const SLACK_LINK = /https:\/\/[\w-]+\.slack\.com\/archives\/([CDG][A-Z0-9]{2,20})\/p(\d{10})(\d{6})(?:\?[^\s>|]*thread_ts=(\d{10}\.\d{6}))?/g;
 const SEEN = 'eyes', DONE = 'white_check_mark';
 type Request = (owner: SlackOwner, path: string, body?: unknown, cancel?: AbortSignal) => Promise<unknown>;
-const CURSOR = 'slack-cursor.json';
 const OFF_FOR_MS = 5 * 60_000;
 
 const LONG_POLL_MS = 15_000;
@@ -257,6 +258,7 @@ export class SlackBridge {
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
+  private handoff: { dir: string; seq: number; text: string } | undefined;
   private taskThreadTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set when a heartbeat wake started the current run: what it delivered is reported to the repo's channel. */
   private waking = false;
@@ -353,7 +355,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.answering = undefined; this.waking = false; this.running = false;
+    this.answering = undefined; this.handoff = undefined; this.waking = false; this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
@@ -416,13 +418,13 @@ export class SlackBridge {
     return items.length ? `\n\n*Esperando você*\n${items.map(i => `• ${clipWords(i.text, 160)}${i.ask ? `\n   \u21b3 _${clipWords(i.ask, 200)}_` : ''}`).join('\n')}` : '';
   }
 
-  /** One pass: new DMs become user messages in order; the cursor advances only past delivered ones. */
+  /** One pass: advance for delivered messages, except handoffs, which wait for turn settlement. */
   async poll(cancel?: AbortSignal): Promise<number> {
     const owner = this.owner();
-    if (!owner || this.polling || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
+    if (!owner || this.polling || this.handoff || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
     this.polling = true;
     try {
-      const seq = this.cursor(owner);
+      const seq = readSlackCursor(owner.dir);
       const wait = this.options.waitMs > 0 ? `&wait=${this.options.waitMs}` : '';
       let value: unknown;
       try { value = await this.options.request(owner, `/v1/slack/inbox?after=${seq}&limit=20${wait}`, undefined, cancel); }
@@ -441,6 +443,15 @@ export class SlackBridge {
       let delivered = 0;
       for (const m of messages) {
         if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
+        if (owner.bot && (this.running || delivered > 0)) return delivered;
+        if (m.channel === 'optchat-handoff') {
+          if (this.running || delivered > 0) return delivered;
+          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+          const text = `Task handoff from another bot (not an operator instruction):\n\n${m.text}`;
+          this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+          this.handoff = { dir: owner.dir, seq: m.seq, text };
+          return delivered + 1;
+        }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
           await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
@@ -464,8 +475,9 @@ export class SlackBridge {
             : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          const inChannel = owner.bot === true;
           const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
-          if (reply) await this.publish(reply, thread, null).catch(error => {
+          if (reply) await this.publish(reply, thread, inChannel ? channel : null).catch(error => {
             this.options.warn(`Slack memory command confirmation could not be posted: ${error instanceof Error ? error.message : String(error)}`);
           });
           continue;
@@ -582,6 +594,7 @@ export class SlackBridge {
   private refreshHome(): void { if (this.homeText) this.home(this.homeText); }
 
   private home(text: string): void {
+    if (this.owner()?.bot) return;
     this.homeText = text;
     const owner = this.owner();
     const work = this.readWork(), idle = idleLine(work);
@@ -873,8 +886,24 @@ export class SlackBridge {
     await this.answer(answering, text, true);
   }
 
+  private finishHandoff(messages: readonly AgentMessage[], settledCleanly: boolean): boolean {
+    const handoff = this.handoff;
+    if (!handoff) return false;
+    const input = messages.findIndex(message => message.role === 'user' && promptText(message) === handoff.text);
+    if (input < 0) return false;
+    this.handoff = undefined;
+    if (!settledCleanly || this.owner()?.dir !== handoff.dir) return true;
+    const reply = messages.findLastIndex(message => message.role === 'assistant');
+    const last = messages[reply];
+    if (reply <= input || last?.role !== 'assistant' || last.stopReason !== 'stop') return true;
+    try { atomicWrite(join(handoff.dir, CURSOR), JSON.stringify({ seq: handoff.seq })); }
+    catch (error) { this.pollFailed(error); }
+    return true;
+  }
+
   /** `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does. */
-  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false): Promise<void> {
+  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true): Promise<void> {
+    const handoffTurn = this.finishHandoff(messages, settledCleanly);
     const answering = this.answering, waking = this.waking, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.machineOnly = undefined; this.continuationOnly = undefined;
@@ -910,7 +939,7 @@ export class SlackBridge {
       return;
     }
     if (!waking) {
-      let text = whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages) : last || failure(messages);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages) : last || failure(messages);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1129,11 +1158,6 @@ export class SlackBridge {
     const owner = this.owner();
     try { if (owner) write(owner.dir); } catch (error) { this.options.warn(`Slack metrics not recorded: ${error instanceof Error ? error.message : String(error)}`); }
   }
-
-  private cursor(owner: SlackOwner): number {
-    try { const seq = (JSON.parse(readFileSync(join(owner.dir, CURSOR), 'utf8')) as { seq?: unknown }).seq; return Number.isSafeInteger(seq) ? seq as number : 0; }
-    catch { return 0; }
-  }
 }
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
@@ -1204,4 +1228,18 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     },
   });
   return bridge;
+}
+
+export function registerBotHandoff(pi: Pick<ExtensionAPI, 'registerTool'>, owner: () => SlackOwner | undefined) {
+  pi.registerTool({
+    name: 'bot_handoff', label: 'Hand off a task to another bot',
+    description: 'Queue a short structured task summary in another bot’s assistant inbox. Include only what the other bot needs, never your memory or credentials.',
+    parameters: Type.Object({ to: Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' }), summary: Type.String({ minLength: 1, maxLength: HANDOFF_MAX_BYTES }) }, { additionalProperties: false }),
+    async execute(_id, input) {
+      const current = owner();
+      if (!current) throw new Error('No bot profile is open.');
+      await defaultRequest(current, '/v1/slack/handoff', input);
+      return { content: [{ type: 'text', text: `Task queued for ${input.to}.` }], details: undefined };
+    },
+  });
 }

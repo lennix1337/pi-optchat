@@ -40,6 +40,7 @@ test('the start script reads the listen verdict only from what this start append
 
 function reservedPortCopy(root: string): string {
   const dir = join(root, 'copy');
+  cpSync(join(assistant, '..', 'src'), join(root, 'src'), { recursive: true });
   for (const part of ['src', 'scripts', 'package.json']) cpSync(join(assistant, part), join(dir, part), { recursive: true });
   const path = join(dir, 'src/main.ts'), source = readFileSync(path, 'utf8');
   const listen = "server.listen(port, '127.0.0.1', () => {";

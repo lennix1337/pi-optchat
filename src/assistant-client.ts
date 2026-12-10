@@ -18,7 +18,16 @@ const record = (v: unknown): v is Record<string, unknown> => v !== null && typeo
 const LIMIT = 50;
 
 
-function config(owner: Pick<AssistantOwner, 'dir'> & { name?: string }) {
+type Connection = { endpoint: string; token: string; bot?: string };
+function botConnection(bot: string): Connection {
+  const endpoint = process.env.OPTCHAT_BOT_ENDPOINT;
+  const token = process.env.OPTCHAT_BOT_TOKEN;
+  const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(endpoint ?? '')?.[1];
+  if (!endpoint || !port || Number(port) > 65535 || !token || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid bot assistant connection.');
+  return { endpoint, token, bot };
+}
+function config(owner: Pick<AssistantOwner, 'dir'> & { name?: string }): Connection {
+  if (process.env.OPTCHAT_BOT_CONFIG !== undefined && owner.name && owner.name === process.env.OPTCHAT_PROFILE) return botConnection(owner.name);
   let raw: string;
   try {
     const fd = openSync(join(owner.dir, 'assistant.json'), constants.O_RDONLY | constants.O_NONBLOCK);
@@ -52,7 +61,7 @@ const staleSocket = (error: unknown) => error instanceof TypeError && error.mess
 async function request(c: ReturnType<typeof config>, path: string, body?: unknown, timeoutMs = 5000, cancel?: AbortSignal): Promise<unknown> {
   const signal = cancel ? AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]) : AbortSignal.timeout(timeoutMs);
   const send = () => fetch(c.endpoint + path, { method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal,
-    headers: { Authorization: `Bearer ${c.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    headers: { Authorization: `Bearer ${c.token}`, ...(c.bot ? { 'X-OptChat-Bot': c.bot } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
   const began = Date.now(); let attempts = 1;
   const response = await send().catch(error => { if (body === undefined && staleSocket(error)) { attempts = 2; return send(); } throw error; })

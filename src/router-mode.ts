@@ -1,3 +1,4 @@
+import { botAllowsTool, type BotTools } from './bot-config.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES, handoffEnvelope } from './handoff-envelope.ts';
 
@@ -47,4 +48,10 @@ export function syncRouterTools(pi: ExtensionAPI, on: boolean) {
 export function routerReport(run: { id: string; report?: string; sessionFile?: string }): string {
   const pointers = [{ kind: 'run' as const, ref: run.id }, ...(run.sessionFile ? [{ kind: 'file' as const, ref: run.sessionFile }] : [])];
   return handoffEnvelope({ id: run.id, from: `worker ${run.id}`, to: 'router', summary: run.report ?? 'No final answer recorded.', pointers }).text;
+}
+
+export function syncBotTools(pi: Pick<ExtensionAPI, 'getActiveTools' | 'setActiveTools'>, policy: BotTools): void {
+  const active = pi.getActiveTools();
+  const next = active.filter(name => botAllowsTool(policy, name));
+  if (next.length !== active.length) pi.setActiveTools(next);
 }

@@ -1,8 +1,10 @@
+import { validateBots, type BotsConfig } from './bot-config.ts';
+import { dataHome, profilePath } from './profile-home.ts';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { ModelChoice } from './compactor.ts';
 import { record } from './cache.ts';
 import { atomicWrite, type Store } from './store.ts';
@@ -22,7 +24,7 @@ import { invalidIdeas, type IdeasConfig } from './ideas.ts';
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
 
-export const dataHome = () => resolve(process.env.OPTCHAT_HOME ?? join(homedir(), '.optchat'));
+export { dataHome, profilePath };
 export type Role = 'compactor' | 'subagent';
 
 
@@ -34,6 +36,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
   slack?: { taskThreadAfterMs?: number };
+  bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
   wakeTriage?: { buildMinutes: number; stallHours?: number };
   /** Case-insensitive regular expressions for inferring a commitment's specialist. Empty by default. */
@@ -73,13 +76,18 @@ export const defaults: ProfileConfig = {
   ...DEFAULT_SETTINGS,
 };
 export const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-export function profilePath(name: string) {
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) throw new Error('Profile names: 1–64 lowercase letters, digits, hyphens, or underscores.');
-  return join(dataHome(), 'profiles', name);
-}
 export function listProfiles() {
   const root = join(dataHome(), 'profiles');
   return existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter(f => f.isDirectory() && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.name)).map(f => f.name).sort() : [];
+}
+/** A bot's profile is made by its own Pi on first start, so the assistant service never loads this module. */
+export function ensureProfile(name: string) {
+  const dir = profilePath(name);
+  if (existsSync(join(dir, 'config.json'))) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  saveConfig(dir, defaults);
+  const agents = join(dir, 'AGENTS.md');
+  if (!existsSync(agents)) atomicWrite(agents, `# ${name}\n\nThis is the ${name} profile.\nAdd your personal instructions here.\n`);
 }
 export function createProfile(name: string) {
   const dir = profilePath(name);
@@ -166,7 +174,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'shadowRepos', 'nightShift', 'ideas', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'councilContext', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'shadowRepos', 'nightShift', 'ideas', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'councilContext', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -211,6 +219,7 @@ export function loadConfig(dir: string): ProfileConfig {
       throw new Error('slack.taskThreadAfterMs must be a whole number between 0 and 2147483647 milliseconds');
     }
 
+    validateBots(value.bots, basename(resolve(dir)));
     const present = Object.fromEntries(OPTIONAL.filter(key => value[key]).map(key => [key, value[key]])) as Pick<ProfileConfig, typeof OPTIONAL[number]>;
     return { compactor: value.compactor, subagent: value.subagent, ...present, ...value.wakeRouteAcrossFamilies === false ? { wakeRouteAcrossFamilies: false } : {}, ...value.machineTurnsOnWakeModel === false ? { machineTurnsOnWakeModel: false } : {}, ...readSettings(value) };
   }

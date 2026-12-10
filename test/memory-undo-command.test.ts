@@ -76,3 +76,23 @@ test('undo effect descriptions name the operation and give a manual response, no
   assert.equal(run('bash', { command: 'git push --dry-run origin feature-fake' }), '');
   assert.equal(run('shell_start', { command: 'git push origin feature-fake' }), '');
 });
+
+for (const bot of [false, true]) {
+  test(`an undo reaction confirms ${bot ? 'in the bot channel' : 'in the operator DM, never in a legacy project channel'}`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'undo-channel-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bodies: Array<{ text: string; threadTs?: string | null; channel?: string }> = [];
+    const bridge = new SlackBridge({ sendUserMessage: (() => assert.fail('command must not start a model turn')) as never }, () => ({ dir, name: 'fake', bot }), {
+      memoryUndo: () => 'Mensagem ocultada.',
+      request: async (_owner, path, body) => {
+        if (path.startsWith('/v1/slack/inbox')) return { messages: [{ seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: '', undoTs: '100.1' }] };
+        bodies.push(body as never);
+        return { parts: 1, ts: '110.1' };
+      },
+    });
+    await bridge.poll();
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].channel, bot ? 'atlas' : undefined);
+    assert.equal(bodies[0].threadTs ?? null, null);
+  });
+}

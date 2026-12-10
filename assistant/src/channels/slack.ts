@@ -1,3 +1,4 @@
+import type { SlackBots } from './slack-bots.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
@@ -28,9 +29,12 @@ export type SlackOptions = {
   signingSecret?: string;
   /** With a relay, operator DMs are a chat with the OptChat session instead of suggested tasks. */
   relay?: SlackRelay;
+  bots?: SlackBots;
   drafts?: SlackDraftReviews;
   /** Project channels (ids) whose operator messages join the same chat as the DM. */
   relayChannels?: ReadonlySet<string>;
+  /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
+  heldChannels?: ReadonlySet<string>;
   now?: () => number; reviewLink: (taskId: string) => string;
 };
 
@@ -89,9 +93,7 @@ export class SlackChannel {
       const outcome = o.drafts.reply(event.user, { channel: event.channel, ts: event.thread_ts }, event.text);
       if (outcome) return { outcome };
     }
-    const relayed = o.relay && (event.channel.startsWith('D') || o.relayChannels?.has(event.channel));
-
-    if (relayed) return this.relay(o.relay!, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'));
+    if (o.relay && this.isRelayChannel(event.channel)) return this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'));
     return admit({
       platform: 'slack', account: o.team, delivery: body.event_id, sender: typeof event.user === 'string' ? event.user : '',
       human,
@@ -100,15 +102,24 @@ export class SlackChannel {
     }, o);
   }
 
+  private isRelayChannel(channel: string): boolean {
+    const { bots, relayChannels } = this.options;
+    return bots?.owners.has(channel) === true || channel.startsWith('D') || relayChannels?.has(channel) === true;
+  }
+
+  private isAnswerableChannel(channel: string): boolean {
+    return this.isRelayChannel(channel) || this.options.heldChannels?.has(channel) === true;
+  }
+
   private undoReaction(delivery: unknown, event: Record<string, any>): Received {
     const o = this.options;
     const { channel, ts, type } = event.item ?? {};
     if (!o.relay || event.reaction !== 'leftwards_arrow_with_hook' || type !== 'message'
       || typeof delivery !== 'string' || typeof channel !== 'string' || typeof ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(ts)
       || typeof event.user !== 'string' || event.item_user !== event.user
-      || (!channel.startsWith('D') && !o.relayChannels?.has(channel))) return { outcome: 'ignored' };
+      || !this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
-    return { outcome: o.relay.enqueue({ delivery, sender: event.user, channel, ts, text: '', undoTs: ts }) };
+    return { outcome: this.enqueue(o.relay, { delivery, sender: event.user, channel, ts, text: '', undoTs: ts }) };
   }
 
   private draftClick(drafts: SlackDraftReviews, body: Record<string, any>, action: DraftAction): Received {
@@ -133,7 +144,7 @@ export class SlackChannel {
     const original = typeof body.message?.text === 'string' ? body.message.text : 'Aprovação';
 
     const retire = { channel, ts: post, text: `${original}\n→ Você tocou em *${answer === 'aprovar' ? 'Aprovar' : answer === 'negar' ? 'Negar' : 'Aprovar nesta sessão'}*; o resultado vem nesta thread.` };
-    return { outcome: relay.enqueue({ delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text: answer }, retire) };
+    return { outcome: this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text: answer }, retire) };
   }
 
   /**
@@ -153,25 +164,31 @@ export class SlackChannel {
     const chosen = action === 'implement' ? 'Implementar' : 'Ajustar plano';
     const original = typeof body.message?.text === 'string' ? body.message.text : `Plano proposto: ${title}`;
     const retire = { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, chosen) };
-    return { outcome: relay.enqueue({ delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, retire) };
+    return { outcome: this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, retire) };
   }
 
   /**
    * A tap on an answer button under a question the bot posted (DM or project channel): the operator's reply, queued as a
    * plain message that names the question, never a command and never an approval. One answer per question post (a second
-   * tap is a duplicate); the post loses its buttons and says which one was chosen.
+   * tap is a duplicate, and is answered in the question's thread); the post loses its buttons and says which one was chosen.
    */
   private choiceClick(relay: SlackRelay, body: Record<string, any>): Received {
     const action = body.actions[0], user = body.user?.id, channel = body.channel?.id ?? body.container?.channel_id, post = body.container?.message_ts, at = action.action_ts, label = action.value;
     if (typeof user !== 'string' || typeof channel !== 'string' || typeof post !== 'string' || typeof at !== 'string') return { outcome: 'ignored' };
     if (typeof label !== 'string' || !label.trim() || label.length > CHOICE_LABEL_MAX) return { outcome: 'ignored' };
-    if (!channel.startsWith('D') && !this.options.relayChannels?.has(channel)) return { outcome: 'ignored' };
+    if (!this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const question = typeof body.message?.text === 'string' ? body.message.text : '';
     const lead = question.trim().split('\n')[0]!.slice(0, 120);
     const thread = typeof body.container?.thread_ts === 'string' ? body.container.thread_ts : undefined;
     const retire = { channel, ts: post, text: `${question}\n→ Escolhido: *${label}*` };
-    return { outcome: relay.enqueue({ delivery: `${CHOICE_ACTION}:${channel}:${post}`, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: `Sobre "${lead}": ${label}` }, retire) };
+    const delivery = `${CHOICE_ACTION}:${channel}:${post}`;
+    const outcome = this.enqueue(relay, { delivery, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: `Sobre "${lead}": ${label}` }, retire);
+    if (outcome === 'duplicate') {
+      const declined = [{ delivery, channel, ts: at, thread: thread ?? post }, `Esta pergunta já tem resposta (${label} não foi registrada). Para mudar, mande uma mensagem normal.`] as const;
+      this.options.bots?.declineSecondAnswer(...declined) ?? relay.declineSecondAnswer(...declined);
+    }
+    return { outcome };
   }
 
   /**
@@ -189,7 +206,7 @@ export class SlackChannel {
     if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
     if (typeof text !== 'string' || !/^Sobre "/.test(text) || text.length > 400) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    return { outcome: relay.enqueue({ delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text }) };
+    return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text }) };
   }
 
   /** A pick in the Home's model or thinking menu: queued as the DM command he could have typed, which the session answers. */
@@ -198,7 +215,7 @@ export class SlackChannel {
     if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
     if (typeof value !== 'string' || !SETTING_VALUE.test(value)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    return { outcome: relay.enqueue({ delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text: `${command} ${value}` }) };
+    return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text: `${command} ${value}` }) };
   }
 
   private homeClick(relay: SlackRelay, body: Record<string, any>, text: 'status' | 'parar' | 'aprovar' | 'tudo' | 'menos'): Received {
@@ -207,7 +224,11 @@ export class SlackChannel {
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const thread = text === 'aprovar' ? action.value : undefined;
     if (text === 'aprovar' && (typeof thread !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(thread))) return { outcome: 'ignored' };
-    return { outcome: relay.enqueue({ delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), text }) };
+    return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), text }) };
+  }
+
+  private enqueue(relay: SlackRelay, ...args: Parameters<SlackRelay['enqueue']>) {
+    return this.options.bots?.enqueue(...args) ?? relay.enqueue(...args);
   }
 
   /** An operator DM for the chat session: same sender and human checks as a task, queued instead of created. */
@@ -218,7 +239,7 @@ export class SlackChannel {
     const files = slackFiles(event.files);
     if (!text && !files.length) return { outcome: 'ignored' };
     const thread = typeof event.thread_ts === 'string' && event.thread_ts !== event.ts ? { thread: event.thread_ts } : {};
-    return { outcome: relay.enqueue({ delivery, sender: event.user, channel: event.channel, ts: event.ts, ...thread, text, operatorText: typeof event.text === 'string' ? event.text : '', ...(files.length ? { files } : {}) }) };
+    return { outcome: this.enqueue(relay, { delivery, sender: event.user, channel: event.channel, ts: event.ts, ...thread, text, operatorText: typeof event.text === 'string' ? event.text : '', ...(files.length ? { files } : {}) }) };
   }
 
   /**
@@ -236,6 +257,6 @@ export class SlackChannel {
     const original = typeof message.text === 'string' && message.text.trim() ? message.text.trim().split('\n').map((line: string) => `> ${line}`).join('\n') : '> (sem texto)';
     const text = `\u21aa Encaminhada por você (atalho Mandar pro Jarvis) · mensagem de ${author} em <#${channel}> · ${link}\n${original}`;
     const files = slackFiles(message.files);
-    return { outcome: relay.enqueue({ delivery: `forward:${channel}:${message.ts}:${body.action_ts}`, sender: user, channel: FORWARD_CHANNEL, ts: body.action_ts, text, ...(files.length ? { files } : {}) }) };
+    return { outcome: this.enqueue(relay, { delivery: `forward:${channel}:${message.ts}:${body.action_ts}`, sender: user, channel: FORWARD_CHANNEL, ts: body.action_ts, text, ...(files.length ? { files } : {}) }) };
   }
 }
