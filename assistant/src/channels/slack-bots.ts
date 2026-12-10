@@ -42,7 +42,7 @@ export function createSlackBots(options: {
         if (!Object.values(channels).includes(channel)) channels[freeChannelKey(channels, channel)] = channel;
       }
       const poster = new SlackPoster({ ...options.poster, channels, persona: { name: bot.name, icon: bot.icon } });
-      const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id, ...options.warn ? { warn: options.warn } : {} });
+      const relay = new SlackRelay({ databasePath: options.databasePath, profileId: id, receipts: false, ...options.warn ? { warn: options.warn } : {} });
       byId.set(id, { token: botToken(options.token, id), relay, poster });
     }
     const duplicates = reconcileSlackInbox(options.databasePath, options.profileId, owners, new Set(byId.keys()), checkpoint, options.warn);
