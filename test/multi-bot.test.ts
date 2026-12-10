@@ -82,7 +82,7 @@ test('a proxy value with a login withholds the variable in every spelling, with 
   const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
   const logins = ['user:pass@proxy.test:3128', 'user@proxy.test', 'HTTP://USER:PASS@proxy.test', 'socks5h://u:p@10.0.0.1:1080', ' user:pass@proxy.test'];
   for (const value of logins) {
-    for (const name of ['HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY']) {
+    for (const name of ['HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'NO_PROXY', 'no_proxy']) {
       assert.deepEqual(Object.keys(botInheritedEnv({ [name]: value, PATH: '/usr/bin' })), ['PATH'], `${name}=${value} is withheld`);
     }
   }
