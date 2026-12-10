@@ -373,6 +373,7 @@ const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
   $('#setup').hidden = false; $('#task-list').hidden = true; $('#more').hidden = true;
   $('#setup-list').replaceChildren(el('li', 'Verificando localmente\u2026'));
+  void showFleet();
   let body;
   try { body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`); }
   catch (error) {
@@ -391,6 +392,16 @@ async function showSetup() {
     return li;
   }));
   $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${cap.capability}: ${cap.reason}`)));
+}
+async function showFleet() {
+  let fleet;
+  try { fleet = await request('/web/api/fleet'); }
+  catch (error) { $('#fleet-list').replaceChildren(el('li', error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.')); return; }
+  if (!fleet.bots.length) { $('#fleet-list').replaceChildren(el('li', `S\u00f3 o coordenador (${fleet.coordinator}); nenhum bot configurado.`)); return; }
+  $('#fleet-list').replaceChildren(...fleet.bots.map(bot => {
+    const state = bot.running === true ? 'rodando' : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
+    return el('li', `${bot.name} (${bot.id}): ${state}; canais ${bot.channels.join(', ')}`);
+  }));
 }
 $('#open-setup').addEventListener('click', () => void showSetup());
 $('#close-setup').addEventListener('click', () => { $('#setup').hidden = true; $('#task-list').hidden = false; renderedKey = undefined; render(); });

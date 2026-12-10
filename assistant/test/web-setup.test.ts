@@ -41,3 +41,10 @@ test('without a configured setup source the endpoint does not exist', async () =
   const cookie = await login();
   assert.equal((await fetch(`${base}/web/api/setup`, { headers: { cookie } })).status, 404);
 }));
+
+test('the browser panel reads the bot fleet with a session, the same list as /v1/fleet', async () => withServer(async (base, login) => {
+  assert.equal((await fetch(`${base}/web/api/fleet`)).status, 401);
+  const res = await fetch(`${base}/web/api/fleet`, { headers: { cookie: await login() } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { coordinator: 'setup-test', bots: [] });
+}));

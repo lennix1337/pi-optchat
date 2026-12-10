@@ -76,6 +76,7 @@ type Options = {
   artifacts?: ArtifactRegistry | undefined; voice?: VoiceProvider | undefined; now?: (() => number) | undefined;
   setup?: (() => SetupComponent[]) | undefined; origins?: readonly string[] | undefined;
   prompt?: PromptSource | undefined; briefings?: StoredBriefings | undefined; inspection?: InspectionSource | undefined;
+  fleet?: (() => unknown) | undefined;
 };
 const componentId = /^[a-z][a-z0-9-]{0,39}$/;
 
@@ -93,8 +94,9 @@ export class WebChannel {
   private readonly voice: VoiceProvider | undefined;
   private readonly prompt: PromptSource | undefined;
   private readonly storedPanel: StoredPanel;
-  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection }: Options) {
-    this.voice = voice; this.prompt = prompt; this.storedPanel = new StoredPanel(profileId, briefings, inspection);
+  private readonly fleet: (() => unknown) | undefined;
+  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, fleet }: Options) {
+    this.fleet = fleet; this.voice = voice; this.prompt = prompt; this.storedPanel = new StoredPanel(profileId, briefings, inspection);
     this.store = store; this.token = token; this.profileId = profileId; this.now = now; this.setup = setup;
     this.origins = remoteOrigins(origins);
     this.artifacts = artifacts ? new ArtifactRoutes(artifacts, now) : null;
@@ -214,6 +216,7 @@ export class WebChannel {
       send(res, 200, this.store.events(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 100, 1, 100)), securityHeaders); return;
     }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
+    if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
     if (req.method === 'GET' && asking) { this.currentPrompt(res, url, taskIdParam(asking[1])); return; }
     if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || match)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
