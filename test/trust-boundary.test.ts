@@ -10,6 +10,7 @@ import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
 import { ciProblem, directMerges, mergeRefusal, openMajors, type Exec } from '../src/merge-ci-guard.ts';
 import { reviewBody } from '../scripts/ship-review.mjs';
+import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 
 
 const repo: Repo = { slug: () => 'lennix1337/pi-optchat', branch: () => 'feat/x' };
@@ -288,7 +289,12 @@ test('a merge waits while the Revisor block in the PR description lists an open 
     { severity: 'major', file: 'src/a.ts', line: 3, text: 'grave.' }, { severity: 'major', file: 'src/b.ts', text: 'sem linha.' },
     { code: 'cr', severity: 'major', text: 'sem arquivo.' }, { severity: 'minor', file: 'c.ts', line: 1, text: 'como [o major] disse, nada grave.' }] });
   assert.deepEqual(openMajors(written), ['src/a.ts:3', 'src/b.ts', 'sem local'], 'parses generated majors with or without a location');
+  assert.match(written, /Aguardando correções do Revisor:\*\* o auto-merge fica parado/, 'a changes verdict says on the PR that the merge waits on the Revisor');
+  assert.doesNotMatch(reviewBody('x', { verdict: 'approve', findings: [] }), /Aguardando correções/, 'an approval carries no waiting notice');
   const malformed = 'malformed or incomplete Revisor block';
+  const waiting = block(`${REVISOR_WAITING}\n- [model_review:major] src/a.ts:9: grave. → Revise.`);
+  assert.deepEqual(openMajors(waiting), ['src/a.ts:9'], 'the waiting notice is not a finding: only the real major remains');
+  assert.deepEqual(openMajors(block(`  ${REVISOR_WAITING}  \n- [model_review:minor] a.ts:1: nada grave.`)), [], 'a notice with only minors opens nothing, even when indented');
   assert.deepEqual(openMajors(block('* **[model_review:major]** sem dois-pontos\n› [cr:blocker]')), [malformed, malformed], 'both malformed lines block');
   assert.deepEqual(openMajors(reviewBody('x', { verdict: 'changes', findings: [] })), ['sem local'], 'changes without detail stay open');
   assert.deepEqual(openMajors(reviewBody('x', { verdict: 'approve', findings: [{ severity: 'minor', file: 'd.ts', line: 2, text: '[no major issues] ok.' }] })), [], 'a severity named in prose is not a finding');

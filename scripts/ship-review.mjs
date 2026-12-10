@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 import { scrubSecrets } from '../src/secret-scrub.ts';
 
 const DEFAULT_REVIEW_MODELS = [
@@ -202,6 +203,7 @@ export function remotePaths(diff, names) {
 
 export function reviewBody(body, result) {
   const lines = [];
+  if (result.verdict === 'changes' || result.verdict === 'block') lines.push(REVISOR_WAITING);
   if (result.model) lines.push(`Modelo do Revisor: ${result.model}`);
   if (result.reason) lines.push(`Revisão de modelo pulada: ${scrub(result.reason)}`);
   if (result.findings.length) lines.push(...result.findings.map(f => `- ${findingLine(f)}`));
