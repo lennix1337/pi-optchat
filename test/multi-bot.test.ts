@@ -86,6 +86,9 @@ test('a proxy value with a login withholds the variable in every spelling, with 
       assert.deepEqual(Object.keys(botInheritedEnv({ [name]: value, PATH: '/usr/bin' })), ['PATH'], `${name}=${value} is withheld`);
     }
   }
+  const notLogins = ['@internal', 'name@', 'localhost,.corp.test,@internal', 'dir/node@20', 'proxy.test/a@b', 'user:pass@', '*.corp.test'];
+  for (const value of notLogins) assert.deepEqual(Object.keys(botInheritedEnv({ NO_PROXY: value, HTTPS_PROXY: value })), ['NO_PROXY', 'HTTPS_PROXY'], `${value} carries no login, so it passes`);
+  assert.deepEqual(Object.keys(botInheritedEnv({ NO_PROXY: 'localhost,user:pass@proxy.test:3128' })), [], 'a login item in a list is still withheld');
   const clean = { PATH: '/opt/homebrew/opt/node@20/bin:/usr/bin', HOME: '/home/dev@corp', HTTPS_PROXY: 'proxy.test:3128', http_proxy: 'http://proxy.test:3128', NO_PROXY: 'localhost,.corp.test' };
   assert.deepEqual(botInheritedEnv(clean), clean, 'an @ in a path, or a proxy without a login, still passes');
   assert.deepEqual(Object.keys(botInheritedEnv({ HTTPS_PROXY: 'user:pass@proxy.test:3128' }, ['HTTPS_PROXY'])), ['HTTPS_PROXY'], 'envAllow still grants it');

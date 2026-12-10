@@ -88,8 +88,9 @@ export const BOT_ENV_NAMES = new Set(['PATH', 'PATHEXT', 'HOME', 'USER', 'LOGNAM
 
 const URL_LOGIN = /[a-z][a-z0-9+.-]*:\/\/[^\s/?#,;]*@/i;
 const PROXY_NAME = /PROXY$/i;
-const PROXY_LOGIN = /(?:^|[\s,;])[^\s/?#,;@]+@/;
-const embedsLogin = (name: string, value = '') => URL_LOGIN.test(value) || PROXY_NAME.test(name) && PROXY_LOGIN.test(value);
+const USERINFO_AT_HOST = /^[^\s/?#:@]+(?::[^\s/?#@]*)?@[^\s/?#:@]+(?::\d+)?$/;
+const proxyLogin = (value: string) => value.split(/[\s,;]+/).some(item => USERINFO_AT_HOST.test(item));
+const embedsLogin = (name: string, value = '') => URL_LOGIN.test(value) || PROXY_NAME.test(name) && proxyLogin(value);
 
 /**
  * The variables a bot inherits: the listed names only, never a prefix (`PI_PACKAGE_DIR` and `PI_*` debug switches stay out). A default name whose value carries a login (`https://user:pass@host`, or `user:pass@host` in a proxy variable) passes only through `envAllow`. The list is the only name rule and holds no secret-looking name (a test fails when one is added); a secret (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `DATABASE_URL`, ...) and any `NODE_*` name beyond
