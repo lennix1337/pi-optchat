@@ -296,10 +296,11 @@ When a channel changes bot owners, the assistant moves unread inbox messages to
 the new owner at startup. Already read messages are not moved. Bots cannot read
 queued messages from channels they no longer own.
 
-A Slack event or click is deduplicated by its delivery id and channel across all
-profiles, on purpose: moving a channel to another owner keeps the message's
-channel, so a Slack redelivery of a message the old owner already received is
-dropped instead of reaching the new owner a second time. An approval or plan click
+A Slack event or click is deduplicated by its delivery id and channel inside each
+profile, and the id is remembered for 30 days, also after the message was read and
+its row removed. When a channel moves to another owner, the new owner receives the
+ids the old owner had seen, so a Slack redelivery of a message the old owner
+already received is dropped instead of reaching the new owner a second time. An approval or plan click
 id includes the post and the action time, so a second click on the same post is a
 new message. A choice answer is one per question post: a second tap on that post is
 a duplicate, and the bot says so in the thread of the question (a redelivery

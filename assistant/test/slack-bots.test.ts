@@ -811,15 +811,14 @@ test('a bot sends only to channels it owns, even when its poster knows one that 
   assert.deepEqual(posts, ['CSHARED', 'CBERYL']);
 });
 
-test('a handoff text is capped at the handoff limit when queued, and the coordinator token is refused with a bot header', async t => {
+test('a handoff text above the handoff limit is refused when queued, and the coordinator token is refused with a bot header', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());
   const fleet = createSlackBots({ bots, databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} });
   t.after(() => fleet.close());
   const relay = fleet.byId.get('atlas')!.relay;
-  assert.equal(relay.enqueue({ delivery: 'big', sender: PROFILE, channel: HANDOFF_CHANNEL, ts: '', text: 'é'.repeat(20_000) }), 'relayed');
-  const [stored] = relay.after(0, 5, { only: [HANDOFF_CHANNEL] });
-  assert.ok(Buffer.byteLength(stored!.text, 'utf8') <= 8192, 'an oversized handoff never reaches the bot whole');
+  assert.throws(() => relay.enqueue({ delivery: 'big', sender: PROFILE, channel: HANDOFF_CHANNEL, ts: '', text: 'é'.repeat(20_000) }), /larger than/);
+  assert.deepEqual(relay.after(0, 5, { only: [HANDOFF_CHANNEL] }), [], 'an oversized handoff never reaches the bot, whole or cut');
   const coordinatorRelay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }); t.after(() => coordinatorRelay.close());
   const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay: coordinatorRelay, bots: fleet } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -1489,4 +1488,30 @@ test('the migration also remembers the renamed delivery id of a kept differing r
   const kept = (db.prepare('SELECT delivery FROM slack_relay ORDER BY seq').all() as { delivery: string }[]).map(r => r.delivery);
   db.exec('DELETE FROM slack_relay');
   for (const delivery of kept) assert.equal(relay.enqueue({ ...entry('C0ONE', '1.1', 'x'), delivery }), 'duplicate', delivery);
+});
+
+test('a handoff above the byte cap is refused by the relay instead of being cut, and queues nothing', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'cap.sqlite'), profileId: 'atlas' });
+  t.after(() => relay.close());
+  const handoff = (text: string, delivery: string) => ({ delivery, sender: 'main', channel: HANDOFF_CHANNEL, ts: '', text });
+  assert.throws(() => relay.enqueue(handoff('x'.repeat(8 * 1024 + 1), 'big')), /larger than/);
+  assert.deepEqual(relay.after(0, 10), []);
+  assert.equal(relay.enqueue(handoff('x'.repeat(8 * 1024), 'fits')), 'relayed');
+  assert.equal(relay.after(0, 10)[0]?.text.length, 8 * 1024);
+});
+
+test('a channel that changes owner passes on the deliveries its old owner saw, even when their rows are gone', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'moved-gone.sqlite');
+  const options = { databasePath, profileId: PROFILE, token, profileDirectory: (id: string) => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator }, launch: () => {} };
+  const first = createSlackBots({ ...options, bots: { atlas: { channels: ['CGONE'] } } });
+  assert.equal(first.enqueue(entry('CGONE', '1.1', 'read by atlas', 'EvGone')), 'relayed');
+  first.close();
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  db.exec('DELETE FROM slack_relay');
+  const second = createSlackBots({ ...options, bots: { beryl: { channels: ['CGONE'] } } }); t.after(() => second.close());
+  assert.equal(second.enqueue(entry('CGONE', '1.1', 'read by atlas', 'EvGone')), 'duplicate');
 });
