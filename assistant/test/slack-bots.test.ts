@@ -519,3 +519,40 @@ test('a usable bots config holds only the adopted channels no bot owns, and neve
   assert.deepEqual(heldByFleet(relay, fleet, text => warnings.push(text)), ['C0BOTLOST1']);
   assert.deepEqual(warnings, []);
 });
+
+test('a failed hand-back with no bots configured warns and keeps the service starting', async t => {
+  const { startSlackFleet } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const home = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = f.dir;
+  t.after(() => { if (home === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = home; });
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const seed = new DatabaseSync(databasePath);
+  seed.exec("CREATE VIEW slack_assigned AS SELECT 'C0GONE' AS channel");
+  seed.close();
+  const warnings: string[] = [];
+  const poster = { botToken: 'xoxb-fake', operator, fetch: async () => assert.fail('unexpected Slack request') };
+  assert.equal(startSlackFleet({ service: { endpoint: 'http://127.0.0.1:1', token, profileId: PROFILE }, databasePath, poster, warn: text => warnings.push(text) }), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /could not move back to the coordinator \(.+\)\. They stay queued and the next start tries again/);
+  assert.match(warnings[0]!, /slack_assigned/, 'the original database error is in the warning');
+});
+
+test('a delivery is a duplicate in any profile, while other deliveries still reach their own profile', t => {
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const a = new SlackRelay({ databasePath, profileId: PROFILE });
+  const b = new SlackRelay({ databasePath, profileId: 'atlas' });
+  t.after(() => { a.close(); b.close(); });
+  const message = (delivery: string) => ({ delivery, sender: 'U0OWNER', channel: 'C0ATLAS', ts: '1.1', text: delivery });
+  assert.equal(a.enqueue(message('Ev1')), 'relayed');
+  assert.equal(b.enqueue(message('Ev1')), 'duplicate', 'a Slack redelivery of an event already queued elsewhere is not queued twice');
+  assert.equal(b.enqueue(message('Ev2')), 'relayed', 'a new event for the other profile is not dropped');
+  assert.equal(a.enqueue(message('Ev3')), 'relayed');
+  const db = new DatabaseSync(databasePath);
+  t.after(() => db.close());
+  const rows = db.prepare('SELECT profile, delivery FROM slack_relay ORDER BY seq').all();
+  assert.deepEqual(rows.map(r => `${r.profile}:${r.delivery}`), [`${PROFILE}:Ev1`, 'atlas:Ev2', `${PROFILE}:Ev3`]);
+  const indexes = db.prepare('PRAGMA index_list(slack_relay)').all().map(r => r.name);
+  assert.ok(indexes.includes('slack_relay_delivery'), 'the delivery lookup is indexed');
+});
