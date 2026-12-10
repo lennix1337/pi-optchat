@@ -288,6 +288,8 @@ test('a merge waits while the Revisor block in the PR description lists an open 
     { severity: 'major', file: 'src/a.ts', line: 3, text: 'grave.' }, { severity: 'major', file: 'src/b.ts', text: 'sem linha.' },
     { code: 'cr', severity: 'major', text: 'sem arquivo.' }, { severity: 'minor', file: 'c.ts', line: 1, text: 'como [o major] disse, nada grave.' }] });
   assert.deepEqual(openMajors(written), ['src/a.ts:3', 'src/b.ts', 'sem local'], 'parses generated majors with or without a location');
+  assert.match(written, /Aguardando correções do Revisor:\*\* o auto-merge fica parado/, 'a changes verdict says on the PR that the merge waits on the Revisor');
+  assert.doesNotMatch(reviewBody('x', { verdict: 'approve', findings: [] }), /Aguardando correções/, 'an approval carries no waiting notice');
   const malformed = 'malformed or incomplete Revisor block';
   assert.deepEqual(openMajors(block('* **[model_review:major]** sem dois-pontos\n› [cr:blocker]')), [malformed, malformed], 'both malformed lines block');
   assert.deepEqual(openMajors(reviewBody('x', { verdict: 'changes', findings: [] })), ['sem local'], 'changes without detail stay open');

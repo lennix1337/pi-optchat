@@ -200,8 +200,12 @@ export function remotePaths(diff, names) {
   return [...paths.values()];
 }
 
+/** The PR page says that the merge waits on the Revisor and what to do next; the findings alone read as notes. */
+export const REVISOR_WAITING = '**⚠️ Aguardando correções do Revisor:** o auto-merge fica parado até corrigir os pontos abaixo e rodar `node scripts/ship.mjs --pr <número desta PR>` de novo.';
+
 export function reviewBody(body, result) {
   const lines = [];
+  if (result.verdict === 'changes' || result.verdict === 'block') lines.push(REVISOR_WAITING);
   if (result.model) lines.push(`Modelo do Revisor: ${result.model}`);
   if (result.reason) lines.push(`Revisão de modelo pulada: ${scrub(result.reason)}`);
   if (result.findings.length) lines.push(...result.findings.map(f => `- ${findingLine(f)}`));

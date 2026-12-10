@@ -65,7 +65,7 @@ export function openMajors(body?: string | null): string[] {
   if (marks.length !== 3 || lines[start] !== '<!-- ship:revisor:start -->' || heading !== start + 1
     || lines[heading] !== '## Revisor' || lines[end] !== '<!-- ship:revisor:end -->') return [MALFORMED_REVISOR];
 
-  const content = lines.slice(heading + 1, end).filter(line => line.trim());
+  const content = lines.slice(heading + 1, end).filter(line => line.trim() && !line.startsWith('**⚠️ Aguardando correções do Revisor:**'));
   if (!content.length) return [MALFORMED_REVISOR];
   return content.flatMap(line => {
     if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line)) return [];
