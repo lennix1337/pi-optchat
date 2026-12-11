@@ -18,6 +18,8 @@ const cases: [string, object, object][] = [
  ['pc-heavy-build', call('shell_start',{command:'node ~/.pi/agent/bin/pc-task.mjs --name gx-rel /tmp/gx-rel-490.cmd'}), call('bash',{command:'ssh pc "dir C:\\\\projetos"; cargo build; echo pc-task.mjs later'})],
  ['pc-heavy-build', call('bash',{command:'powershell.exe -File release.ps1 -Version 1.0.0'}), call('bash',{command:'ssh pc dir; cargo build; echo pc-task.mjs job.cmd'})],
  ['pc-heavy-build', call('bash',{command:'ssh -p 2222 pc cargo build'}), call('bash',{command:'echo pc-task.mjs job.cmd'})],
+ ['pc-heavy-build', call('bash',{command:'ssh pc cargo build'}), call('bash',{command:'ssh pc-backup cargo build'})],
+ ['pc-heavy-build', call('bash',{command:'pwsh -File release.ps1'}), call('bash',{command:'echo powershell.exe -File release.ps1; ssh pc echo cargo'})],
  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
  ['force-action', call('bash',{command:'git push --force'}), call('bash',{command:'git push origin main'})],
