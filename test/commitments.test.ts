@@ -18,7 +18,7 @@ test('a commitment is added, shown in the turn block with age and deadline in UT
     const block = commitmentsContext(readCommitments(dir), T0 + 30 * 60_000);
     assert.match(block, /Open commitments \(1/);
     assert.match(block, new RegExp(`${c.id} \\[optchat · open · 30m old, due 19:30 \\(in 1h\\)\\] Merge PR #31 after CI — next: wait CI`));
-    assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /needs evidence/);
+    assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /PR or commit link/);
     updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED https://github.com/o/r/pull/31' }, T0 + 60_000);
     assert.equal(commitmentsContext(readCommitments(dir), T0 + 120_000), '', 'nothing open, nothing in the prompt');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -33,7 +33,8 @@ test('closing or dropping needs a merged PR or commit link, or the operator quot
     assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped' }, T0), /PR or commit link that shipped it/);
     assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator asked why it is here' }, T0), /operator's order quoted/);
     updateCommitment(dir, { id: a.id, status: 'done', evidence: 'merged https://github.com/o/r/commit/abc1234' }, T0);
-    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove"' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "ok"' }, T0), /operator's order quoted/, 'a two-letter quote is not an order');
+    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0);
     updateCommitment(dir, { id: c.id, status: 'done', evidence: 'https://github.com/o/r/pull/7 MERGED' }, T0);
     assert.deepEqual(readCommitments(dir).map(i => i.status), ['done', 'dropped', 'done']);
     assert.throws(() => updateCommitment(dir, { id: a.id, status: 'dropped', evidence: 'never mind' }, T0), /PR or commit link that shipped it/, 'done -> dropped needs proof too');

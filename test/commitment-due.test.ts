@@ -125,7 +125,7 @@ test('each allowed move on an item overdue 24 h+ goes through', async () => {
   try {
     const done = overdueItem(dir, 30), dropped = overdueItem(dir, 30), blocked = overdueItem(dir, 30), asked = overdueItem(dir, 30);
     await run(dir, { action: 'update', id: done.id, status: 'done', evidence: 'gh pr view: MERGED https://github.com/o/r/pull/3' });
-    await run(dir, { action: 'update', id: dropped.id, status: 'dropped', evidence: 'operator: "remove"' });
+    await run(dir, { action: 'update', id: dropped.id, status: 'dropped', evidence: 'operator: "remove este item"' });
     await run(dir, { action: 'update', id: blocked.id, status: 'blocked', progress: 'needs the key' });
     await run(dir, { action: 'update', id: asked.id, choices: ['go', 'stop'], status: 'waiting_operator' });
     const by = Object.fromEntries(readCommitments(dir).map(c => [c.id, c]));
