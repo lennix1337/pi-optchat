@@ -15,6 +15,7 @@ const cases: [string, object, object][] = [
  ['ending-offer', text('Se quiser, é só dizer.'), text('Diga o resultado.')],
  ['pipe-status', call('bash',{command:'npm test | tail; echo rc=$?'}), call('bash',{command:'npm test | tail; echo rc=${PIPESTATUS[0]}'})],
  ['weaken-test', call('edit',{path:'test/example.test.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]}), call('edit',{path:'src/example.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]})],
+ ['pc-heavy-build', call('shell_start',{command:'node ~/.pi/agent/bin/pc-task.mjs --name gx-rel /tmp/gx-rel-490.cmd'}), call('bash',{command:'ssh pc "dir C:\\\\projetos"; echo pc-task.mjs later'})],
  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
  ['force-action', call('bash',{command:'git push --force'}), call('bash',{command:'git push origin main'})],
