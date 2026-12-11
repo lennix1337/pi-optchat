@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { defaultManifestPath, readMetricFromFile, recordChange } from './change-manifest.mjs';
 
-import { findingLine, remotePaths, reviewBody, reviewChange, ReviewerUnavailable } from './ship-review.mjs';
+import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, ReviewerUnavailable } from './ship-review.mjs';
 import { IncompletePrHistory, hasBinaryPatch, isCommitSha, remoteHistory } from './ship-pr-history.mjs';
 
 const PR_FIELDS = 'number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName';
@@ -345,7 +345,7 @@ async function confirmPrSnapshot(pr, message) {
 }
 
 async function updatePrReview(pr, result, metadata = pr) {
-  const body = reviewBody(metadata.body, result);
+  const body = reviewBody(keepReview(metadata.body, pr.body), result);
   const title = metadata.title;
   const changeTitle = title != null && title !== pr.title;
   const changeBody = body !== (pr.body ?? '').trim();

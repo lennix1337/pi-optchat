@@ -164,6 +164,12 @@ function evidenceFindings({ rows, body, merged, checks, head, checksHead }) {
 
 export const originalBody = body => (body ?? '').replace(SECTION, '').trim();
 
+/** A new description from the author, with the PR's last Revisor block kept so its round count survives the rewrite. */
+export const keepReview = (body, previous) => {
+  const last = [...(previous ?? '').matchAll(SECTION)].at(-1);
+  return [originalBody(body), last?.[0].trim()].filter(Boolean).join('\n\n');
+};
+
 /** Findings of the last Revisor round, kept in the PR body, so the next round sees what it already asked. */
 export const previousFindings = body => {
   const last = [...(body ?? '').matchAll(SECTION)].at(-1);

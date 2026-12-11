@@ -3,4 +3,5 @@ export function reviewBody(body: string | null | undefined, result: { verdict: s
 export function previousFindings(body: string | null | undefined): string[];
 export function promptFor(input: { title?: string; body?: string; head?: string; ciGreen?: boolean; trimmed?: object; history?: unknown; commitMessage?: string; commitMessages?: unknown[]; localCheck?: number; previousRound?: string[] }): string;
 export function reviewRounds(body: string | null | undefined): number;
+export function keepReview(body: string | null | undefined, previous: string | null | undefined): string;
 export function capRounds<T extends { verdict: string; findings: ReviewFinding[] }>(result: T, round: number): T & { round: number };

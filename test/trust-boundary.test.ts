@@ -9,7 +9,7 @@ import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
 import { ciProblem, directMerges, mergeRefusal, openMajors, type Exec } from '../src/merge-ci-guard.ts';
-import { capRounds, previousFindings, promptFor, reviewBody, reviewRounds } from '../scripts/ship-review.mjs';
+import { capRounds, keepReview, previousFindings, promptFor, reviewBody, reviewRounds } from '../scripts/ship-review.mjs';
 import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 
 
@@ -431,4 +431,14 @@ test('after three Revisor rounds its majors stay as notes and the merge guard le
   assert.equal(capRounds(changes, 4).verdict, 'approve', 'past the cap the majors stay notes');
   const skipped = reviewBody(second, { verdict: 'approve', findings: [], reason: 'sem modelo' });
   assert.equal(reviewRounds(skipped), 2, 'a result without a round keeps the counter of the block it replaces');
+});
+
+test('a new PR description keeps the Revisor block, so the round count survives the author rewriting the body', () => {
+  const changes = { verdict: 'changes', findings: [{ severity: 'major' as const, file: 'a.ts', line: 3, text: 'de novo' }] };
+  const second = reviewBody(reviewBody('Corpo', capRounds(changes, 1)), capRounds(changes, 2));
+  const rewritten = keepReview('Corpo novo com respostas', second);
+  assert.match(rewritten, /^Corpo novo com respostas/);
+  assert.equal(reviewRounds(rewritten), 2);
+  assert.equal(keepReview('Só texto', 'sem bloco'), 'Só texto');
+  assert.equal(reviewRounds(keepReview(second, second)), 2, 'a body that already carries the block is not doubled');
 });
