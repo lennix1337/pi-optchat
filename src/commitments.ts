@@ -69,7 +69,6 @@ export const closed = (s: CommitmentStatus) => s === 'done' || s === 'dropped';
 /** Closing or dropping a commitment cites the PR or commit that shipped it (one of its linked PRs when it has any), or quotes the operator's order. */
 export const CLOSE_PROOF = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})/i;
 const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“][^"”]{8,}["”]/i;
-const COMMIT_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/[0-9a-f]{7,40}/gi;
 const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
 const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any) or the operator\'s order quoted as operator: "his words".';
 /** Format check only: the PR or commit is not looked up (merged or not), and the operator quote is text the agent writes itself; both stay in the record for review. */
@@ -78,9 +77,7 @@ export function closeProven(evidence: string, prs: readonly string[] = []) {
   if (!CLOSE_PROOF.test(evidence)) return false;
   if (!prs.length) return true;
   const linked = new Set(prs.map(pr => pr.toLowerCase()));
-  const repos = new Set([...linked].map(pr => pr.split('#')[0]));
-  return [...evidence.matchAll(PR_URL)].some(([, repo, n]) => linked.has(`${repo}#${n}`.toLowerCase()))
-    || [...evidence.matchAll(COMMIT_URL)].some(([, repo]) => repos.has(repo!.toLowerCase()));
+  return [...evidence.matchAll(PR_URL)].some(([, repo, n]) => linked.has(`${repo}#${n}`.toLowerCase()));
 }
 const clip = (s: string, max = MAX_TEXT) => clean(s, max);
 
