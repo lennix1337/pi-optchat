@@ -615,7 +615,7 @@ async function shipBranch(opts, ctx) {
   const head = headR.out.trim();
   if (!head) throw refuse('review_head_unknown', 'não consegui identificar o commit local para revisão');
   const commitMessage = await reviewedCommitMessage(opts);
-  const metadata = { title: existingOpen?.title, body: opts.body ?? existingOpen?.body };
+  const metadata = { title: existingOpen?.title, body: opts.body === undefined ? existingOpen?.body : keepReview(opts.body, existingOpen?.body) };
   if (!opts.directMain && !existingOpen) {
     metadata.title = opts.title ?? (opts.message === undefined ? (await reviewGit(['show', '-s', '--format=%s', head])).trim() : commitMessage.split('\n')[0]);
     if (!metadata.title) throw refuse('review_title_missing', 'o commit não tem assunto revisável; passe --title. Nada foi enviado.');
