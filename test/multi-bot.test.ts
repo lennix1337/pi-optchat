@@ -223,6 +223,7 @@ test('bot launches apply explicit and default caps to the existing refreshTokens
 });
 
 
+const warmupLimitMs = 80_000;
 const bootBudgetMs = 18_000;
 test('jiti compiles the extension once, so the timed boot test measures the boot and not a cold cache', { timeout: 90_000 }, async t => {
   const { dir, home } = profiles(t);
@@ -235,10 +236,15 @@ test('jiti compiles the extension once, so the timed boot test measures the boot
       PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: 'atlas', OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
       OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN } });
   const closed = once(child, 'close');
-  const deadline = setTimeout(() => child.kill(), 80_000);
-  child.stdout.resume(); child.stderr.resume();
+  const deadline = setTimeout(() => child.kill(), warmupLimitMs);
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', value => { stderr += value; });
+  child.stdout.resume();
   child.stdin.end();
-  try { await closed; } finally { clearTimeout(deadline); }
+  try {
+    const [code, signal] = await closed;
+    assert.deepEqual([code, signal], [0, null], `Pi warm-up failed (code=${code}, signal=${signal})\n${stderr}`);
+  } finally { clearTimeout(deadline); }
 });
 
 test('Pi CLI boots the two generated RPC specs offline, in their own profiles', { timeout: 25_000 }, async t => {
