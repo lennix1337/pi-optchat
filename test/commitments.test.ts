@@ -262,3 +262,16 @@ test('readCommitments caches by stat and does not re-read unchanged commitments.
     assert.deepEqual(readCommitments(dir), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a close that quotes the operator needs words he really wrote', async () => {
+  const dir = temp();
+  const tool = commitmentsTool(() => ({ dir, sourceExists: id => id === '5', operatorSaid: quote => 'pode, remove esse compromisso'.includes(quote.toLowerCase()) }), () => {});
+  try {
+    const add = async () => /c_[0-9a-f]{6}/.exec((await tool.execute('a', { action: 'add', text: 'Panel', source: '5' })).content[0]!.text)![0];
+    const forged = await add();
+    await assert.rejects(tool.execute('b', { action: 'update', id: forged, status: 'dropped', evidence: 'operator: "pode fechar tudo"' }), /not in any of the operator's messages/);
+    const real = await add();
+    await tool.execute('c', { action: 'update', id: real, status: 'dropped', evidence: 'operator: "remove esse compromisso"' });
+    assert.equal(readCommitments(dir).find(item => item.id === real)?.status, 'dropped');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

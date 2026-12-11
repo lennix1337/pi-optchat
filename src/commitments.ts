@@ -68,10 +68,10 @@ const PR_REF = /^[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 export const closed = (s: CommitmentStatus) => s === 'done' || s === 'dropped';
 /** Closing or dropping a commitment cites the PR or commit that shipped it (one of its linked PRs when it has any), or quotes the operator's order. */
 export const CLOSE_PROOF = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})/i;
-const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“][^"”]{8,}["”]/i;
+const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“]([^"”]{8,})["”]/i;
 const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
 const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any) or the operator\'s order quoted as operator: "his words".';
-/** Format check only: the PR or commit is not looked up (merged or not), and the operator quote is text the agent writes itself; both stay in the record for review. */
+/** Format check: the PR is not looked up (merged or not); the tool also checks that an operator quote is in his own messages. */
 export function closeProven(evidence: string, prs: readonly string[] = []) {
   if (OPERATOR_QUOTE.test(evidence)) return true;
   if (!CLOSE_PROOF.test(evidence)) return false;
@@ -426,7 +426,7 @@ function listText(dir: string, all: boolean, now: number) {
   }).join('\n');
 }
 
-type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(id: string): boolean; latestSource?(): string | undefined };
+type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(id: string): boolean; latestSource?(): string | undefined; operatorSaid?(quote: string): boolean };
 
 /** `onWaiting` fires once per change into waiting on the operator, so he hears at once that his step is due, not at the run's end. */
 export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
@@ -435,7 +435,7 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
     description: 'Promises: source is a message id or latest; done/dropped need evidence with the PR/commit URL that shipped it (a linked one when the item has links) or operator: "his words". Attach a read-only probe to each commitment that verifies its own effect. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
     parameters: params,
     async execute(_id: string, args: Params) {
-      const { dir, sourceExists, latestSource } = owner(), now = Date.now();
+      const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
       if (args.action === 'list') return result(listText(dir, args.all === true, now));
       if (args.action === 'add') {
         if (!args.text?.trim()) throw new Error('add needs text');
@@ -454,6 +454,8 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
       const old = readCommitments(dir).find(c => c.id === args.id);
       const refusal = old && overdueRefusal(old, { ...args, id: args.id }, now);
       if (refusal) throw new Error(refusal);
+      const quote = args.status && closed(args.status) ? OPERATOR_QUOTE.exec(args.evidence ?? '')?.[1] : undefined;
+      if (quote && operatorSaid && !operatorSaid(quote)) throw new Error(`The quoted order "${quote}" is not in any of the operator's messages: quote his exact words, or cite the PR or commit.`);
       const item = updateCommitment(dir, { ...args, id: args.id }, now);
       if (args.progress || args.evidence || args.status) onProgress();
       onChange();

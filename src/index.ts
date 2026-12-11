@@ -99,7 +99,7 @@ import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
-import { latestOperatorMessage } from './operator-words.ts';
+import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
 import { registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
 import { cleanClosedOnce, closedConflictsOf, misattributed } from './closed-conflicts.ts';
@@ -1094,6 +1094,7 @@ export default function optchat(host: ExtensionAPI) {
       issueAliases: a.config.issueAliases,
       sourceExists: (id: string) => { flush(); return /^(0|[1-9]\d*)$/.test(id) && a.memory.root[Number(id)] !== undefined && !a.memory.isHidden(Number(id)); },
       latestSource: () => { flush(); const latest = latestOperatorMessage(a.memory.root, i => a.memory.isHidden(i)); return latest ? String(latest.i) : undefined; },
+      operatorSaid: (quote: string) => { flush(); return operatorSaid(a.memory.root, quote, i => a.memory.isHidden(i)); },
     } : undefined;
   }, Date.now, () => heartbeat?.notifyObligations(), item => {
     const text = `*Esperando você:* ${item.text}${item.next ? `\n*Próximo passo:* ${item.next}` : ''}`;

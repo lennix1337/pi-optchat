@@ -23,3 +23,10 @@ export function latestOperatorMessage(root: readonly Entry[], hidden?: (i: numbe
   }
   return undefined;
 }
+
+/** Whether the operator himself wrote these words in one of his messages (case and spacing ignored). */
+export function operatorSaid(root: readonly Entry[], quote: string, hidden?: (i: number) => boolean): boolean {
+  const want = quote.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!want) return false;
+  return root.some((entry, i) => entry?.kind === 'user' && !entry.origin && !hidden?.(i) && (operatorWords(entry.text) ?? '').toLowerCase().includes(want));
+}
