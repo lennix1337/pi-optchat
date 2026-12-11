@@ -217,7 +217,7 @@ export function updateCommitment(dir: string, input: UpdateInput, now = Date.now
   const old = items.find(c => c.id === input.id);
   if (!old) throw new Error(`No commitment ${input.id}`);
   if (input.status === 'done' && !input.evidence && !old.evidence) throw new Error('Closing as done needs evidence: what was observed that proves it.');
-  if (input.status && closed(input.status) && input.status !== old.status && !closeProven(input.evidence ?? (input.status === 'done' ? old.evidence : undefined) ?? '', old.links?.prs)) throw new Error(CLOSE_REFUSAL);
+  if (input.status && closed(input.status) && input.status !== old.status && !closeProven(input.evidence ?? '', old.links?.prs)) throw new Error(CLOSE_REFUSAL);
   const at = iso(now), due = dueAt(input, now), choices = choicesOf(input.choices), links = linksOf(input.links, old.links);
   const project = projectOf(input.project), { choices: oldChoices, links: _links, project: oldProject, ...rest } = old;
   const updated: Commitment = {

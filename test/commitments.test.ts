@@ -45,6 +45,7 @@ test('closing or dropping needs a merged PR or commit link, or the operator quot
     updateCommitment(dir, { id: e.id, status: 'done', evidence: 'https://github.com/o/r/pull/3' }, T0);
     updateCommitment(dir, { id: e.id, status: 'open' }, T0);
     assert.throws(() => updateCommitment(dir, { id: e.id, status: 'dropped' }, T0), /PR or commit link/, 'old proof of done does not justify a drop');
+    assert.throws(() => updateCommitment(dir, { id: e.id, status: 'done' }, T0), /PR or commit link/, 'a reopened item needs fresh proof');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
