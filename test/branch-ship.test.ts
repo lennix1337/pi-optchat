@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync }
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
+import { reviewRounds } from '../scripts/ship-review.mjs';
 import { tempDir } from './support.ts';
 
 
@@ -1481,4 +1482,17 @@ test('a shipped branch reports where the time went: commit, push, gh', t => {
   const r = ship(fx, [...BODY, '-m', 'feat: a', 'a.txt']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out.timing ?? '', /^"?commit \d+ms, push \d+ms, gh \d+ms, total \d+ms"?$/, r.raw);
+});
+
+test('Revisor: a new description on an open PR keeps the round count', t => {
+  const fx = fixture(); t.after(fx.close);
+  const block = '<!-- ship:revisor:start -->\n## Revisor\n\nRodada do Revisor: 2 de 3\n\n- [model_review:major] a.ts:1: velho\n<!-- ship:revisor:end -->';
+  fx.setGh({ prs: [openFixturePr(fx, { headRefName: 'feat/x', headRefOid: undefined, body: `Corpo antigo\n\n${block}` })] });
+  commitFile(fx, 'a.txt');
+  const log = join(fx.dir, 'reviewer.log');
+  const r = ship(fx, ['-b', 'Descrição nova com respostas', '-m', 'fixture', 'a.txt', '--no-auto'], { FAKE_REVISOR_LOG: log });
+  assert.equal(r.code, 0, r.raw + r.err);
+  const pr = JSON.parse(readFileSync(fx.statePath, 'utf8')).prs[0];
+  assert.match(pr.body, /^Descrição nova com respostas/);
+  assert.equal(reviewRounds(pr.body), 3);
 });
