@@ -84,7 +84,7 @@ test('the next due is the soonest open future one', () => {
 });
 
 const temp = () => mkdtempSync(join(tmpdir(), 'due-'));
-const toolOf = (dir: string) => commitmentsTool(() => ({ dir, sourceExists: () => true }));
+const toolOf = (dir: string) => commitmentsTool(() => ({ dir, sourceExists: () => true, operatorSaid: quote => quote === 'remove este item' }));
 const run = (dir: string, args: Record<string, unknown>) => toolOf(dir).execute('t', args as never);
 
 

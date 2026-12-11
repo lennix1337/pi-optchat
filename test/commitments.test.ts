@@ -34,7 +34,10 @@ test('closing or dropping needs a merged PR or commit link, or the operator quot
     assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator asked why it is here' }, T0), /operator's order quoted/);
     updateCommitment(dir, { id: a.id, status: 'done', evidence: 'merged https://github.com/o/r/commit/abc1234' }, T0);
     assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "ok"' }, T0), /operator's order quoted/, 'a two-letter quote is not an order');
-    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0), /operator's order quoted/, 'without a check of his messages a quote never closes');
+    const said = (quote: string, since: string) => since === b.createdAt && 'pode, remove esse compromisso'.includes(quote);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "pode, remove"' }, T0, said), /operator's order quoted/, 'a two-word quote is not an order');
+    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0, said);
     updateCommitment(dir, { id: c.id, status: 'done', evidence: 'https://github.com/o/r/pull/7 MERGED' }, T0);
     assert.deepEqual(readCommitments(dir).map(i => i.status), ['done', 'dropped', 'done']);
     assert.throws(() => updateCommitment(dir, { id: a.id, status: 'dropped', evidence: 'never mind' }, T0), /PR or commit link that shipped it/, 'done -> dropped needs proof too');
@@ -269,7 +272,7 @@ test('a close that quotes the operator needs words he really wrote', async () =>
   try {
     const add = async () => /c_[0-9a-f]{6}/.exec((await tool.execute('a', { action: 'add', text: 'Panel', source: '5' })).content[0]!.text)![0];
     const forged = await add();
-    await assert.rejects(tool.execute('b', { action: 'update', id: forged, status: 'dropped', evidence: 'operator: "pode fechar tudo"' }), /not in any of the operator's messages/);
+    await assert.rejects(tool.execute('b', { action: 'update', id: forged, status: 'dropped', evidence: 'operator: "pode fechar tudo"' }), /operator's order quoted/);
     const real = await add();
     await tool.execute('c', { action: 'update', id: real, status: 'dropped', evidence: 'operator: "remove esse compromisso"' });
     assert.equal(readCommitments(dir).find(item => item.id === real)?.status, 'dropped');

@@ -1094,7 +1094,7 @@ export default function optchat(host: ExtensionAPI) {
       issueAliases: a.config.issueAliases,
       sourceExists: (id: string) => { flush(); return /^(0|[1-9]\d*)$/.test(id) && a.memory.root[Number(id)] !== undefined && !a.memory.isHidden(Number(id)); },
       latestSource: () => { flush(); const latest = latestOperatorMessage(a.memory.root, i => a.memory.isHidden(i)); return latest ? String(latest.i) : undefined; },
-      operatorSaid: (quote: string) => { flush(); return operatorSaid(a.memory.root, quote, i => a.memory.isHidden(i)); },
+      operatorSaid: (quote: string, since: string) => { flush(); return operatorSaid(a.memory.root, quote, since, i => a.memory.isHidden(i)); },
     } : undefined;
   }, Date.now, () => heartbeat?.notifyObligations(), item => {
     const text = `*Esperando você:* ${item.text}${item.next ? `\n*Próximo passo:* ${item.next}` : ''}`;
