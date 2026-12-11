@@ -436,7 +436,7 @@ type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(
 export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   return {
     name: 'commitments', label: 'Commitments',
-    description: 'Promises: source is a message id or latest; done/dropped evidence: the shipping PR/commit URL or operator: "his words". Attach a read-only probe that verifies its effect. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
+    description: 'Promises: source is a message id or latest; done/dropped evidence: PR/commit URL or operator: "his words". Probe: read-only effect check. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
     parameters: params,
     async execute(_id: string, args: Params) {
       const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
