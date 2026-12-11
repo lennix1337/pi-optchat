@@ -70,7 +70,7 @@ export class SlackChannel {
       const plan = PLAN_ACTIONS[body.actions?.[0]?.action_id];
       if (o.relay && plan) return this.planClick(o.relay, body, plan);
       if (o.relay && /^optchat_choice_\d$/.test(String(body.actions?.[0]?.action_id))) return this.choiceClick(o.relay, body);
-      if (o.openFleet && body.actions?.[0]?.action_id === HOME_FLEET) return this.fleetClick(o.openFleet, body);
+      if (body.actions?.[0]?.action_id === HOME_FLEET) return o.openFleet ? this.fleetClick(o.openFleet, body) : { outcome: 'ignored' };
       const home = HOME_ACTIONS[body.actions?.[0]?.action_id];
       if (o.relay && home) return this.homeClick(o.relay, body, home);
       const setting = HOME_SETTINGS[body.actions?.[0]?.action_id];
