@@ -70,7 +70,7 @@ export const closed = (s: CommitmentStatus) => s === 'done' || s === 'dropped';
 export const CLOSE_PROOF = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})/i;
 const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“]([^"”]{8,})["”]/i;
 const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
-const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any) or the operator\'s order quoted as operator: "his words" (3+ words he wrote after the item was created).';
+const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any; its merged state is not looked up, so cite only a merged one) or the operator\'s order quoted as operator: "his words" (3+ words he wrote after the item was created).';
 /** Checks that the operator wrote this quote in a message dated at or after `since` (ISO). */
 export type OperatorCheck = (quote: string, since: string) => boolean;
 const QUOTE_WORDS = 3;
