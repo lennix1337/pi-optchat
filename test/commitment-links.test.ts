@@ -132,7 +132,7 @@ test('a closed commitment is not touched by an event', () => {
   const dir = temp();
   try {
     const c = addCommitment(dir, { text: 'a', source: '1', links: { prs: ['o/r#1'] } }, T0);
-    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'merged, seen' }, T0 + 1);
+    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'merged https://github.com/o/r/pull/1' }, T0 + 1);
     assert.deepEqual(recordLinkEvent(dir, { type: 'pr', repo: 'o/r', pr: 1, kind: 'merged', text: 'merged abc' }, T0 + 2), []);
     assert.equal(only(dir, c.id).notes.length, 0);
   } finally { removeDir(dir); }

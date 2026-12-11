@@ -66,6 +66,23 @@ const MAX_LINKED = 5;
 const MAX_SEEN = 20;
 const PR_REF = /^[\w.-]+\/[\w.-]+#[1-9]\d*$/;
 export const closed = (s: CommitmentStatus) => s === 'done' || s === 'dropped';
+/** Closing or dropping a commitment cites the PR or commit that shipped it (one of its linked PRs when it has any), or quotes the operator's order. */
+export const CLOSE_PROOF = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})/i;
+const OPERATOR_QUOTE = /\b(?:operator|operador)\s*:\s*["“]([^"”]{8,})["”]/i;
+const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
+const CLOSE_REFUSAL = 'Closing or dropping a commitment needs evidence with the PR or commit link that shipped it (https://github.com/owner/repo/pull/N; one of its linked PRs when it has any; its merged state is not looked up, so cite only a merged one) or the operator\'s order quoted as operator: "his words" (3+ words he wrote after the item was created).';
+/** Checks that the operator wrote this quote in a message dated at or after `since` (ISO). */
+export type OperatorCheck = (quote: string, since: string) => boolean;
+const QUOTE_WORDS = 3;
+/** The PR is not looked up (merged or not). An operator quote passes only through `said`, with 3+ words he wrote after the item was created; without `said` it never passes. */
+export function closeProven(evidence: string, prs: readonly string[] = [], said?: OperatorCheck, since = '') {
+  const quote = OPERATOR_QUOTE.exec(evidence)?.[1]?.trim();
+  if (quote && said && quote.split(/\s+/).length >= QUOTE_WORDS && said(quote, since)) return true;
+  if (!CLOSE_PROOF.test(evidence)) return false;
+  if (!prs.length) return true;
+  const linked = new Set(prs.map(pr => pr.toLowerCase()));
+  return [...evidence.matchAll(PR_URL)].some(([, repo, n]) => linked.has(`${repo}#${n}`.toLowerCase()));
+}
 const clip = (s: string, max = MAX_TEXT) => clean(s, max);
 
 const isText = (value: unknown): value is string => typeof value === 'string';
@@ -195,12 +212,12 @@ export function overdueRefusal(old: Commitment, input: UpdateInput, now: number)
 }
 
 export type UpdateInput = { probe?: Probe; id: string; status?: CommitmentStatus; next?: string; progress?: string; evidence?: string; due?: string; dueInMinutes?: number; project?: string; choices?: string[]; links?: LinksInput };
-export function updateCommitment(dir: string, input: UpdateInput, now = Date.now()): Commitment {
+export function updateCommitment(dir: string, input: UpdateInput, now = Date.now(), said?: OperatorCheck): Commitment {
   if (input.probe) validateProbe(input.probe, dir);
   const items = readCommitments(dir);
   const old = items.find(c => c.id === input.id);
   if (!old) throw new Error(`No commitment ${input.id}`);
-  if (input.status === 'done' && !input.evidence && !old.evidence) throw new Error('Closing as done needs evidence: what was observed that proves it.');
+  if (input.status && closed(input.status) && input.status !== old.status && !closeProven(input.evidence ?? '', old.links?.prs, said, old.createdAt)) throw new Error(CLOSE_REFUSAL);
   const at = iso(now), due = dueAt(input, now), choices = choicesOf(input.choices), links = linksOf(input.links, old.links);
   const project = projectOf(input.project), { choices: oldChoices, links: _links, project: oldProject, ...rest } = old;
   const updated: Commitment = {
@@ -413,16 +430,16 @@ function listText(dir: string, all: boolean, now: number) {
   }).join('\n');
 }
 
-type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(id: string): boolean; latestSource?(): string | undefined };
+type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(id: string): boolean; latestSource?(): string | undefined; operatorSaid?: OperatorCheck };
 
 /** `onWaiting` fires once per change into waiting on the operator, so he hears at once that his step is due, not at the run's end. */
 export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   return {
     name: 'commitments', label: 'Commitments',
-    description: 'Promises: source is a message id or latest; done needs evidence. Attach a read-only probe to each commitment that verifies its own effect. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
+    description: 'Promises: source is a message id or latest; done/dropped evidence: PR/commit URL or operator: "his words". Probe: read-only effect check. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
     parameters: params,
     async execute(_id: string, args: Params) {
-      const { dir, sourceExists, latestSource } = owner(), now = Date.now();
+      const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
       if (args.action === 'list') return result(listText(dir, args.all === true, now));
       if (args.action === 'add') {
         if (!args.text?.trim()) throw new Error('add needs text');
@@ -441,7 +458,7 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
       const old = readCommitments(dir).find(c => c.id === args.id);
       const refusal = old && overdueRefusal(old, { ...args, id: args.id }, now);
       if (refusal) throw new Error(refusal);
-      const item = updateCommitment(dir, { ...args, id: args.id }, now);
+      const item = updateCommitment(dir, { ...args, id: args.id }, now, operatorSaid);
       if (args.progress || args.evidence || args.status) onProgress();
       onChange();
       if (item.status === 'waiting_operator' && old?.status !== 'waiting_operator') onWaiting(item);

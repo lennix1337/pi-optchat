@@ -87,3 +87,7 @@ test('the retro prompt asks for new measured findings, not the day\'s shipped fi
   assert.match(p, /order -> merge time/);
   assert.match(p, /npm run replay/);
 });
+
+test('the retro turns every apology of the day into a guard or test', () => {
+  assert.match(retroPrompt('2026-12-10'), /apology or admitted mistake.*guard or test.*never a promise/s);
+});

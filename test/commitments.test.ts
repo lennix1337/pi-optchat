@@ -18,9 +18,38 @@ test('a commitment is added, shown in the turn block with age and deadline in UT
     const block = commitmentsContext(readCommitments(dir), T0 + 30 * 60_000);
     assert.match(block, /Open commitments \(1/);
     assert.match(block, new RegExp(`${c.id} \\[optchat · open · 30m old, due 19:30 \\(in 1h\\)\\] Merge PR #31 after CI — next: wait CI`));
-    assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /needs evidence/);
-    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED abc123' }, T0 + 60_000);
+    assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /PR or commit link/);
+    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED https://github.com/o/r/pull/31' }, T0 + 60_000);
     assert.equal(commitmentsContext(readCommitments(dir), T0 + 120_000), '', 'nothing open, nothing in the prompt');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('closing or dropping needs a merged PR or commit link, or the operator quoted', () => {
+  const dir = temp();
+  try {
+    const a = addCommitment(dir, { text: 'a', source: '1', next: 'x' }, T0), b = addCommitment(dir, { text: 'b', source: '1', next: 'x' }, T0);
+    const c = addCommitment(dir, { text: 'c', source: '1', next: 'x' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'done', evidence: 'tests pass, looks done' }, T0), /PR or commit link that shipped it/);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped' }, T0), /PR or commit link that shipped it/);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator asked why it is here' }, T0), /operator's order quoted/);
+    updateCommitment(dir, { id: a.id, status: 'done', evidence: 'merged https://github.com/o/r/commit/abc1234' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "ok"' }, T0), /operator's order quoted/, 'a two-letter quote is not an order');
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0), /operator's order quoted/, 'without a check of his messages a quote never closes');
+    const said = (quote: string, since: string) => since === b.createdAt && 'pode, remove esse compromisso'.includes(quote);
+    assert.throws(() => updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "pode, remove"' }, T0, said), /operator's order quoted/, 'a two-word quote is not an order');
+    updateCommitment(dir, { id: b.id, status: 'dropped', evidence: 'operator: "remove esse compromisso"' }, T0, said);
+    updateCommitment(dir, { id: c.id, status: 'done', evidence: 'https://github.com/o/r/pull/7 MERGED' }, T0);
+    assert.deepEqual(readCommitments(dir).map(i => i.status), ['done', 'dropped', 'done']);
+    assert.throws(() => updateCommitment(dir, { id: a.id, status: 'dropped', evidence: 'never mind' }, T0), /PR or commit link that shipped it/, 'done -> dropped needs proof too');
+    const d = addCommitment(dir, { text: 'd', source: '1', next: 'x', links: { prs: ['o/r#9'] } }, T0);
+    assert.throws(() => updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/7' }, T0), /linked PRs/, 'an unrelated PR does not close a PR-linked item');
+    assert.throws(() => updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/commit/abc1234' }, T0), /linked PRs/, 'a commit does not close a PR-linked item');
+    updateCommitment(dir, { id: d.id, status: 'done', evidence: 'https://github.com/o/r/pull/9 merged' }, T0);
+    const e = addCommitment(dir, { text: 'e', source: '1', next: 'x' }, T0);
+    updateCommitment(dir, { id: e.id, status: 'done', evidence: 'https://github.com/o/r/pull/3' }, T0);
+    updateCommitment(dir, { id: e.id, status: 'open' }, T0);
+    assert.throws(() => updateCommitment(dir, { id: e.id, status: 'dropped' }, T0), /PR or commit link/, 'old proof of done does not justify a drop');
+    assert.throws(() => updateCommitment(dir, { id: e.id, status: 'done' }, T0), /PR or commit link/, 'a reopened item needs fresh proof');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -234,5 +263,18 @@ test('readCommitments caches by stat and does not re-read unchanged commitments.
     assert.ok(commitmentsReadBytes > before, 'updated commitments.json must be re-read');
     rmSync(join(dir, COMMITMENTS_FILE));
     assert.deepEqual(readCommitments(dir), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a close that quotes the operator needs words he really wrote', async () => {
+  const dir = temp();
+  const tool = commitmentsTool(() => ({ dir, sourceExists: id => id === '5', operatorSaid: quote => 'pode, remove esse compromisso'.includes(quote.toLowerCase()) }), () => {});
+  try {
+    const add = async () => /c_[0-9a-f]{6}/.exec((await tool.execute('a', { action: 'add', text: 'Panel', source: '5' })).content[0]!.text)![0];
+    const forged = await add();
+    await assert.rejects(tool.execute('b', { action: 'update', id: forged, status: 'dropped', evidence: 'operator: "pode fechar tudo"' }), /operator's order quoted/);
+    const real = await add();
+    await tool.execute('c', { action: 'update', id: real, status: 'dropped', evidence: 'operator: "remove esse compromisso"' });
+    assert.equal(readCommitments(dir).find(item => item.id === real)?.status, 'dropped');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

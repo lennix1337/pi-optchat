@@ -84,7 +84,7 @@ test('the next due is the soonest open future one', () => {
 });
 
 const temp = () => mkdtempSync(join(tmpdir(), 'due-'));
-const toolOf = (dir: string) => commitmentsTool(() => ({ dir, sourceExists: () => true }));
+const toolOf = (dir: string) => commitmentsTool(() => ({ dir, sourceExists: () => true, operatorSaid: quote => quote === 'remove este item' }));
 const run = (dir: string, args: Record<string, unknown>) => toolOf(dir).execute('t', args as never);
 
 
@@ -124,8 +124,8 @@ test('each allowed move on an item overdue 24 h+ goes through', async () => {
   const dir = temp();
   try {
     const done = overdueItem(dir, 30), dropped = overdueItem(dir, 30), blocked = overdueItem(dir, 30), asked = overdueItem(dir, 30);
-    await run(dir, { action: 'update', id: done.id, status: 'done', evidence: 'gh pr view: MERGED' });
-    await run(dir, { action: 'update', id: dropped.id, status: 'dropped' });
+    await run(dir, { action: 'update', id: done.id, status: 'done', evidence: 'gh pr view: MERGED https://github.com/o/r/pull/3' });
+    await run(dir, { action: 'update', id: dropped.id, status: 'dropped', evidence: 'operator: "remove este item"' });
     await run(dir, { action: 'update', id: blocked.id, status: 'blocked', progress: 'needs the key' });
     await run(dir, { action: 'update', id: asked.id, choices: ['go', 'stop'], status: 'waiting_operator' });
     const by = Object.fromEntries(readCommitments(dir).map(c => [c.id, c]));

@@ -89,7 +89,7 @@ test('accept ships the clean branch once, links the PR to the commitments of the
   const linked = addCommitment(fx.commitments, { text: 'Entregar o worker', source: 's', links: { runs: ['run-1'] } });
   const other = addCommitment(fx.commitments, { text: 'Outro', source: 's', links: { runs: ['run-2'] } });
   const done = addCommitment(fx.commitments, { text: 'Feito', source: 's', links: { runs: ['run-1'] } });
-  updateCommitment(fx.commitments, { id: done.id, status: 'done', evidence: 'ok' });
+  updateCommitment(fx.commitments, { id: done.id, status: 'done', evidence: 'https://github.com/o/r/pull/1' });
   fx.crew.propose('harness', 'run-1', '- LINHA_DA_MEMORIA');
   const text = (await crewTool(() => fx.crew, () => ({ commitmentsDir: fx.commitments, ship: fx.deps.ship })).execute('id', { action: 'accept', run: 'run-1', title: 'feat: dois commits', text: 'Problema, mudança, evidência.' })).content[0].text;
   assert.equal(fx.calls.length, 1, 'ship ran once');

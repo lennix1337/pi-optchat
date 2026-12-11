@@ -101,3 +101,13 @@ test('ps accepts a process measurement by pid or name and nothing else', () => f
     assert.throws(() => addCommitment(dir, { text: 'verify', source: 'test', probe: { argv, expect: 'ok' } }, now), /probe/i, argv.join(' '));
   }
 }));
+test('the close trap leaves the machine-proven paths open: a passing probe and a supersede still close', () => fixture(async dir => {
+  const probed = addCommitment(dir, { text: 'verify', source: 'test', probe }, now);
+  assert.throws(() => updateCommitment(dir, { id: probed.id, status: 'done', evidence: 'looks fine' }, now), /PR or commit link that shipped it/, 'a hand close without proof is refused');
+  await runProbes(dir, now, async () => ({ output: 'CLEAN', ok: true }));
+  const old = addCommitment(dir, { text: 'deploy Friday', source: 'test', owner: 'operator' }, now);
+  addCommitment(dir, { text: 'deploy Monday', source: 'test', owner: 'operator', supersedes: old.id }, now + 1);
+  const status = (id: string) => readCommitments(dir).find(item => item.id === id)!.status;
+  assert.equal(status(probed.id), 'done');
+  assert.equal(status(old.id), 'dropped');
+}));
