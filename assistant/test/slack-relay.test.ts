@@ -410,6 +410,11 @@ test('Home Fleet button opens the fleet modal for the operator only, from the Ho
   assert.equal(view.type, 'modal');
   for (const part of ['*Dara*', 'rodando', '<#C0DENTAI>', 'não lidas', 'Nexo &lt;x&gt;', 'parado', 'nenhum']) assert.ok(text.includes(part), part);
   assert.match(JSON.stringify(fleetView([])), /Nenhum bot configurado/);
+  const many = fleetView(Array.from({ length: 95 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, channels: ['C0X', 'x><y'], running: null, unread: null })));
+  const blocks = many.blocks as unknown[];
+  assert.equal(blocks.length, 91);
+  assert.match(JSON.stringify(blocks.at(-1)), /E mais 5 bots/);
+  assert.ok(JSON.stringify(blocks[0]).includes('`x&gt;&lt;y`') && !JSON.stringify(blocks[0]).includes('<#x>'));
   const slack = fakeSlack();
   await new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch }).openView('TR1', view);
   assert.match(slack.calls[0].url, /views\.open$/);

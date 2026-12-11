@@ -389,14 +389,18 @@ export const HOME_ACTIONS: Readonly<Record<string, 'status' | 'parar' | 'aprovar
   optchat_home_status: 'status', optchat_home_stop: 'parar', optchat_home_approve: 'aprovar', optchat_home_more: 'tudo', optchat_home_less: 'menos' };
 /** The Home's Fleet button: opens a modal with every bot of the fleet, without going through the chat. */
 export const HOME_FLEET = 'optchat_home_fleet';
+// external: Slack caps a modal at 100 blocks.
+const FLEET_MAX = 90;
 export type FleetBot = { id: string; name: string; channels: string[]; running: boolean | null; unread: boolean | null };
 
 /** The Fleet modal: one line per bot with its process state, channels and unread messages. */
 export function fleetView(bots: readonly FleetBot[]): Record<string, unknown> {
   const state = (running: boolean | null) => running === true ? ':large_green_circle: rodando' : running === false ? ':red_circle: parado' : ':white_circle: desconhecido';
   const line = (b: FleetBot) => [`*${homeEscape(b.name)}* \`${homeEscape(b.id)}\` · ${state(b.running)}`,
-    `Canais: ${b.channels.length ? b.channels.map(c => `<#${c}>`).join(' ') : 'nenhum'}${b.unread ? ' · mensagens não lidas' : ''}`].join('\n');
-  const blocks = bots.length ? bots.slice(0, 50).map(b => homeSection(line(b))) : [homeSection('Nenhum bot configurado: só o coordenador está ativo.')];
+    `Canais: ${b.channels.length ? b.channels.map(c => /^[A-Z0-9]+$/.test(c) ? `<#${c}>` : `\`${homeEscape(c)}\``).join(' ') : 'nenhum'}${b.unread ? ' · mensagens não lidas' : ''}`].join('\n');
+  const shown = bots.slice(0, FLEET_MAX).map(b => homeSection(line(b)));
+  const blocks = !bots.length ? [homeSection('Nenhum bot configurado: só o coordenador está ativo.')]
+    : bots.length > FLEET_MAX ? [...shown, homeSection(`E mais ${bots.length - FLEET_MAX} bots: veja o painel Fleet no navegador.`)] : shown;
   return { type: 'modal', title: plain('Fleet'), close: plain('Fechar'), blocks };
 }
 /** An answer the operator taps under an item that waits on him: queued as his DM reply, the button's value. */
