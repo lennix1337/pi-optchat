@@ -223,6 +223,24 @@ test('bot launches apply explicit and default caps to the existing refreshTokens
 });
 
 
+const bootBudgetMs = 18_000;
+test('jiti compiles the extension once, so the timed boot test measures the boot and not a cold cache', { timeout: 90_000 }, async t => {
+  const { dir, home } = profiles(t);
+  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+  const agent = join(home, 'agent');
+  mkdirSync(agent);
+  const launch = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:1', token: 'test-token' });
+  const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, stdio: 'pipe',
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, HOME: home, USERPROFILE: home,
+      PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: 'atlas', OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
+      OPTCHAT_BOT_ENDPOINT: launch.env.OPTCHAT_BOT_ENDPOINT, OPTCHAT_BOT_TOKEN: launch.env.OPTCHAT_BOT_TOKEN } });
+  const closed = once(child, 'close');
+  const deadline = setTimeout(() => child.kill(), 80_000);
+  child.stdout.resume(); child.stderr.resume();
+  child.stdin.end();
+  try { await closed; } finally { clearTimeout(deadline); }
+});
+
 test('Pi CLI boots the two generated RPC specs offline, in their own profiles', { timeout: 25_000 }, async t => {
   const { dir, home } = profiles(t);
   const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
@@ -237,7 +255,7 @@ test('Pi CLI boots the two generated RPC specs offline, in their own profiles', 
     const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, env, stdio: 'pipe' });
     const started = Date.now();
     const closed = once(child, 'close');
-    const deadline = setTimeout(() => child.kill(), 18_000);
+    const deadline = setTimeout(() => child.kill(), bootBudgetMs);
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', value => { stderr += value; });
     const records: Record<string, unknown>[] = [];
