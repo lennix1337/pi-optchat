@@ -404,6 +404,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   const { ChannelLedger } = await import('./channels/inbound.ts');
   const { SlackChannel } = await import('./channels/slack.ts');
   const { SlackSocket } = await import('./channels/slack-socket.ts');
+  const { fleetView } = await import('./channels/slack-relay.ts');
   const ledgerPath = join(dirname(config.databasePath), 'channels.sqlite');
   prepareDatabase(ledgerPath);
 
@@ -412,6 +413,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   ledger.replaceSenders('slack', settings.team, settings.operators, 'operador', authority);
   let botProcesses: { stop(): void } | undefined;
   let bridge: import('./http/server.ts').SlackBridge | undefined;
+  let openFleet: ((triggerId: string) => void) | undefined;
   let held: string[] = [];
   let openRelay: { close(): void } | undefined;
   try {
@@ -431,10 +433,14 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       held = heldByFleet(relay, fleet, message => console.warn(message));
       poster.adopt(held);
       relay.attach(poster);
+      openFleet = (trigger: string) => {
+        const failed = (error: unknown) => console.warn('Fleet modal not opened:', error instanceof Error ? error.message.slice(0, 120) : 'views_open_failed');
+        try { void poster.openView(trigger, fleetView(bots?.status() ?? [])).catch(failed); } catch (error) { failed(error); }
+      };
       bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
     }
     const relayChannels = new Set(Object.values(settings.channels ?? {}));
-    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
+    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}), ...(openFleet ? { openFleet } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
     const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
     socket.start();
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];
