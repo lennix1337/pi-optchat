@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SlackChannel } from '../src/channels/slack.ts';
-import { SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
+import { fleetView, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -394,6 +394,28 @@ test('App Home buttons become the operator\'s DM commands; Aprovar answers the n
   } finally { r.close(); }
 });
 
+test('Home Fleet button opens the fleet modal for the operator only, from the Home', async () => {
+  const f = channelFixture();
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const opened: string[] = [];
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }), openFleet: t => opened.push(t), reviewLink: () => '' });
+  try {
+    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000100', { trigger_id: 'TR1' })).outcome, 'responded');
+    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000200', { trigger_id: 'TR2', user: { id: 'U0STRANGER' } })).outcome, 'unauthorized_sender');
+    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000300', { trigger_id: 'TR3', view: { type: 'modal' } })).outcome, 'ignored');
+    assert.deepEqual(opened, ['TR1']);
+  } finally { f.close(); }
+  const view = fleetView([{ id: 'dara', name: 'Dara', channels: ['C0DENTAI'], running: true, unread: true }, { id: 'nexo', name: 'Nexo <x>', channels: [], running: false, unread: null }]);
+  const text = JSON.stringify(view);
+  assert.equal(view.type, 'modal');
+  for (const part of ['*Dara*', 'rodando', '<#C0DENTAI>', 'não lidas', 'Nexo &lt;x&gt;', 'parado', 'nenhum']) assert.ok(text.includes(part), part);
+  assert.match(JSON.stringify(fleetView([])), /Nenhum bot configurado/);
+  const slack = fakeSlack();
+  await new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch }).openView('TR1', view);
+  assert.match(slack.calls[0].url, /views\.open$/);
+  assert.equal(slack.calls[0].body.trigger_id, 'TR1');
+});
+
 test('HTTP: the Home carries Status agora, Parar (with confirm) while working and Aprovar for a waiting call; old bodies still work', async () => {
   const slack = fakeSlack();
   const r = relayFixture();
@@ -405,11 +427,11 @@ test('HTTP: the Home carries Status agora, Parar (with confirm) while working an
   const ids = (i: number) => (slack.calls[i].body.view as { blocks: { elements?: { action_id: string; value: string; confirm?: unknown }[] }[] }).blocks.flatMap(b => b.elements ?? []);
   try {
     assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Livre' }) })).status, 200);
-    assert.deepEqual(ids(0).map(e => e.action_id), ['optchat_home_status']);
+    assert.deepEqual(ids(0).map(e => e.action_id), ['optchat_home_status', 'optchat_home_fleet']);
     assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Trabalhando', working: true, approval: POST_TS }) })).status, 200);
-    assert.deepEqual(ids(1).map(e => e.action_id), ['optchat_home_approve', 'optchat_home_status', 'optchat_home_stop']);
+    assert.deepEqual(ids(1).map(e => e.action_id), ['optchat_home_approve', 'optchat_home_status', 'optchat_home_fleet', 'optchat_home_stop']);
     assert.equal(ids(1)[0].value, POST_TS);
-    assert.ok(ids(1)[2].confirm, 'Parar asks before stopping');
+    assert.ok(ids(1)[3].confirm, 'Parar asks before stopping');
     for (const body of [{ text: 'x', working: 'yes' }, { text: 'x', approval: 'nope' }, { text: 'x', extra: 1 }])
       assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).status, 400, JSON.stringify(body));
   } finally { await new Promise(done => server.close(done)); r.close(); }

@@ -387,6 +387,18 @@ export const CHOICE_MIN = 2, CHOICE_MAX = 5, CHOICE_LABEL_MAX = 75, SESSION_ALLO
 /** App Home buttons, each queued as the DM text the operator could have typed (`optchat_home_approve` in the approval's thread). */
 export const HOME_ACTIONS: Readonly<Record<string, 'status' | 'parar' | 'aprovar' | 'tudo' | 'menos'>> = {
   optchat_home_status: 'status', optchat_home_stop: 'parar', optchat_home_approve: 'aprovar', optchat_home_more: 'tudo', optchat_home_less: 'menos' };
+/** The Home's Fleet button: opens a modal with every bot of the fleet, without going through the chat. */
+export const HOME_FLEET = 'optchat_home_fleet';
+export type FleetBot = { id: string; name: string; channels: string[]; running: boolean | null; unread: boolean | null };
+
+/** The Fleet modal: one line per bot with its process state, channels and unread messages. */
+export function fleetView(bots: readonly FleetBot[]): Record<string, unknown> {
+  const state = (running: boolean | null) => running === true ? ':large_green_circle: rodando' : running === false ? ':red_circle: parado' : ':white_circle: desconhecido';
+  const line = (b: FleetBot) => [`*${homeEscape(b.name)}* \`${homeEscape(b.id)}\` · ${state(b.running)}`,
+    `Canais: ${b.channels.length ? b.channels.map(c => `<#${c}>`).join(' ') : 'nenhum'}${b.unread ? ' · mensagens não lidas' : ''}`].join('\n');
+  const blocks = bots.length ? bots.slice(0, 50).map(b => homeSection(line(b))) : [homeSection('Nenhum bot configurado: só o coordenador está ativo.')];
+  return { type: 'modal', title: plain('Fleet'), close: plain('Fechar'), blocks };
+}
 /** An answer the operator taps under an item that waits on him: queued as his DM reply, the button's value. */
 export const HOME_CHOICE = 'optchat_home_choice';
 /** The Home's text budget, split into Slack sections of at most SECTION_MAX. */
@@ -479,7 +491,7 @@ export function homeBlocks(text: string, options: HomeOptions = {}): unknown[] {
   if (!waiting && !options.approval && !options.choices?.length) blocks.push(homeSection('Nada esperando você'));
   blocks.push(...runningBlocks(options.team), ...remainingBlocks(text), ...quotaBlocks(text));
   blocks.push(...settingBlocks(options.settings));
-  const actions = [button('optchat_home_status', 'Status agora'), ...options.fold === 'more' ? [button('optchat_home_more', 'Ver tudo')] : options.fold === 'less' ? [button('optchat_home_less', 'Ver menos')] : [], ...options.working ? [button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { title: { type: 'plain_text', text: 'Parar o trabalho?' }, text: { type: 'plain_text', text: 'Interrompe o que estou fazendo agora, como Esc no terminal.' }, confirm: { type: 'plain_text', text: 'Parar' }, deny: { type: 'plain_text', text: 'Continuar' } } })] : []];
+  const actions = [button('optchat_home_status', 'Status agora'), button(HOME_FLEET, 'Fleet'), ...options.fold === 'more' ? [button('optchat_home_more', 'Ver tudo')] : options.fold === 'less' ? [button('optchat_home_less', 'Ver menos')] : [], ...options.working ? [button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { title: { type: 'plain_text', text: 'Parar o trabalho?' }, text: { type: 'plain_text', text: 'Interrompe o que estou fazendo agora, como Esc no terminal.' }, confirm: { type: 'plain_text', text: 'Parar' }, deny: { type: 'plain_text', text: 'Continuar' } } })] : []];
   blocks.push({ type: 'actions', elements: actions });
   if (options.imageFile) blocks.push(homeHeader('Equipe'), { type: 'image', slack_file: { id: options.imageFile }, alt_text: 'Diagrama dos trabalhos em andamento' });
   return blocks.slice(0, 100);
@@ -792,6 +804,11 @@ export class SlackPoster {
     const cards = blocks.filter(block => Array.isArray(block.fields)).length;
     console.info(`${new Date().toISOString()} App Home published, ${options.graph ? `diagram ${imageFile ? 'attached' : 'missing'}, ` : ''}${blocks.length} blocks, ${cards} quota cards`);
     if (replaced) await this.call(`${API}files.delete`, { file: replaced }).catch(() => console.warn('App Home: previous diagram not deleted'));
+  }
+
+  /** Opens a modal for the button tap whose `trigger_id` Slack sent (valid for 3 s). */
+  async openView(triggerId: string, view: Record<string, unknown>): Promise<void> {
+    await this.call(`${API}views.open`, { trigger_id: triggerId, view });
   }
 
   /** Saves a Slack-hosted file under `<dir>/slack-files`, so the agent can read an image or transcribe audio. */
