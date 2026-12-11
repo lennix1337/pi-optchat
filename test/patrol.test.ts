@@ -86,7 +86,8 @@ test('an item overdue 24 h+ takes only the three moves from a patrol: a note alo
 test('a patrol closes with evidence, and cannot close without it', async () => {
   const s = store();
   try {
-    await assert.rejects(s.tool.execute('t', { action: 'update', id: s.mine.id, status: 'done' }), /evidence/i);
+    await assert.rejects(s.tool.execute('t', { action: 'update', id: s.mine.id, status: 'done' }), /PR or commit link that shipped it/);
+    await assert.rejects(s.tool.execute('t', { action: 'update', id: s.mine.id, status: 'done', evidence: 'operator: "pode fechar isso agora"' }), /PR or commit link that shipped it/, 'the patrol has no check of his messages, so a quote never closes here');
     await s.tool.execute('t', { action: 'update', id: s.mine.id, status: 'done', evidence: 'merged https://github.com/o/r/pull/5' });
     assert.equal(readCommitments(s.dir).find(c => c.id === s.mine.id)!.status, 'done');
     assert.deepEqual(s.escalated, [], 'closing is not an escalation');

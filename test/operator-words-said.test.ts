@@ -16,4 +16,7 @@ test('operatorSaid finds only his own words, written after the given time', () =
   assert.equal(operatorSaid(root, 'remove esse compromisso', since), false, 'said before the item existed');
   assert.equal(operatorSaid(root, 'remove esse compromisso', '2026-10-01T00:00:00.000Z'), true, 'spacing is ignored');
   assert.equal(operatorSaid(root, 'pode fechar o painel', since), false, 'my own reply is not his order');
+  assert.equal(operatorSaid(root, 'Pode, faz as 3', '2026-11-03T06:59:59-03:00'), true, 'an offset time compares as an instant');
+  assert.equal(operatorSaid(root, 'Pode, faz as 3', '2026-11-03T07:00:01-03:00'), false, 'one second after he wrote it');
+  assert.equal(operatorSaid(root, 'Pode, faz as 3', 'not a date'), false, 'an unreadable time never passes');
 });

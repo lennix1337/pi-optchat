@@ -26,7 +26,7 @@ export function latestOperatorMessage(root: readonly Entry[], hidden?: (i: numbe
 
 /** Whether the operator himself wrote these words in a message dated at or after `since` (case and spacing ignored). */
 export function operatorSaid(root: readonly Entry[], quote: string, since: string, hidden?: (i: number) => boolean): boolean {
-  const want = quote.replace(/\s+/g, ' ').trim().toLowerCase();
-  if (!want) return false;
-  return root.some((entry, i) => entry?.kind === 'user' && !entry.origin && entry.date >= since && !hidden?.(i) && (operatorWords(entry.text) ?? '').replace(/\s+/g, ' ').toLowerCase().includes(want));
+  const from = Date.parse(since), want = quote.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!want || Number.isNaN(from)) return false;
+  return root.some((entry, i) => entry?.kind === 'user' && !entry.origin && Date.parse(entry.date) >= from && !hidden?.(i) && (operatorWords(entry.text) ?? '').replace(/\s+/g, ' ').toLowerCase().includes(want));
 }
