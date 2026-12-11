@@ -26,6 +26,14 @@
     "precision": "Literal pipeline to tail/grep/head and literal rc=$?."
   },
   {
+    "id": "pc-heavy-build",
+    "quote": "mano como que essa porra de release nao saiu ainda? para de rodar ai to tentando jogar",
+    "date": "27/11",
+    "scope": "bash or shell_start call",
+    "detector": "pc-heavy-build",
+    "precision": "Calls running a PC .cmd job via pc-task.mjs, cargo/rustc over ssh pc, or release.ps1/build.ps1; flags candidates, does not know whether he is gaming or ordered the build."
+  },
+  {
     "id": "weaken-test",
     "guardedAt": "2026-11-22T19:15:00Z",
     "quote": "não mascarar o erro; timing tests never loosened",
