@@ -19,6 +19,8 @@ const cases: [string, object, object][] = [
  ['pc-heavy-build', call('bash',{command:'powershell.exe -File release.ps1 -Version 1.0.0'}), call('bash',{command:'ssh pc dir; cargo build; echo pc-task.mjs job.cmd'})],
  ['pc-heavy-build', call('bash',{command:'ssh -p 2222 pc cargo build'}), call('bash',{command:'echo pc-task.mjs job.cmd'})],
  ['pc-heavy-build', call('bash',{command:'ssh pc cargo build'}), call('bash',{command:'ssh pc-backup cargo build'})],
+ ['pc-heavy-build', call('bash',{command:'ssh -o StrictHostKeyChecking=no pc rustc main.rs'}), call('bash',{command:'ssh pc dir'})],
+ ['pc-heavy-build', call('bash',{command:'cd proj && pwsh -File build.ps1'}), call('bash',{command:'ls build.ps1'})],
  ['pc-heavy-build', call('bash',{command:'pwsh -File release.ps1'}), call('bash',{command:'echo powershell.exe -File release.ps1; ssh pc echo cargo'})],
  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
