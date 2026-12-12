@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crewWakeNote, missionProjects } from '../src/crew.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, withWakeNotes } from '../src/heartbeat.ts';
+import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, composeWakeBody, withWakeNotes } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { lastRunsOf, projectDigests, signals, stalledMissions } from '../src/wake-signals.ts';
 
@@ -189,4 +189,11 @@ test('wake notes (quota pace, parked work) are appended one per line and skipped
   const signal = signalWakeText(15, DEFAULT_HEARTBEAT, 'note');
   assert.equal(withWakeNotes(signal, undefined, ''), signal);
   assert.equal(withWakeNotes('base', 'pace', undefined, 'parked'), 'base\npace\nparked');
+});
+
+test('composeWakeBody: both triggers carry pace and parked notes; only the build wake adds the signal note, and the other text is never built', () => {
+  const boom = () => { throw new Error('built the wake that was not taken'); };
+  assert.equal(composeWakeBody('signal', () => 'S', boom, 'note', 'pace', 'parked'), 'S\npace\nparked');
+  assert.equal(composeWakeBody('idle', boom, () => 'B', 'note', 'pace', undefined), 'B\nnote\npace');
+  assert.equal(composeWakeBody('idle', boom, () => 'B', '', undefined, undefined), 'B');
 });
