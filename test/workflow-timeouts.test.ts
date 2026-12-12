@@ -21,7 +21,7 @@ test("a job that calls a reusable workflow is exempt: GitHub rejects timeout-min
 });
 
 test("a timeout followed by a comment or given as an expression counts", () => {
-  const text = "jobs:\n  a:\n    timeout-minutes: 5 # short\n    runs-on: x\n  b:\n    timeout-minutes: ${{ inputs.t }}\n    runs-on: x\n";
+  const text = "name: x\njobs:\n  a:\n    timeout-minutes: 5 # short\n    runs-on: x\n  b:\n    timeout-minutes: ${{ inputs.t }}\n    runs-on: x\n";
   assert.deepEqual(jobsWithoutTimeout(text), []);
 });
 
