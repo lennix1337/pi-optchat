@@ -1053,8 +1053,47 @@ test('refuses flags that would force a push, skip hooks or merge as admin', t =>
     const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
     assert.equal(r.code, 2, flag);
     assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.doesNotMatch(JSON.stringify(r.out), /quis dizer/, flag);
   }
+  assert.match(JSON.stringify(ship(fx, ['-m', 'x', 'a.txt', '--delete-branch']).out), /ship não apaga branches/);
   assert.deepEqual(fx.ghCalls(), []);
+});
+
+test('an unknown flag names the closest valid one', t => {
+  const fx = fixture(); t.after(fx.close);
+  for (const [flag, want] of [['--pr-title', '--title'], ['--bodyfile', '--body-file'], ['--dryrun', '--dry-run']] as const) {
+    const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
+    assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.match(r.out.hint, new RegExp(`quis dizer ${want}\\?`), flag);
+  }
+  const far = ship(fx, ['-m', 'x', 'a.txt', '--zzzzzz']);
+  assert.doesNotMatch(far.out.hint, /quis dizer/);
+});
+
+test('a mistyped bypass flag is never suggested', t => {
+  const fx = fixture(); t.after(fx.close);
+  for (const flag of ['--no-verfy', '--forcee', '--skip-reviw', '--allow-rule', '--direct-mian', '--admn']) {
+    const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
+    assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.doesNotMatch(r.out.hint, /quis dizer/, flag);
+  }
+});
+
+test('an ambiguous prefix picks the flag with the smaller edit distance', t => {
+  const fx = fixture(); t.after(fx.close);
+  const r = ship(fx, ['-m', 'x', 'a.txt', '--bod']);
+  assert.match(r.out.hint, /quis dizer --body\?/);
+});
+
+test('every flag the parser accepts is suggestable or a declared bypass', () => {
+  const src = readFileSync(new URL('../scripts/ship.mjs', import.meta.url), 'utf8');
+  const parsed = [...src.slice(src.indexOf('function parseArgs')).matchAll(/arg === '(--[a-z-]+)'/g)].map(m => m[1]);
+  const suggested = (src.match(/const SUGGESTED_FLAGS = \[([^\]]+)\]/) as RegExpMatchArray)[1].match(/--[a-z-]+/g) as string[];
+  const bypass = ['--allow-rules', '--skip-review', '--direct-main'];
+  assert.ok(parsed.length > 20);
+  assert.deepEqual(parsed.filter(f => !suggested.includes(f) && !bypass.includes(f) && f !== '--help' ), []);
+  assert.deepEqual(suggested.filter(f => bypass.includes(f)), []);
+  assert.deepEqual(suggested.filter(f => f !== '--message' && !parsed.includes(f)), []);
 });
 
 test('refuses paths without -m before staging anything', t => {

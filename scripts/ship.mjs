@@ -25,6 +25,36 @@ const EXIT = { queued: 0, merged: 0, synced: 0, pr_open: 0, pushed: 0, dry_run: 
 const FORBIDDEN_HINT = {
   '--force': 'ship não força push', '-f': 'ship não força push', '--force-with-lease': 'ship não força push',
   '--no-verify': 'ship não pula hooks', '--admin': 'merge com --admin é decisão do operador',
+  '--delete-branch': 'ship não apaga branches',
+};
+const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
+const PROTECTED_FLAGS = [...Object.keys(FORBIDDEN_HINT), '--allow-rules', '--skip-review', '--direct-main'];
+const flagLetters = flag => flag.replace(/-/g, '');
+const editDistance = (a, b) => {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length];
+};
+const closestFlag = arg => {
+  const typed = flagLetters(arg);
+  if (typed.length < 3) return undefined;
+  const score = flag => {
+    const known = flagLetters(flag);
+    const distance = editDistance(typed, known);
+    const contained = known.length >= 3 && (typed.includes(known) || known.startsWith(typed));
+    return { flag, distance, score: contained ? Math.min(distance, 1) : distance };
+  };
+  const best = SUGGESTED_FLAGS.map(score).sort((a, b) => a.score - b.score || a.distance - b.distance)[0];
+  const nearProtected = PROTECTED_FLAGS.some(flag => score(flag).score <= best.score);
+  return best.score <= 2 && !nearProtected ? best.flag : undefined;
+};
+const unknownFlagHint = arg => {
+  const close = closestFlag(arg);
+  return `flag desconhecida: ${arg}${close ? ` (quis dizer ${close}?)` : ''} (veja --help)`;
 };
 const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run] | --sync
   -m, --message TEXTO  assunto do commit (obrigatório com caminhos ou --all)
@@ -807,7 +837,7 @@ function parseArgs(argv) {
       if (opts.wait > 120) throw refuse('invalid_value', '--wait vai até 120 segundos');
     } else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--review-model') opts.reviewModel = true;
-    else if (arg.startsWith('-')) throw refuse('unknown_flag', FORBIDDEN_HINT[arg] ?? `flag desconhecida: ${arg} (veja --help)`);
+    else if (arg.startsWith('-')) throw refuse('unknown_flag', FORBIDDEN_HINT[arg] ?? unknownFlagHint(arg));
     else opts.paths.push(arg);
   }
   if (opts.help) return opts;
