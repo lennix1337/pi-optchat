@@ -17,7 +17,7 @@ function readOptions(args: string[], methods: string[], flags: string[]): boolea
 const GIT_COMMANDS = ['status', 'log', 'rev-parse', 'show', 'diff', 'describe'];
 const GIT_FLAGS = ['--', '--short', '--oneline', '--stat', '--name-only', '--no-ext-diff', '--no-pager', '--abbrev-ref', '--show-toplevel', '--verify', '--quiet'];
 const GH_COMMANDS: Record<string, string[]> = { run: ['list', 'view'], pr: ['view', 'checks', 'list'], issue: ['view', 'list'], release: ['view', 'list'] };
-const GH_FLAGS = ['--json', '--jq', '--limit', '--repo'];
+const GH_FLAGS = ['--json', '--jq', '--limit', '--repo', '-R', '-L'];
 const CURL_FLAGS = ['--silent', '--show-error', '--fail', '--head', '-I', '-s', '-S', '-f'];
 const PS_FIELDS = ['pid', 'rss', 'etime', 'etimes', 'pcpu', 'pmem', 'comm', 'vsz', 'nlwp'];
 const ACCEPTED = `git [-C dir] ${GIT_COMMANDS.join('|')} ${GIT_FLAGS.join(' ')} (log: -N, --max-count=N), git branch --list; `

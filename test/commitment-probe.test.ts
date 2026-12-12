@@ -78,7 +78,7 @@ test('update validates, and a modified stored probe is refused again before exec
   assert.equal(executed, false); assert.equal(findings.length, 1); assert.match(findings[0].line, /allowlist/);
 }));
 test('read-only forms are accepted; writes and script executables are rejected', () => fixture(async dir => {
-  for (const argv of [['git', 'status'], ['gh', 'pr', 'view', '12'], ['curl', 'https://example.com']]) {
+  for (const argv of [['git', 'status'], ['gh', 'pr', 'view', '12'], ['gh', 'pr', 'view', '12', '-R', 'owner/repo', '--json', 'state'], ['gh', 'run', 'list', '-L', '3'], ['curl', 'https://example.com']]) {
     assert.doesNotThrow(() => addCommitment(dir, { text: 'verify', source: 'test', probe: { argv, expect: 'ok' } }, now));
   }
   for (const argv of [['gh', 'pr', 'merge', '12'], ['gh', 'api', 'repos/x/y', '-X', 'DELETE'], ['curl', '-d', 'x', 'https://example.com'], ['git', 'push'], ['node', 'script.js'], ['pwsh', 'deploy-web.ps1']]) {
