@@ -1057,6 +1057,17 @@ test('refuses flags that would force a push, skip hooks or merge as admin', t =>
   assert.deepEqual(fx.ghCalls(), []);
 });
 
+test('an unknown flag names the closest valid one', t => {
+  const fx = fixture(); t.after(fx.close);
+  for (const [flag, want] of [['--pr-title', '--title'], ['--bodyfile', '--body-file'], ['--dryrun', '--dry-run']] as const) {
+    const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
+    assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.match(r.out.hint, new RegExp(`quis dizer ${want}\\?`), flag);
+  }
+  const far = ship(fx, ['-m', 'x', 'a.txt', '--zzzzzz']);
+  assert.doesNotMatch(far.out.hint, /quis dizer/);
+});
+
 test('refuses paths without -m before staging anything', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'a.txt');
