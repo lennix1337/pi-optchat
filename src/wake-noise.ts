@@ -3,12 +3,6 @@
 
 
 
-/**
- * A reply shaped like a memory line: `104704-112 OptChat ...`, `id+n|`, `user: ...; echo: ...`, or the date-and-id-range head the
- * compactor gives merged lines (`15/11 164384-387 OptChat: ...`, 15/11 17:12 wake: the model completed the view's last lines instead
- * of answering), or a line carrying the compactor's own wrapper or its "machine notice, not user words" wording.
- */
-/** A log header the compactor writes: `26/11-27/11 223752-223755 (...)` (message-id span, end often abbreviated) or `OptChat 223783 (project):` with a six-digit message id. A count or estimate (`1500-2000`, `10000-20000`) has fewer digits or a far wider span. */
 function memoryLogHeader(text: string): boolean {
   if (/^OptChat\s+\d{6,}\s+\([^)]*\):/u.test(text)) return true;
   const span = /^\d{1,2}\/\d{1,2}(?:-\d{1,2}\/\d{1,2})?\s+(\d{6,})-(\d+)\s+\(/u.exec(text);
@@ -18,6 +12,11 @@ function memoryLogHeader(text: string): boolean {
   return end >= Number(start) && end - Number(start) <= 2000;
 }
 
+/**
+ * A reply shaped like a memory line: `104704-112 OptChat ...`, `id+n|`, `user: ...; echo: ...`, or the date-and-id-range head the
+ * compactor gives merged lines (`15/11 164384-387 OptChat: ...`, 15/11 17:12 wake: the model completed the view's last lines instead
+ * of answering), or a line carrying the compactor's own wrapper or its "machine notice, not user words" wording.
+ */
 export function memoryShapedReply(reply: string): boolean {
   const text = reply.trim();
   return memoryLogHeader(text)
