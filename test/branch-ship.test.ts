@@ -1053,7 +1053,9 @@ test('refuses flags that would force a push, skip hooks or merge as admin', t =>
     const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
     assert.equal(r.code, 2, flag);
     assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.doesNotMatch(JSON.stringify(r.out), /quis dizer/, flag);
   }
+  assert.match(JSON.stringify(ship(fx, ['-m', 'x', 'a.txt', '--delete-branch']).out), /ship não apaga branches/);
   assert.deepEqual(fx.ghCalls(), []);
 });
 
