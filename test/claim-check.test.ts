@@ -128,7 +128,7 @@ test('a reply written as a memory line goes back once to be rewritten for the op
   assert.equal(memoryShapedReply('26/11-27/11 1500-2000 (estimativa): total de participantes.'), false);
   assert.equal(memoryShapedReply('26/11-27/11 100000-101000 (estimativa): total de participantes.'), false);
   assert.equal(memoryShapedReply('A expressão "not the user\'s order" significa que o merge veio do gitwatch.'), false);
-  assert.equal(memoryShapedReply('26/11 202496-5 (estimativa): total de participantes.'), false);
+  assert.equal(memoryShapedReply('26/11-27/11 202496-5 (estimativa): total de participantes.'), false);
   assert.equal(memoryShapedReply('OptChat 2026 (versão nova): já está no ar.'), false);
   assert.equal(memoryShapedReply('26/11-27/11 10000-20000 (estimativa): total de participantes.'), false);
   assert.equal(memoryShapedReply('OptChat 12345 (já reaberto): você pode continuar a conversa.'), false);
