@@ -16,6 +16,7 @@ concurrency: publish
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Gated: a run waits for the owner's approval, and npm only trusts this environment.
     environment: npm
     env:
