@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crewWakeNote, missionProjects } from '../src/crew.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText } from '../src/heartbeat.ts';
+import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, withWakeNotes } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { lastRunsOf, projectDigests, signals, stalledMissions } from '../src/wake-signals.ts';
 
@@ -183,4 +183,10 @@ test('a signal wake text names the signals and, when settling them changes nothi
 test('the Claude-share radar line does not change the digest when only its percentage and call count move', () => {
   const share = (pct: number, calls: number) => `## Claude share of model calls (last 24 h)\n- 19/11: anthropic ${pct}% of ${calls} calls (main and subagents)\n`;
   assert.deepEqual(projectDigests(radar(share(59, 406))), projectDigests(radar(share(58, 396))));
+});
+
+test('wake notes (quota pace, parked work) are appended one per line and skipped when empty, so signal wakes carry them too', () => {
+  const signal = signalWakeText(15, DEFAULT_HEARTBEAT, 'note');
+  assert.equal(withWakeNotes(signal, undefined, ''), signal);
+  assert.equal(withWakeNotes('base', 'pace', undefined, 'parked'), 'base\npace\nparked');
 });

@@ -261,6 +261,11 @@ ${list(plan.never)}
 Follow the operator's standing instructions. End with a short report of what you delivered; when you delivered nothing, end with no text.`;
 }
 
+/** Appends each non-empty note on its own line: the quota pace and parked-work notes reach every wake, signal wakes included. */
+export function withWakeNotes(text: string, ...notes: (string | undefined)[]) {
+  return notes.reduce<string>((all, note) => note ? `${all}\n${note}` : all, text);
+}
+
 /** The text of a wake that project signals started: what moved (`note`, from crewWakeNote), then the delivery rule, since a signal that
  * needs nothing still leaves a wake that must deliver (19/11), and the limits of a turn nobody is watching. */
 export function signalWakeText(idleMinutes: number, plan: HeartbeatPlan, note: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[]) {
