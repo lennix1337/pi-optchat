@@ -123,6 +123,8 @@ test('a reply written as a memory line goes back once to be rewritten for the op
   assert.equal(memoryShapedReply('OptChat 123 (que estava fechado) foi reaberto com sucesso.'), false);
   assert.equal(memoryShapedReply('26/11-27/11 1500 pessoas participaram.'), false);
   assert.equal(memoryShapedReply('26/11-27/11 1500-2000 pessoas (estimativa) participaram.'), false);
+  assert.equal(memoryShapedReply('26/11-27/11 1500-2000 (estimativa): total de participantes.'), false);
+  assert.equal(memoryShapedReply('OptChat 2026 (versão nova): já está no ar.'), false);
   assert.match(claimRetryText([], [], [], [], [], [], true), /memory summary line[\s\S]*Portuguese/);
   assert.doesNotMatch(claimRetryText(['#5 mesclado']), /memory summary line/);
 });
