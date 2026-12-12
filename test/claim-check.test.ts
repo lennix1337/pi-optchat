@@ -120,6 +120,9 @@ test('a reply written as a memory line goes back once to be rewritten for the op
   assert.equal(memoryShapedReply('O PR #602 foi mesclado às 18:16.'), false);
   assert.equal(memoryShapedReply('OptChat agora reabre a conversa sozinho.'), false);
   assert.equal(memoryShapedReply('OptChat 123 foi reaberto com sucesso.'), false);
+  assert.equal(memoryShapedReply('OptChat 123 (que estava fechado) foi reaberto com sucesso.'), false);
+  assert.equal(memoryShapedReply('26/11-27/11 1500 pessoas participaram.'), false);
+  assert.equal(memoryShapedReply('26/11-27/11 1500-2000 pessoas (estimativa) participaram.'), false);
   assert.match(claimRetryText([], [], [], [], [], [], true), /memory summary line[\s\S]*Portuguese/);
   assert.doesNotMatch(claimRetryText(['#5 mesclado']), /memory summary line/);
 });
