@@ -9,7 +9,8 @@ function memoryLogHeader(text: string): boolean {
   if (!span) return false;
   const [start, end] = [span[1]!, span[2]!];
   const abbreviated = end.length < start.length;
-  const completed = Number(abbreviated ? start.slice(0, start.length - end.length) + end : end);
+  let completed = Number(abbreviated ? start.slice(0, start.length - end.length) + end : end);
+  if (abbreviated && end.length >= 3 && completed < Number(start)) completed += 10 ** end.length;
   const gap = completed - Number(start);
   return gap >= 0 && gap <= (abbreviated ? 2000 : 8);
 }
