@@ -27,7 +27,7 @@ const FORBIDDEN_HINT = {
   '--no-verify': 'ship não pula hooks', '--admin': 'merge com --admin é decisão do operador',
   '--delete-branch': 'ship não apaga branches',
 };
-const KNOWN_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--allow-rules', '--skip-review', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--direct-main', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
+const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
 const flagLetters = flag => flag.replace(/-/g, '');
 const editDistance = (a, b) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -41,7 +41,7 @@ const editDistance = (a, b) => {
 const closestFlag = arg => {
   const typed = flagLetters(arg);
   if (typed.length < 3) return undefined;
-  const scored = KNOWN_FLAGS.map(flag => {
+  const scored = SUGGESTED_FLAGS.map(flag => {
     const known = flagLetters(flag);
     const contained = known.length >= 3 && (typed.includes(known) || known.startsWith(typed));
     const distance = editDistance(typed, known);

@@ -1068,6 +1068,26 @@ test('an unknown flag names the closest valid one', t => {
   assert.doesNotMatch(far.out.hint, /quis dizer/);
 });
 
+test('a mistyped bypass flag is never suggested', t => {
+  const fx = fixture(); t.after(fx.close);
+  for (const flag of ['--no-verfy', '--forcee', '--skip-reviw', '--allow-rule', '--direct-mian', '--admn']) {
+    const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
+    assert.equal(r.out.error, 'unknown_flag', flag);
+    assert.doesNotMatch(r.out.hint, /quis dizer --(skip-review|allow-rules|direct-main|no-verify|admin|force)/, flag);
+  }
+});
+
+test('every flag the parser accepts is suggestable or a declared bypass', () => {
+  const src = readFileSync(new URL('../scripts/ship.mjs', import.meta.url), 'utf8');
+  const parsed = [...src.slice(src.indexOf('function parseArgs')).matchAll(/arg === '(--[a-z-]+)'/g)].map(m => m[1]);
+  const suggested = (src.match(/const SUGGESTED_FLAGS = \[([^\]]+)\]/) as RegExpMatchArray)[1].match(/--[a-z-]+/g) as string[];
+  const bypass = ['--allow-rules', '--skip-review', '--direct-main'];
+  assert.ok(parsed.length > 20);
+  assert.deepEqual(parsed.filter(f => !suggested.includes(f) && !bypass.includes(f) && f !== '--help' ), []);
+  assert.deepEqual(suggested.filter(f => bypass.includes(f)), []);
+  assert.deepEqual(suggested.filter(f => f !== '--message' && !parsed.includes(f)), []);
+});
+
 test('refuses paths without -m before staging anything', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'a.txt');
