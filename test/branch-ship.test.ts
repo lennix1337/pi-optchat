@@ -1073,8 +1073,14 @@ test('a mistyped bypass flag is never suggested', t => {
   for (const flag of ['--no-verfy', '--forcee', '--skip-reviw', '--allow-rule', '--direct-mian', '--admn']) {
     const r = ship(fx, ['-m', 'x', 'a.txt', flag]);
     assert.equal(r.out.error, 'unknown_flag', flag);
-    assert.doesNotMatch(r.out.hint, /quis dizer --(skip-review|allow-rules|direct-main|no-verify|admin|force)/, flag);
+    assert.doesNotMatch(r.out.hint, /quis dizer/, flag);
   }
+});
+
+test('an ambiguous prefix picks the flag with the smaller edit distance', t => {
+  const fx = fixture(); t.after(fx.close);
+  const r = ship(fx, ['-m', 'x', 'a.txt', '--bod']);
+  assert.match(r.out.hint, /quis dizer --body\?/);
 });
 
 test('every flag the parser accepts is suggestable or a declared bypass', () => {

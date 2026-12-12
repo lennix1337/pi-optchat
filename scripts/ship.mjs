@@ -28,6 +28,7 @@ const FORBIDDEN_HINT = {
   '--delete-branch': 'ship não apaga branches',
 };
 const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
+const PROTECTED_FLAGS = [...Object.keys(FORBIDDEN_HINT), '--allow-rules', '--skip-review', '--direct-main'];
 const flagLetters = flag => flag.replace(/-/g, '');
 const editDistance = (a, b) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -45,9 +46,10 @@ const closestFlag = arg => {
     const known = flagLetters(flag);
     const contained = known.length >= 3 && (typed.includes(known) || known.startsWith(typed));
     const distance = editDistance(typed, known);
-    return { flag, score: contained ? Math.min(distance, 1) : distance };
-  }).sort((a, b) => a.score - b.score);
-  return scored[0].score <= 2 ? scored[0].flag : undefined;
+    return { flag, distance, score: contained ? Math.min(distance, 1) : distance };
+  }).sort((a, b) => a.score - b.score || a.distance - b.distance);
+  const nearProtected = PROTECTED_FLAGS.some(flag => editDistance(typed, flagLetters(flag)) <= Math.max(2, scored[0].score));
+  return scored[0].score <= 2 && !nearProtected ? scored[0].flag : undefined;
 };
 const unknownFlagHint = arg => {
   const close = closestFlag(arg);
