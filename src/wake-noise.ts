@@ -3,6 +3,17 @@
 
 
 
+function memoryLogHeader(text: string): boolean {
+  if (/^OptChat\s+\d{6,}\s+\([^)]*\):/u.test(text)) return true;
+  const span = /^\d{1,2}\/\d{1,2}(?:-\d{1,2}\/\d{1,2})?\s+(\d{6,})-(\d+)\s+\(/u.exec(text);
+  if (!span) return false;
+  const [start, end] = [span[1]!, span[2]!];
+  const abbreviated = end.length < start.length;
+  const completed = Number(abbreviated ? start.slice(0, start.length - end.length) + end : end);
+  const gap = completed - Number(start);
+  return gap >= 0 && gap <= (abbreviated ? 2000 : 8);
+}
+
 /**
  * A reply shaped like a memory line: `104704-112 OptChat ...`, `id+n|`, `user: ...; echo: ...`, or the date-and-id-range head the
  * compactor gives merged lines (`15/11 164384-387 OptChat: ...`, 15/11 17:12 wake: the model completed the view's last lines instead
@@ -10,10 +21,12 @@
  */
 export function memoryShapedReply(reply: string): boolean {
   const text = reply.trim();
-  return /^\d{3,}(?:[-+]\d+)?[|\s]/.test(text)
+  return memoryLogHeader(text)
+    || /^\d{3,}(?:[-+]\d+)?[|\s]/.test(text)
     || /^(?:user|talk|tool|echo|work|note):\s/.test(text)
     || /^(?:<compaction-line>\s*)?\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?\d{3,}(?:[-+]\d*)?\b/u.test(text)
     || /^\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?[A-Za-z][\w.-]*\s+\d{3,}-\d+\b/u.test(text)
+    || /\b\d{3,}\s+'[^']*'\s+UNRESOLVED\b|\(\d{3,}\s+UNRESOLVED\)/u.test(text)
     || /^<compaction-line>/.test(text)
     || /^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}/iu.test(text)
     || /^\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?(?:OptChat\b|wake\b|heartbeat\b)/u.test(text)
