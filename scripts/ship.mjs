@@ -48,7 +48,7 @@ const closestFlag = arg => {
     const distance = editDistance(typed, known);
     return { flag, distance, score: contained ? Math.min(distance, 1) : distance };
   }).sort((a, b) => a.score - b.score || a.distance - b.distance);
-  const nearProtected = PROTECTED_FLAGS.some(flag => editDistance(typed, flagLetters(flag)) <= Math.max(2, scored[0].score));
+  const nearProtected = PROTECTED_FLAGS.some(flag => editDistance(typed, flagLetters(flag)) <= scored[0].distance);
   return scored[0].score <= 2 && !nearProtected ? scored[0].flag : undefined;
 };
 const unknownFlagHint = arg => {
