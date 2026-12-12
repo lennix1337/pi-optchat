@@ -266,6 +266,12 @@ export function withWakeNotes(text: string, ...notes: (string | undefined)[]) {
   return notes.reduce<string>((all, note) => note ? `${all}\n${note}` : all, text);
 }
 
+/** The body of a wake turn: a signal wake and a build wake both end with the quota pace and parked-work notes; only the build wake also carries the signal `note`
+ * (the signal text already holds it). The texts are thunks so the wake not taken builds nothing. */
+export function composeWakeBody(trigger: string | undefined, signalText: () => string, buildText: () => string, note: string, pace?: string, parked?: string) {
+  return withWakeNotes(trigger === 'signal' ? signalText() : withWakeNotes(buildText(), note), pace, parked);
+}
+
 /** The text of a wake that project signals started: what moved (`note`, from crewWakeNote), then the delivery rule, since a signal that
  * needs nothing still leaves a wake that must deliver (19/11), and the limits of a turn nobody is watching. */
 export function signalWakeText(idleMinutes: number, plan: HeartbeatPlan, note: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[]) {
