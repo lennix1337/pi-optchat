@@ -114,7 +114,7 @@ test('a reply written as a memory line goes back once to be rewritten for the op
     '199398-199399 (25/11 ~17:21): shell 71add037 FAILED lv_rc=123',
     '198939+1|talk: 25/11 15:56 BRT wake (heartbeat ordered a delivery).',
     '26/11-27/11 221829-221830 (Genexus18MCP #1183): gitwatch notice (automated, not user words) at 22:18.',
-    'OptChat 223783 (Genexus18MCP): reported PR #1188 merged as b2409d47 by auto-merge.',
+    'OptChat 223783 (Genexus18MCP): reported PR #1188 merged as b2409d47 by auto-merge, not the user\'s order.',
     'A PR #252 entrou, mas o push foi sem ordem (115264 UNRESOLVED).',
   ]) assert.equal(memoryShapedReply(reply), true, reply);
   assert.equal(memoryShapedReply('O PR #602 foi mesclado às 18:16.'), false);
@@ -125,6 +125,8 @@ test('a reply written as a memory line goes back once to be rewritten for the op
   assert.equal(memoryShapedReply('26/11-27/11 1500-2000 pessoas (estimativa) participaram.'), false);
   assert.equal(memoryShapedReply('26/11-27/11 1500-2000 (estimativa): total de participantes.'), false);
   assert.equal(memoryShapedReply('OptChat 2026 (versão nova): já está no ar.'), false);
+  assert.equal(memoryShapedReply('26/11-27/11 10000-20000 (estimativa): total de participantes.'), false);
+  assert.equal(memoryShapedReply('OptChat 12345 (já reaberto): você pode continuar a conversa.'), false);
   assert.match(claimRetryText([], [], [], [], [], [], true), /memory summary line[\s\S]*Portuguese/);
   assert.doesNotMatch(claimRetryText(['#5 mesclado']), /memory summary line/);
 });
