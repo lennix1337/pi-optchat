@@ -42,14 +42,15 @@ const editDistance = (a, b) => {
 const closestFlag = arg => {
   const typed = flagLetters(arg);
   if (typed.length < 3) return undefined;
-  const scored = SUGGESTED_FLAGS.map(flag => {
+  const score = flag => {
     const known = flagLetters(flag);
-    const contained = known.length >= 3 && (typed.includes(known) || known.startsWith(typed));
     const distance = editDistance(typed, known);
+    const contained = known.length >= 3 && (typed.includes(known) || known.startsWith(typed));
     return { flag, distance, score: contained ? Math.min(distance, 1) : distance };
-  }).sort((a, b) => a.score - b.score || a.distance - b.distance);
-  const nearProtected = PROTECTED_FLAGS.some(flag => editDistance(typed, flagLetters(flag)) <= scored[0].distance);
-  return scored[0].score <= 2 && !nearProtected ? scored[0].flag : undefined;
+  };
+  const best = SUGGESTED_FLAGS.map(score).sort((a, b) => a.score - b.score || a.distance - b.distance)[0];
+  const nearProtected = PROTECTED_FLAGS.some(flag => score(flag).score <= best.score);
+  return best.score <= 2 && !nearProtected ? best.flag : undefined;
 };
 const unknownFlagHint = arg => {
   const close = closestFlag(arg);
