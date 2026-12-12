@@ -8,8 +8,10 @@ function memoryLogHeader(text: string): boolean {
   const span = /^\d{1,2}\/\d{1,2}(?:-\d{1,2}\/\d{1,2})?\s+(\d{6,})-(\d+)\s+\(/u.exec(text);
   if (!span) return false;
   const [start, end] = [span[1]!, span[2]!];
-  if (end.length < start.length) return true;
-  return Number(end) >= Number(start) && Number(end) - Number(start) <= 8;
+  const abbreviated = end.length < start.length;
+  const completed = Number(abbreviated ? start.slice(0, start.length - end.length) + end : end);
+  const gap = completed - Number(start);
+  return gap >= 0 && gap <= (abbreviated ? 2000 : 8);
 }
 
 /**
