@@ -7,9 +7,9 @@ function memoryLogHeader(text: string): boolean {
   if (/^OptChat\s+\d{6,}\s+\([^)]*\):/u.test(text)) return true;
   const span = /^\d{1,2}\/\d{1,2}(?:-\d{1,2}\/\d{1,2})?\s+(\d{6,})-(\d+)\s+\(/u.exec(text);
   if (!span) return false;
-  const start = span[1]!;
-  const end = Number(start.slice(0, Math.max(0, start.length - span[2]!.length)) + span[2]!);
-  return end >= Number(start) && end - Number(start) <= 2000;
+  const [start, end] = [span[1]!, span[2]!];
+  if (end.length < start.length) return true;
+  return Number(end) >= Number(start) && Number(end) - Number(start) <= 8;
 }
 
 /**
@@ -24,7 +24,6 @@ export function memoryShapedReply(reply: string): boolean {
     || /^(?:user|talk|tool|echo|work|note):\s/.test(text)
     || /^(?:<compaction-line>\s*)?\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?\d{3,}(?:[-+]\d*)?\b/u.test(text)
     || /^\d{1,2}\/\d{1,2}\s+(?:~?\d{1,2}:\d{2}\s+)?(?:·\s+)?[A-Za-z][\w.-]*\s+\d{3,}-\d+\b/u.test(text)
-    || /\bnot (?:the )?(?:user|operator)(?:'s)? (?:words|order)\b/i.test(text)
     || /\b\d{3,}\s+'[^']*'\s+UNRESOLVED\b|\(\d{3,}\s+UNRESOLVED\)/u.test(text)
     || /^<compaction-line>/.test(text)
     || /^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}/iu.test(text)
