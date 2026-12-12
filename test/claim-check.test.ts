@@ -114,7 +114,9 @@ test('a reply written as a memory line goes back once to be rewritten for the op
     '199398-199399 (25/11 ~17:21): shell 71add037 FAILED lv_rc=123',
     '198939+1|talk: 25/11 15:56 BRT wake (heartbeat ordered a delivery).',
     '26/11-27/11 221829-221830 (Genexus18MCP #1183): gitwatch notice (automated, not user words) at 22:18.',
-    'OptChat 223783 (Genexus18MCP): reported PR #1188 merged as b2409d47 by auto-merge, not the user\'s order.',
+    'OptChat 223783 (Genexus18MCP): reported PR #1188 merged as b2409d47 by auto-merge.',
+    '26/11-27/11 223752-755 (Genexus18MCP): PR #1188 merged as b2409d47 by auto-merge.',
+    '26/11 202496-202623 (pi-optchat): worker committed ad58cfb3.',
     'A PR #252 entrou, mas o push foi sem ordem (115264 UNRESOLVED).',
   ]) assert.equal(memoryShapedReply(reply), true, reply);
   assert.equal(memoryShapedReply('O PR #602 foi mesclado às 18:16.'), false);
