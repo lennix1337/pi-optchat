@@ -29,16 +29,37 @@ export async function smokeBot(launch, { waitMs = 20_000, spawnChild = spawn } =
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { profile: { type: 'string' }, wait: { type: 'string' } } });
+  const invalidWait = () => {
+    console.error('bot-smoke.mjs: --wait must be a positive number of ms');
+    process.exit(2);
+  };
+  let parsed;
+  try {
+    parsed = parseArgs({ allowPositionals: true, options: { profile: { type: 'string' }, wait: { type: 'string' } } });
+  } catch (error) {
+    if (error.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' && error.message.startsWith("Option '--wait")) invalidWait();
+    throw error;
+  }
+  const { values, positionals } = parsed;
   const [id] = positionals;
   if (!id) { console.error('usage: bot-smoke.mjs <bot-id> [--profile COORDINATOR_ID] [--wait MS]'); process.exit(2); }
+  const waitMs = values.wait === undefined ? undefined : Number(values.wait);
+  if (waitMs !== undefined && (!Number.isInteger(waitMs) || waitMs <= 0)) invalidWait();
   const home = process.env.OPTCHAT_HOME || join(homedir(), '.optchat');
   const coordinator = join(home, 'profiles', values.profile ?? process.env.OPTCHAT_PROFILE ?? 'default');
-  const bots = JSON.parse(readFileSync(join(coordinator, 'config.json'), 'utf8')).bots ?? {};
-  if (!bots[id]) { console.log(JSON.stringify({ bot: id, ok: false, reason: `no bot "${id}" in ${join(coordinator, 'config.json')}`, known: Object.keys(bots) })); process.exit(1); }
+  const configPath = join(coordinator, 'config.json');
+  let bots;
+  try {
+    bots = JSON.parse(readFileSync(configPath, 'utf8'))?.bots ?? {};
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? 'invalid JSON in' : 'could not read';
+    console.log(JSON.stringify({ bot: id, ok: false, reason: `${reason} ${configPath}` }));
+    process.exit(1);
+  }
+  if (!bots[id]) { console.log(JSON.stringify({ bot: id, ok: false, reason: `no bot "${id}" in ${configPath}`, known: Object.keys(bots) })); process.exit(1); }
   const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
   const launch = botLaunch(coordinator, id, bots[id], { endpoint: 'http://127.0.0.1:1', token: 'smoke' });
-  const outcome = await smokeBot(launch, values.wait ? { waitMs: Number(values.wait) } : {});
+  const outcome = await smokeBot(launch, { waitMs });
   console.log(JSON.stringify({ bot: id, ...outcome }));
   process.exit(outcome.ok ? 0 : 1);
 }
