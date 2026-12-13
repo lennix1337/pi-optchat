@@ -616,7 +616,7 @@ async function shipBranch(opts, ctx) {
     branch = opts.branch;
   }
   if (!creating && !opts.directMain && branch === base) {
-    const hint = `a branch é ${base}: passe --branch NOME para criar uma, ou --direct-main para enviar direto`;
+    const hint = `a branch é ${base}: passe --branch NOME para criar uma (leva os commits já feitos na base e a devolve à origin), ou --direct-main para enviar direto`;
 
     if (opts.body !== undefined) throw refuse('default_branch', hint);
     throw new Stop('refused', { error: 'default_branch', also: 'body_required', hint: `${hint}; com --branch, a PR nova também precisa de -b "problema, mudança, pendências e evidência" ou --body-file ARQ` });
@@ -673,6 +673,8 @@ async function shipBranch(opts, ctx) {
     const sw = await git(['switch', '-c', opts.branch]);
     if (sw.code) throw failed('branch', sw, 'git switch -c recusou: nada foi commitado; confira o nome e o estado do repositório');
     ctx.branch = branch;
+    const commitsCarriedFromBase = aheadCount > 0;
+    if (commitsCarriedFromBase) await git(['branch', '-f', base, `origin/${base}`]);
   }
 
   let commit;
