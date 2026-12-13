@@ -1479,6 +1479,20 @@ test('--branch creates the branch from the default branch with the working chang
   assert.ok(remoteSha(fx, 'feat/novo'));
 });
 
+test('--branch carries commits made on the default branch and puts that branch back on origin', t => {
+  const fx = fixture(); t.after(fx.close);
+  git(fx.work, ['switch', '-q', 'main']);
+  commitFile(fx, 'a.txt');
+  git(fx.work, ['add', 'a.txt']);
+  git(fx.work, ['commit', '-q', '-m', 'commit feito na main']);
+  const committed = git(fx.work, ['rev-parse', 'HEAD']);
+  const r = ship(fx, [...BODY, '--branch', 'feat/da-main']);
+  assert.equal(r.code, 0, r.raw + r.err);
+  assert.equal(git(fx.work, ['branch', '--show-current']), 'feat/da-main');
+  assert.equal(remoteSha(fx, 'feat/da-main'), committed);
+  assert.equal(git(fx.work, ['rev-parse', 'main']), git(fx.work, ['rev-parse', 'origin/main']), 'main is back on origin/main');
+});
+
 test('--branch dry-run plans the branch and creates nothing', t => {
   const fx = fixture(); t.after(fx.close);
   git(fx.work, ['switch', '-q', 'main']);
