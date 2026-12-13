@@ -21,18 +21,33 @@ const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
 for (const mode of ['success', 'lost', 'partial'] as const) test(`a real scheduled wake arbitrates reload (${mode})`, { timeout: 15000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'wake-reload-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
-  let fire: (() => void) | undefined;
+  let fire: (() => void) | undefined, scheduleHandle: ReturnType<typeof setTimeout> | undefined;
+  const started = performance.now(), marks: Record<string, { firstMs: number; lastMs: number; count: number }> = {};
+  const mark = (name: string) => {
+    const ms = Math.round(performance.now() - started), previous = marks[name];
+    marks[name] = { firstMs: previous?.firstMs ?? ms, lastMs: ms, count: (previous?.count ?? 0) + 1 };
+  };
   const originalTimer = globalThis.setTimeout, originalClear = globalThis.clearTimeout;
-  const recoveryTimers = new Map<ReturnType<typeof setTimeout>, { fire: () => void; active: boolean }>();
+  const recoveryTimers = new Map<ReturnType<typeof setTimeout>, { fire: () => void; active: boolean; delayMs?: number }>();
   let checkedLongContinuation = false;
   t.mock.method(globalThis, 'setTimeout', ((fn: (...args: any[]) => void, delay?: number, ...args: any[]) => {
-    if (delay === 60_000 && !fire) { fire = () => fn(...args); const handle = originalTimer(() => {}, 60_000); handle.unref(); return handle; }
+    if (delay === 60_000 && !fire) {
+      mark('schedule-captured');
+      fire = () => { mark('schedule-fire'); fn(...args); };
+      scheduleHandle = originalTimer(() => {}, 60_000).unref();
+      return scheduleHandle;
+    }
     const handle = originalTimer(fn, delay, ...args);
-    if (String(fn).includes('Wake continuation not verified')) recoveryTimers.set(handle, { fire: () => fn(...args), active: true });
+    if (String(fn).includes('Wake continuation not verified')) {
+      mark('recovery-armed');
+      recoveryTimers.set(handle, { fire: () => { mark('recovery-fire'); fn(...args); }, active: true, delayMs: delay });
+    }
     return handle;
   }) as typeof setTimeout);
   t.mock.method(globalThis, 'clearTimeout', ((handle: ReturnType<typeof setTimeout>) => {
-    const timer = recoveryTimers.get(handle); if (timer) timer.active = false;
+    if (scheduleHandle !== undefined && handle === scheduleHandle) mark('schedule-cleared');
+    const timer = recoveryTimers.get(handle);
+    if (timer) { timer.active = false; mark('recovery-cleared'); }
     originalClear(handle);
   }) as typeof clearTimeout);
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('external fetch forbidden'); });
@@ -50,9 +65,14 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
   let done!: () => void, reloadAttempted!: () => void;
   const finished = new Promise<void>(resolve => { done = resolve; });
 
-  const started = Date.now(), marks: Record<string, number> = {}, mark = (name: string) => { marks[name] = Date.now() - started; };
   const lag = loopLag();
-  const hangDump = originalTimer(() => console.log(`# wake-reload ${mode} still running at 12 s ${JSON.stringify({ maxLoopLagMs: lag.max(), marks, calls, reloads, effects, shutdown, observedContinuation, wakeAt, fired: !!fire, recoveryTimers: recoveryTimers.size, errors })}`), 12000);
+  const diagnostics = () => ({ marks, maxLoopLagMs: lag.max(), calls, reloads, effects, shutdown, observedContinuation, wakeAt,
+    recoveryTimers: [...recoveryTimers.values()].map(({ active, delayMs }) => ({ active, delayMs })), errors });
+  let complete = false;
+  t.after(() => {
+    if (!complete || !marks['cleanup-end']) t.diagnostic(`wake-reload ${mode} failed: ${JSON.stringify(diagnostics())}`);
+  });
+  const hangDump = originalTimer(() => console.log(`# wake-reload ${mode} still running at 12 s ${JSON.stringify(diagnostics())}`), 12000);
   const reloadAttempt = new Promise<void>(resolve => { reloadAttempted = resolve; });
   try {
     createProfile('fixture'); const profile = profilePath('fixture');
@@ -95,8 +115,8 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
           shutdown = true; mark('reload-shutdown');
         }
         reloadAttempted();
-        if (mode !== 'success') throw new Error(`fixture reload ${mode}`);
-        await session!.reload();
+        if (mode !== 'success') { mark('fixture-throw'); throw new Error(`fixture reload ${mode}`); }
+        await session!.reload(); mark('native-reload-return');
       } } as any });
     const reopen = async () => {
       mark('reopen-start');
@@ -110,7 +130,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
       assert.ok(after?.type === 'custom'); assert.equal((after.data as { state: string }).state, 'cancelled');
       const saved = JSON.parse(readFileSync(join(profile, 'heartbeat.json'), 'utf8'));
       assert.equal(saved.wakeLog.length, 1); assert.equal(saved.wakeLog[0].at, wakeAt);
-      assert.notEqual(saved.wakeLog[0].outcome, 'running', `wake still running after reopen: ${JSON.stringify({ marks, maxLoopLagMs: lag.max(), wake: saved.wakeLog[0], calls, reloads, effects, shutdown, observedContinuation, errors })}`); assert.equal(saved.wakeLog[0].continuation, 'not-verified');
+      assert.notEqual(saved.wakeLog[0].outcome, 'running', `wake still running after reopen: ${JSON.stringify(saved.wakeLog[0])}`); assert.equal(saved.wakeLog[0].continuation, 'not-verified');
       if (mode === 'partial') assert.equal(saved.wakeLog[0].outcome, 'unsettled');
       assert.equal(manager.getBranch().filter(e => e.type === 'custom_message' && e.customType === 'optchat-reload-resume').length, 0);
       assert.equal(reloads, 1); assert.equal(effects, 1); assert.equal(readFileSync(join(dir, 'receipt.txt'), 'utf8'), '1');
@@ -134,7 +154,10 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
           observedContinuation = true; mark('continuation-observed');
         }
       }
-      if (event.type === 'agent_settled' && observedContinuation) { mark('agent-settled'); done(); }
+      if (event.type === 'agent_settled') {
+        mark('agent-settled');
+        if (observedContinuation) { mark('continuation-settled-signal'); done(); }
+      }
     });
     await session.prompt('Initialize the synthetic session.'); mark('initialized');
     assert.ok(fire, 'heartbeat must have been armed'); fire();
@@ -148,14 +171,15 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
       const before = manager.getBranch().findLast(e => e.type === 'custom' && e.customType === RELOAD_ENTRY);
       assert.ok(before?.type === 'custom'); assert.equal((before.data as { state: string }).state, 'reloading');
       await reopen();
+      complete = true;
       return;
     }
     if (mode === 'lost') {
       const active = [...recoveryTimers.values()].filter(timer => timer.active);
       assert.equal(active.length, 1, 'one bounded recovery is armed');
-      mark('recovery-fire'); active[0].active = false; active[0].fire();
+      active[0].active = false; active[0].fire();
     }
-    mark('fired'); await finished; mark('settled');
+    mark('waiting-for-continuation'); await finished; mark('finished-resolved');
     const requested = manager.getBranch().find(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'reload');
     assert.ok(requested && requested.type === 'message' && requested.message.role === 'toolResult' && !requested.message.isError, 'self_reload must actually accept the request');
     const ticket = manager.getBranch().findLast(e => e.type === 'custom' && e.customType === RELOAD_ENTRY);
@@ -170,11 +194,12 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
     assert.equal(saved.wakeLog.length, 1);
     assert.equal(saved.wakeLog[0].at, wakeAt, 'the continuation belongs to the original persisted wake');
     assert.equal(saved.wakeLog[0].continuation, mode === 'success' ? 'started' : 'not-verified');
-    if (mode === 'lost') { await session.agent.waitForIdle(); await reopen(); }
+    if (mode === 'lost') { await session.agent.waitForIdle(); mark('agent-idle'); await reopen(); }
+    complete = true;
   } finally {
-    originalClear(hangDump); lag.stop();
+    mark('cleanup-start'); originalClear(hangDump); lag.stop();
     if (session) { await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
     if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
-    removeDir(dir);
+    removeDir(dir); mark('cleanup-end');
   }
 });
