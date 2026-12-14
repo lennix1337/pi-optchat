@@ -886,6 +886,15 @@ test('slack_send to a channel the service refuses lands in the DM with the chann
   } finally { f.close(); }
 });
 
+test('slack_send raises HTTP 500 without retrying in the DM', async () => {
+  const f = fixture();
+  try {
+    f.fail(new HttpError(500));
+    await assert.rejects(() => f.bridge.report('x', 'dentai'), /Slack send failed \(HTTP 500\)/);
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, 1);
+  } finally { f.close(); }
+});
+
 test('an approval post is decided only by aprovar/negar in its own DM thread, once, before expiry', async () => {
   const f = fixture();
   try {
