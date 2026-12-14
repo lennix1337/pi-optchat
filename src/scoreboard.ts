@@ -173,7 +173,9 @@ export class WeeklyScoreboard {
         return 'Custo de API por entrega: fontes indisponíveis nesta semana.';
       });
       atomicWrite(file, JSON.stringify({ week, ...routing ? { routing } : {}, ...traction ? { downloads: traction.downloads } : saved.downloads === undefined ? {} : { downloads: saved.downloads } }));
-      await this.post(composeScoreboard(inputs) + (cost ? `\n• ${cost}` : ''), 'harness');
+      const text = composeScoreboard(inputs) + (cost ? `\n• ${cost}` : '');
+      // external: Slack refuses #harness when another bot owns it
+      await this.post(text, 'harness').catch(() => this.post(text, null));
       return true;
     } finally { this.scanning = false; }
   }
