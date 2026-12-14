@@ -466,7 +466,7 @@ export class SlackBridge {
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           continue;
         }
-        const history = !channel ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
+        const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
         if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
           if (this.running || delivered) return delivered;
