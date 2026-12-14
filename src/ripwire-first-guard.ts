@@ -15,7 +15,7 @@ export function writesSource(call: ToolUse): boolean {
 }
 
 function sedInPlaceOutsideTmp(command: string): boolean {
-  return [...command.matchAll(/\bsed\s+-i\b([^\n;&|]*)/gu)].some(([, rest]) => {
+  return [...command.matchAll(/\bsed\s+-i\b((?:'[^']*'|"[^"]*"|[^\n;&|'"])*)/gu)].some(([, rest]) => {
     const files = rest.replace(/'[^']*'|"[^"]*"/gu, ' ').trim().split(/\s+/u).filter(arg => arg && !arg.startsWith('-') && /[\\/.]/u.test(arg));
     return !files.length || files.some(file => !/^\/(?:tmp|etc)\//u.test(file));
   });

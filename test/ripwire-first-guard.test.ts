@@ -24,6 +24,8 @@ test('reads, notes and scratch files never trigger it', () => {
 });
 
 test('sed -i on a scratch file under /tmp is not a source write; on a repo file it is', () => {
+  assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/| % {/| ForEach-Object {/' /tmp/dsz2.cmd && grep -c x /tmp/dsz2.cmd" } }), undefined);
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a|b/c;d/' src/a.ts" } }) ?? '', /^Não executado/);
   assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/g' /tmp/apphome.ps1 && scp -q /tmp/apphome.ps1 pc:x" } }), undefined);
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/' src/a.ts" } }) ?? '', /^Não executado/);
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/' /tmp/x.ts src/a.ts" } }) ?? '', /^Não executado/);
