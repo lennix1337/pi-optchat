@@ -44,6 +44,14 @@ test('two radars that differ only in ages, probe latency, free disk and quiet mi
   assert.deepEqual(Object.keys(first).sort(), ['dotfiles', 'genexus18mcp', 'global', 'harness']);
 });
 
+test('a green third-party PR that only awaits its maintainer neither signals nor changes a digest; a failing or reviewed one still does', () => {
+  const pr = (state: string) => `${radar()}\n## Own open pull requests\n- zortos293/XSEmu#399 Runners (updated 10d ago): mergeable, ${state}, awaiting maintainer (not my repo: no merge)\n`;
+  const signalled = (text: string) => signals({ radar: text, previous: {}, missions: '', lastRuns: {}, now: 0 }).some(s => s.project === 'xsemu');
+  assert.equal(signalled(pr('checks green')), false);
+  assert.equal(signalled(pr('checks failing')), true);
+  assert.equal(signalled(pr('checks green').replace('no merge)', 'no merge), review changes_requested')), true);
+});
+
 test('a radar section with nothing notable adds no line to the global signal', () => {
   const text = radar('## Idle collector\n- nothing notable\n\n## Another\n- nothing notable\n');
   const global = signals({ radar: text, previous: {}, missions: '', lastRuns: {}, now: 0 }).find(s => s.project === 'global')?.lines ?? [];
