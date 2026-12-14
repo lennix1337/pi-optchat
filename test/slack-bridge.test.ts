@@ -866,6 +866,14 @@ test('without a Slack chat in the service (404) the bridge backs off instead of 
   } finally { f.close(); }
 });
 
+test('a refused channel post says the channel may belong to another bot, not only that it is unconfigured', async () => {
+  const f = fixture();
+  try {
+    f.fail(new HttpError(400));
+    await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /slack\.channels.*another bot/);
+  } finally { f.close(); }
+});
+
 test('an approval post is decided only by aprovar/negar in its own DM thread, once, before expiry', async () => {
   const f = fixture();
   try {
