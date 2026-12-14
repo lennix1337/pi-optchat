@@ -129,6 +129,18 @@ test('the scoreboard posts once a week to #harness, Monday morning only, saving 
   assert.equal(await board.maybePost(), false);
 }));
 
+test('a refused #harness post (channel owned by another bot) still reaches the operator in the DM', withDir(async dir => {
+  const posts: { text: string; channel: string | null }[] = [];
+  const board = new WeeklyScoreboard(() => ({ dir, name: 'p' }), async (text, channel) => {
+    if (channel === 'harness') throw new Error('Unknown Slack channel "harness": it is not in the service\'s slack.channels.');
+    posts.push({ text, channel });
+  }, { now: () => monday, scan: async () => 0, business: async () => undefined });
+  assert.equal(await board.maybePost(), true);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0]!.channel, null);
+  assert.match(posts[0]!.text, /Placar Jarvis/);
+}));
+
 test('the optional weekly cost summary goes in the scoreboard and a source failure is visible', withDir(async dir => {
   const posts: string[] = [];
   let now = monday;
