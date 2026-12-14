@@ -1094,10 +1094,18 @@ export class SlackBridge {
    */
   async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
     const to = channel === 'dm' ? null : channel ?? this.workChannel(topic);
-    const { thread } = await this.post(text, to, topic, { broadcast: true, ...(choices ? { choices } : {}) });
-    if (this.answering && to === this.answering.channel) this.sentToOrigin = text;
-    for (const path of files) await this.attach(path, thread, to);
-    return { channel: to };
+    const opts = { broadcast: true as const, ...(choices ? { choices } : {}) };
+    let posted = to;
+    let thread: string;
+    try { ({ thread } = await this.post(text, to, topic, opts)); }
+    catch (error) {
+      if (to === null || !(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) throw error;
+      posted = null;
+      ({ thread } = await this.post(`*#${to}* (canal recusado pelo Slack)\n${text}`, null, topic, opts));
+    }
+    if (this.answering && posted === this.answering.channel) this.sentToOrigin = text;
+    for (const path of files) await this.attach(path, thread, posted);
+    return { channel: posted };
   }
 
   /** A generated file under the post that explains it, in the same thread. */

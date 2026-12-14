@@ -34,6 +34,7 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
     request: async (_owner, path, body) => {
 
       if (path === '/v1/slack/send' && (body as { channel?: string }).channel === 'wakes' && !channels.includes('wakes')) throw new HttpError(400);
+      if (path === '/v1/slack/send' && (body as { channel?: string }).channel === 'ghost') throw new HttpError(400);
       requests.push({ path, body });
       if (fail) throw fail;
       if (path.startsWith('/v1/slack/inbox')) {
@@ -871,6 +872,26 @@ test('a refused channel post says the channel may belong to another bot, not onl
   try {
     f.fail(new HttpError(400));
     await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /^Error: Unknown Slack channel "genexus18mcp".*slack\.channels.*another bot/);
+  } finally { f.close(); }
+});
+
+test('slack_send to a channel the service refuses lands in the DM with the channel named, so the message is not lost', async () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(await f.bridge.report('**Feito**: correção na main.', 'ghost'), { channel: null });
+    const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string });
+    assert.equal(sends.length, 1, 'only the DM is recorded');
+    assert.equal(sends[0]!.channel, undefined);
+    assert.match(sends[0]!.text, /^\*#ghost\* \(canal recusado pelo Slack\)\n\*\*Feito\*\*/);
+  } finally { f.close(); }
+});
+
+test('slack_send raises HTTP 500 without retrying in the DM', async () => {
+  const f = fixture();
+  try {
+    f.fail(new HttpError(500));
+    await assert.rejects(() => f.bridge.report('x', 'dentai'), /Slack send failed \(HTTP 500\)/);
+    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, 1);
   } finally { f.close(); }
 });
 
