@@ -48,6 +48,8 @@ export const steadyLine = (line: string) => RADAR_VOLATILE.reduce((text, [patter
 const UNAVAILABLE = 'Wake radar unavailable';
 const TRUNCATED = /^\[radar (?:truncated|output cut) at \d+ chars\]$/;
 
+const WAITING_ON_MAINTAINER = /: mergeable, checks green, awaiting maintainer \(not my repo: no merge\)$/;
+
 const OWNER_REPO = /^([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.-]*)(?=[#\s:@]|$)/;
 
 const BARE_REPO = /^([A-Za-z][\w.-]*)(?: @ |:\s)/;
@@ -72,7 +74,7 @@ function radarLines(radar: string | undefined): Map<string, string[]> {
     if (section.some(line => TRUNCATED.test(line.trim()))) continue;
     let project = GLOBAL;
     for (const line of section) {
-      if (!line.trim() || /^-\s+nothing notable$/.test(line.trim())) continue;
+      if (!line.trim() || /^-\s+nothing notable$/.test(line.trim()) || WAITING_ON_MAINTAINER.test(line.trim())) continue;
 
       if (/^-\s/.test(line)) project = projectOfBullet(line.replace(/^-\s+/, ''));
       else if (!/^\s/.test(line)) project = GLOBAL;
