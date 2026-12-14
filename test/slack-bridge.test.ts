@@ -870,7 +870,7 @@ test('a refused channel post says the channel may belong to another bot, not onl
   const f = fixture();
   try {
     f.fail(new HttpError(400));
-    await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /slack\.channels.*another bot/);
+    await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /^Unknown Slack channel "genexus18mcp".*slack\.channels.*another bot/);
   } finally { f.close(); }
 });
 
