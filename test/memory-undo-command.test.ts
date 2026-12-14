@@ -98,21 +98,24 @@ for (const bot of [false, true]) {
 }
 
 for (const bot of [false, true]) {
-  test(`the text command "undo" ${bot ? 'works' : 'is ignored'} in a ${bot ? 'bot' : 'legacy project'} channel`, async t => {
+  test(`the text commands "undo 2" and "redo" ${bot ? 'work' : 'are ignored'} in a ${bot ? 'bot' : 'legacy project'} channel`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'undo-text-channel-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const calls: string[] = [];
     const bodies: Array<{ text: string }> = [];
     const bridge = new SlackBridge({ sendUserMessage: (() => undefined) as never }, () => ({ dir, name: 'fake', bot }), {
-      memoryUndo: request => { calls.push(request.action); return 'Mensagem ocultada.'; },
+      memoryUndo: request => { calls.push(`${request.action}:${request.arg}`); return 'Mensagem ocultada.'; },
       request: async (_owner, path, body) => {
-        if (path.startsWith('/v1/slack/inbox')) return { messages: [{ seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: 'undo' }] };
+        if (path.startsWith('/v1/slack/inbox')) return { messages: [
+          { seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: 'undo 2' },
+          { seq: 2, ts: '100.5', thread: null, channel: 'CATLAS', channelName: 'atlas', text: 'redo' },
+        ] };
         bodies.push(body as never);
         return { parts: 1, ts: '110.1' };
       },
     });
     await bridge.poll();
-    assert.deepEqual(calls, bot ? ['undo'] : []);
-    if (bot) assert.equal(bodies.length, 1);
+    assert.deepEqual(calls, bot ? ['undo:2', 'redo:'] : []);
+    if (bot) assert.equal(bodies.length, 2);
   });
 }
