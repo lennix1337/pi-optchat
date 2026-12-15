@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -86,6 +86,17 @@ test('undo match refuses terms under three characters without throwing or persis
   assert.match(memory.render(), /Ação fica visível/);
   assert.equal(existsSync(join(dir, 'hidden.json')), false);
   assert.equal(memory.handledSlackCommand(2), false);
+});
+
+test('undo match ignores case but preserves accents and the Unicode representation', t => {
+  const { memory } = fixture(t, identity);
+  const nfc = 'AÇÃO';
+  const nfd = nfc.normalize('NFD');
+  for (const text of [nfc, nfd, 'ACAO', 'A\u0301B']) memory.append('talk', text);
+  assert.deepEqual(memory.undoMatch(nfc.toLowerCase()), [{ from: 0, to: 1 }]);
+  assert.deepEqual(memory.undoMatch(nfd.toLowerCase()), [{ from: 1, to: 2 }]);
+  assert.deepEqual(memory.undoMatch('a\u0301b'), [{ from: 3, to: 4 }], 'the combining mark counts toward the three-code-point minimum');
+  assert.equal(memory.isHidden(2), false);
 });
 
 test('undo match ignores hidden matches and leaves older batches hidden on redo, even inside a tool group', async t => {
@@ -264,6 +275,23 @@ test('isHidden respects both edges of adjacent, merged and disjoint hidden range
   memory.redo();
   assert.equal(memory.isHidden(3, 5), false);
   assert.equal(memory.isHidden(5, 7), true);
+});
+
+test('reopen normalizes unsorted, overlapping numeric and match batches without changing redo order', async t => {
+  const f = fixture(t, identity);
+  for (let i = 0; i < 10; i++) f.memory.append('talk', `Entry ${i}`);
+  await f.memory.close();
+  const numeric = { from: 3, to: 7 };
+  const match = [{ from: 8, to: 9 }, { from: 1, to: 4 }, { from: 4, to: 5 }];
+  writeFileSync(join(f.dir, 'hidden.json'), JSON.stringify({ batches: [numeric, match], slackSeq: 0, at: 10 }));
+  const m = await f.reopen();
+  const visible = () => m.root.filter(({ i }) => !m.isHidden(i)).map(({ i }) => i);
+  assert.deepEqual(visible(), [0, 7, 9]);
+  assert.deepEqual(m.search('Entry').map(({ i }) => i), [9, 7, 0]);
+  assert.deepEqual(m.redo(), match);
+  assert.deepEqual(visible(), [0, 1, 2, 7, 8, 9]);
+  assert.deepEqual(m.redo(), numeric);
+  assert.equal(m.hasHidden, false);
 });
 
 test('summaries built for messages appended after undo persist to tree across reopen', async t => {

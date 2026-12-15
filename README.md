@@ -208,7 +208,7 @@ Defaults are neutral (`dailyTarget: 0`, feature off; `staleHours: 2`).
 
 Use `/undo` (or `/undo 1`) in Pi, or `undo` in the bot's Slack DM, to hide the latest operator input and all entries up to the next operator input. Use `/undo N` or `undo N` with `N ≥ 2` to hide exactly N currently visible raw log entries, newest first. Tool calls and results each count; long messages can span several entries. Commands and their confirmations do not count. `/redo` in Pi or `redo` in Slack restores the last batch, even after reopening the profile or chatting again.
 
-Use `/undo match <text>` in Pi or `undo match <text>` in Slack to hide all visible literal matches (case-insensitive, at least 3 characters), including their tool groups or operator exchanges, in one redoable batch.
+Use `/undo match <text>` in Pi or `undo match <text>` in Slack to hide all visible literal matches, including their tool groups or operator exchanges, in one redoable batch. Use at least 3 Unicode code points; matching ignores case but preserves accents and does not normalize Unicode. Restore all match batches before downgrading to a version that does not support them.
 
 React with ↩️ (`leftwards_arrow_with_hook`) on your own Slack message to hide that exchange instead of the latest one. This works for messages received with undo support enabled. The Slack app needs the bot scope `reactions:read` and the bot event subscription `reaction_added`; both are in `assistant/slack-manifest.json`. Confirmations go to the DM, or to the channel itself for a bot-owned channel.
 
