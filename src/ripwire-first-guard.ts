@@ -7,11 +7,15 @@ export function usesRipwire(call: ToolUse): boolean {
 export function writesSource(call: ToolUse): boolean {
   if (call.name === 'edit' || call.name === 'write') return !/^(?:\/tmp\/|.*[\\/]\.optchat[\\/])|\.(?:md|txt)$/u.test(String(call.arguments?.path ?? ''));
   if (call.name !== 'bash') return false;
-  const command = String(call.arguments?.command ?? '');
+  const command = withoutScratchHeredocs(String(call.arguments?.command ?? ''));
   const redirect = /^\s*cd\s+\/tmp(?:\/\S*)?\s*(?:&&|;|\n)/u.test(command)
     ? />>?\s*(?!\/tmp\/)[/~][^\s&|;<>]*\.(?:ts|tsx|js|mjs|json|md|py|cs|ps1|ya?ml)\b/u
     : />>?\s*(?!\/tmp\/)[^\s&|;<>]+\.(?:ts|tsx|js|mjs|json|md|py|cs|ps1|ya?ml)\b/u;
   return redirect.test(command) || /\bgit\s+(?:apply|commit)\b|\bship\.mjs\b[^\n]*\s-m\s|open\(\s*(?!['"]\/tmp\/)[^)]*,\s*['"]w/u.test(command) || sedInPlaceOutsideTmp(command);
+}
+
+function withoutScratchHeredocs(command: string): string {
+  return command.replace(/^([^\n]*\b(?:cat|tee)\b[^\n]*>>?\s*\/tmp\/[^\n]*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*$/gmu, '$1');
 }
 
 function sedInPlaceOutsideTmp(command: string): boolean {

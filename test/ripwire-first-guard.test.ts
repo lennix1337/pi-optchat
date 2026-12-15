@@ -35,6 +35,7 @@ test('scratch scripts in /tmp and system config are not source writes; repo file
   const pass = [
     "cd /tmp && python3 - <<'EOF'\ns=open('/tmp/tab.mjs').read()\nopen('/tmp/tab.mjs','w').write(s)\nEOF",
     "cd /tmp && cat > ga.py <<'EOF'\nprint(1)\nEOF\npython3 ga.py; rm -f ga.py",
+    "cat > /tmp/probe.ts <<'EOF'\np='src/a.json'\nopen(p,'w').write('x')\necho hi > src/a.ts\nEOF\nnode /tmp/probe.ts",
     "sudo sed -i 's#a#b#' /etc/apparmor.d/playwright-chrome && sudo apparmor_parser -r /etc/apparmor.d/playwright-chrome",
   ];
   for (const command of pass) assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
@@ -42,6 +43,7 @@ test('scratch scripts in /tmp and system config are not source writes; repo file
     "python3 - <<'EOF'\np='src/a.json'\nopen(p,'w').write('x')\nEOF",
     "cd /tmp && cat > /home/u/repo/src/a.ts <<'EOF'\nx\nEOF",
     "cat > src/a.py <<'EOF'\nx\nEOF",
+    "cat > /tmp/p.sh <<'EOF'\nx\nEOF\npython3 - <<'EOF'\nopen('src/a.json','w').write('x')\nEOF",
   ];
   for (const command of block) assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });
