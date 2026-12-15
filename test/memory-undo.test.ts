@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { appendExecLog } from '../src/exec-log.ts';
 import { Memory, type Compressor, type Compression } from '../src/memory.ts';
+import { registerMemoryUndo } from '../src/memory-undo.ts';
+import { SlackBridge } from '../src/slack-bridge.ts';
 
 function fixture(t: TestContext, compress: Compressor, budget = 128_000) {
   const dir = mkdtempSync(join(tmpdir(), 'memory-undo-'));
   let memory = new Memory(dir, compress, undefined, budget);
   t.after(async () => { await memory.close(); rmSync(dir, { recursive: true, force: true }); });
-  return { memory, reopen: async () => { await memory.close(); return memory = await Memory.open(dir, compress, undefined, budget); } };
+  return { dir, memory, reopen: async () => { await memory.close(); return memory = await Memory.open(dir, compress, undefined, budget); } };
 }
 
 const identity: Compressor = async ({ source }) => source;
@@ -32,6 +35,104 @@ test('undo N hides exactly N raw entries, and redo restores only the last batch 
   assert.match(reopened.render(), /Foxtrot/);
   assert.deepEqual(reopened.redo(), { from: 3, to: 5 });
   assert.match(reopened.render(), /Echo/);
+});
+
+test('Pi /undo match merges adjacent literal matches and one /redo restores all ranges after reopening', async t => {
+  const f = fixture(t, identity);
+  let memory = f.memory;
+  type Handler = (arg: string, ctx: { ui: { notify(text: string): void } }) => Promise<void>;
+  const commands = new Map<string, Handler>();
+  registerMemoryUndo({ registerCommand: ((name: string, { handler }: { handler: Handler }) => commands.set(name, handler)) as never }, () => memory);
+  const notices: string[] = [];
+  const ctx = { ui: { notify: (text: string) => notices.push(text) } };
+  for (const text of ['A.B older', 'Keep first gap', 'a.b first', 'A.B next', 'Keep regex near miss A0B', 'a.b last']) memory.append('talk', text);
+  await commands.get('undo')!('match a.b', ctx);
+  assert.match(notices[0], /4 mensagens.*3 intervalos/);
+  assert.doesNotMatch(memory.render(), /a\.b/i);
+  assert.deepEqual(memory.search('a.b'), []);
+  assert.match(memory.render(), /Keep first gap[\s\S]*Keep regex near miss A0B/);
+  memory = await f.reopen();
+  assert.doesNotMatch(memory.render(), /a\.b/i);
+  await commands.get('redo')!('', ctx);
+  assert.match(notices[1], /restaurado/);
+  assert.match(memory.render(), /A\.B older[\s\S]*a\.b first[\s\S]*A\.B next[\s\S]*a\.b last/);
+  assert.equal(memory.redo(), undefined);
+});
+
+test('undo match reports no match without persisting', t => {
+  const { memory, dir } = fixture(t, identity);
+  memory.append('talk', 'Ação fica visível');
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  assert.match(use({ action: 'undo', arg: 'match distante', seq: 1 }), /Nenhuma mensagem visível/);
+  assert.match(memory.render(), /Ação fica visível/);
+  assert.equal(existsSync(join(dir, 'hidden.json')), false);
+  assert.equal(memory.handledSlackCommand(1), false);
+});
+
+test('undo match refuses terms under three characters without persisting', t => {
+  const { memory, dir } = fixture(t, identity);
+  memory.append('talk', 'Ação fica visível');
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  for (const term of ['', 'aç', '😀😃']) {
+    assert.match(use({ action: 'undo', arg: `match ${term}`, seq: 2 }), /pelo menos 3 caracteres/);
+  }
+  assert.match(memory.render(), /Ação fica visível/);
+  assert.equal(existsSync(join(dir, 'hidden.json')), false);
+  assert.equal(memory.handledSlackCommand(2), false);
+});
+
+test('undo match ignores hidden matches and leaves older batches hidden on redo, even inside a tool group', async t => {
+  const { memory } = fixture(t, identity);
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  memory.append('tool', 'Matched tool');
+  memory.append('echo', 'Matched echo');
+  memory.append('echo', 'Matched last echo');
+  memory.undo(2);
+  memory.append('talk', 'Keep this gap');
+  assert.match(use({ action: 'undo', arg: 'match last echo' }), /Nenhuma mensagem visível/);
+  assert.match(use({ action: 'undo', arg: 'match matched' }), /1 mensagem.*1 intervalo/);
+  assert.equal(memory.isHidden(0), true);
+  use({ action: 'redo', arg: '' });
+  assert.deepEqual([0, 1, 2, 3].map(i => memory.isHidden(i)), [false, true, true, false]);
+  assert.deepEqual(memory.redo(), { from: 1, to: 3 });
+});
+
+test('bot-channel Slack undo match uses the real handler, hides exchanges and tool groups, and names both effects', async t => {
+  const { memory, dir } = fixture(t, identity);
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  memory.append('user', 'Earlier part of the same input', undefined, 'input-a');
+  memory.append('user', 'Ação pedida', undefined, 'input-a');
+  memory.append('user', 'Later part of the same input', undefined, 'input-a');
+  memory.append('tool', 'Created a file', undefined, 'call-a');
+  memory.append('echo', 'File written', undefined, 'call-a');
+  memory.append('talk', 'Reply to the first input');
+  memory.append('user', 'Unrelated input');
+  memory.append('tool', 'Posted an update', undefined, 'call-b');
+  memory.append('echo', 'AÇÃO registrada', undefined, 'call-b');
+  memory.append('talk', 'Unrelated reply');
+  for (const [call, label] of [['call-a', 'Arquivo criado'], ['call-b', 'Atualização enviada'], ['elsewhere', 'Efeito de outro turno']]) {
+    appendExecLog(dir, { at: '2026-01-01T00:00:00Z', name: 'fixture', source: 'tool', class: 'ok', call, effects: [{ label, revert: 'Reverta manualmente.' }] });
+  }
+  const sends: string[] = [];
+  const calls: string[] = [];
+  const bridge = new SlackBridge({ sendUserMessage: (() => assert.fail('undo match must not start a model turn')) as never }, () => ({ dir, name: 'fake', bot: true }), {
+    memoryUndo: command => { calls.push(command.arg); return use(command); },
+    request: async (_owner, path, body) => {
+      if (path.startsWith('/v1/slack/inbox')) return { messages: [
+        { seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: 'Undo MATCH ação' },
+      ] };
+      sends.push((body as { text: string }).text);
+      return { parts: 1, ts: '110.1' };
+    },
+  });
+  await bridge.poll();
+  assert.deepEqual(calls, ['MATCH ação']);
+  assert.equal(sends.length, 1);
+  assert.match(sends[0], /8 mensagens.*2 intervalos/);
+  assert.match(sends[0], /já foi executado e não volta:[\s\S]*Arquivo criado[\s\S]*Atualização enviada/);
+  assert.doesNotMatch(sends[0], /Efeito de outro turno/);
+  assert.doesNotMatch(memory.render(), /açã[o]|part of the same input|Reply to the first input|Created a file|File written|Posted an update/i);
+  assert.match(memory.render(), /Unrelated input[\s\S]*Unrelated reply/);
 });
 
 test('default undo and targeted undo select one exchange, not a newer exchange', async t => {
