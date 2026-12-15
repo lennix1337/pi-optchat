@@ -140,3 +140,18 @@ test('a heartbeat wake starts a new run: the first source write is refused again
   hooks.get('before_agent_start')!({ messageType: 'custom', message: { customType: 'optchat-report', content: '[OptChat heartbeat] You have been idle for 30 min' } });
   assert.equal(write()?.block, true, 'a wake is a new run and needs ripwire again');
 });
+
+test('redirects with a file descriptor or &> still count as source writes', () => {
+  for (const command of ['cmd 2>src/a.ts', 'cmd &>src/a.ts', 'cmd 2>>src/a.ts', 'echo a#b > src/a.ts']) {
+    const guard = ripwireFirstGuard();
+    assert.match(guard.check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado:/, command);
+  }
+});
+
+test('a scratch script piped or evaluated after its heredoc keeps the body under analysis', () => {
+  const heredoc = "cat > /tmp/p.sh <<'EOF'\necho hi > src/a.ts\nEOF";
+  for (const after of ['cat /tmp/p.sh | bash', 'sh -c "$(cat /tmp/p.sh)"', 'eval "$(cat /tmp/p.sh)"']) {
+    const guard = ripwireFirstGuard();
+    assert.match(guard.check({ name: 'bash', arguments: { command: `${heredoc}\n${after}` } }) ?? '', /^Não executado:/, after);
+  }
+});
