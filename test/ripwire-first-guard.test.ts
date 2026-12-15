@@ -35,7 +35,7 @@ test('scratch scripts in /tmp and system config are not source writes; repo file
   const pass = [
     "cd /tmp && python3 - <<'EOF'\ns=open('/tmp/tab.mjs').read()\nopen('/tmp/tab.mjs','w').write(s)\nEOF",
     "cd /tmp && cat > ga.py <<'EOF'\nprint(1)\nEOF\npython3 ga.py; rm -f ga.py",
-    "cat > /tmp/probe.ts <<'EOF'\np='src/a.json'\nopen(p,'w').write('x')\necho hi > src/a.ts\nEOF\nnode /tmp/probe.ts",
+    "cat > /tmp/probe.ts <<'EOF'\np='src/a.json'\nopen(p,'w').write('x')\necho hi > src/a.ts\nEOF",
     "sudo sed -i 's#a#b#' /etc/apparmor.d/playwright-chrome && sudo apparmor_parser -r /etc/apparmor.d/playwright-chrome",
   ];
   for (const command of pass) assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
@@ -74,7 +74,7 @@ for (const [name, opener] of [
 
 for (const opener of ['cat > /tmp/probe.ts <<EOF', 'pwd && cat >> /tmp/probe.ts <<-\'EOF\'', 'pwd; tee -a /tmp/probe.ts <<"EOF"', "tee /tmp/probe.ts <<'EOF'"]) {
   test(`scratch body is ignored for ${opener}`, () => {
-    const command = `${opener}\nEOF_suffix\n${writingBody}\n\tEOF\nnode /tmp/probe.ts`;
+    const command = `${opener}\nEOF_suffix\n${writingBody}\n\tEOF`;
     assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
   });
 }
@@ -89,10 +89,36 @@ test('a scratch heredoc without a closing line keeps its body visible to the gua
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });
 
-test('non-word delimiters fall back to write detection in the body', () => {
-  const command = `cat > /tmp/p.sh <<'END-OF-FILE'\n${writingBody}\nEND-OF-FILE`;
+for (const [opener, delimiter] of [["'END-OF-FILE'", 'END-OF-FILE'], ['END.DATA', 'END.DATA'], ['"END DATA"', 'END DATA']]) {
+  test(`scratch heredoc accepts the delimiter ${opener}`, () => {
+    const command = `cat > /tmp/p.sh <<${opener}\n${writingBody}\n${delimiter}`;
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+for (const suffix of ['bash /tmp/p.sh', '. "/tmp/p.sh"', 'cd /tmp && bash ./p.sh', 'bash "$probe"', 'bash </tmp/p.sh']) {
+  test(`does not hide scratch writes before ${suffix}`, () => {
+    const command = `probe=/tmp/p.sh; cat > /tmp/p.sh <<'EOF'\necho hi > src/a.ts\nEOF\n${suffix}`;
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
+test('does not hide a scratch program passed to node later in the call', () => {
+  const command = `cat > /tmp/probe.ts <<'EOF'\n${writingBody}\nEOF\nnode /tmp/probe.ts`;
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });
+
+for (const command of ["python3 -c 'x>y.py'", 'printf "%s\\n" "looks > src/a.ts"', 'printf "%s" \\>src/a.ts']) {
+  test(`is not a redirect: ${command}`, () => {
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+for (const command of ['echo "> a.ts" > "src/file name.ts"', "printf hi >>'src/a.ts'", 'echo hi >|src/a.ts']) {
+  test(`detects a real redirect: ${command}`, () => {
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
 
 test('the tool_call hook refuses the first edit of a run and a new input starts a new run', async () => {
   const hooks = new Map<string, (...args: any[]) => any>();

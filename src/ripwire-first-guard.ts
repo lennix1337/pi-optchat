@@ -7,7 +7,20 @@ export function usesRipwire(call: ToolUse): boolean {
 const PARENT_COMPONENT = /(?:^|\/)\.\.(?:\/|$)/u;
 const SOURCE_EXTENSION = /[^\s&|;<>]\.(?:ts|tsx|js|mjs|json|md|py|cs|ps1|ya?ml)\b/u;
 const SIMPLE_PREFIX = /^(?:[^'"`\\<#()\r\n]|'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.)*(?:&&|;)/u;
-const SCRATCH_HEREDOC = /^[ \t]*(?:cat[ \t]*>>?[ \t]*|tee(?:[ \t]+-a)?[ \t]+)(\/tmp\/[^\s<>|;&'"$`()\\*?\[\]{}]+)[ \t]*<<-?[ \t]*(['"]?)(\w+)\2[ \t]*\r?$/u;
+const SCRATCH_HEREDOC = /^[ \t]*(?:cat[ \t]*>>?[ \t]*|tee(?:[ \t]+-a)?[ \t]+)(\/tmp\/[^\s<>|;&'"$`()\\*?\[\]{}]+)[ \t]*<<-?[ \t]*(?:'([^'\r\n]*)'|"([^"\\\r\n]*)"|([^\s<>|;&'"$`()\\]+))[ \t]*\r?$/u;
+const SHELL_TOKENS = /#[^\n]*|(?<word>(?:[^\s<>;&|()'"\\]+|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S])+)|(?<redirect>&>>?|>>|>\||>&|>)|[^ \t\r]/gu;
+
+function* redirectTargets(command: string) {
+  let wantsTarget = false;
+  for (const { groups } of command.matchAll(SHELL_TOKENS)) {
+    if (wantsTarget && groups?.word) {
+      yield groups.word.replace(/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/gu,
+        (_, single: string | undefined, double: string | undefined, escaped: string | undefined) =>
+          single ?? double?.replace(/\\(["\\$`\n])/gu, (_, char: string) => char === '\n' ? '' : char) ?? (escaped === '\n' ? '' : escaped ?? ''));
+    }
+    wantsTarget = !!groups?.redirect && groups.redirect !== '>&';
+  }
+}
 
 export function writesSource(call: ToolUse): boolean {
   if (call.name === 'edit' || call.name === 'write') return !/^(?:\/tmp\/|.*[\\/]\.optchat[\\/])|\.(?:md|txt)$/u.test(String(call.arguments?.path ?? ''));
@@ -16,7 +29,7 @@ export function writesSource(call: ToolUse): boolean {
   const inTmp = /^\s*cd\s+\/tmp(?:\/\S*)?\s*(?:&&|;|\n)/u.test(command);
   const writesTarget = (target: string) => (!inTmp || /^[/~]/u.test(target))
     && (!target.startsWith('/tmp/') || PARENT_COMPONENT.test(target)) && SOURCE_EXTENSION.test(target);
-  for (const [, target] of command.matchAll(/>>?\s*([^\s&|;<>]+)/gu)) {
+  for (const target of redirectTargets(command)) {
     if (writesTarget(target)) return true;
   }
   for (const [, operands] of command.matchAll(/(?:^|\n|&&|;)[ \t]*tee(?:[ \t]+-a)?[ \t]+([^\s&|;<>]+(?:[ \t]+[^\s&|;<>]+)*)[ \t]*<<(?!<)/gu)) {
@@ -26,23 +39,24 @@ export function writesSource(call: ToolUse): boolean {
 }
 
 function withoutScratchHeredocs(command: string): string {
-  const kept: string[] = [];
+  const lines = command.split('\n');
+  const lastCommandLine = lines.findLastIndex(line => !/^[ \t]*(?:#.*)?\r?$/u.test(line));
   let delimiter: string | undefined;
-  let bodyStart = 0;
-  for (const line of command.split('\n')) {
-    if (delimiter !== undefined && line.trim() === delimiter) {
-      kept.length = bodyStart;
+  let openerIndex = 0;
+  for (let i = 0; i <= lastCommandLine; i++) {
+    const line = lines[i];
+    if (delimiter !== undefined) {
+      if (line.trim() !== delimiter) continue;
+      if (i === lastCommandLine) return lines.slice(0, openerIndex + 1).join('\n');
       delimiter = undefined;
-      continue;
+    } else if (line.includes('<<')) {
+      const opener = SCRATCH_HEREDOC.exec(line.replace(SIMPLE_PREFIX, ''));
+      if (!opener || PARENT_COMPONENT.test(opener[1])) continue;
+      delimiter = opener[2] ?? opener[3] ?? opener[4];
+      openerIndex = i;
     }
-    kept.push(line);
-    if (delimiter !== undefined || !line.includes('<<')) continue;
-    const opener = SCRATCH_HEREDOC.exec(line.replace(SIMPLE_PREFIX, ''));
-    if (!opener || PARENT_COMPONENT.test(opener[1])) continue;
-    delimiter = opener[3];
-    bodyStart = kept.length;
   }
-  return kept.join('\n');
+  return command;
 }
 
 function sedInPlaceOutsideTmp(command: string): boolean {
