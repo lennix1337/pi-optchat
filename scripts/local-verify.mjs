@@ -57,6 +57,15 @@ function externalExecutable(dir, file, command) {
   }
 }
 
+function externalEnv(home, configured, file) {
+  if (configured !== undefined && (!configured || typeof configured !== 'object' || Array.isArray(configured)
+    || !Object.entries(configured).every(([name, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+      && typeof value === 'string' && !value.includes('\0')))) {
+    refuse(`invalid recipes file ${file}: expected env to map environment variable names to strings without NUL bytes.`);
+  }
+  return { __proto__: null, PATH: '/usr/bin:/bin', HOME: home, ...configured };
+}
+
 function externalRecipe(dir) {
   if (process.platform === 'win32') refuse('external recipes are not supported on Windows; a package.json verification script is required.');
   let home;
@@ -85,12 +94,14 @@ function externalRecipe(dir) {
     refuse(`invalid recipes file ${file}: expected an object keyed by the real path of each repository root.`);
   }
   if (!Object.hasOwn(recipes, dir)) missing();
-  const argv = recipes[dir];
+  const entry = recipes[dir];
+  const argv = Array.isArray(entry) ? entry : entry?.argv;
   if (!Array.isArray(argv) || !argv.length || !argv.every(arg => typeof arg === 'string' && !arg.includes('\0'))) {
     refuse(`invalid recipes file ${file}: expected a non-empty command argv for ${dir}.`);
   }
+  const env = externalEnv(home, entry.env, file);
   const [command, ...args] = argv;
-  return { argv: [externalExecutable(dir, file, command), ...args], argv0: command };
+  return { argv: [externalExecutable(dir, file, command), ...args], argv0: command, env };
 }
 
 const args = process.argv.slice(2);
@@ -106,14 +117,14 @@ if (!fromPackage) {
   cwd = realpathSync(git('rev-parse', '--show-toplevel'));
   if (cwd !== dir) fromPackage = packageRecipe(cwd, true);
 }
-const { argv: recipe, argv0 } = fromPackage ? { argv: fromPackage } : externalRecipe(cwd);
+const { argv: recipe, argv0, env } = fromPackage ? { argv: fromPackage, env: process.env } : externalRecipe(cwd);
 console.log(`running ${recipe.join(' ')} on ${sha.slice(0, 8)} in ${cwd}`);
 const run = spawnSync(recipe[0], recipe.slice(1), {
   cwd,
   argv0,
   stdio: 'inherit',
   shell: process.platform === 'win32' && !!fromPackage,
-  env: fromPackage ? process.env : { PATH: '/usr/bin:/bin' },
+  env,
 });
 const rc = run.status ?? 1;
 if (rc === 0 && git('rev-parse', 'HEAD') === sha && !git('status', '--porcelain', '--untracked-files=no')) {

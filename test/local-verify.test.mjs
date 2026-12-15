@@ -54,12 +54,12 @@ syncBuiltinESMExports();
     env: { ...gitEnv, PI_LOCAL_VERIFY_DIR: receipts, PI_LOCAL_VERIFY_RECIPES: undefined, ...env },
   });
   const repoKey = realpathSync(repo);
-  const setRecipe = (argv, file = recipes) => {
-    const config = JSON.stringify({ [repoKey]: argv });
+  const setRecipe = (entry, file = recipes) => {
+    const config = JSON.stringify({ [repoKey]: entry });
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, config);
   };
-  return { repo, git, recipes, receipts, receipt: join(receipts, `${sha}.json`), sha, run, setRecipe };
+  return { repo, home, git, recipes, receipts, receipt: join(receipts, `${sha}.json`), sha, run, setRecipe };
 }
 
 function externalFixture(t, pkg, options) {
@@ -241,6 +241,37 @@ test('an external recipe runs without verification options inherited from the ca
   const failed = run([repo], { VERIFIER_OPTIONS: 'list-only' });
   assert.equal(failed.status, 12, failed.stderr);
   assert.equal(existsSync(receipt), false);
+});
+
+test('external recipes get the account HOME and only the environment from their entry', t => {
+  const { run, repo, home, setRecipe, receipt } = externalFixture(t);
+  const argv = [process.execPath, '-e', 'console.log(JSON.stringify(process.env))'];
+  const caller = { HOME: join(repo, 'caller-home'), RECIPE_SETTING: 'caller', CALLER_ONLY: 'caller' };
+  const verify = (entry, expected) => {
+    setRecipe(entry);
+    const passed = run([repo], caller);
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.deepEqual(JSON.parse(passed.stdout.split(/\r?\n/)[1]), expected);
+    assert.equal(existsSync(receipt), true);
+    rmSync(receipt);
+  };
+  const defaults = { PATH: '/usr/bin:/bin', HOME: home };
+  verify(argv, defaults);
+  verify({ argv }, defaults);
+  const configured = { PATH: '/tools:/usr/bin:/bin', RECIPE_SETTING: 'configured', ['__proto__']: 'ordinary value' };
+  verify({ argv, env: configured }, { ...defaults, ...configured });
+});
+
+test('malformed external recipe environments are refused before the command runs', t => {
+  const { run, setRecipe, recipes, receipt } = externalFixture(t);
+  for (const env of [null, [], 'A=one', { A: 1 }, { '': 'value' }, { 'A=B': 'value' }, { 'A\0B': 'value' }, { A: 'bad\0value' }]) {
+    setRecipe({ argv: command(0), env });
+    const refused = run();
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.ok(refused.stderr.includes(recipes), refused.stderr);
+    assert.match(refused.stderr, /expected env/);
+    assert.equal(existsSync(receipt), false);
+  }
 });
 
 test('an external recipe cannot select an executable inside the checkout', t => {
