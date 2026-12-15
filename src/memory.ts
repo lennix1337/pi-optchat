@@ -23,7 +23,16 @@ export type Kind = typeof KINDS[number];
 export interface Origin { source: 'claude' | 'claude-memory' | 'codex' | 'pi' | 'chatgpt'; conversation: string; message: string; title: string; project?: string }
 export interface Entry { i: number; kind: Kind; text: string; size: number; date: string; receipt?: string; origin?: Origin; slack?: string }
 export interface HiddenRange { from: number; to: number }
-export interface HiddenState { batches: HiddenRange[]; slackSeq: number; at?: number }
+type HiddenBatch = HiddenRange | HiddenRange[];
+/** Numeric undo keeps its original single-range shape; one array represents one match batch. */
+export interface HiddenState { batches: HiddenBatch[]; slackSeq: number; at?: number }
+const isOperatorEntry = (e: Entry) => e.kind === 'user' && !e.origin && (!!e.slack || !!e.receipt || operatorWords(e.text) !== undefined);
+function isToolEntry(e?: Entry) {
+  switch (e?.kind) {
+    case 'tool': case 'echo': return true;
+    default: return false;
+  }
+}
 export interface Part { l: number; i: number }
 /** `revised`: a later record that replaces a built line's text (Memory.revise); the first record of a part builds it. */
 export interface Summary extends Part { text: string; size: number; revised?: true }
@@ -374,7 +383,7 @@ export class Memory {
   readonly tree: ColdTreeMap;
   private readonly events = new EventEmitter();
   private controller = new AbortController();
-  private batches: HiddenRange[] = [];
+  private batches: HiddenBatch[] = [];
   private slackSeq = 0;
   private hidden: HiddenRange[] = [];
   private safeBefore = Infinity;
@@ -474,13 +483,14 @@ export class Memory {
     saved.tree.length = 0;
     const hidden = this.store.loadHidden?.();
     if (hidden !== undefined) {
+      const validRange = (r: unknown) => object(r) && Number.isSafeInteger(r.from) && Number.isSafeInteger(r.to)
+        && Number(r.from) >= 0 && Number(r.from) < Number(r.to) && Number(r.to) <= this.root.length;
       if (!object(hidden) || !Number.isSafeInteger(hidden.slackSeq) || Number(hidden.slackSeq) < 0
-        || !Array.isArray(hidden.batches) || !hidden.batches.every(r => object(r) && Number.isSafeInteger(r.from) && Number.isSafeInteger(r.to)
-          && Number(r.from) >= 0 && Number(r.from) < Number(r.to) && Number(r.to) <= this.root.length)
+        || !Array.isArray(hidden.batches) || !hidden.batches.every(b => Array.isArray(b) ? b.length > 0 && b.every(validRange) : validRange(b))
         || (hidden.at !== undefined && (!Number.isSafeInteger(hidden.at) || Number(hidden.at) < 0 || Number(hidden.at) > this.root.length)))
         throw new Error('Invalid OptChat hidden ranges; refusing to expose the chat.');
       this.slackSeq = Number(hidden.slackSeq);
-      this.setHidden(hidden.batches as HiddenRange[], typeof hidden.at === 'number' ? hidden.at : undefined);
+      this.setHidden(hidden.batches, typeof hidden.at === 'number' ? hidden.at : undefined);
     }
     if (this.hasHidden) {
       yield* this.rebuildProjection();
@@ -625,31 +635,39 @@ export class Memory {
   }
   get hasHidden() { return this.hidden.length > 0; }
   isHidden(from: number, to = from + 1) {
-    return this.hidden.some(r => r.from < to && from < r.to);
+    let lo = 0, hi = this.hidden.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (this.hidden[mid].to <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < this.hidden.length && this.hidden[lo].from < to;
   }
-  private setHidden(batches: HiddenRange[], at = Infinity) {
+  private setHidden(batches: HiddenBatch[], at = Infinity) {
     this.batches = batches;
     this.hidden = [];
-    for (const r of [...batches].sort((a, b) => a.from - b.from)) {
+    for (const r of batches.flat().sort((a, b) => a.from - b.from)) {
       const last = this.hidden.at(-1);
       if (last && r.from <= last.to) last.to = Math.max(last.to, r.to);
       else this.hidden.push({ ...r });
     }
     let cutoff = this.hidden[0]?.from ?? Infinity;
-    while (cutoff > 0 && cutoff < this.root.length && ['tool', 'echo'].includes(this.root[cutoff - 1]?.kind)) cutoff--;
+    while (cutoff > 0 && cutoff < this.root.length && isToolEntry(this.root[cutoff - 1])) cutoff--;
     this.safeBefore = cutoff;
     this.safeAfter = this.hidden.length ? at : Infinity;
+  }
+  private toolRange(i: number): HiddenRange {
+    let from = i, to = i + 1;
+    while (isToolEntry(this.root[from - 1])) from--;
+    while (isToolEntry(this.root[to])) to++;
+    return { from, to };
   }
   private canPersist(part: Part): boolean {
     if (!this.hasHidden || end(part) <= this.safeBefore) return true;
     if (start(part) < this.safeAfter || this.isHidden(start(part), end(part))) return false;
-    if (part.l > 0) return true;
-    const entry = this.root[part.i];
-    if (!entry || (entry.kind !== 'tool' && entry.kind !== 'echo')) return true;
-    let lo = part.i, hi = part.i + 1;
-    while (lo > 0 && (this.root[lo - 1].kind === 'tool' || this.root[lo - 1].kind === 'echo')) lo--;
-    while (hi < this.root.length && (this.root[hi].kind === 'tool' || this.root[hi].kind === 'echo')) hi++;
-    return !this.isHidden(lo, hi);
+    if (part.l > 0 || !isToolEntry(this.root[part.i])) return true;
+    const { from, to } = this.toolRange(part.i);
+    return !this.isHidden(from, to);
   }
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
@@ -675,7 +693,7 @@ export class Memory {
     this.fit(); this.save();
   }
   handledSlackCommand(seq: number | undefined) { return seq !== undefined && seq <= this.slackSeq; }
-  private changeHidden(batches: HiddenRange[], seq: number | undefined, at = this.safeAfter) {
+  private changeHidden(batches: HiddenBatch[], seq: number | undefined, at = this.safeAfter) {
     if (this.stopped || this.failed || this.writing || !this.store.saveHidden) throw new Error('OptChat memory is not ready to change visibility.');
     const slackSeq = seq ?? this.slackSeq;
     const savedAt = batches.length && Number.isFinite(at) ? at : undefined;
@@ -688,18 +706,21 @@ export class Memory {
     runSync(this.rebuildProjection());
     this.schedule();
   }
+  private exchangeRange(i: number): HiddenRange {
+    const entry = this.root[i];
+    const sameInput = (candidate: Entry | undefined) => candidate?.kind === 'user' && (entry.slack ? candidate.slack === entry.slack : !!entry.receipt && candidate.receipt === entry.receipt);
+    let from = i, to = i + 1;
+    while (to < this.root.length && (!isOperatorEntry(this.root[to]) || sameInput(this.root[to]))) to++;
+    while (sameInput(this.root[from - 1])) from--;
+    return { from, to };
+  }
   undo(n = 1, slack?: string, seq?: number): HiddenRange | undefined {
     if (!Number.isSafeInteger(n) || n < 1) throw new Error('Use /undo [N], com um número inteiro positivo.');
     let from = this.root.length, to = from;
     if (slack !== undefined || n === 1) {
-      const operator = (e: Entry) => e.kind === 'user' && !e.origin && (!!e.slack || !!e.receipt || operatorWords(e.text) !== undefined);
-      from = this.root.findLastIndex(e => !this.isHidden(e.i) && operator(e) && (slack === undefined || e.slack === slack));
-      if (from < 0) return;
-      const entry = this.root[from];
-      const sameInput = (candidate: Entry | undefined) => candidate?.kind === 'user' && (entry.slack ? candidate.slack === entry.slack : !!entry.receipt && candidate.receipt === entry.receipt);
-      to = from + 1;
-      while (to < this.root.length && (!operator(this.root[to]) || sameInput(this.root[to]))) to++;
-      while (sameInput(this.root[from - 1])) from--;
+      const i = this.root.findLastIndex(e => !this.isHidden(e.i) && isOperatorEntry(e) && (slack === undefined || e.slack === slack));
+      if (i < 0) return;
+      ({ from, to } = this.exchangeRange(i));
     } else {
       while (from > 0 && n > 0) { from--; if (!this.isHidden(from)) n--; }
       if (n > 0) return;
@@ -709,7 +730,30 @@ export class Memory {
     this.changeHidden([...this.batches, range], seq, this.root.length);
     return range;
   }
-  redo(seq?: number): HiddenRange | undefined {
+  undoMatch(term: string, seq?: number): HiddenRange[] | undefined {
+    const text = term.trim();
+    if ([...text].length < 3) return;
+    const needle = text.toLowerCase();
+    const selected = new Uint8Array(this.root.length);
+    for (let i = 0; i < this.root.length;) {
+      const entry = this.root[i];
+      if (this.isHidden(i) || !entry.text.toLowerCase().includes(needle)) { i++; continue; }
+      const { from, to } = isToolEntry(entry) ? this.toolRange(i) : isOperatorEntry(entry) ? this.exchangeRange(i) : { from: i, to: i + 1 };
+      selected.fill(1, from, to);
+      i = to;
+    }
+    for (const { from, to } of this.hidden) selected.fill(0, from, to);
+    const ranges: HiddenRange[] = [];
+    for (let i = 0; i < selected.length;) {
+      if (!selected[i]) { i++; continue; }
+      const from = i++;
+      while (selected[i]) i++;
+      ranges.push({ from, to: i });
+    }
+    if (ranges.length) this.changeHidden([...this.batches, ranges], seq, this.root.length);
+    return ranges;
+  }
+  redo(seq?: number): HiddenBatch | undefined {
     const last = this.batches.at(-1);
     if (last) this.changeHidden(this.batches.slice(0, -1), seq);
     return last;
