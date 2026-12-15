@@ -48,6 +48,52 @@ test('scratch scripts in /tmp and system config are not source writes; repo file
   for (const command of block) assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });
 
+const writingBody = "open(p,'w')\necho hi > src/a.ts";
+
+for (const [name, opener] of [
+  ['cat with an extra operand', "cat src/a.ts > /tmp/x <<'EOF'"],
+  ['tee with a source destination and scratch redirect', "tee /tmp/x src/a.ts > /tmp/out <<'EOF'"],
+  ['cat with a parent path component', "cat > /tmp/../home/u/repo/src/a.ts <<'EOF'"],
+  ['cat with a quoted prefix containing a semicolon', "echo '; cat > /tmp/x <<EOF'"],
+]) {
+  test(`${name} does not hide write-like lines`, () => {
+    const command = `${opener}\n${writingBody}\nEOF`;
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
+for (const [name, opener] of [
+  ['tee with both scratch and source destinations', "tee /tmp/x src/a.ts <<'EOF'"],
+  ['cat redirected outside /tmp through dot-dot', "cat > /tmp/../home/u/repo/src/a.ts <<'EOF'"],
+]) {
+  test(`${name} is refused even with a plain body`, () => {
+    const command = `${opener}\ndata\nEOF`;
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
+for (const opener of ['cat > /tmp/probe.ts <<EOF', 'pwd && cat >> /tmp/probe.ts <<-\'EOF\'', 'pwd; tee -a /tmp/probe.ts <<"EOF"', "tee /tmp/probe.ts <<'EOF'"]) {
+  test(`scratch body is ignored for ${opener}`, () => {
+    const command = `${opener}\nEOF_suffix\n${writingBody}\n\tEOF\nnode /tmp/probe.ts`;
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+test('an empty scratch heredoc ends before a Python heredoc with the same delimiter', () => {
+  const command = "cat > /tmp/p.sh <<'EOF'\nEOF\npython3 - <<'EOF'\nopen('src/a.json','w').write('x')\nEOF";
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
+
+test('a scratch heredoc without a closing line keeps its body visible to the guard', () => {
+  const command = `cat > /tmp/p.sh <<EOF\nEOF_suffix\n${writingBody}`;
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
+
+test('non-word delimiters fall back to write detection in the body', () => {
+  const command = `cat > /tmp/p.sh <<'END-OF-FILE'\n${writingBody}\nEND-OF-FILE`;
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
+
 test('the tool_call hook refuses the first edit of a run and a new input starts a new run', async () => {
   const hooks = new Map<string, (...args: any[]) => any>();
   registerRipwireFirst({ on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } }, { perInput: true });
