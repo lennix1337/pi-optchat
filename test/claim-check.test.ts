@@ -224,5 +224,7 @@ test('a final reply that promises later work needs a commitment, a background jo
   assert.deepEqual(unbackedPromises('O guard pega frases como "vou fazer depois".', ''), []);
   assert.deepEqual(unbackedPromises('Corrigi o teste e mesclei.', ''), []);
   assert.match(claimRetryText([], [], [], [], [], ['Vou medir depois.']), /promises later work[\s\S]*commitments/);
-  assert.match(claimRetryText([], [], [], [], [], ['Vou medir depois.']), /no deadline is for now, never a commitment/, 'operator 15/12: a request without a deadline is done now, not parked as a commitment');
+  const nowText = claimRetryText([], [], [], [], [], ['Vou medir depois.']);
+  assert.match(nowText, /no deadline is for now, never a commitment/, 'operator 15/12: a request without a deadline is done now, not parked as a commitment');
+  assert.match(nowText, /waits on an outside event.*or the operator asked for later/, 'outside waits and requested later work still get a commitment or background job');
 });
