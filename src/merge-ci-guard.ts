@@ -111,7 +111,7 @@ export async function mergeRefusal(command: string, cwd: string, exec: Exec): Pr
         problem = ciProblem(view, merge.auto);
         const noChecks = problem?.startsWith('no CI check');
         if (noChecks || (problem?.startsWith('failing checks') && await neverStarted(view, exec, merge.dir))) {
-          problem = locallyVerified(view.headRefOid) ? undefined : `${noChecks ? 'no CI check ran on this PR' : 'its CI never started (billing)'} and no local verification receipt exists for head ${view.headRefOid?.slice(0, 8) ?? '?'}: check out that head and run \`node ~/projetos/pi-optchat/scripts/local-verify.mjs <repo-dir>\`, then merge`;
+          problem = locallyVerified(view.headRefOid) ? undefined : `${noChecks ? 'no CI check ran on this PR' : 'its CI never started (billing)'} and no local verification receipt exists for head ${view.headRefOid?.slice(0, 8) ?? '?'}: check out that head and run \`node ~/projetos/pi-optchat/scripts/local-verify.mjs <repo-dir>\`, then merge. Repos without a package.json recipe use the trusted \`.pi/agent/local-verify-recipes.json\` file in the OS account's home directory, outside the repo and keyed by the real path of the repository root. On Windows, a package.json recipe is required`;
         }
         else if (problem?.startsWith('failing checks') && (view.statusCheckRollup ?? []).some(c => c.status && c.status !== 'COMPLETED')) problem += ' (another check is still running: a billing-refused job is only waved through once every check has finished, so retry the same merge in a few seconds; never `--admin`)';
       }
