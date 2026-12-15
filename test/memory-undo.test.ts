@@ -17,6 +17,18 @@ function fixture(t: TestContext, compress: Compressor, budget = 128_000) {
 
 const identity: Compressor = async ({ source }) => source;
 
+function piUndo(current: () => Memory) {
+  type Handler = (arg: string, ctx: { ui: { notify(text: string): void } }) => Promise<void>;
+  const handlers = new Map<string, Handler>();
+  registerMemoryUndo({ registerCommand: ((name: string, { handler }: { handler: Handler }) => handlers.set(name, handler)) as never }, current);
+  return async (action: 'undo' | 'redo', arg = '') => {
+    const notices: string[] = [];
+    await handlers.get(action)!(arg, { ui: { notify: text => notices.push(text) } });
+    assert.equal(notices.length, 1);
+    return notices[0];
+  };
+}
+
 test('undo N hides exactly N raw entries, and redo restores only the last batch after reopen', async t => {
   const f = fixture(t, identity);
   const m = f.memory;
@@ -40,21 +52,15 @@ test('undo N hides exactly N raw entries, and redo restores only the last batch 
 test('Pi /undo match merges adjacent literal matches and one /redo restores all ranges after reopening', async t => {
   const f = fixture(t, identity);
   let memory = f.memory;
-  type Handler = (arg: string, ctx: { ui: { notify(text: string): void } }) => Promise<void>;
-  const commands = new Map<string, Handler>();
-  registerMemoryUndo({ registerCommand: ((name: string, { handler }: { handler: Handler }) => commands.set(name, handler)) as never }, () => memory);
-  const notices: string[] = [];
-  const ctx = { ui: { notify: (text: string) => notices.push(text) } };
+  const command = piUndo(() => memory);
   for (const text of ['A.B older', 'Keep first gap', 'a.b first', 'A.B next', 'Keep regex near miss A0B', 'a.b last']) memory.append('talk', text);
-  await commands.get('undo')!('match a.b', ctx);
-  assert.match(notices[0], /4 mensagens.*3 intervalos/);
+  assert.match(await command('undo', 'match a.b'), /4 mensagens.*3 intervalos/);
   assert.doesNotMatch(memory.render(), /a\.b/i);
   assert.deepEqual(memory.search('a.b'), []);
   assert.match(memory.render(), /Keep first gap[\s\S]*Keep regex near miss A0B/);
   memory = await f.reopen();
   assert.doesNotMatch(memory.render(), /a\.b/i);
-  await commands.get('redo')!('', ctx);
-  assert.match(notices[1], /restaurado/);
+  assert.match(await command('redo'), /restaurado/);
   assert.match(memory.render(), /A\.B older[\s\S]*a\.b first[\s\S]*A\.B next[\s\S]*a\.b last/);
   assert.equal(memory.redo(), undefined);
 });
@@ -69,12 +75,13 @@ test('undo match reports no match without persisting', t => {
   assert.equal(memory.handledSlackCommand(1), false);
 });
 
-test('undo match refuses terms under three characters without persisting', t => {
+test('undo match refuses terms under three characters without throwing or persisting', async t => {
   const { memory, dir } = fixture(t, identity);
   memory.append('talk', 'Ação fica visível');
-  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  const command = piUndo(() => memory);
   for (const term of ['', 'aç', '😀😃']) {
-    assert.match(use({ action: 'undo', arg: `match ${term}`, seq: 2 }), /pelo menos 3 caracteres/);
+    assert.match(await command('undo', `match ${term}`), /pelo menos 3 caracteres/);
+    assert.equal(memory.undoMatch(term, 2), undefined, 'invalid terms are a normal refusal, not an exception');
   }
   assert.match(memory.render(), /Ação fica visível/);
   assert.equal(existsSync(join(dir, 'hidden.json')), false);
@@ -115,24 +122,38 @@ test('bot-channel Slack undo match uses the real handler, hides exchanges and to
   }
   const sends: string[] = [];
   const calls: string[] = [];
+  const message = (seq: number, text: string) => ({ seq, ts: `100.${seq}`, thread: null, channel: 'CATLAS', channelName: 'atlas', text });
+  let messages = [message(1, 'undo match ab')];
   const bridge = new SlackBridge({ sendUserMessage: (() => assert.fail('undo match must not start a model turn')) as never }, () => ({ dir, name: 'fake', bot: true }), {
     memoryUndo: command => { calls.push(command.arg); return use(command); },
     request: async (_owner, path, body) => {
-      if (path.startsWith('/v1/slack/inbox')) return { messages: [
-        { seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: 'Undo MATCH ação' },
-      ] };
+      if (path.startsWith('/v1/slack/inbox')) return { messages };
       sends.push((body as { text: string }).text);
       return { parts: 1, ts: '110.1' };
     },
   });
   await bridge.poll();
-  assert.deepEqual(calls, ['MATCH ação']);
+  assert.deepEqual(calls.splice(0), ['match ab']);
+  assert.equal(sends.length, 1);
+  assert.match(sends.shift()!, /pelo menos 3 caracteres/);
+  assert.equal(memory.handledSlackCommand(1), false);
+  assert.equal(existsSync(join(dir, 'hidden.json')), false);
+  messages = [message(2, 'Undo MATCH ação')];
+  await bridge.poll();
+  assert.deepEqual(calls.splice(0), ['MATCH ação']);
   assert.equal(sends.length, 1);
   assert.match(sends[0], /8 mensagens.*2 intervalos/);
   assert.match(sends[0], /já foi executado e não volta:[\s\S]*Arquivo criado[\s\S]*Atualização enviada/);
   assert.doesNotMatch(sends[0], /Efeito de outro turno/);
   assert.doesNotMatch(memory.render(), /açã[o]|part of the same input|Reply to the first input|Created a file|File written|Posted an update/i);
   assert.match(memory.render(), /Unrelated input[\s\S]*Unrelated reply/);
+  messages = [message(3, 'redo')];
+  await bridge.poll();
+  assert.deepEqual(calls, ['']);
+  assert.equal(sends.length, 2);
+  assert.match(sends[1], /restaurado/);
+  assert.match(memory.render(), /Ação pedida[\s\S]*Reply to the first input[\s\S]*AÇÃO registrada/);
+  assert.equal(memory.redo(), undefined);
 });
 
 test('default undo and targeted undo select one exchange, not a newer exchange', async t => {

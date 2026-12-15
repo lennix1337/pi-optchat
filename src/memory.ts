@@ -730,9 +730,9 @@ export class Memory {
     this.changeHidden([...this.batches, range], seq, this.root.length);
     return range;
   }
-  undoMatch(term: string, seq?: number): HiddenRange[] {
+  undoMatch(term: string, seq?: number): HiddenRange[] | undefined {
     const text = term.trim();
-    if ([...text].length < 3) throw new Error('Use /undo match <texto>, com pelo menos 3 caracteres.');
+    if ([...text].length < 3) return;
     const needle = text.toLowerCase();
     const selected = new Uint8Array(this.root.length);
     for (let i = 0; i < this.root.length;) {

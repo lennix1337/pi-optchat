@@ -18,6 +18,7 @@ function undoConfirmation(memory: Memory, ranges: HiddenRange[], summary: string
 
 function undoByMatch(memory: Memory, text: string, seq?: number) {
   const ranges = memory.undoMatch(text, seq);
+  if (ranges === undefined) return 'Use /undo match <texto>, com pelo menos 3 caracteres.';
   if (!ranges.length) return 'Nenhuma mensagem visível contém esse texto.';
   const count = ranges.reduce((n, { from, to }) => n + to - from, 0);
   const messages = count === 1 ? 'mensagem ocultada' : 'mensagens ocultadas';
@@ -33,7 +34,8 @@ export function registerMemoryUndo(pi: Pick<ExtensionAPI, 'registerCommand'>, cu
       if (memory.handledSlackCommand(seq)) return 'Esse comando já foi aplicado à memória.';
       if (action === 'redo') {
         if (arg.trim()) return 'Use /redo sem argumentos.';
-        return memory.redo(seq) ? 'Último lote restaurado na memória.' : 'Não há lote oculto para restaurar.';
+        const restored = memory.redo(seq) !== undefined;
+        return restored ? 'Último lote restaurado na memória.' : 'Não há lote oculto para restaurar.';
       }
       const input = arg.trim();
       const match = /^match(?:\s+([\s\S]*))?$/i.exec(input);
