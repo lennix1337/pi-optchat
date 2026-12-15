@@ -64,7 +64,7 @@ export function summarize(rows, sinceMs = 0) {
     if (row.class !== 'ok') {
       bad++; tool.bad++; wasteMs += prior !== undefined && t - prior <= RETRY_WINDOW_MS ? 0 : row.ms ?? 0;
       bump(byIntent, `${row.class}: ${intent}`, row); failedAt.set(intent, t);
-      if (row.class === 'refused' && row.detail) bump(reasons, String(row.detail).replace(/\d+/g, 'N').slice(0, 90), row);
+      if (row.class === 'refused') bump(reasons, row.detail ? String(row.detail).replace(/\d+/g, 'N') : '(sem motivo)', row);
     } else failedAt.delete(intent);
   }
   const tools = [...byTool.entries()].map(([name, v]) => ({ name, calls: v.calls, bad: v.bad, badPct: +(100 * v.bad / v.calls).toFixed(1), seconds: +(v.ms / 1000).toFixed(1) }))
