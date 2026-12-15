@@ -118,9 +118,10 @@ const LOOK_YOURSELF = /s[óo]\s+voc[êe]\s+(?:consegue|pode)\s+(?:olhar|ver|conf
 
 const REVIEWER = /\b(?:revisor|reviewer)\b/iu;
 const BLOCKED = /\bbloque\w*|\bblock\w*|\brc=3\b|\breprov\w*|\brequest(?:ed|s)?\s+changes\b/iu;
-const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|mergei?o|merge(?:ar)?)\b[^?\n]{0,160}\?/iu;
+const NOT_BLOCKED = /\b(?:sem|n[ãa]o|no|not|nothing)\s+(?:\w+\s+)?(?:bloque|block)\w*|\bunblock\w*/iu;
+const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|merge(?:io|ar|o)?)\b[^?\n]{0,160}\?/iu;
 const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
-  .some(line => REVIEWER.test(line) && BLOCKED.test(line) && MERGE_QUESTION.test(line));
+  .some(line => REVIEWER.test(line) && BLOCKED.test(line) && !NOT_BLOCKED.test(line) && MERGE_QUESTION.test(line));
 const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
 const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
 const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
@@ -129,10 +130,11 @@ const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n
 const isOutbound = (call: Content): boolean => call.name === 'slack_send' || call.name === 'whatsapp_send';
 const shippedText = (call: Content): string => {
   if (isOutbound(call)) return String(call.arguments?.text ?? '');
-  const base = String(call.arguments?.path ?? '').split('/').pop() ?? '';
-  if (call.name === 'write' && /(?:^|[-_.])(?:body|pr[-_]?desc)(?:[-_.][^/]*)?\.(?:md|txt)$/iu.test(base)) return String(call.arguments?.content ?? '');
+  const path = String(call.arguments?.path ?? '');
+  if (call.name === 'write' && /\.(?:md|txt)$/iu.test(path) && (/^\/tmp\//u.test(path) || /(?:^|[-_.])(?:body|pr[-_]?desc)[^/]*$/iu.test(path.split('/').pop() ?? ''))) return String(call.arguments?.content ?? '');
   const command = String(call.arguments?.command ?? '');
-  return call.name === 'bash' && /\bgh\s+pr\s+(?:create|edit)\b[^\n]*(?:--body[=\s]|\s-b\s)/u.test(command) ? command : '';
+  if (call.name !== 'bash' || !/\bgh\s+pr\s+(?:create|edit)\b/u.test(command)) return '';
+  return [...command.matchAll(/(?:--body|\s-b)(?:=|\s+)(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gu)].map(m => m[1] ?? m[2]).join('\n');
 };
 const outboundText = (call: Content): string => String(call.arguments?.text ?? '').replace(/\s+/gu, ' ').trim().toLowerCase();
 

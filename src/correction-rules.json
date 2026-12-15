@@ -260,7 +260,7 @@
     "date": "15/12",
     "scope": "assistant final text or slack_send/whatsapp_send text",
     "detector": "reviewer-block-ask",
-    "precision": "One line (quoted text ignored) of a final reply or slack_send/whatsapp_send that names the Revisor/reviewer, says it blocks (bloque*, block*, rc=3, reprov*, requested changes) and asks a merge question (mesclo/mesclar/merge ... ?). A merge question after approval, or on another line, is not counted; the same ask in other words ('sigo assim?') is not detected."
+    "precision": "One line (quoted text ignored) of a final reply or slack_send/whatsapp_send that names the Revisor/reviewer, says it blocks (bloque*, block*, rc=3, reprov*, requested changes; 'sem/não bloque*' and unblock* excluded) and asks a merge question (mesclo/mesclar/merge ... ?). A merge question after approval, or on another line, is not counted; the same ask in other words ('sigo assim?') is not detected."
   },
   {
     "id": "feature-off-by-default",
@@ -268,6 +268,6 @@
     "date": "15/12",
     "scope": "PR body (write to a *body*/pr-desc file, gh pr create/edit --body) or slack_send/whatsapp_send text",
     "detector": "feature-off-by-default",
-    "precision": "A sentence in shipped text (write to a .md/.txt file whose basename has body or pr-desc, gh pr create/edit with --body, --body= or -b, slack_send/whatsapp_send) saying 'desligado(s) por padrão', 'off by default', 'flags desligadas' or 'default-off', without porque/pois/because/evidência/evidence in the same sentence (a justified flag is allowed). --body-file content is caught at its write; an opt-in described in other words is not detected."
+    "precision": "A sentence in shipped text (write of a .md/.txt under /tmp or whose basename has body or pr-desc; the quoted --body/--body=/-b argument of gh pr create/edit, title ignored; slack_send/whatsapp_send) saying 'desligado(s) por padrão', 'off by default', 'flags desligadas' or 'default-off', without porque/pois/because/evidência/evidence in the same sentence (a justified flag is allowed). A --body-file outside /tmp with another basename, or an opt-in in other words, is not detected."
   }
 ]
