@@ -884,7 +884,7 @@ function parseArgs(argv) {
     throw refuse('closing_keyword', 'a descrição fecha uma issue sozinha (fixes/closes/resolves #N): uma correção ainda não reproduzida usa "refs #N"; com a reprodução vista passar, acrescente --closes-verified');
   }
   if (opts.pr !== undefined && (opts.all || opts.paths.length || opts.message !== undefined || opts.body !== undefined || opts.directMain || opts.noAuto || opts.branch !== undefined || opts.base !== undefined || opts.metric !== undefined)) {
-    throw refuse('conflicting_args', '--pr só enfileira o auto-merge de uma PR existente');
+    throw refuse('conflicting_args', '--pr só enfileira o auto-merge de uma PR existente' + (opts.body !== undefined ? `; para trocar a descrição use gh pr edit ${opts.pr} --body-file ARQ e depois repita --pr ${opts.pr}` : ''));
   }
   if (opts.directMain && opts.branch !== undefined) throw refuse('conflicting_args', '--direct-main e --branch juntos: escolha um');
   if (opts.directMain && opts.noAuto) throw refuse('conflicting_args', '--direct-main não abre PR: --no-auto não se aplica');
