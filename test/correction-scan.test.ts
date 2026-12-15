@@ -40,6 +40,10 @@ const cases: [string, object, object][] = [
  ['sleep-poll', call('bash',{command:'for i in 1 2 3; do ps -p 12; sleep 30; done'}), call('bash',{command:'sleep 2; echo "sleep 60 later"; ps -ef | grep node'})],
  ['look-yourself', text('A Home não foi vista: isso só você consegue olhar, abrindo a aba Home.'), text('Tirei o print da Home pelo agent-desktop: layout novo no ar.')],
  ['abandoned-cause', text('Stalls were 3132 ms; cause NOT found. Vou cuidar dos PRs.'), text('A causa foi encontrada no carregamento.')],
+ ['reviewer-block-ask', call('slack_send',{text:'O Revisor bloqueia em record.rs:770. Mesclo com as flags desligadas e meço depois?'}), call('slack_send',{text:'O Revisor bloqueia em record.rs:770; corrijo a barreira e rodo os gates de novo.'})],
+ ['reviewer-block-ask', text('Mesclo a #9 assim? O Revisor segue bloqueando.'), text('Corrigi o que o Revisor pediu e mesclei a #9.')],
+ ['feature-off-by-default', call('write',{path:'/tmp/rt60v2-body.md',content:'Três flags novas, desligadas por padrão.'}), call('write',{path:'/tmp/rt60v2-body.md',content:'Três flags novas, ligadas por padrão; VICTORY_RT_X=0 desliga.'})],
+ ['feature-off-by-default', call('bash',{command:'gh pr edit 9 --body "RT flags off by default"'}), call('bash',{command:'echo off by default; gh pr view 9'})],
 ];
 for (const [id, yes, no] of cases) test(`detector ${id} distinguishes fixtures`, () => {
  const rule = rules.find(r => r.id === id)!; assert.ok(rule); assert.equal(detect(rule, yes), true); assert.equal(detect(rule, no), false);

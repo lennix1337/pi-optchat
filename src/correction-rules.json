@@ -253,5 +253,21 @@
     "scope": "assistant final text",
     "detector": "more-means-more",
     "precision": "Counts a final reply or slack_send/whatsapp_send text, written after his latest user message asked for more than the proposed list (ASKS_MORE covers only these 3 literal phrases, 'e até mesmo mais', 'queremos mais' and 'cadê o mais', accent-insensitive; generic 'faz mais' and 'além disso' do not count), that totals the work as a bare count ('os 5 itens', 'cinco itens/ideias/pontos/tarefas/passos') without naming anything beyond it (além, extra(s), a mais, adicional/adicionais, +N, 'e mais um/uma/N', 'mais um/uma/N itens/melhorias/ideias/pontos/tarefas/passos'; a bare 'mais N' elsewhere, e.g. 'mais 3 commits', does not exempt). The flag is set by that user message and cleared by the next one. Not detected: a count not followed by itens/items/ideias/pontos/tarefas/passos, a reply with no count, or a reply whose extra work is named in other words. Candidates need review: the count may be unrelated to the list he asked to extend; quoted text ignored."
+  },
+  {
+    "id": "reviewer-block-ask",
+    "quote": "[Slack] 15/12: 'pq n me avisou que precisava de uma decisao minha, e se o revisor ta bloqueando é pra corrigir oq ele precisa, nao era isso que a gente ja tinha combinado?'",
+    "date": "15/12",
+    "scope": "assistant final text or slack_send/whatsapp_send text",
+    "detector": "reviewer-block-ask",
+    "precision": "A text that names the Revisor/reviewer and asks a merge question (mesclo/mesclar/merge ... ?), i.e. hands him a merge decision while the review blocks instead of fixing its findings. Quoted text ignored. Not detected: the same ask in other words (e.g. 'sigo assim?'), or a block reported without a question. Candidates need review: a merge question after the Revisor approved also matches."
+  },
+  {
+    "id": "feature-off-by-default",
+    "quote": "[Slack] 15/12: 'oq adianta entrar com coisa nova se vai ficar tudo desligado, ja falei pra mudar esse padrao, coisa nova é pra entrar ligada testar e funcionar'",
+    "date": "15/12",
+    "scope": "PR body (write to a *body*/pr-desc file, gh pr create/edit --body) or slack_send/whatsapp_send text",
+    "detector": "feature-off-by-default",
+    "precision": "Shipped text that says the new work is off by default ('desligado(s) por padrão', 'off by default', 'flags desligadas/off', 'default-off'). Not detected: an opt-in described in other words, or a flag in code without such text. Candidates need review: a text explaining why one flag must stay off, with evidence, is allowed."
   }
 ]
