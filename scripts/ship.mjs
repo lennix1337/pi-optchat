@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { defaultManifestPath, readMetricFromFile, recordChange } from './change-manifest.mjs';
 
-import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, ReviewerUnavailable } from './ship-review.mjs';
+import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, reviewRounds, ReviewerUnavailable } from './ship-review.mjs';
 import { IncompletePrHistory, hasBinaryPatch, isCommitSha, remoteHistory } from './ship-pr-history.mjs';
 
 const PR_FIELDS = 'number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName';
@@ -346,8 +346,26 @@ async function cancelQueuedReview(opts, ctx, pr) {
   if (pr?.autoMergeRequest && !opts.dryRun) await disableAutoMerge(pr, ctx);
 }
 
+const reviewLedgerPath = url => join(process.env.SHIP_REVIEW_LEDGER ?? join(homedir(), '.pi', 'agent', 'ship-reviews'), `${createHash('sha256').update(url).digest('hex').slice(0, 16)}.md`);
+
+function withLedger(body, pr) {
+  const file = pr?.url && reviewLedgerPath(pr.url);
+  if (!file || !existsSync(file)) return body;
+  const saved = readFileSync(file, 'utf8');
+  return reviewRounds(saved) > reviewRounds(body) ? keepReview(body, saved) : body;
+}
+
+function saveLedger(pr, body) {
+  if (!pr?.url || !reviewRounds(body)) return;
+  const file = reviewLedgerPath(pr.url);
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(`${file}.${process.pid}`, `${body}\n`);
+  renameSync(`${file}.${process.pid}`, file);
+}
+
 async function review(opts, ctx, input, pr) {
   let result;
+  input = { ...input, body: withLedger(input.body, pr) };
   try { result = await reviewChange({ ...input, dryRun: opts.dryRun && !opts.reviewModel, fullDiff: opts.reviewModel, allowRules: opts.allowRules, skipReason: opts.skipReview }); }
   catch (e) {
     await cancelQueuedReview(opts, ctx, pr);
@@ -375,16 +393,17 @@ async function confirmPrSnapshot(pr, message) {
 }
 
 async function updatePrReview(pr, result, metadata = pr) {
-  const body = reviewBody(keepReview(metadata.body, pr.body), result);
+  const body = reviewBody(keepReview(metadata.body, withLedger(pr.body, pr)), result);
   const title = metadata.title;
   const changeTitle = title != null && title !== pr.title;
   const changeBody = body !== (pr.body ?? '').trim();
   const published = { title, body, baseRefName: pr.baseRefName };
-  if (!changeTitle && !changeBody) return published;
+  if (!changeTitle && !changeBody) { saveLedger(pr, body); return published; }
   const r = await gh(['pr', 'edit', String(pr.number), ...(changeTitle ? ['--title', title] : []), ...(changeBody ? ['--body-file', '-'] : [])], 'gh', title, changeBody ? `${body}\n` : undefined);
   if (r.killed) throw uncertain('pr_edit', `gh pr view ${pr.number} --json title,body para reconciliar; não repita a edição`);
   if (r.code) throw failed('pr_edit', r, 'não consegui registrar a revisão na PR; auto-merge não foi solicitado');
   await confirmPrSnapshot({ ...pr, title, body }, 'o título ou a descrição publicados não conferem com a revisão; revise novamente');
+  saveLedger(pr, body);
   return published;
 }
 
