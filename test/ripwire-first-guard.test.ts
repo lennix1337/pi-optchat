@@ -74,7 +74,8 @@ for (const [name, opener] of [
 
 for (const opener of ['cat > /tmp/probe.ts <<EOF', 'pwd && cat >> /tmp/probe.ts <<-\'EOF\'', 'pwd; tee -a /tmp/probe.ts <<"EOF"', "tee /tmp/probe.ts <<'EOF'"]) {
   test(`scratch body is ignored for ${opener}`, () => {
-    const command = `${opener}\nEOF_suffix\n${writingBody}\n\tEOF`;
+    const closing = opener.includes('<<-') ? '\tEOF' : 'EOF';
+    const command = `${opener}\nEOF_suffix\n${writingBody}\n${closing}`;
     assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
   });
 }
@@ -124,6 +125,61 @@ for (const suffix of ['wc -l /tmp/p.sh', 'head -n 4 /tmp/p.sh; printf "%s\\n" re
   test(`keeps scratch data inert before ${suffix}`, () => {
     const command = `cat > /tmp/p.sh <<'EOF'\n${writingBody}\nEOF\n${suffix}`;
     assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+for (const suffix of [
+  'echo $(bash /tmp/p.sh)',
+  'printf "%s\\n" ready > src/a.ts',
+  "printf '%n' scratch_count",
+]) {
+  test(`keeps the heredoc visible before an effectful tail: ${suffix}`, () => {
+    const command = `cat > /tmp/p.sh <<'EOF'\n${writingBody}\nEOF\n${suffix}`;
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
+test('a quoted lookalike with no delimiter does not stop the scan before a real scratch heredoc', () => {
+  const command = `printf '%s\\n' 'text\ncat > /tmp/unused <<MISSING\ntext'\ncat > /tmp/p.sh <<'EOF'\n${writingBody}\nEOF\nwc -l /tmp/p.sh`;
+  assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+});
+
+for (const closing of ['EOF ', '\tEOF']) {
+  test(`does not strip a heredoc with a non-matching closing line: ${JSON.stringify(closing)}`, () => {
+    const command = `cat > /tmp/p.sh <<'EOF'\n${writingBody}\n${closing}`;
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
+test('an unterminated heredoc keeps a lookalike and its write-like text visible', () => {
+  const command = `cat > /tmp/unused <<MISSING\ncat > /tmp/p.sh <<'EOF'\n${writingBody}\nEOF\nwc -l /tmp/p.sh`;
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
+
+for (const command of [
+  'echo $((a>b))',
+  'echo $((a>src/a.ts))',
+  'echo $((a>(b>src/a.ts)))',
+  'echo ${x>y}',
+  'echo ${x%>y.ts}',
+  'echo "${x%>y.ts}"',
+  'cat <<< \'text >src/a.ts\'',
+  'cat <(printf "%s" "text >src/a.ts")',
+]) {
+  test(`does not mistake shell expansion or input data for a redirect: ${command}`, () => {
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+for (const command of [
+  'echo "${x:-$(echo hi >src/a.ts)}"',
+  'echo ${x:- #$(echo hi >src/a.ts)}',
+  'echo "$((a>$(echo hi >src/a.ts)))"',
+  'cat <<< "$(echo hi >src/a.ts)"',
+  'cat <(echo hi >src/a.ts)',
+]) {
+  test(`detects an actual redirect inside a nested command: ${command}`, () => {
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
   });
 }
 

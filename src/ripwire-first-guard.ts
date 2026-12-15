@@ -7,15 +7,26 @@ export function usesRipwire(call: ToolUse): boolean {
 const PARENT_COMPONENT = /(?:^|\/)\.\.(?:\/|$)/u;
 const SOURCE_EXTENSION = /[^\s&|;<>]\.(?:ts|tsx|js|mjs|json|md|py|cs|ps1|ya?ml)\b/u;
 const SIMPLE_PREFIX = /^(?:[^'"`\\<#()\r\n]|'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.)*(?:&&|;)/u;
-const SCRATCH_HEREDOC = /^[ \t]*(?:cat[ \t]*>>?[ \t]*|tee(?:[ \t]+-a)?[ \t]+)(\/tmp\/[^\s<>|;&'"$`()\\*?\[\]{}]+)[ \t]*<<-?[ \t]*(?:'([^'\r\n]*)'|"([^"\\\r\n]*)"|([^\s<>|;&'"$`()\\]+))[ \t]*\r?$/u;
+const SCRATCH_HEREDOC = /^[ \t]*(?:cat[ \t]*>>?[ \t]*|tee(?:[ \t]+-a)?[ \t]+)(\/tmp\/[^\s<>|;&'"$`()\\*?\[\]{}]+)[ \t]*<<(-)?[ \t]*(?:'([^'\r\n]*)'|"([^"\\\r\n]*)"|([^\s<>|;&'"$`()\\]+))[ \t]*\r?$/u;
 const SHELL_TOKENS = /#[^\n]*|(?<word>(?:[^\s<>;&|()'"\\]+|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S])+)|(?<redirect>&>>?|>>|>\||>&|>)|[^ \t\r]/gu;
 
 const SUBSTITUTION = '\0';
 
-type ShellLayer = { end?: ')' | '`'; text: string; quote: '' | "'" | '"'; parens: number; wordStart: boolean };
+type ShellQuote = '' | "'" | '"';
+type ShellLayer = { end?: ')' | '}' | '`'; inspect: boolean; text: string; quote: ShellQuote; parens: number; wordStart: boolean };
+const WORD_BREAK = /[ \t\r\n;&|<>()]/u;
+
+function expansionAt(command: string, i: number, quote: ShellQuote, arithmetic: boolean) {
+  if (quote === "'") return;
+  if (command[i] === '`') return { end: '`', inspect: true, length: 1 } as const;
+  const pair = command.slice(i, i + 2);
+  if (pair === '$(') return { end: ')', inspect: command[i + 2] !== '(', length: 2 } as const;
+  if (pair === '${') return { end: '}', inspect: false, length: 2 } as const;
+  if (!quote && !arithmetic && (pair === '<(' || pair === '>(')) return { end: ')', inspect: true, length: 2 } as const;
+}
 
 function* shellLayers(command: string): Generator<string> {
-  const layer = (end?: ShellLayer['end']): ShellLayer => ({ end, text: '', quote: '', parens: 0, wordStart: true });
+  const layer = (end?: ShellLayer['end'], inspect = true): ShellLayer => ({ end, inspect, text: '', quote: '', parens: 0, wordStart: true });
   const stack = [layer()];
   for (let i = 0; i < command.length; i++) {
     const frame = stack[stack.length - 1];
@@ -25,34 +36,35 @@ function* shellLayers(command: string): Generator<string> {
       if (command[i] !== '\n') frame.wordStart = false;
       continue;
     }
-    if (!frame.quote && c === '#' && frame.wordStart) {
+    if (frame.inspect && !frame.quote && c === '#' && frame.wordStart) {
       const newline = command.indexOf('\n', i);
       if (newline < 0) break;
       frame.text += '\n';
       i = newline;
       continue;
     }
-    if (c === frame.quote) {
-      frame.quote = '';
-    } else if (!frame.quote && (c === "'" || c === '"')) {
-      frame.quote = c;
-    } else if ((c === '`' && frame.end === '`') || (!frame.quote && c === ')' && frame.end === ')' && frame.parens === 0)) {
-      yield stack.pop()!.text;
+    if (c === frame.end && (c === '`' || (!frame.quote && frame.parens === 0))) {
+      stack.pop();
+      if (frame.inspect) yield frame.text;
       continue;
-    } else if (frame.quote !== "'" && (c === '`' || (c === '$' && command[i + 1] === '('))) {
-      stack.push(layer(c === '`' ? '`' : ')'));
-      if (c === '$') i++;
+    }
+    const expansion = expansionAt(command, i, frame.quote, !frame.inspect && frame.end === ')');
+    if (expansion) {
+      stack.push(layer(expansion.end, expansion.inspect));
+      i += expansion.length - 1;
       frame.text += SUBSTITUTION;
       frame.wordStart = false;
       continue;
-    } else if (!frame.quote && frame.end === ')') {
+    }
+    if (!frame.quote && frame.end === ')') {
       if (c === '(') frame.parens++;
       if (c === ')') frame.parens--;
     }
+    frame.quote = advanceQuote(frame.quote, c);
     frame.text += c;
-    frame.wordStart = !frame.quote && /[ \t\r\n;&|<>()]/u.test(c);
+    frame.wordStart = !frame.quote && WORD_BREAK.test(c);
   }
-  for (const frame of stack) yield frame.text;
+  for (const frame of stack) if (frame.inspect) yield frame.text;
 }
 
 function* layerRedirectTargets(command: string) {
@@ -87,29 +99,57 @@ export function writesSource(call: ToolUse): boolean {
   return /\bgit\s+(?:apply|commit)\b|\bship\.mjs\b[^\n]*\s-m\s|open\(\s*(?!['"]\/tmp\/)[^)]*,\s*['"]w/u.test(command) || sedInPlaceOutsideTmp(command);
 }
 
-const INERT_TAIL = /^(?:[ \t]*(?:(?:echo|cat|head|tail|wc|ls|pwd)|printf[ \t]+(?:'%[^']*'|"%(?:[^"\\`$]|\\[^\r\n])*"))(?=[ \t;\r]|$)(?:[ \t]+(?:[^\s'"`$\\<>|;&()]|'[^']*'|"(?:[^"\\`$]|\\[^\r\n])*")+)*[ \t]*(?:;|(?=\r?$)))*[ \t]*(?:#.*)?\r?$/u;
+const INERT_TAIL = /^(?:[ \t]*(?:(?:echo|cat|head|tail|wc|ls|pwd)|printf[ \t]+(?:'%s(?:\\n)?'|"%s(?:\\n)?"))(?=[ \t;\r]|$)(?:[ \t]+(?:[^\s'"`$\\<>|;&()]|'[^']*'|"(?:[^"\\`$]|\\[^\r\n])*")+)*[ \t]*(?:;|(?=\r?$)))*[ \t]*(?:#.*)?\r?$/u;
 
-function scratchBody(lines: string[], start: number, delimiter: string, expands: boolean) {
+function scratchBody(lines: string[], start: number, delimiter: string, stripTabs: boolean, expands: boolean) {
   let hasSubstitution = false;
   for (let end = start; end < lines.length; end++) {
-    if (lines[end].trim() === delimiter) return { end, hasSubstitution };
+    const line = stripTabs ? lines[end].replace(/^\t+/u, '') : lines[end];
+    if (line === delimiter) return { end, hasSubstitution };
     if (expands && /\$\(|`/u.test(lines[end])) hasSubstitution = true;
   }
+}
+
+function advanceQuote(quote: ShellQuote, c: string): ShellQuote {
+  if (c === quote) return '';
+  return !quote && (c === "'" || c === '"') ? c : quote;
+}
+
+function quoteAfterLine(line: string, quote: ShellQuote): ShellQuote {
+  let wordStart = !quote;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (!quote && wordStart && c === '#') break;
+    if (quote !== "'" && c === '\\') {
+      i++;
+      wordStart = false;
+      continue;
+    }
+    quote = advanceQuote(quote, c);
+    wordStart = !quote && WORD_BREAK.test(c);
+  }
+  return quote;
 }
 
 function withoutScratchHeredocs(command: string): string {
   if (!command.includes('<<')) return command;
   const lines = command.split('\n');
   const lastUnsafeLine = lines.findLastIndex(line => !INERT_TAIL.test(line));
+  let quote: ShellQuote = '';
   for (let i = 0; i < lines.length; i++) {
-    const opener = SCRATCH_HEREDOC.exec(lines[i].replace(SIMPLE_PREFIX, ''));
-    if (!opener || PARENT_COMPONENT.test(opener[1])) continue;
-    const body = scratchBody(lines, i + 1, opener[2] ?? opener[3] ?? opener[4], opener[4] !== undefined);
-    if (!body) break;
-    if (body.end >= lastUnsafeLine && !body.hasSubstitution) {
-      return [...lines.slice(0, i + 1), ...lines.slice(body.end + 1)].join('\n');
+    const line = lines[i];
+    const opener = quote ? null : SCRATCH_HEREDOC.exec(line.replace(SIMPLE_PREFIX, ''));
+    if (!opener || PARENT_COMPONENT.test(opener[1])) {
+      quote = quoteAfterLine(line, quote);
+      continue;
     }
-    i = body.end;
+    const [, , stripTabs, single, double, bare] = opener;
+    const closedBody = scratchBody(lines, i + 1, single ?? double ?? bare, stripTabs === '-', bare !== undefined);
+    if (!closedBody) return command;
+    if (closedBody.end >= lastUnsafeLine && !closedBody.hasSubstitution) {
+      return [...lines.slice(0, i + 1), ...lines.slice(closedBody.end + 1)].join('\n');
+    }
+    i = closedBody.end;
   }
   return command;
 }
