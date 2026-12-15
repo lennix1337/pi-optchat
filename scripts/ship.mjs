@@ -359,7 +359,8 @@ function saveLedger(pr, body) {
   if (!pr?.url || !reviewRounds(body)) return;
   const file = reviewLedgerPath(pr.url);
   mkdirSync(join(file, '..'), { recursive: true });
-  writeFileSync(file, `${body}\n`);
+  writeFileSync(`${file}.${process.pid}`, `${body}\n`);
+  renameSync(`${file}.${process.pid}`, file);
 }
 
 async function review(opts, ctx, input, pr) {
