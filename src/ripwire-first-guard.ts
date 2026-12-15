@@ -10,16 +10,65 @@ const SIMPLE_PREFIX = /^(?:[^'"`\\<#()\r\n]|'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.)*(?:
 const SCRATCH_HEREDOC = /^[ \t]*(?:cat[ \t]*>>?[ \t]*|tee(?:[ \t]+-a)?[ \t]+)(\/tmp\/[^\s<>|;&'"$`()\\*?\[\]{}]+)[ \t]*<<-?[ \t]*(?:'([^'\r\n]*)'|"([^"\\\r\n]*)"|([^\s<>|;&'"$`()\\]+))[ \t]*\r?$/u;
 const SHELL_TOKENS = /#[^\n]*|(?<word>(?:[^\s<>;&|()'"\\]+|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S])+)|(?<redirect>&>>?|>>|>\||>&|>)|[^ \t\r]/gu;
 
-function* redirectTargets(command: string) {
+const SUBSTITUTION = '\0';
+
+type ShellLayer = { end?: ')' | '`'; text: string; quote: '' | "'" | '"'; parens: number; wordStart: boolean };
+
+function* shellLayers(command: string): Generator<string> {
+  const layer = (end?: ShellLayer['end']): ShellLayer => ({ end, text: '', quote: '', parens: 0, wordStart: true });
+  const stack = [layer()];
+  for (let i = 0; i < command.length; i++) {
+    const frame = stack[stack.length - 1];
+    const c = command[i];
+    if (c === '\\' && frame.quote !== "'") {
+      frame.text += c + (command[++i] ?? '');
+      if (command[i] !== '\n') frame.wordStart = false;
+      continue;
+    }
+    if (!frame.quote && c === '#' && frame.wordStart) {
+      const newline = command.indexOf('\n', i);
+      if (newline < 0) break;
+      frame.text += '\n';
+      i = newline;
+      continue;
+    }
+    if (c === frame.quote) {
+      frame.quote = '';
+    } else if (!frame.quote && (c === "'" || c === '"')) {
+      frame.quote = c;
+    } else if ((c === '`' && frame.end === '`') || (!frame.quote && c === ')' && frame.end === ')' && frame.parens === 0)) {
+      yield stack.pop()!.text;
+      continue;
+    } else if (frame.quote !== "'" && (c === '`' || (c === '$' && command[i + 1] === '('))) {
+      stack.push(layer(c === '`' ? '`' : ')'));
+      if (c === '$') i++;
+      frame.text += SUBSTITUTION;
+      frame.wordStart = false;
+      continue;
+    } else if (!frame.quote && frame.end === ')') {
+      if (c === '(') frame.parens++;
+      if (c === ')') frame.parens--;
+    }
+    frame.text += c;
+    frame.wordStart = !frame.quote && /[ \t\r\n;&|<>()]/u.test(c);
+  }
+  for (const frame of stack) yield frame.text;
+}
+
+function* layerRedirectTargets(command: string) {
   let wantsTarget = false;
   for (const { groups } of command.matchAll(SHELL_TOKENS)) {
-    if (wantsTarget && groups?.word) {
+    if (wantsTarget && groups?.word && !groups.word.includes(SUBSTITUTION)) {
       yield groups.word.replace(/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/gu,
         (_, single: string | undefined, double: string | undefined, escaped: string | undefined) =>
           single ?? double?.replace(/\\(["\\$`\n])/gu, (_, char: string) => char === '\n' ? '' : char) ?? (escaped === '\n' ? '' : escaped ?? ''));
     }
     wantsTarget = !!groups?.redirect && groups.redirect !== '>&';
   }
+}
+
+function* redirectTargets(command: string) {
+  for (const layer of shellLayers(command)) yield* layerRedirectTargets(layer);
 }
 
 export function writesSource(call: ToolUse): boolean {
@@ -38,23 +87,29 @@ export function writesSource(call: ToolUse): boolean {
   return /\bgit\s+(?:apply|commit)\b|\bship\.mjs\b[^\n]*\s-m\s|open\(\s*(?!['"]\/tmp\/)[^)]*,\s*['"]w/u.test(command) || sedInPlaceOutsideTmp(command);
 }
 
+const INERT_TAIL = /^(?:[ \t]*(?:(?:echo|cat|head|tail|wc|ls|pwd)|printf[ \t]+(?:'%[^']*'|"%(?:[^"\\`$]|\\[^\r\n])*"))(?=[ \t;\r]|$)(?:[ \t]+(?:[^\s'"`$\\<>|;&()]|'[^']*'|"(?:[^"\\`$]|\\[^\r\n])*")+)*[ \t]*(?:;|(?=\r?$)))*[ \t]*(?:#.*)?\r?$/u;
+
+function scratchBody(lines: string[], start: number, delimiter: string, expands: boolean) {
+  let hasSubstitution = false;
+  for (let end = start; end < lines.length; end++) {
+    if (lines[end].trim() === delimiter) return { end, hasSubstitution };
+    if (expands && /\$\(|`/u.test(lines[end])) hasSubstitution = true;
+  }
+}
+
 function withoutScratchHeredocs(command: string): string {
+  if (!command.includes('<<')) return command;
   const lines = command.split('\n');
-  const lastCommandLine = lines.findLastIndex(line => !/^[ \t]*(?:#.*)?\r?$/u.test(line));
-  let delimiter: string | undefined;
-  let openerIndex = 0;
-  for (let i = 0; i <= lastCommandLine; i++) {
-    const line = lines[i];
-    if (delimiter !== undefined) {
-      if (line.trim() !== delimiter) continue;
-      if (i === lastCommandLine) return lines.slice(0, openerIndex + 1).join('\n');
-      delimiter = undefined;
-    } else if (line.includes('<<')) {
-      const opener = SCRATCH_HEREDOC.exec(line.replace(SIMPLE_PREFIX, ''));
-      if (!opener || PARENT_COMPONENT.test(opener[1])) continue;
-      delimiter = opener[2] ?? opener[3] ?? opener[4];
-      openerIndex = i;
+  const lastUnsafeLine = lines.findLastIndex(line => !INERT_TAIL.test(line));
+  for (let i = 0; i < lines.length; i++) {
+    const opener = SCRATCH_HEREDOC.exec(lines[i].replace(SIMPLE_PREFIX, ''));
+    if (!opener || PARENT_COMPONENT.test(opener[1])) continue;
+    const body = scratchBody(lines, i + 1, opener[2] ?? opener[3] ?? opener[4], opener[4] !== undefined);
+    if (!body) break;
+    if (body.end >= lastUnsafeLine && !body.hasSubstitution) {
+      return [...lines.slice(0, i + 1), ...lines.slice(body.end + 1)].join('\n');
     }
+    i = body.end;
   }
   return command;
 }

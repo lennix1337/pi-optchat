@@ -120,6 +120,38 @@ for (const command of ['echo "> a.ts" > "src/file name.ts"', "printf hi >>'src/a
   });
 }
 
+for (const suffix of ['wc -l /tmp/p.sh', 'head -n 4 /tmp/p.sh; printf "%s\\n" ready']) {
+  test(`keeps scratch data inert before ${suffix}`, () => {
+    const command = `cat > /tmp/p.sh <<'EOF'\n${writingBody}\nEOF\n${suffix}`;
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+test('keeps command substitutions in an unquoted scratch body visible before inspection', () => {
+  const command = 'cat > /tmp/p.sh <<EOF\n$(echo hi > src/a.ts)\nEOF\nwc -l /tmp/p.sh';
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
+
+for (const command of [
+  'printf "%s" "$(printf "x>y.py")"',
+  'printf "%s" "$(printf "a>$(printf b).ts")"',
+  'echo hi >`tools/choose.py`',
+]) {
+  test(`does not mistake substitution text for a redirect target: ${command}`, () => {
+    assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  });
+}
+
+for (const command of [
+  'echo "$(echo hi >src/a.ts)"',
+  'echo `echo hi >src/a.ts`',
+  'printf "%s" a＃$(printf b)#tail > src/a.ts',
+]) {
+  test(`keeps real redirects visible: ${command}`, () => {
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+  });
+}
+
 test('the tool_call hook refuses the first edit of a run and a new input starts a new run', async () => {
   const hooks = new Map<string, (...args: any[]) => any>();
   registerRipwireFirst({ on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } }, { perInput: true });
