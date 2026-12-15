@@ -209,6 +209,63 @@ test('undo masks old cross-range and contextual summaries, zoom, search and futu
   assert.doesNotMatch(reopened.render(), /hidden-marker/);
 });
 
+test('undo match invalidates built summaries and persists clean summaries at and after the cutoff', async t => {
+  const secret = 'match-secret';
+  const inputs: Compression[] = [];
+  const f = fixture(t, async input => {
+    inputs.push(input);
+    return input.source.slice(0, 80) + (input.context.includes(secret) ? ` recalled:${secret}` : '');
+  }, 800);
+  const m = f.memory;
+  const append = (memory: Memory, text: string) => memory.append('talk', `${text} ${'x'.repeat(560)}`);
+  for (const text of ['Keep earlier', `${secret} first`, 'Keep contextual', `${secret} second`]) {
+    append(m, text);
+    await m.settle(undefined, 'tree');
+  }
+  const overlapping = [{ l: 1, i: 0 }, { l: 1, i: 1 }];
+  for (const part of overlapping) assert.match(m.node(part)?.text ?? '', /match-secret/);
+  assert.match(m.node({ l: 0, i: 2 })?.text ?? '', /recalled:match-secret/);
+
+  inputs.length = 0;
+  assert.deepEqual(m.undoMatch(secret), [{ from: 1, to: 2 }, { from: 3, to: 4 }]);
+  await m.settle(undefined, 'tree');
+  for (const part of overlapping) assert.equal(m.node(part), undefined);
+  assert.match(m.node({ l: 0, i: 2 })?.text ?? '', /Keep contextual/);
+  assert.doesNotMatch(m.render(), /match-secret/);
+  for (const text of ['Keep at cutoff', 'Keep beyond cutoff']) append(m, text);
+  await m.settle(undefined, 'tree');
+  assert.ok(inputs.some(input => input.part.l === 0 && input.part.i === 2 && input.source.includes('Keep contextual')));
+  assert.ok(inputs.some(input => input.part.l === 0 && input.part.i === 4 && input.source.includes('Keep at cutoff')));
+  assert.ok(inputs.some(input => input.part.l === 0 && input.part.i === 5 && input.source.includes('Keep beyond cutoff')));
+  assert.ok(inputs.every(input => !JSON.stringify(input).includes(secret)), 'rebuilt and new compactor inputs must not contain hidden text');
+
+  inputs.length = 0;
+  const reopened = await f.reopen();
+  await reopened.settle(undefined, 'tree');
+  assert.ok(!inputs.some(input => input.part.l === 0 && [4, 5].includes(input.part.i)), 'clean summaries at and after cutoff must not be rebuilt');
+  assert.match(reopened.node({ l: 1, i: 2 })?.text ?? '', /Keep at cutoff[\s\S]*Keep beyond cutoff/);
+  assert.match(reopened.render(), /Keep contextual[\s\S]*Keep beyond cutoff/);
+  assert.doesNotMatch(reopened.render(), /match-secret/);
+  assert.ok(inputs.every(input => !JSON.stringify(input).includes(secret)), 'reopen must not feed stale summaries to the compactor');
+});
+
+test('isHidden respects both edges of adjacent, merged and disjoint hidden ranges', t => {
+  const { memory } = fixture(t, identity);
+  for (const text of ['keep zero', 'matched one', 'matched two', 'bridge three', 'keep four', 'matched five', 'matched six', 'keep seven']) memory.append('talk', text);
+  assert.deepEqual(memory.undoMatch('matched'), [{ from: 1, to: 3 }, { from: 5, to: 7 }]);
+  assert.equal(memory.isHidden(3, 5), false);
+  assert.deepEqual(memory.undoMatch('bridge'), [{ from: 3, to: 4 }]);
+  assert.deepEqual(memory.root.map(({ i }) => memory.isHidden(i)), [false, true, true, true, false, true, true, false]);
+  assert.equal(memory.isHidden(0, 1), false);
+  assert.equal(memory.isHidden(0, 2), true);
+  assert.equal(memory.isHidden(4, 5), false);
+  assert.equal(memory.isHidden(4, 6), true);
+  assert.equal(memory.isHidden(7, 8), false);
+  memory.redo();
+  assert.equal(memory.isHidden(3, 5), false);
+  assert.equal(memory.isHidden(5, 7), true);
+});
+
 test('summaries built for messages appended after undo persist to tree across reopen', async t => {
   const calls: number[] = [];
   const f = fixture(t, async input => {
