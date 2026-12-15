@@ -118,10 +118,12 @@ const LOOK_YOURSELF = /s[óo]\s+voc[êe]\s+(?:consegue|pode)\s+(?:olhar|ver|conf
 
 const REVIEWER = /\b(?:revisor|reviewer)\b/iu;
 const BLOCKED = /\bbloque\w*|\bblock\w*|\brc=3\b|\breprov\w*|\brequest(?:ed|s)?\s+changes\b/iu;
-const NOT_BLOCKED = /\b(?:sem|n[ãa]o|no|not|nothing)\s+(?:\w+\s+)?(?:bloque|block)\w*|\bunblock\w*/iu;
+const NEGATED = /(?:^|[^\p{L}])(?:sem|n[ãa]o|no|not|nothing)\s+(?:\p{L}+\s+)?$/iu;
+const blocks = (line: string): boolean => [...line.matchAll(new RegExp(BLOCKED.source, 'giu'))]
+  .some(m => !NEGATED.test(line.slice(Math.max(0, (m.index ?? 0) - 24), m.index)));
 const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|merge(?:io|ar|o)?)\b[^?\n]{0,160}\?/iu;
 const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
-  .some(line => REVIEWER.test(line) && BLOCKED.test(line) && !NOT_BLOCKED.test(line) && MERGE_QUESTION.test(line));
+  .some(line => REVIEWER.test(line) && blocks(line) && MERGE_QUESTION.test(line));
 const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
 const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
 const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
@@ -133,9 +135,26 @@ const shippedText = (call: Content): string => {
   const path = String(call.arguments?.path ?? '');
   if (call.name === 'write' && /\.(?:md|txt)$/iu.test(path) && (/^\/tmp\//u.test(path) || /(?:^|[-_.])(?:body|pr[-_]?desc)[^/]*$/iu.test(path.split('/').pop() ?? ''))) return String(call.arguments?.content ?? '');
   const command = String(call.arguments?.command ?? '');
-  if (call.name !== 'bash' || !/\bgh\s+pr\s+(?:create|edit)\b/u.test(command)) return '';
-  return [...command.matchAll(/(?:--body|\s-b)(?:=|\s+)(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gu)].map(m => m[1] ?? m[2]).join('\n');
+  return call.name === 'bash' ? ghPrBodies(command).join('\n') : '';
 };
+
+const HEREDOC = /<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/gu;
+const SHELL_TOKEN = /&&|\|\||[;|\n]|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|[^\s;&|"'])+/gu;
+const unquote = (token: string): string => token.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/gu, (_, double, single) => double ?? single);
+function ghPrBodies(command: string): string[] {
+  const heredocs = [...command.matchAll(HEREDOC)].map(m => m[2]);
+  const bodies: string[] = [];
+  for (const start of command.matchAll(/\bgh\s+pr\s+(?:create|edit)\b/gu)) {
+    const tokens = command.slice(start.index).match(SHELL_TOKEN) ?? [];
+    for (let i = 0; i < tokens.length && !/^(?:&&|\|\||[;|\n])$/u.test(tokens[i]); i += 1) {
+      const raw = tokens[i] === '--body' || tokens[i] === '-b' ? tokens[i + 1] : tokens[i].startsWith('--body=') ? tokens[i].slice(7) : undefined;
+      if (raw === undefined) continue;
+      const body = unquote(raw);
+      bodies.push(/\$/u.test(body) ? [body, ...heredocs].join('\n') : body);
+    }
+  }
+  return bodies;
+}
 const outboundText = (call: Content): string => String(call.arguments?.text ?? '').replace(/\s+/gu, ' ').trim().toLowerCase();
 
 function verifiesMerge(call: Content): boolean {
