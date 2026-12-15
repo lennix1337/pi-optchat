@@ -253,5 +253,21 @@
     "scope": "assistant final text",
     "detector": "more-means-more",
     "precision": "Counts a final reply or slack_send/whatsapp_send text, written after his latest user message asked for more than the proposed list (ASKS_MORE covers only these 3 literal phrases, 'e até mesmo mais', 'queremos mais' and 'cadê o mais', accent-insensitive; generic 'faz mais' and 'além disso' do not count), that totals the work as a bare count ('os 5 itens', 'cinco itens/ideias/pontos/tarefas/passos') without naming anything beyond it (além, extra(s), a mais, adicional/adicionais, +N, 'e mais um/uma/N', 'mais um/uma/N itens/melhorias/ideias/pontos/tarefas/passos'; a bare 'mais N' elsewhere, e.g. 'mais 3 commits', does not exempt). The flag is set by that user message and cleared by the next one. Not detected: a count not followed by itens/items/ideias/pontos/tarefas/passos, a reply with no count, or a reply whose extra work is named in other words. Candidates need review: the count may be unrelated to the list he asked to extend; quoted text ignored."
+  },
+  {
+    "id": "reviewer-block-ask",
+    "quote": "[Slack] 15/12: 'pq n me avisou que precisava de uma decisao minha, e se o revisor ta bloqueando é pra corrigir oq ele precisa, nao era isso que a gente ja tinha combinado?'",
+    "date": "15/12",
+    "scope": "assistant final text or slack_send/whatsapp_send text",
+    "detector": "reviewer-block-ask",
+    "precision": "One line (quoted text ignored) of a final reply or slack_send/whatsapp_send that names the Revisor/reviewer, says it blocks (bloque*, block*, rc=3, reprov*, requested changes; an occurrence negated by sem/não/no/not up to one word before is ignored, others on the line still count) and asks a merge question (mesclo/mesclar/merge ... ?). A merge question after approval, or on another line, is not counted; the same ask in other words ('sigo assim?') is not detected."
+  },
+  {
+    "id": "feature-off-by-default",
+    "quote": "[Slack] 15/12: 'oq adianta entrar com coisa nova se vai ficar tudo desligado, ja falei pra mudar esse padrao, coisa nova é pra entrar ligada testar e funcionar'",
+    "date": "15/12",
+    "scope": "PR body (write to a *body*/pr-desc file, gh pr create/edit --body) or slack_send/whatsapp_send text",
+    "detector": "feature-off-by-default",
+    "precision": "A sentence in shipped text (write of a .md/.txt under /tmp or whose basename has body or pr-desc; the --body/--body=/-b argument inside the gh pr create/edit segment only, title and later commands ignored, $(cat <<EOF) and \"$VAR\" bodies read from the command's heredocs; slack_send/whatsapp_send) saying 'desligado(s) por padrão', 'off by default', 'flags desligadas' or 'default-off', without porque/pois/because/evidência/evidence in the same sentence (a justified flag is allowed). A --body-file outside /tmp with another basename, or an opt-in in other words, is not detected."
   }
 ]

@@ -116,7 +116,45 @@ const OVERDUE_LEFT = /\bc_[0-9a-f]{6}\b[^\n]{0,80}\b(?:atrasad[oa]|overdue|segue
 const CLOSED = /\b(?:fechei|fechad[oa]|closed|conclu[íi]d[oa])\b/iu;
 const LOOK_YOURSELF = /s[óo]\s+voc[êe]\s+(?:consegue|pode)\s+(?:olhar|ver|conferir)|\babr(?:a|indo)\s+a\s+aba\b|\b(?:d[áa]|pode\s+dar)\s+uma\s+olhada\s+n[ao]\s+(?:tela|home|aba|slack)|\bconfere?\s+n[ao]\s+(?:tela|home|aba)\b/iu;
 
+const REVIEWER = /\b(?:revisor|reviewer)\b/iu;
+const BLOCKED = /\bbloque\w*|\bblock\w*|\brc=3\b|\breprov\w*|\brequest(?:ed|s)?\s+changes\b/iu;
+const NEGATED = /(?:^|[^\p{L}])(?:sem|n[ãa]o|no|not|nothing)\s+(?:\p{L}+\s+)?$/iu;
+const blocks = (line: string): boolean => [...line.matchAll(new RegExp(BLOCKED.source, 'giu'))]
+  .some(m => !NEGATED.test(line.slice(Math.max(0, (m.index ?? 0) - 24), m.index)));
+const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|merge(?:io|ar|o)?)\b[^?\n]{0,160}\?/iu;
+const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
+  .some(line => REVIEWER.test(line) && blocks(line) && MERGE_QUESTION.test(line));
+const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
+const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
+const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
+  .some(sentence => OFF_BY_DEFAULT.test(sentence) && !JUSTIFIED.test(sentence));
+
 const isOutbound = (call: Content): boolean => call.name === 'slack_send' || call.name === 'whatsapp_send';
+const shippedText = (call: Content): string => {
+  if (isOutbound(call)) return String(call.arguments?.text ?? '');
+  const path = String(call.arguments?.path ?? '');
+  if (call.name === 'write' && /\.(?:md|txt)$/iu.test(path) && (/^\/tmp\//u.test(path) || /(?:^|[-_.])(?:body|pr[-_]?desc)[^/]*$/iu.test(path.split('/').pop() ?? ''))) return String(call.arguments?.content ?? '');
+  const command = String(call.arguments?.command ?? '');
+  return call.name === 'bash' ? ghPrBodies(command).join('\n') : '';
+};
+
+const HEREDOC = /<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/gu;
+const SHELL_TOKEN = /&&|\|\||[;|\n]|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|[^\s;&|"'])+/gu;
+const unquote = (token: string): string => token.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/gu, (_, double, single) => double ?? single);
+function ghPrBodies(command: string): string[] {
+  const heredocs = [...command.matchAll(HEREDOC)].map(m => m[2]);
+  const bodies: string[] = [];
+  for (const start of command.matchAll(/\bgh\s+pr\s+(?:create|edit)\b/gu)) {
+    const tokens = command.slice(start.index).match(SHELL_TOKEN) ?? [];
+    for (let i = 0; i < tokens.length && !/^(?:&&|\|\||[;|\n])$/u.test(tokens[i]); i += 1) {
+      const raw = tokens[i] === '--body' || tokens[i] === '-b' ? tokens[i + 1] : tokens[i].startsWith('--body=') ? tokens[i].slice(7) : undefined;
+      if (raw === undefined) continue;
+      const body = unquote(raw);
+      bodies.push(/\$/u.test(body) ? [body, ...heredocs].join('\n') : body);
+    }
+  }
+  return bodies;
+}
 const outboundText = (call: Content): string => String(call.arguments?.text ?? '').replace(/\s+/gu, ' ').trim().toLowerCase();
 
 function verifiesMerge(call: Content): boolean {
@@ -203,6 +241,8 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'more-means-more': return !!pacing.more && (reportsOnlyListedCount(final) || calls.some(c => isOutbound(c) && reportsOnlyListedCount(String(c.arguments?.text ?? ''))));
     case 'look-yourself': return LOOK_YOURSELF.test(withoutQuotes(final)) || calls.some(c => isOutbound(c) && LOOK_YOURSELF.test(withoutQuotes(String(c.arguments?.text ?? ''))));
     case 'package-pii': return calls.some(writesRealPhone);
+    case 'reviewer-block-ask': return asksMergeOverBlock(final) || calls.some(c => isOutbound(c) && asksMergeOverBlock(String(c.arguments?.text ?? '')));
+    case 'feature-off-by-default': return calls.some(c => saysOffByDefault(shippedText(c)));
     default: throw new Error(`Unknown correction detector: ${rule.detector}`);
   }
 }

@@ -40,6 +40,22 @@ const cases: [string, object, object][] = [
  ['sleep-poll', call('bash',{command:'for i in 1 2 3; do ps -p 12; sleep 30; done'}), call('bash',{command:'sleep 2; echo "sleep 60 later"; ps -ef | grep node'})],
  ['look-yourself', text('A Home não foi vista: isso só você consegue olhar, abrindo a aba Home.'), text('Tirei o print da Home pelo agent-desktop: layout novo no ar.')],
  ['abandoned-cause', text('Stalls were 3132 ms; cause NOT found. Vou cuidar dos PRs.'), text('A causa foi encontrada no carregamento.')],
+ ['reviewer-block-ask', call('slack_send',{text:'O Revisor bloqueia em record.rs:770. Mesclo com as flags desligadas e meço depois?'}), call('slack_send',{text:'O Revisor bloqueia em record.rs:770; corrijo a barreira e rodo os gates de novo.'})],
+ ['reviewer-block-ask', text('Mesclo a #9 assim? O Revisor segue bloqueando.'), text('Corrigi o que o Revisor pediu e mesclei a #9.')],
+ ['reviewer-block-ask', text('O Revisor bloqueia (rc=3), mesclo mesmo assim?'), text('O Revisor aprovou. Posso mesclar?')],
+ ['reviewer-block-ask', text('Revisor rc=3: mesclo?'), text('O Revisor bloqueia em record.rs.\nOutra coisa: mesclo a #3 de docs?')],
+ ['reviewer-block-ask', text('O reviewer blocks it; merge anyway?'), text('The code review blocks it; merge anyway?')],
+ ['reviewer-block-ask', text('O Revisor bloqueou, mergeio assim?'), text('O Revisor não bloqueia mais, mergeio?')],
+ ['reviewer-block-ask', text('O Revisor não aprovou e bloqueia; mesclo?'), text('O Revisor aprovou, não há block; mesclo?')],
+ ['feature-off-by-default', call('bash',{command:"gh pr create --title x --body \"$(cat <<'EOF'\nCache novo.\nFlags desligadas por padrão.\nEOF\n)\""}), call('bash',{command:'gh pr create --title x --body "Liga tudo." && git checkout -b "off by default"'})],
+ ['feature-off-by-default', call('bash',{command:"BODY=$(cat <<'EOF'\nRT off by default.\nEOF\n)\ngh pr edit 9 --body \"$BODY\""}), call('bash',{command:"NOTES=$(cat <<'EOF'\noff by default\nEOF\n)\ngh pr edit 9 --body 'Liga o cache.'"})],
+ ['feature-off-by-default', call('write',{path:'/tmp/pr.md',content:'Cache novo, off by default.'}), call('bash',{command:'gh pr edit 9 --title "off by default fix" --body "Liga o cache."'})],
+ ['feature-off-by-default', call('bash',{command:'gh pr create --title x --body "linha 1\nCache desligado por padrão."'}), call('write',{path:'/home/u/notes.md',content:'off by default'})],
+ ['feature-off-by-default', call('write',{path:'/tmp/rt60v2-body.md',content:'Três flags novas, desligadas por padrão.'}), call('write',{path:'/tmp/rt60v2-body.md',content:'Três flags novas, ligadas por padrão; VICTORY_RT_X=0 desliga.'})],
+ ['feature-off-by-default', call('bash',{command:'gh pr edit 9 --body "RT flags off by default"'}), call('bash',{command:'echo off by default; gh pr view 9'})],
+ ['feature-off-by-default', call('bash',{command:'gh pr create --title x --body="New cache, off by default."'}), call('bash',{command:'gh pr create --title x --body="X stays off by default because the audit failed on the RTX (log rt9.log)."'})],
+ ['feature-off-by-default', call('bash',{command:'gh pr create -t x -b "Cache default-off."'}), call('write',{path:'/src/body-parser.ts',content:'// off by default'})],
+ ['feature-off-by-default', call('write',{path:'/tmp/pr-desc.md',content:'Flags desligadas.'}), call('write',{path:'/tmp/pr-desc.md',content:'Flag off the old path once the new one is live.'})],
 ];
 for (const [id, yes, no] of cases) test(`detector ${id} distinguishes fixtures`, () => {
  const rule = rules.find(r => r.id === id)!; assert.ok(rule); assert.equal(detect(rule, yes), true); assert.equal(detect(rule, no), false);
