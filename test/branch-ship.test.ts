@@ -574,6 +574,16 @@ test('a full local model dry-run neither consults GitHub nor changes Git state',
   assert.equal(ship(fx, [...BODY, '--review-model']).code, 2);
 });
 
+test('Ship hardening: --pr with --body-file names gh pr edit for changing the description', t => {
+  const fx = fixture(); t.after(fx.close);
+  const body = join(fx.dir, 'body.md');
+  writeFileSync(body, 'Problema, mudança e evidência.');
+  const r = ship(fx, ['--pr', '12', '--body-file', body]);
+  assert.equal(r.code, 2);
+  assert.equal(r.out.error, 'conflicting_args');
+  assert.match(JSON.stringify(r.out), /gh pr edit 12 --body-file/);
+});
+
 test('Ship hardening: --review-model with --pr names the local route in the refusal', t => {
   const fx = fixture(); t.after(fx.close);
   const r = ship(fx, ['--dry-run', '--review-model', '--pr', '12']);
