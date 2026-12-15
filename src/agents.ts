@@ -546,8 +546,10 @@ export class Children {
       const resets = allModels.map((chosen, i) => replay !== undefined || parentId !== undefined || connected || tasks[i].peer !== undefined ? undefined : this.options.quotaBlock?.(chosen.selected.provider, chosen.selected.model));
       for (const [i, reset] of resets.entries()) {
         if (reset === undefined) continue;
-        const { selected } = allModels[i], [route] = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking });
-        const model = route ? this.registry.find(route.slice(0, route.indexOf('/')), selected.model) : undefined;
+        const { selected } = allModels[i];
+        const model = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking })
+          .map(route => route.split('/')).filter(parts => parts.length >= 2)
+          .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
         if (model) { allModels[i] = { selected: { ...selected, provider: model.provider }, model }; resets[i] = undefined; }
       }
       const ready = tasks.flatMap((task, i) => resets[i] === undefined ? [i] : []);
