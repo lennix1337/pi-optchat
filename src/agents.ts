@@ -544,6 +544,14 @@ export class Children {
       specialists = connected ? [] : this.ensureSpecialists(tasks, cwd);
 
       const resets = allModels.map((chosen, i) => replay !== undefined || parentId !== undefined || connected || tasks[i].peer !== undefined ? undefined : this.options.quotaBlock?.(chosen.selected.provider, chosen.selected.model));
+      for (const [i, reset] of resets.entries()) {
+        if (reset === undefined) continue;
+        const { selected } = allModels[i];
+        const model = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking })
+          .map(route => route.split('/')).filter(parts => parts.length >= 2)
+          .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
+        if (model) { allModels[i] = { selected: { ...selected, provider: model.provider }, model }; resets[i] = undefined; }
+      }
       const ready = tasks.flatMap((task, i) => resets[i] === undefined ? [i] : []);
       queued = tasks.flatMap((task, i) => resets[i] === undefined ? [] : [this.queue(task, allModels[i].selected, cwd, depth, parkUntil(this.now(), 0, resets[i]))]);
       const run = ready.map(i => tasks[i]), models = ready.map(i => allModels[i]);
@@ -1038,7 +1046,7 @@ export class Children {
     const slash = info.model.indexOf('/');
     return slash > 0 ? this.options.quotaBlock?.(info.model.slice(0, slash), info.model.slice(slash + 1)) : undefined;
   }
-  private quotaRoutes(run: RunInfo) {
+  private quotaRoutes(run: Pick<RunInfo, 'model' | 'thinking'>) {
     const slash = run.model.indexOf('/'), id = run.model.slice(slash + 1);
     return slash <= 0 ? [] : quotaAlternates(this.options.quotaState?.(), run.model.slice(0, slash), id, this.now()).flatMap(provider => {
       const model = this.registry.find(provider, id), route = `${provider}/${id}`;

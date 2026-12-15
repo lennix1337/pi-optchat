@@ -795,6 +795,18 @@ test('a spawn on an account known to be out of quota is queued until the reset, 
   assert.equal(h.children.history.records.get(id)?.parked, undefined);
 });
 
+test('a spawn on an account known to be out of quota starts at once on a same-family account with quota', async t => {
+  const state = { usageByProvider: { 'quota-test': { family: 'codex' }, [alternate]: quotaSnapshot } };
+  const h = await rig(t, { until: START + 30 * MIN }, () => 'ok', { quotaState: () => state });
+  const answer = await h.children.start([{ task: 'now' }], h.dir);
+  assert.doesNotMatch(answer, /Queued until/, answer);
+  const [id] = [...h.children.history.records.keys()];
+  await until(() => h.children.history.records.get(id)?.state === 'completed', 'started on the alternate and completed');
+  assert.equal(h.clock.now(), START);
+  assert.deepEqual(h.routes, [alternate]);
+  assert.equal(h.children.history.records.get(id)?.model, `${alternate}/child`);
+});
+
 test('a worker whose account stays out of quota is reported as failed only after the park limit', async t => {
   const h = await rig(t, {}, () => 'limit');
   const [id] = await h.children.spawn([{ task: 'stubborn' }], h.dir);
