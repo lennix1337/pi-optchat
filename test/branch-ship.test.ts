@@ -66,7 +66,7 @@ function fixture(): Fixture {
 }
 
 function envFor(fx: Fixture, extra: Record<string, string> = {}) {
-  const env: Record<string, string> = { ...process.env, ...IDENTITY, FAKE_GH_STATE: fx.statePath, FAKE_GH_LOG: fx.logPath, PI_GITWATCH_DIR: join(fx.dir, 'gitwatch'), OPTCHAT_HOME: join(fx.dir, 'optchat'), OPTCHAT_PROFILE: 'ship-test', SHIP_REVIEW_SCRIPT: FAKE_REVISOR, SHIP_REVIEW_WORKER: FAKE_REVISOR, ...extra } as Record<string, string>;
+  const env: Record<string, string> = { ...process.env, ...IDENTITY, FAKE_GH_STATE: fx.statePath, FAKE_GH_LOG: fx.logPath, PI_GITWATCH_DIR: join(fx.dir, 'gitwatch'), OPTCHAT_HOME: join(fx.dir, 'optchat'), OPTCHAT_PROFILE: 'ship-test', SHIP_REVIEW_LEDGER: join(fx.dir, 'reviews'), SHIP_REVIEW_SCRIPT: FAKE_REVISOR, SHIP_REVIEW_WORKER: FAKE_REVISOR, ...extra } as Record<string, string>;
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
   env[pathKey] = fx.bin + delimiter + (env[pathKey] ?? '');
   return env;
@@ -1535,6 +1535,24 @@ test('a shipped branch reports where the time went: commit, push, gh', t => {
   const r = ship(fx, [...BODY, '-m', 'feat: a', 'a.txt']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out.timing ?? '', /^"?commit \d+ms, push \d+ms, gh \d+ms, total \d+ms"?$/, r.raw);
+});
+
+test('Revisor: a description rewritten outside ship.mjs keeps the round count and reaches the cap', t => {
+  const fx = fixture(); t.after(fx.close);
+  const block = '<!-- ship:revisor:start -->\n## Revisor\n\nRodada do Revisor: 2 de 3\n\n- [model_review:major] a.ts:1: velho\n<!-- ship:revisor:end -->';
+  fx.setGh({ prs: [openFixturePr(fx, { headRefName: 'feat/x', headRefOid: undefined, body: `Corpo\n\n${block}` })] });
+  commitFile(fx, 'a.txt');
+  const first = ship(fx, ['-b', 'Corpo', '-m', 'fixture', 'a.txt', '--no-auto']);
+  assert.equal(first.code, 0, first.raw + first.err);
+  const state = JSON.parse(readFileSync(fx.statePath, 'utf8'));
+  assert.equal(reviewRounds(state.prs[0].body), 3);
+  state.prs[0].body = 'Reescrito com gh pr edit, sem o bloco do Revisor';
+  writeFileSync(fx.statePath, JSON.stringify(state));
+  commitFile(fx, 'b.txt');
+  const second = ship(fx, ['-b', 'Corpo novo', '-m', 'fixture 2', 'b.txt', '--no-auto']);
+  assert.equal(second.code, 0, second.raw + second.err);
+  const pr = JSON.parse(readFileSync(fx.statePath, 'utf8')).prs[0];
+  assert.equal(reviewRounds(pr.body), 4, pr.body);
 });
 
 test('Revisor: a new description on an open PR keeps the round count', t => {
