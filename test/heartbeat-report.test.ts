@@ -176,7 +176,7 @@ test('a wake reply shaped like a memory line is caught (03/11 16:35, 13/11 19:34
     assert.equal(memoryShapedReply(real), false, real);
   assert.equal(memoryShapedReply('tool: bash ran tests; echo: 80 pass'), true);
   assert.equal(memoryShapedReply('Abri a PR #97 e o merge automático está programado.'), false);
-  assert.equal(memoryShapedReply('<compaction>\nresumo\n</compaction>'), true, 'a compaction tag (15/12 Slack leak)');
+  assert.equal(memoryShapedReply('<compaction>\nresumo\n</compaction>'), true, 'a compaction tag');
   assert.equal(memoryShapedReply('Pronto.\n\nCompaction: 100-120 → one line'), true, 'a compaction prefix after normal text');
   assert.equal(memoryShapedReply('Pronto.\n\n    <compaction>\n    resumo\n    </compaction>'), true, 'an indented compaction block after normal text');
   assert.equal(memoryShapedReply('Corrigindo.\n\n100+23|12/01 projeto: pedido do usuário.'), true, 'a memory line on any line of the reply');
