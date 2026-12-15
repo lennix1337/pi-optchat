@@ -89,3 +89,22 @@ test('exec-waste --help prints the usage on stdout and exits 0', () => {
   assert.match(run.stdout, /usage: exec-waste.mjs/);
   assert.equal(run.stderr, '');
 });
+
+test('refusals rank by their reason, not by the command they stopped', () => {
+  const why = 'Não executado: rode o ripwire antes da primeira escrita';
+  const s = summarize([
+    row(0, 'bash', 'git commit -m a', 'refused', 0, { detail: why }),
+    row(1, 'edit', 'a.ts', 'refused', 0, { detail: why }),
+    row(2, 'bash', 'sleep 30', 'refused', 0, { detail: 'Não executado: sleep 30 não espera' }),
+    row(3, 'bash', 'ls', 'error', 0, { detail: 'boom' }),
+    row(4, 'bash', 'pwd', 'refused', 0),
+  ]);
+  assert.equal(s.refusalReasons.reduce((n: number, r: { calls: number }) => n + r.calls, 0), s.byClass.refused);
+  assert.deepEqual(s.refusalReasons.slice(0, 2).map((r: { key: string; calls: number }) => [r.key, r.calls]), [
+    ['Não executado: rode o ripwire antes da primeira escrita', 2],
+    ['Não executado: sleep N não espera', 1],
+  ]);
+  const long = 'x'.repeat(200);
+  const t = summarize([row(0, 'bash', 'a', 'refused', 0, { detail: long + 'A' }), row(1, 'bash', 'b', 'refused', 0, { detail: long + 'B' })]);
+  assert.equal(t.refusalReasons.length, 2);
+});

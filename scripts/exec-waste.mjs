@@ -51,7 +51,7 @@ const bump = (map, key, row) => {
 /** rows: parsed exec-log entries in any order. */
 export function summarize(rows, sinceMs = 0) {
   const sorted = rows.filter(r => r && typeof r.at === 'string' && Date.parse(r.at) >= sinceMs && r.source !== 'background').sort((a, b) => a.at.localeCompare(b.at));
-  const byClass = {}, byTool = new Map(), byIntent = new Map(), retries = new Map();
+  const byClass = {}, byTool = new Map(), byIntent = new Map(), retries = new Map(), reasons = new Map();
   const failedAt = new Map();
   let wasteMs = 0, totalMs = 0, retryCalls = 0, bad = 0;
   for (const row of sorted) {
@@ -64,13 +64,14 @@ export function summarize(rows, sinceMs = 0) {
     if (row.class !== 'ok') {
       bad++; tool.bad++; wasteMs += prior !== undefined && t - prior <= RETRY_WINDOW_MS ? 0 : row.ms ?? 0;
       bump(byIntent, `${row.class}: ${intent}`, row); failedAt.set(intent, t);
+      if (row.class === 'refused') bump(reasons, row.detail ? String(row.detail).replace(/\d+/g, 'N') : '(sem motivo)', row);
     } else failedAt.delete(intent);
   }
   const tools = [...byTool.entries()].map(([name, v]) => ({ name, calls: v.calls, bad: v.bad, badPct: +(100 * v.bad / v.calls).toFixed(1), seconds: +(v.ms / 1000).toFixed(1) }))
     .filter(v => v.bad).sort((a, b) => b.bad - a.bad).slice(0, TOP);
   return { calls: sorted.length, bad, badPct: sorted.length ? +(100 * bad / sorted.length).toFixed(1) : 0, retryCalls,
     totalSeconds: +(totalMs / 1000).toFixed(1), wasteSeconds: +(wasteMs / 1000).toFixed(1), byClass, tools,
-    topFailures: rank(byIntent), topRetries: rank(retries) };
+    topFailures: rank(byIntent), topRetries: rank(retries), refusalReasons: rank(reasons) };
 }
 
 export function readRows(dir) {
