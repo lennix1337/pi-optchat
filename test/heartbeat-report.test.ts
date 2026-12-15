@@ -176,6 +176,9 @@ test('a wake reply shaped like a memory line is caught (03/11 16:35, 13/11 19:34
     assert.equal(memoryShapedReply(real), false, real);
   assert.equal(memoryShapedReply('tool: bash ran tests; echo: 80 pass'), true);
   assert.equal(memoryShapedReply('Abri a PR #97 e o merge automático está programado.'), false);
+  assert.equal(memoryShapedReply('<compaction>\nCompaction: 230390-230412 → one line is expected\n</compaction>\n\nWait—correcting: output only the line.\n\n230390+23|15/12 butucas: user Slack asked.'), true, 'a compaction answer posted as a Slack reply (15/12 leak)');
+  assert.equal(memoryShapedReply('Wait—correcting.\n\n230390+23|15/12 butucas'), true, 'a memory line on any line of the reply');
+  assert.equal(memoryShapedReply('Fechei a PR #6.\nO custo foi 230+12 minutos.'), false);
   assert.equal(memoryShapedReply('2 PRs mergeadas às 15:30.'), false);
   assert.equal(memoryShapedReply('Compaction line for 219457 (27/11):\n\n27/11 219457: gitwatch notice 13:41: PR #680 MERGED'), true, '10/12 Slack leak of a compaction answer');
   assert.equal(memoryShapedReply('Linha de compactação para 219457: PR #680 mesclada.'), true);
