@@ -427,7 +427,7 @@ test('an ended background shell reaches the model once as its own message: betwe
     const marker = `[shell ${idleIds[0]}] `;
     await until(() => idle.turns.some(turn => turn.includes(marker)));
     const reported = idle.turns.filter(turn => turn.includes(marker));
-    assert.equal(reported.length, 1, 'the report starts one model turn');
+    assert.equal(reported.length, 1, `the report starts one model turn${reported.length === 1 ? '' : reportDiagnostic(idle, marker)}`);
     assert.equal(reported[0].split(marker).length - 1, 1, 'and appears once in it');
     assert.match(reported[0], /\[shell [^\]]+\] completed · exit 0 · ran /);
     assert.match(reported[0], /idle-done/, 'with the last output of the shell');
