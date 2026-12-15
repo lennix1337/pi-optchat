@@ -260,7 +260,7 @@
     "date": "15/12",
     "scope": "assistant final text or slack_send/whatsapp_send text",
     "detector": "reviewer-block-ask",
-    "precision": "A text that names the Revisor/reviewer and asks a merge question (mesclo/mesclar/merge ... ?), i.e. hands him a merge decision while the review blocks instead of fixing its findings. Quoted text ignored. Not detected: the same ask in other words (e.g. 'sigo assim?'), or a block reported without a question. Candidates need review: a merge question after the Revisor approved also matches."
+    "precision": "One line (quoted text ignored) of a final reply or slack_send/whatsapp_send that names the Revisor/reviewer, says it blocks (bloque*, block*, rc=3, reprov*, requested changes) and asks a merge question (mesclo/mesclar/merge ... ?). A merge question after approval, or on another line, is not counted; the same ask in other words ('sigo assim?') is not detected."
   },
   {
     "id": "feature-off-by-default",
@@ -268,6 +268,6 @@
     "date": "15/12",
     "scope": "PR body (write to a *body*/pr-desc file, gh pr create/edit --body) or slack_send/whatsapp_send text",
     "detector": "feature-off-by-default",
-    "precision": "Shipped text that says the new work is off by default ('desligado(s) por padrão', 'off by default', 'flags desligadas/off', 'default-off'). Not detected: an opt-in described in other words, or a flag in code without such text. Candidates need review: a text explaining why one flag must stay off, with evidence, is allowed."
+    "precision": "A sentence in shipped text (write to a .md/.txt file whose basename has body or pr-desc, gh pr create/edit with --body, --body= or -b, slack_send/whatsapp_send) saying 'desligado(s) por padrão', 'off by default', 'flags desligadas' or 'default-off', without porque/pois/because/evidência/evidence in the same sentence (a justified flag is allowed). --body-file content is caught at its write; an opt-in described in other words is not detected."
   }
 ]

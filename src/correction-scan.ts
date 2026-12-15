@@ -116,15 +116,23 @@ const OVERDUE_LEFT = /\bc_[0-9a-f]{6}\b[^\n]{0,80}\b(?:atrasad[oa]|overdue|segue
 const CLOSED = /\b(?:fechei|fechad[oa]|closed|conclu[íi]d[oa])\b/iu;
 const LOOK_YOURSELF = /s[óo]\s+voc[êe]\s+(?:consegue|pode)\s+(?:olhar|ver|conferir)|\babr(?:a|indo)\s+a\s+aba\b|\b(?:d[áa]|pode\s+dar)\s+uma\s+olhada\s+n[ao]\s+(?:tela|home|aba|slack)|\bconfere?\s+n[ao]\s+(?:tela|home|aba)\b/iu;
 
-const REVIEWER_BLOCK_ASK = /\b(?:revisor|reviewer|review)\b[^?]{0,400}\b(?:mescl(?:o|ar|amos)|mergei?o|merge(?:ar)?)\b[^?\n]{0,160}\?|\b(?:mescl(?:o|ar|amos)|mergei?o|merge(?:ar)?)\b[^?\n]{0,160}\?[^\n]{0,400}\b(?:revisor|reviewer)\b[^\n]{0,80}\bbloque/iu;
-const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+(?:desligad[oa]s?|off)\b|\bdefault[-\s]off\b/iu;
+const REVIEWER = /\b(?:revisor|reviewer)\b/iu;
+const BLOCKED = /\bbloque\w*|\bblock\w*|\brc=3\b|\breprov\w*|\brequest(?:ed|s)?\s+changes\b/iu;
+const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|mergei?o|merge(?:ar)?)\b[^?\n]{0,160}\?/iu;
+const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
+  .some(line => REVIEWER.test(line) && BLOCKED.test(line) && MERGE_QUESTION.test(line));
+const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
+const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
+const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
+  .some(sentence => OFF_BY_DEFAULT.test(sentence) && !JUSTIFIED.test(sentence));
 
 const isOutbound = (call: Content): boolean => call.name === 'slack_send' || call.name === 'whatsapp_send';
 const shippedText = (call: Content): string => {
   if (isOutbound(call)) return String(call.arguments?.text ?? '');
-  if (call.name === 'write' && /body|pr[-_]?desc/iu.test(String(call.arguments?.path ?? ''))) return String(call.arguments?.content ?? '');
+  const base = String(call.arguments?.path ?? '').split('/').pop() ?? '';
+  if (call.name === 'write' && /(?:^|[-_.])(?:body|pr[-_]?desc)(?:[-_.][^/]*)?\.(?:md|txt)$/iu.test(base)) return String(call.arguments?.content ?? '');
   const command = String(call.arguments?.command ?? '');
-  return call.name === 'bash' && /\bgh\s+pr\s+(?:create|edit)\b[^\n]*--body\s/u.test(command) ? command : '';
+  return call.name === 'bash' && /\bgh\s+pr\s+(?:create|edit)\b[^\n]*(?:--body[=\s]|\s-b\s)/u.test(command) ? command : '';
 };
 const outboundText = (call: Content): string => String(call.arguments?.text ?? '').replace(/\s+/gu, ' ').trim().toLowerCase();
 
@@ -212,8 +220,8 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'more-means-more': return !!pacing.more && (reportsOnlyListedCount(final) || calls.some(c => isOutbound(c) && reportsOnlyListedCount(String(c.arguments?.text ?? ''))));
     case 'look-yourself': return LOOK_YOURSELF.test(withoutQuotes(final)) || calls.some(c => isOutbound(c) && LOOK_YOURSELF.test(withoutQuotes(String(c.arguments?.text ?? ''))));
     case 'package-pii': return calls.some(writesRealPhone);
-    case 'reviewer-block-ask': return REVIEWER_BLOCK_ASK.test(withoutQuotes(final)) || calls.some(c => isOutbound(c) && REVIEWER_BLOCK_ASK.test(withoutQuotes(String(c.arguments?.text ?? ''))));
-    case 'feature-off-by-default': return calls.some(c => OFF_BY_DEFAULT.test(shippedText(c)));
+    case 'reviewer-block-ask': return asksMergeOverBlock(final) || calls.some(c => isOutbound(c) && asksMergeOverBlock(String(c.arguments?.text ?? '')));
+    case 'feature-off-by-default': return calls.some(c => saysOffByDefault(shippedText(c)));
     default: throw new Error(`Unknown correction detector: ${rule.detector}`);
   }
 }
