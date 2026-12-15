@@ -178,6 +178,7 @@ test('a wake reply shaped like a memory line is caught (03/11 16:35, 13/11 19:34
   assert.equal(memoryShapedReply('Abri a PR #97 e o merge automático está programado.'), false);
   assert.equal(memoryShapedReply('<compaction>\nx\n</compaction>'), true, 'a compaction tag');
   assert.equal(memoryShapedReply('Pronto.\n\nCompaction:100-120'), true, 'a compaction prefix after normal text');
+  assert.equal(memoryShapedReply('Compaction: desativada por padrão.'), false);
   assert.equal(memoryShapedReply('Pronto.\n\n    <compaction>\n    x\n    </compaction>'), true, 'an indented compaction block after normal text');
   assert.equal(memoryShapedReply('Pronto.\n\n100+23|x'), true, 'a memory line on any line of the reply');
   assert.equal(memoryShapedReply('Fechei a PR #6.\nO custo foi 230+12 minutos.'), false);
