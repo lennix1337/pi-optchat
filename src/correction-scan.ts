@@ -220,7 +220,7 @@ const BACKTICKS = /`(?:\\.|[^`\\])*(?:`|$)/u.source;
 const SUBSTITUTION = String.raw`\$\((?:\\.|${ANSI_QUOTE}|'[^']*'|"(?:\\.|[^"\\])*"|${BACKTICKS}|\$(?!')|[^)'"\x60\\$])*(?:\)|$)`;
 const DOUBLE_QUOTE = String.raw`"(?:\\.|${SUBSTITUTION}|${BACKTICKS}|\$(?!\()|[^"\\$\x60])*(?:"|$)`;
 
-// external: Only simple, single-line shell constructs; no nested substitution parsing.
+// external: Skip simple Bash heredoc bodies as input; then/do/else assignments don't persist because the scanner does not evaluate branches.
 const ANALYTICS_SHELL_SYNTAX = new RegExp(String.raw`<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|(?<opaque>${SUBSTITUTION}|${BACKTICKS}|${ANSI_QUOTE})|'[^']*(?:'|$)|(?<quoted>${DOUBLE_QUOTE})|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![<>])&(?![&>])|(?<![^ \t;&|()])\{(?=[ \t]|$))`, 'gu');
 
 function scanAnalyticsLine(line: string) {

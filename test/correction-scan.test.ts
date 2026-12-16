@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -149,6 +150,34 @@ test('analytics-via-browser keeps reachable opens after an unknown condition', (
 
 const analyticsUrl = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
 const analyticsOpenVariable = 'node brave-dentai.mjs open "$url"';
+
+const settingsUrl = 'https://clarity.microsoft.com/projects/view/x1/settings';
+const settingsOpen = `node brave-dentai.mjs open ${settingsUrl}`;
+for (const [label, command, expected] of [
+ ['skipped report and reachable settings', `false && ${analyticsOpen} || ${settingsOpen}`, false],
+ ['skipped settings and reachable report', `false && ${settingsOpen} || ${analyticsOpen}`, true],
+ ['settings with unknown status and a report fallback', `true && ${settingsOpen} || ${analyticsOpen}`, true],
+ ['two settings opens', `true && ${settingsOpen} || ${settingsOpen}`, false],
+ ['skipped assignment with no earlier value', `true || url=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+ ['skipped report assignment', `url=${settingsUrl}; true || url=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+ ['skipped settings assignment', `url=${analyticsUrl}; true || url=${settingsUrl}; ${analyticsOpenVariable}`, true],
+] as const) test(`analytics-via-browser handles alternate branches: ${label}`, () => {
+ assert.equal(detectsAnalytics(command), expected, command);
+});
+
+test('analytics-via-browser handles long malformed input within a deadline', () => {
+ const moduleUrl = new URL('../src/correction-scan.ts', import.meta.url).href;
+ const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', `
+  import assert from 'node:assert/strict';
+  import { detect, rules } from ${JSON.stringify(moduleUrl)};
+  const rule = rules.find(rule => rule.id === 'analytics-via-browser');
+  const command = 'printf "brave-dentai ' + 'sample text '.repeat(12_000);
+  assert.ok(rule);
+  assert.equal(detect(rule, { type: 'toolCall', name: 'bash', arguments: { command } }), false);
+ `], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
+ assert.ifError(result.error);
+ assert.equal(result.status, 0, result.stderr);
+});
 
 for (const [form, value] of [
  ['command substitution', '$(printf /extra)'],
