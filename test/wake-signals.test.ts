@@ -205,3 +205,10 @@ test('composeWakeBody: both triggers carry pace and parked notes; only the build
   assert.equal(composeWakeBody('idle', boom, () => 'B', 'note', 'pace', undefined), 'B\nnote\npace');
   assert.equal(composeWakeBody('idle', boom, () => 'B', '', undefined, undefined), 'B');
 });
+
+test('a PR-churn radar section signals its project once and stays quiet while it is unchanged', () => {
+  const churn = '\n## Work closed unmerged again and again (fix the gate that blocks it, not the PR)\n- lennix1337/pi-optchat: 3 PRs closed unmerged in 3 days on one branch stem (fix/analytics-heredoc): #733, #734, #735; the same block keeps stopping them: fix the gate or rule, not the PR again\n';
+  const found = quiet(projectDigests(radar()), radar(churn));
+  assert.equal(found.some(s => s.project === 'harness' && s.lines.some(l => l.includes('closed unmerged in 3 days'))), true);
+  assert.deepEqual(quiet(projectDigests(radar(churn)), radar(churn, 9)), []);
+});
