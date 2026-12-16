@@ -132,6 +132,14 @@ test('analytics-via-browser does not evaluate conditional assignments', () => {
  }
 });
 
+test('analytics-via-browser skips node options that take a value', () => {
+ const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
+ for (const option of ['--env-file .env', '-C cond', '--experimental-loader ./l.mjs', '--conditions dev', '--title t']) {
+  const command = `node ${option} brave-dentai.mjs open ${heatmaps}`;
+  assert.equal(detectsAnalytics(command), true, command);
+ }
+});
+
 test('analytics-via-browser splits steps at a background &, not at redirects', () => {
  for (const command of [`echo x & ${analyticsOpen}`, `sleep 1 2>&1 & ${analyticsOpen}`, `echo x &>/dev/null; ${analyticsOpen}`]) {
   assert.equal(detectsAnalytics(command), true, command);

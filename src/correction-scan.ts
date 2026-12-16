@@ -254,7 +254,7 @@ function* analyticsShellSteps(command: string): Generator<AnalyticsStep> {
   }
 }
 
-const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader']);
+const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title']);
 const NODE_NON_SCRIPT_OPTION = /^(?:-[cephv]|--(?:check|eval|print|help|version))(?:=|$)/u;
 
 function nodeScriptWords(words: ShellWord[]): ShellWord[] {
