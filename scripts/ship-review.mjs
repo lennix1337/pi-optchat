@@ -93,9 +93,13 @@ const T_TOKEN = /(?<![\w.$])t(?![\w$])(?!\s*\()/;
 const I18N_IMPORT = /^\s*import\b[^\n;]*\bfrom\s*['"](?:next-intl(?:\/server)?|react-i18next|vue-i18n|i18next)['"]/m;
 const TRANSLATOR = /=\s*(?:await\s+)?(?:useTranslations|getTranslations|useTranslation|useI18n)\(/;
 
+const treeFiles = new Map();
+
 function bindsTranslator(file, tree) {
   if (!tree) return false;
-  const read = spawnSync('git', ['show', `${tree}:${file}`], { encoding: 'utf8', windowsHide: true });
+  const key = `${tree}:${file}`;
+  if (!treeFiles.has(key)) treeFiles.set(key, spawnSync('git', ['show', key], { encoding: 'utf8', windowsHide: true }));
+  const read = treeFiles.get(key);
   if (read.status !== 0) return false;
   if (!I18N_IMPORT.test(read.stdout)) return false;
   const bindings = read.stdout.match(T_BINDING) ?? [];
