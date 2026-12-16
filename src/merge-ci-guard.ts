@@ -143,11 +143,11 @@ export async function freezeGreen(command: string, cwd: string, exec: Exec): Pro
       if (at >= 0) branch = words[at + 1];
     } else continue;
     try {
-      const out = await exec('gh', ['pr', 'view', ...(branch ? [branch] : []), '--json', 'state,statusCheckRollup,mergeStateStatus'], { cwd: dir, timeout: 20_000 });
+      const out = await exec('gh', ['pr', 'view', ...(branch ? [branch] : []), '--json', 'state,statusCheckRollup,mergeStateStatus,body'], { cwd: dir, timeout: 20_000 });
       if (out.code !== 0 && /no pull requests found/i.test(out.stderr)) continue;
       if (out.code !== 0 || out.killed) { note = `Freeze-green: could not read PR checks (${(out.stderr || 'gh failed').trim().slice(0, 160)}); allowing push.`; continue; }
       const view = JSON.parse(out.stdout) as Rollup & { state?: string };
-      if (view.state === 'OPEN' && view.mergeStateStatus !== 'BEHIND' && !ciProblem(view)) return { reason: 'Not run: the PR passed its checks. Changes after green need a reported failure (red check or review finding) or an explicit operator order; open a new PR instead.' };
+      if (view.state === 'OPEN' && view.mergeStateStatus !== 'BEHIND' && !ciProblem(view) && !openMajors(view.body).length) return { reason: 'Not run: the PR passed its checks. Changes after green need a reported failure (red check or review finding) or an explicit operator order; open a new PR instead.' };
     } catch (error) {
       note = `Freeze-green: could not read PR checks (${error instanceof Error ? error.message.slice(0, 160) : 'gh failed'}); allowing push.`;
     }
