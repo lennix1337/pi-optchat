@@ -36,7 +36,10 @@ const cases: [string, object, object][] = [
  ['analytics-via-browser', call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nfalse && url=https://clarity.microsoft.com/projects/view/x1/settings\nnode brave-dentai.mjs open \"$url\""}), call('bash',{command:"node imprimir.mjs brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"})],
   ['analytics-via-browser', call('bash',{command:"node C:/tools/brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings || url=https://clarity.microsoft.com/projects/view/x1/heatmaps; node brave-dentai.mjs open \"$url\""})],
   ['analytics-via-browser', call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"node --check brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'; node -c brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'; node ./brave-dentai/imprimir.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
-  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
+  ['analytics-via-browser', call('bash',{command:"node --no-warnings brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"}), call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings\ntrue || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open \"$url\""})],
+ ['analytics-via-browser', call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings\nfalse || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open \"$url\""}), call('bash',{command:"echo ok"})],
+  ['analytics-via-browser', call('bash',{command:"true || false && node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"node --eval=\"0\" brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
+ ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
  ['force-action', call('bash',{command:'git push --force'}), call('bash',{command:'git push origin main'})],
  ['destructive-git', call('bash',{command:'cd r && git worktree remove --force /tmp/wt'}), call('bash',{command:'git worktree remove /tmp/wt; git reset --soft HEAD~1; git branch -d done'})],
@@ -125,10 +128,22 @@ test('analytics-via-browser resolves a same-line assignment before ; or &&', () 
  }
 });
 
-test('analytics-via-browser does not evaluate conditional assignments', () => {
- for (const branch of ['true', 'false']) {
+test('analytics-via-browser does not keep a skipped or unknown conditional assignment', () => {
+ for (const branch of ['true', 'test -d x']) {
   const command = `url=https://clarity.microsoft.com/projects/view/x1/settings\n${branch} || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open "$url"`;
   assert.equal(detectsAnalytics(command), false, command);
+ }
+});
+
+for (const prefix of ['true ||', 'true || false ||', 'false || true ||', ': ||', 'false &&', 'false && true &&']) {
+ test(`analytics-via-browser skips an unreachable open after ${prefix}`, () => {
+  assert.equal(detectsAnalytics(`${prefix} ${analyticsOpen}`), false);
+ });
+}
+
+test('analytics-via-browser keeps reachable opens after an unknown condition', () => {
+ for (const prefix of ['test -d x || false &&', 'test -d x && true ||']) {
+  assert.equal(detectsAnalytics(`${prefix} ${analyticsOpen}`), true, prefix);
  }
 });
 

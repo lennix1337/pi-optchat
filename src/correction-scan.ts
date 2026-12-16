@@ -212,7 +212,7 @@ function shellWords(step: string): ShellWord[] {
   return words;
 }
 
-type AnalyticsStep = { text: string; transient: boolean };
+type AnalyticsStep = { text: string; transient: boolean; after: '' | '&&' | '||' };
 
 const ANALYTICS_UNKNOWN = '\0';
 const ANSI_QUOTE = /\$'(?:\\.|[^'\\])*(?:'|$)/u.source;
@@ -229,6 +229,7 @@ function scanAnalyticsLine(line: string) {
   let start = 0;
   let text = '';
   let transient = false;
+  let after: AnalyticsStep['after'] = '';
   let depth = 0;
   for (const match of line.matchAll(ANALYTICS_SHELL_SYNTAX)) {
     const { tabs, single, double, bare, opaque, quoted, separator, comment } = match.groups!;
@@ -238,17 +239,17 @@ function scanAnalyticsLine(line: string) {
       start = match.index + match[0].length;
     }
     if (!separator && !comment) continue;
-    steps.push({ text: text + line.slice(start, match.index), transient });
+    steps.push({ text: text + line.slice(start, match.index), transient, after });
     if (comment) return { steps, heredocs };
     text = '';
     start = match.index + match[0].length;
     if (separator === '|' || separator === '&') steps[steps.length - 1].transient = true;
     if (separator === '(') depth++;
     if (separator === ')') depth = Math.max(0, depth - 1);
-    const failed = /^\s*false\s*$/u.test(steps[steps.length - 1].text);
-    transient = depth > 0 || (separator === '&&' ? failed : ['||', '|', '&'].includes(separator!));
+    transient = depth > 0 || separator === '|' || separator === '&';
+    after = separator === '&&' || separator === '||' ? separator : '';
   }
-  steps.push({ text: text + line.slice(start), transient });
+  steps.push({ text: text + line.slice(start), transient, after });
   return { steps, heredocs };
 }
 
@@ -291,14 +292,25 @@ function readsAnalyticsPage(command: string): boolean {
     const text = word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.has(name) ? values.get(name) ?? ANALYTICS_UNKNOWN : '');
     return text.includes(ANALYTICS_UNKNOWN) ? undefined : text;
   };
-  for (const { text, transient } of analyticsShellSteps(command)) {
+  let status: 'true' | 'false' | 'unknown' = 'unknown';
+  for (const { text, transient, after } of analyticsShellSteps(command)) {
+    if ((after === '||' && status === 'true') || (after === '&&' && status === 'false')) continue;
+    const previous = status;
+    const uncertainOr = after === '||' && previous === 'unknown';
+    const trimmed = text.trim();
+    status = trimmed === 'true' || trimmed === ':' ? 'true' : trimmed === 'false' ? 'false' : 'unknown';
     const prefix = /^(?:\s*(?:!|then|do|else)(?=\s))+/u.exec(text)?.[0] ?? '';
     const step = text.slice(prefix.length);
     const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(step);
-    if (assignment && !transient && !/\b(?:then|do|else)\b/u.test(prefix)) {
+    if (assignment && !transient && !uncertainOr && !/\b(?:then|do|else)\b/u.test(prefix)) {
       const [value, extra] = shellWords(assignment[2]);
-      if (!extra) values.set(assignment[1], value ? expand(value) : '');
+      if (!extra) {
+        const resolved = value ? expand(value) : '';
+        values.set(assignment[1], resolved);
+        if (resolved !== undefined) status = 'true';
+      }
     }
+    if (previous === 'unknown' && ((after === '||' && status === 'false') || (after === '&&' && status === 'true'))) status = 'unknown';
     const [script, verb, target] = nodeScriptWords(shellWords(step));
     if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script) ?? '') &&
         verb?.text === 'open' && target && isAnalyticsReport(expand(target) ?? '')) return true;
