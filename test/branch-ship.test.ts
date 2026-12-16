@@ -1634,6 +1634,24 @@ test('Revisor regression: a t reassigned after the hook stays blocked', t => {
   assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
 });
 
+test('Revisor regression: a t shadowed by a for-of loop stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\nfor (const t of list) {}\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
+test('Revisor regression: a t shadowed by a catch binding stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\ntry {} catch (t) {}\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
+test('Revisor regression: a second t binding stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\nconst t2 = 1;\nvar t = (k: string) => k;\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
 test('Revisor regression: a local hook named useTranslations is not a translator', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'form.ts', "const useTranslations = () => (k: string) => k;\nconst t = useTranslations();\nconst messages = {\n  password: t('hunter2'),\n}\n");
