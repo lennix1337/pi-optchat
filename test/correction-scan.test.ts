@@ -165,15 +165,38 @@ for (const [label, command, expected] of [
  assert.equal(detectsAnalytics(command), expected, command);
 });
 
+for (const [before, after] of [[settingsUrl, analyticsUrl], [analyticsUrl, settingsUrl]]) {
+ test(`analytics-via-browser invalidates a possibly overwritten URL: ${before}`, () => {
+  const command = `url=${before}; test -d x || url=${after}`;
+  assert.equal(detectsAnalytics(`${command}; ${analyticsOpenVariable}`), false);
+  assert.equal(detectsAnalytics(`${command}; node brave-dentai.mjs open "$url/../heatmaps"`), false);
+  assert.equal(detectsAnalytics(`${command}; url=${analyticsUrl}; ${analyticsOpenVariable}`), true);
+ });
+}
+
+test('analytics-via-browser distinguishes an unknown URL from the status of a simple assignment', () => {
+ const prefix = `test -x x || url=${analyticsUrl}`;
+ assert.equal(detectsAnalytics(`${prefix} || ${analyticsOpen}`), false);
+ assert.equal(detectsAnalytics(`${prefix} && ${analyticsOpen}`), true);
+ assert.equal(detectsAnalytics(`${prefix} && ${analyticsOpenVariable}`), false);
+ assert.equal(detectsAnalytics(`false || url=${analyticsUrl} && ${analyticsOpenVariable}`), true);
+});
+
 test('analytics-via-browser handles long malformed input within a deadline', () => {
  const moduleUrl = new URL('../src/correction-scan.ts', import.meta.url).href;
  const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', `
   import assert from 'node:assert/strict';
   import { detect, rules } from ${JSON.stringify(moduleUrl)};
   const rule = rules.find(rule => rule.id === 'analytics-via-browser');
-  const command = 'printf "brave-dentai ' + 'sample text '.repeat(12_000);
   assert.ok(rule);
-  assert.equal(detect(rule, { type: 'toolCall', name: 'bash', arguments: { command } }), false);
+  for (const prefix of [
+   'printf',
+   'printf "%s" "$(printf first)" "$(printf second)"',
+   'printf "%s" "$(printf "%s" "$(printf sample)")"',
+  ]) {
+   const command = prefix + ' "brave-dentai ' + 'sample text '.repeat(12_000);
+   assert.equal(detect(rule, { type: 'toolCall', name: 'bash', arguments: { command } }), false, prefix);
+  }
  `], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
  assert.ifError(result.error);
  assert.equal(result.status, 0, result.stderr);
@@ -206,6 +229,14 @@ for (const [form, branch] of [
  assert.equal(detectsAnalytics(`${branch}\n${analyticsOpenVariable}`), false);
 });
 
+for (const branch of [
+ `if test -d x; then url=${settingsUrl}; fi`,
+ `while test -d x; do url=${settingsUrl}; done`,
+ `if test -d x; then :; else url=${settingsUrl}; fi`,
+]) test(`analytics-via-browser invalidates the URL after an unmodeled branch: ${branch}`, () => {
+ assert.equal(detectsAnalytics(`url=${analyticsUrl}\n${branch}\n${analyticsOpenVariable}`), false);
+});
+
 test('analytics-via-browser keeps an assignment after a command joined by &&, not after false &&', () => {
  const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
  const open = 'node brave-dentai.mjs open "$url"';
@@ -232,6 +263,8 @@ test('analytics-via-browser ignores assignments made in a pipe, background job o
  for (const setter of [`echo | url=${heatmaps}`, `( url=${heatmaps} )`, `url=${heatmaps} &`]) {
   const command = `url=https://clarity.microsoft.com/projects/view/x1/settings\n${setter}\nnode brave-dentai.mjs open "$url"`;
   assert.equal(detectsAnalytics(command), false, command);
+  const isolated = `url=${heatmaps}\n${setter.replace(heatmaps, settingsUrl)}\n${analyticsOpenVariable}`;
+  assert.equal(detectsAnalytics(isolated), true, isolated);
  }
 });
 

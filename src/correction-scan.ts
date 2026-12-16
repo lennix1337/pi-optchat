@@ -220,7 +220,7 @@ const BACKTICKS = /`(?:\\.|[^`\\])*(?:`|$)/u.source;
 const SUBSTITUTION = String.raw`\$\((?:\\.|${ANSI_QUOTE}|'[^']*'|"(?:\\.|[^"\\])*"|${BACKTICKS}|\$(?!')|[^)'"\x60\\$])*(?:\)|$)`;
 const DOUBLE_QUOTE = String.raw`"(?:\\.|${SUBSTITUTION}|${BACKTICKS}|\$(?!\()|[^"\\$\x60])*(?:"|$)`;
 
-// external: Skip simple Bash heredoc bodies as input; then/do/else assignments don't persist because the scanner does not evaluate branches.
+// external: Skip simple Bash heredoc bodies as input; then/do/else assignments leave the value unknown because the scanner does not evaluate branches.
 const ANALYTICS_SHELL_SYNTAX = new RegExp(String.raw`<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|(?<opaque>${SUBSTITUTION}|${BACKTICKS}|${ANSI_QUOTE})|'[^']*(?:'|$)|(?<quoted>${DOUBLE_QUOTE})|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![<>])&(?![&>])|(?<![^ \t;&|()])\{(?=[ \t]|$))`, 'gu');
 
 function scanAnalyticsLine(line: string) {
@@ -302,12 +302,13 @@ function readsAnalyticsPage(command: string): boolean {
     const prefix = /^(?:\s*(?:!|then|do|else)(?=\s))+/u.exec(text)?.[0] ?? '';
     const step = text.slice(prefix.length);
     const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(step);
-    if (assignment && !transient && !uncertainOr && !/\b(?:then|do|else)\b/u.test(prefix)) {
+    if (assignment && !transient) {
       const [value, extra] = shellWords(assignment[2]);
       if (!extra) {
+        const unmodeledBranch = /\b(?:then|do|else)\b/u.test(prefix);
         const resolved = value ? expand(value) : '';
-        values.set(assignment[1], resolved);
-        if (resolved !== undefined) status = 'true';
+        values.set(assignment[1], uncertainOr || unmodeledBranch ? undefined : resolved);
+        if (!unmodeledBranch && resolved !== undefined) status = 'true';
       }
     }
     if (previous === 'unknown' && ((after === '||' && status === 'false') || (after === '&&' && status === 'true'))) status = 'unknown';
