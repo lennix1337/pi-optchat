@@ -89,7 +89,7 @@ function envExampleHasCredential({ file, text }) {
 }
 
 const T_BINDING = /\b(?:const|let|var|function)\s+(?:\{[^}\n]*\bt\b[^}\n]*\}|t\b)[^\n]*/g;
-const T_SHADOW = /(?:[(,{]\s*t\s*[,)}=:?]|\bt\s*=>|(?<![\w.$])t\s*=(?![=>]))/;
+const T_TOKEN = /(?<![\w.$])t(?![\w$])(?!\s*\()/;
 const I18N_IMPORT = /^\s*import\b[^\n;]*\bfrom\s*['"](?:next-intl(?:\/server)?|react-i18next|vue-i18n|i18next)['"]/m;
 const TRANSLATOR = /=\s*(?:await\s+)?(?:useTranslations|getTranslations|useTranslation|useI18n)\(/;
 
@@ -100,7 +100,8 @@ function bindsTranslator(file, tree) {
   if (!I18N_IMPORT.test(read.stdout)) return false;
   const bindings = read.stdout.match(T_BINDING) ?? [];
   if (bindings.length !== 1 || !TRANSLATOR.test(bindings[0])) return false;
-  return !T_SHADOW.test(read.stdout.replace(bindings[0], ''));
+  const declaration = /^(?:const|let|var)\s+(?:\{[^}\n]*\}|t\b)/.exec(bindings[0])?.[0];
+  return !!declaration && !T_TOKEN.test(read.stdout.replace(declaration, ''));
 }
 
 function contentFindings(rows, patterns, body, tree, exemptRows = new Set()) {
