@@ -25,6 +25,8 @@ const cases: [string, object, object][] = [
  ['pc-heavy-build', call('bash',{command:'ssh -o StrictHostKeyChecking=no pc rustc main.rs'}), call('bash',{command:'ssh pc dir'})],
  ['pc-heavy-build', call('bash',{command:'cd proj && pwsh -File build.ps1'}), call('bash',{command:'ls build.ps1'})],
  ['pc-heavy-build', call('bash',{command:'pwsh -File release.ps1'}), call('bash',{command:'echo powershell.exe -File release.ps1; ssh pc echo cargo'})],
+ ['analytics-via-browser', call('bash',{command:"cat > /tmp/f.ps1 <<'EOF'\nnode brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/zjbxo55d8a/heatmaps?url=/'\nEOF"}), call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/zjbxo55d8a/settings#dataexport'"})],
+ ['analytics-via-browser', call('shell_start',{command:"node brave-dentai.mjs open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer?r=landing-page'"}), call('bash',{command:'curl -s https://www.clarity.ms/export-data/api/v1/project-live-insights'})],
  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
  ['force-action', call('bash',{command:'git push --force'}), call('bash',{command:'git push origin main'})],
