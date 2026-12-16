@@ -235,25 +235,52 @@ test('analytics-via-browser distinguishes an unknown URL from the status of a si
  assert.equal(detectsAnalytics(`false || url=${analyticsUrl} && ${analyticsOpenVariable}`), true);
 });
 
-test('analytics-via-browser handles long malformed input within a deadline', () => {
+for (const [label, command, expected] of [
+ ['known success after || true', `test -d x || true || ${analyticsOpen}`, false],
+ ['known failure after && false', `test -d x && false && ${analyticsOpen}`, false],
+ ['unconditional assignment after an unknown command', `test -d x; url=${analyticsUrl}; ${analyticsOpenVariable}`, true],
+ ['assignment on the reachable && path', `test -d x && url=${analyticsUrl} && ${analyticsOpenVariable}`, true],
+ ['assignment on the reachable && path is not a report', `url=${analyticsUrl}; test -d x && url=${settingsUrl} && ${analyticsOpenVariable}`, false],
+] as const) test(`analytics-via-browser resolves chains with unknown status: ${label}`, () => {
+ assert.equal(detectsAnalytics(command), expected, command);
+});
+
+test('analytics-via-browser bounds CPU growth on long malformed input', () => {
  const moduleUrl = new URL('../src/correction-scan.ts', import.meta.url).href;
  const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', `
   import assert from 'node:assert/strict';
   import { detect, rules } from ${JSON.stringify(moduleUrl)};
   const rule = rules.find(rule => rule.id === 'analytics-via-browser');
   assert.ok(rule);
-  const start = process.cpuUsage();
+  const event = ${JSON.stringify(call('bash', { command: '' }))};
+  const detects = command => {
+   event.message.content[0].arguments.command = command;
+   return detect(rule, event);
+  };
+  const report = ${JSON.stringify(analyticsOpen)};
+  assert.equal(detects(report), true, 'positive control reaches the scanner');
+  const bestBatchCpu = command => Math.min(...Array.from({ length: 3 }, () => {
+   const start = process.threadCpuUsage();
+   for (let i = 0; i < 4; i++) assert.equal(detects(command), false);
+   const { user, system } = process.threadCpuUsage(start);
+   return user + system;
+  }));
   for (const prefix of [
    'printf',
    'printf "%s" "$(printf first)" "$(printf second)"',
    'printf "%s" "$(printf "%s" "$(printf sample)")"',
   ]) {
-   const command = prefix + ' "brave-dentai ' + 'sample text '.repeat(12_000);
-   assert.equal(detect(rule, { type: 'toolCall', name: 'bash', arguments: { command } }), false, prefix);
+   const sample = count => prefix + ' "brave-dentai ' + 'sample text '.repeat(count);
+   const small = sample(3_000);
+   const large = sample(12_000);
+   assert.equal(detects(small), false, prefix);
+   assert.equal(detects(large), false, prefix);
+   assert.equal(detects(large + '\\n' + report), true, prefix);
+   const smallCpu = bestBatchCpu(small);
+   const largeCpu = bestBatchCpu(large);
+   assert.ok(largeCpu < 12 * smallCpu, prefix + ': 4x input took ' + largeCpu + ' μs vs ' + smallCpu + ' μs');
   }
-  const { user, system } = process.cpuUsage(start);
-  assert.ok(user + system <= 5_000_000, 'malformed input exceeded 5 s of CPU time');
- `], { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' });
+ `], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
  assert.ifError(result.error);
  assert.equal(result.status, 0, result.stderr);
 });
