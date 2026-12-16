@@ -188,43 +188,39 @@ function runsHeavyPcJob(command: string): boolean {
     || SSH_HEAVY.test(command);
 }
 
-const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title']);
-
-const NODE_OPTIONS_WITHOUT_SCRIPT = new Set(['-v', '--version', '-h', '--help', '-e', '--eval', '-p', '--print', '-c', '--check']);
-
-interface ShellStep { text: string; after: '' | '||' | '&&' }
-
-function shellSteps(command: string): ShellStep[] {
-  const steps: ShellStep[] = [];
-  let current = '';
-  let quote = '';
-  let after: ShellStep['after'] = '';
-  const flush = (next: ShellStep['after']) => { if (current.trim()) steps.push({ text: current.trim(), after }); current = ''; after = next; };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (ch === '\\' && quote !== "'") { current += ch + (command[i + 1] ?? ''); i++; continue; }
-    if (quote) { if (ch === quote) quote = ''; current += ch; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
-    const pair = command.slice(i, i + 2);
-    if (pair === '||' || pair === '&&') { flush(pair); i++; continue; }
-    if (ch === '\n' || ch === ';' || ch === '|') { flush(''); continue; }
-    current += ch;
-  }
-  flush('');
-  return steps;
-}
-
 interface ShellWord { text: string; literal: boolean }
 
-function shellWords(step: string): ShellWord[] {
+const FILE_REDIRECT = /(?:&>>?|>>|<>|>[|&]?|<&|<(?!<))/uy;
+
+function shellWords(step: string, skipRedirections = false): ShellWord[] {
   const words: ShellWord[] = [];
   let text = '';
   let literal = false;
-  let started = false;
+  let start = -1;
+  let redirectOperand = false;
+  const finishWord = (discard = false) => {
+    if (start < 0) return;
+    if (!redirectOperand && !discard) words.push({ text, literal });
+    redirectOperand = false;
+    text = ''; literal = false; start = -1;
+  };
   for (let i = 0; i < step.length; i++) {
     const ch = step[i];
-    if (/\s/u.test(ch)) { if (started) words.push({ text, literal }); text = ''; literal = false; started = false; continue; }
-    started = true;
+    if (/\s/u.test(ch)) { finishWord(); continue; }
+    if (/[;&|<>]/u.test(ch)) {
+      FILE_REDIRECT.lastIndex = i;
+      const redirect = skipRedirections && FILE_REDIRECT.exec(step)?.[0];
+      if (!redirect) break;
+      const fileDescriptor = start >= 0 && !redirect.startsWith('&') && /^\d+$/u.test(step.slice(start, i));
+      finishWord(fileDescriptor);
+      if (redirectOperand) return [];
+      redirectOperand = true;
+      i += redirect.length - 1;
+      continue;
+    }
+    if (ch === '#' && start < 0) break;
+    if (start < 0) start = i;
+    if (redirectOperand && ch === '\\' && i + 1 < step.length) { i++; continue; }
     if (ch === "'") { const end = step.indexOf("'", i + 1); text += step.slice(i + 1, end < 0 ? undefined : end); literal = true; i = end < 0 ? step.length : end; continue; }
     if (ch === '"') {
       let j = i + 1;
@@ -233,44 +229,133 @@ function shellWords(step: string): ShellWord[] {
     }
     text += ch;
   }
-  if (started) words.push({ text, literal });
-  return words;
+  finishWord();
+  return redirectOperand ? [] : words;
+}
+
+type AnalyticsStep = { text: string; transient: boolean; after: '' | '&&' | '||' };
+
+const ANALYTICS_UNKNOWN = '\0';
+const ANSI_QUOTE = /\$'(?:\\.|[^'\\])*(?:'|$)/u.source;
+const BACKTICKS = /`(?:\\.|[^`\\])*(?:`|$)/u.source;
+const SUBSTITUTION = String.raw`\$\((?:\\.|${ANSI_QUOTE}|'[^']*'|"(?:\\.|[^"\\])*"|${BACKTICKS}|\$(?!')|[^)'"\x60\\$])*(?:\)|$)`;
+const DOUBLE_QUOTE = String.raw`"(?:\\.|${SUBSTITUTION}|${BACKTICKS}|\$(?!\()|[^"\\$\x60])*(?:"|$)`;
+
+// external: Skip simple Bash heredoc bodies as input; then/do/else assignments leave the value unknown because the scanner does not evaluate branches.
+const ANALYTICS_SHELL_SYNTAX = new RegExp(String.raw`<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|(?<opaque>${SUBSTITUTION}|${BACKTICKS}|${ANSI_QUOTE})|'[^']*(?:'|$)|(?<quoted>${DOUBLE_QUOTE})|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![<>])&(?![&>])|(?<![^ \t;&|()])\{(?=[ \t]|$))`, 'gu');
+
+function scanAnalyticsLine(line: string) {
+  const steps: AnalyticsStep[] = [];
+  const heredocs: { word: string; stripTabs: boolean }[] = [];
+  let start = 0;
+  let text = '';
+  let transient = false;
+  let after: AnalyticsStep['after'] = '';
+  let depth = 0;
+  for (const match of line.matchAll(ANALYTICS_SHELL_SYNTAX)) {
+    const { tabs, single, double, bare, opaque, quoted, separator, comment } = match.groups!;
+    if (tabs !== undefined) heredocs.push({ word: single ?? double ?? bare, stripTabs: tabs === '-' });
+    if (opaque || (quoted && /(?<!\\)(?:\\\\)*(?:\$\(|`)/u.test(quoted))) {
+      text += line.slice(start, match.index) + ANALYTICS_UNKNOWN;
+      start = match.index + match[0].length;
+    }
+    if (!separator && !comment) continue;
+    steps.push({ text: text + line.slice(start, match.index), transient, after });
+    if (comment) return { steps, heredocs };
+    text = '';
+    start = match.index + match[0].length;
+    if (separator === '|' || separator === '&') steps[steps.length - 1].transient = true;
+    if (separator === '(') depth++;
+    if (separator === ')') depth = Math.max(0, depth - 1);
+    transient = depth > 0 || separator === '|' || separator === '&';
+    after = separator === '&&' || separator === '||' ? separator : '';
+  }
+  steps.push({ text: text + line.slice(start), transient, after });
+  return { steps, heredocs };
+}
+
+function* analyticsShellSteps(command: string): Generator<AnalyticsStep> {
+  const lines = command.split(/\r?\n/u);
+  let after: AnalyticsStep['after'] = '';
+  let branch = '';
+  for (let i = 0; i < lines.length; i++) {
+    let header = lines[i];
+    while (i + 1 < lines.length && /(?<!\\)(?:\\\\)*\\$/u.test(header)) header = header.slice(0, -1) + lines[++i];
+    const { steps, heredocs } = scanAnalyticsLine(header);
+    steps[0].after = after;
+    const tail = steps[steps.length - 1];
+    after = '';
+    if (!tail.text.trim()) { after = tail.after; steps.pop(); }
+    for (const step of steps) {
+      const text = step.text.trim();
+      if (/^(?:then|do|else)$/u.test(text)) { branch = `${text} `; continue; }
+      yield { ...step, text: branch + step.text };
+      branch = '';
+    }
+    for (const { word, stripTabs } of heredocs) {
+      while (++i < lines.length) {
+        if (lines[i] === word || (stripTabs && lines[i].replace(/^\t+/u, '') === word)) break;
+      }
+    }
+  }
+}
+
+const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title']);
+const NODE_NON_SCRIPT_OPTION = /^(?:-[cephv]|--(?:check|eval|print|help|version))(?:=|$)/u;
+
+function nodeScriptWords(words: ShellWord[]): ShellWord[] {
+  const node = words.findIndex(word => !/^[a-zA-Z_]\w*=/u.test(word.text));
+  if (words[node]?.text !== 'node') return [];
+  let i = node + 1;
+  for (; words[i]; i++) {
+    const option = words[i].text;
+    if (NODE_NON_SCRIPT_OPTION.test(option)) return [];
+    if (option === '--') return words.slice(i + 1);
+    if (NODE_OPTIONS_WITH_VALUE.has(option)) i++;
+    else if (!option.startsWith('--')) break;
+  }
+  return words.slice(i);
 }
 
 function readsAnalyticsPage(command: string): boolean {
-  if (!/brave-dentai/u.test(command)) return false;
-  const values = new Map<string, string>();
-  const expand = (word: ShellWord) => word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.get(name) ?? '');
-  const openTargets: string[] = [];
+  if (!command.includes('brave-dentai') && !/\\\r?\n/u.test(command)) return false;
+  const values = new Map<string, string | undefined>();
+  const expand = (word: ShellWord) => {
+    const text = word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.has(name) ? values.get(name) ?? ANALYTICS_UNKNOWN : '');
+    return text.includes(ANALYTICS_UNKNOWN) ? undefined : text;
+  };
   let status: 'true' | 'false' | 'unknown' = 'unknown';
-  for (const { text: step, after } of shellSteps(command)) {
+  for (const { text, transient, after } of analyticsShellSteps(command)) {
     if ((after === '||' && status === 'true') || (after === '&&' && status === 'false')) continue;
-    status = /^(?:true|:)$/u.test(step) ? 'true' : step === 'false' ? 'false' : 'unknown';
-    const allWords = shellWords(step);
-    let prefix = 0;
-    while (prefix < allWords.length - 1 && /^\w+=/u.test(allWords[prefix].text)) prefix++;
-    const words = allWords.slice(prefix);
-    if (/^(?:printf|echo|Write-(?:Output|Host))$/iu.test(words[0]?.text ?? '')) continue;
-    const assignment = prefix ? null : /^\$?(\w+)\s*=\s*(.*)$/su.exec(step);
-    if (assignment && !/^node\b/u.test(assignment[2])) {
-      const value = shellWords(assignment[2])[0];
-      values.set(assignment[1], value ? expand(value) : '');
-      status = 'true';
-      continue;
+    const previous = status;
+    const uncertainOr = after === '||' && previous === 'unknown';
+    const trimmed = text.trim();
+    status = trimmed === 'true' || trimmed === ':' ? 'true' : trimmed === 'false' ? 'false' : 'unknown';
+    const prefix = /^(?:\s*(?:!|then|do|else)(?=\s))+/u.exec(text)?.[0] ?? '';
+    const step = text.slice(prefix.length);
+    const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(step);
+    if (assignment && !transient) {
+      const [value, extra] = shellWords(assignment[2]);
+      if (!extra) {
+        const unmodeledBranch = /\b(?:then|do|else)\b/u.test(prefix);
+        const resolved = value ? expand(value) : '';
+        values.set(assignment[1], uncertainOr || unmodeledBranch ? undefined : resolved);
+        if (!unmodeledBranch && resolved !== undefined) status = 'true';
+      }
     }
-    const call = assignment ? shellWords(assignment[2]) : words;
-    if (call[0]?.text !== 'node') continue;
-    let script = 1;
-    while (call[script]?.text.startsWith('-')) script += NODE_OPTIONS_WITH_VALUE.has(call[script].text) ? 2 : 1;
-    if (call.slice(1, script).some(option => NODE_OPTIONS_WITHOUT_SCRIPT.has(option.text.split('=')[0]))) continue;
-    if (call[script] && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(call[script])) && call[script + 1]?.text === 'open' && call[script + 2]) openTargets.push(expand(call[script + 2]));
+    if (previous === 'unknown' && ((after === '||' && status === 'false') || (after === '&&' && status === 'true'))) status = 'unknown';
+    const [script, verb, target] = nodeScriptWords(shellWords(step, true));
+    if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script) ?? '') &&
+        verb?.text === 'open' && target && isAnalyticsReport(expand(target) ?? '')) return true;
   }
-  return openTargets.some(raw => {
-    let url: URL;
-    try { url = new URL(raw); } catch { return false; }
-    if (url.hostname === 'analytics.google.com') return url.pathname.startsWith('/analytics/web') && /^#\/[\w-]+\/reports\//u.test(url.hash);
-    return url.hostname === 'clarity.microsoft.com' && /^\/projects\/view\/\w+\/(?:dashboard|heatmaps|recordings)\b/u.test(url.pathname);
-  });
+  return false;
+}
+
+function isAnalyticsReport(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.hostname === 'analytics.google.com') return (url.pathname === '/analytics/web' || url.pathname === '/analytics/web/') && /^#\/[\w-]+\/reports\//u.test(url.hash);
+  return url.hostname === 'clarity.microsoft.com' && /^\/projects\/view\/\w+\/(?:dashboard|heatmaps|recordings)\b/u.test(url.pathname);
 }
 
 export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): boolean {
