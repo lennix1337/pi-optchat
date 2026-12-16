@@ -132,6 +132,20 @@ test('analytics-via-browser does not evaluate conditional assignments', () => {
  }
 });
 
+test('analytics-via-browser splits steps at a background &, not at redirects', () => {
+ for (const command of [`echo x & ${analyticsOpen}`, `sleep 1 2>&1 & ${analyticsOpen}`, `echo x &>/dev/null; ${analyticsOpen}`]) {
+  assert.equal(detectsAnalytics(command), true, command);
+ }
+});
+
+test('analytics-via-browser ignores assignments made in a pipe, background job or subshell', () => {
+ const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
+ for (const setter of [`echo | url=${heatmaps}`, `( url=${heatmaps} )`, `url=${heatmaps} &`]) {
+  const command = `url=https://clarity.microsoft.com/projects/view/x1/settings\n${setter}\nnode brave-dentai.mjs open "$url"`;
+  assert.equal(detectsAnalytics(command), false, command);
+ }
+});
+
 test('analytics-via-browser treats an escaped newline as part of the same logical line', () => {
  assert.equal(detectsAnalytics(analyticsOpen.replace(' open ', ' \\\n  open ')), true);
  assert.equal(detectsAnalytics(analyticsOpen.replace('brave-dentai', 'brave-\\\ndentai')), true);
