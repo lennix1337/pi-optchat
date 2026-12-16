@@ -212,20 +212,74 @@ function shellWords(step: string): ShellWord[] {
   return words;
 }
 
-function readsAnalyticsPage(rawCommand: string): boolean {
-  const command = rawCommand.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/gu, '$1');
-  if (!command.includes('brave-dentai')) return false;
+type AnalyticsStep = { text: string; conditional: boolean };
+
+// external: Only simple Bash heredocs; quoted lookalikes on the header line are not redirects.
+const ANALYTICS_SHELL_SYNTAX = /<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|'[^']*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![^ \t;&|()])\{(?=[ \t]|$))/gu;
+
+function scanAnalyticsLine(line: string) {
+  const steps: AnalyticsStep[] = [];
+  const heredocs: { word: string; stripTabs: boolean }[] = [];
+  let start = 0;
+  let conditional = false;
+  for (const match of line.matchAll(ANALYTICS_SHELL_SYNTAX)) {
+    const { tabs, single, double, bare, separator, comment } = match.groups!;
+    if (tabs !== undefined) heredocs.push({ word: single ?? double ?? bare, stripTabs: tabs === '-' });
+    if (!separator && !comment) continue;
+    steps.push({ text: line.slice(start, match.index), conditional });
+    if (comment) return { steps, heredocs };
+    start = match.index + match[0].length;
+    conditional = separator === '&&' || separator === '||';
+  }
+  steps.push({ text: line.slice(start), conditional });
+  return { steps, heredocs };
+}
+
+function* analyticsShellSteps(command: string): Generator<AnalyticsStep> {
+  const lines = command.split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i++) {
+    let header = lines[i];
+    while (i + 1 < lines.length && /(?<!\\)(?:\\\\)*\\$/u.test(header)) header = header.slice(0, -1) + lines[++i];
+    const { steps, heredocs } = scanAnalyticsLine(header);
+    yield* steps;
+    for (const { word, stripTabs } of heredocs) {
+      while (++i < lines.length) {
+        if (lines[i] === word || (stripTabs && lines[i].replace(/^\t+/u, '') === word)) break;
+      }
+    }
+  }
+}
+
+const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader']);
+const NODE_NON_SCRIPT_OPTION = /^(?:-[cephv]|--(?:check|eval|print|help|version))(?:=|$)/u;
+
+function nodeScriptWords(words: ShellWord[]): ShellWord[] {
+  const node = words.findIndex(word => !/^[a-zA-Z_]\w*=/u.test(word.text));
+  if (words[node]?.text !== 'node') return [];
+  let i = node + 1;
+  for (; words[i]; i++) {
+    const option = words[i].text;
+    if (NODE_NON_SCRIPT_OPTION.test(option)) return [];
+    if (option === '--') return words.slice(i + 1);
+    if (NODE_OPTIONS_WITH_VALUE.has(option)) i++;
+    else if (!option.startsWith('--')) break;
+  }
+  return words.slice(i);
+}
+
+function readsAnalyticsPage(command: string): boolean {
+  if (!command.includes('brave-dentai') && !/\\\r?\n/u.test(command)) return false;
   const values = new Map<string, string>();
   const expand = (word: ShellWord) => word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.get(name) ?? '');
-  for (const line of command.split(/\r?\n/u)) {
-    const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(line);
-    if (assignment) {
-      const words = shellWords(assignment[2]);
-      if (words.length <= 1) values.set(assignment[1], words[0] ? expand(words[0]) : '');
-      continue;
+  for (const { text, conditional } of analyticsShellSteps(command)) {
+    const step = text.replace(/^(?:\s*(?:!|then|do|else)(?=\s))+/u, '');
+    const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(step);
+    if (assignment && !conditional) {
+      const [value, extra] = shellWords(assignment[2]);
+      if (!extra) values.set(assignment[1], value ? expand(value) : '');
     }
-    const [node, script, verb, target] = shellWords(line);
-    if (node?.text === 'node' && script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script)) &&
+    const [script, verb, target] = nodeScriptWords(shellWords(step));
+    if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script)) &&
         verb?.text === 'open' && target && isAnalyticsReport(expand(target))) return true;
   }
   return false;

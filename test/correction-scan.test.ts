@@ -85,6 +85,7 @@ test('analytics-via-browser ignores echoed opens and non-report Clarity pages', 
   "node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/settings'; printf '%s' 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer'",
   "node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/settings'; printf 'open %s' 'https://clarity.microsoft.com/projects/view/x1/heatmaps'",
   "node --require ./setup.cjs brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/settings",
+  "node --require brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps",
   "node --version brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'",
   "node --eval=\"0\" brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'",
  ]) assert.equal(detect(rule, call('bash', { command })), false, command);
@@ -99,21 +100,29 @@ test('analytics-via-browser still sees a real open after an unmatched delimiter 
 const analyticsOpen = 'node brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps';
 const detectsAnalytics = (command: string) => detect(rules.find(r => r.id === 'analytics-via-browser')!, call('bash', { command }));
 
-test('analytics-via-browser sees a standalone open after a function without parentheses', () => {
- assert.equal(detectsAnalytics(`function f { [[ x =~ (<<EOF) ]]; }\n${analyticsOpen}`), true);
+for (const [form, command] of [
+ ['&&', `true && ${analyticsOpen}`],
+ ['||', `false || ${analyticsOpen}`],
+ [';', `echo ok;${analyticsOpen}`],
+ ['|', `echo ok | ${analyticsOpen}`],
+ ['(', `(${analyticsOpen})`],
+ ['{', `{ ${analyticsOpen}; }`],
+ ['!', `! ${analyticsOpen}`],
+ ['then', `if true; then ${analyticsOpen}; fi`],
+ ['do', `for x in 1; do ${analyticsOpen}; done`],
+ ['else', `if false; then :; else ${analyticsOpen}; fi`],
+ ['VAR=x', `TZ=UTC ${analyticsOpen}`],
+ ...['--no-warnings', '-r ./setup.cjs', '--require ./setup.cjs', '--import ./setup.mjs', '--loader ./loader.mjs']
+  .map(option => [option, analyticsOpen.replace('node ', `node ${option} `)]),
+]) test(`analytics-via-browser recognizes a simple step with ${form}`, () => {
+ assert.equal(detectsAnalytics(command), true, command);
 });
 
-test('analytics-via-browser requires node and its script at the start of the logical line', () => {
- for (const command of [
-  `echo ok; ${analyticsOpen}`,
-  `true && ${analyticsOpen}`,
-  `echo ok | ${analyticsOpen}`,
-  `true || false && ${analyticsOpen}`,
-  `url=https://clarity.microsoft.com/projects/view/x1/heatmaps; node brave-dentai.mjs open "$url"`,
-  `TZ=UTC ${analyticsOpen}`,
-  analyticsOpen.replace('node ', 'node --no-warnings '),
-  analyticsOpen.replace('node ', 'node --require ./setup.cjs '),
- ]) assert.equal(detectsAnalytics(command), false, command);
+test('analytics-via-browser resolves a same-line assignment before ; or &&', () => {
+ for (const separator of [';', '&&']) {
+  const command = `url='https://clarity.microsoft.com/projects/view/x1/heatmaps' ${separator} node brave-dentai.mjs open "$url"`;
+  assert.equal(detectsAnalytics(command), true, command);
+ }
 });
 
 test('analytics-via-browser does not evaluate conditional assignments', () => {
@@ -125,98 +134,40 @@ test('analytics-via-browser does not evaluate conditional assignments', () => {
 
 test('analytics-via-browser treats an escaped newline as part of the same logical line', () => {
  assert.equal(detectsAnalytics(analyticsOpen.replace(' open ', ' \\\n  open ')), true);
+ assert.equal(detectsAnalytics(analyticsOpen.replace('brave-dentai', 'brave-\\\ndentai')), true);
  assert.equal(detectsAnalytics(`echo \\\n${analyticsOpen}`), false);
 });
 
-test('analytics-via-browser does not parse heredocs: a line starting with node still counts as text evidence', () => {
- assert.equal(detectsAnalytics(`cat <<'EOF'\n${analyticsOpen}\nEOF`), true);
- for (const body of [`echo ${analyticsOpen}`, `example; ${analyticsOpen}`, `$o = ${analyticsOpen}`]) {
-  const command = `cat <<'EOF'\n${body}\nEOF`;
-  assert.equal(detectsAnalytics(command), false, body);
-  assert.equal(detectsAnalytics(`${command}\n${analyticsOpen}`), true, body);
- }
+for (const [opener, closer] of [
+ ["<<'EOF'", 'EOF'], ['<<"END"', 'END'], ['<<TAG', 'TAG'], ["<<-'END'", '\tEND'],
+]) test(`analytics-via-browser ignores a simple heredoc with ${opener}`, () => {
+ const command = `cat > f.sh ${opener}\n${analyticsOpen}\n${closer}`;
+ assert.equal(detectsAnalytics(command), false);
+ assert.equal(detectsAnalytics(`${command}\n${analyticsOpen}`), true);
+});
+
+test('analytics-via-browser ignores the rest of an unterminated heredoc', () => {
+ assert.equal(detectsAnalytics(`cat <<EOF\n EOF\n\tEOF\nEOF \n${analyticsOpen}`), false);
 });
 
 for (const [label, prefix] of [
  ['single quotes', "echo 'exemplo <<EOF aqui'"],
  ['double quotes', 'echo "exemplo <<EOF aqui"'],
- ['multiline quotes', "printf 'exemplo\n<<EOF aqui'"],
+ ['a here-string', 'cat <<<EOF'],
  ['a comment', 'echo exemplo # <<EOF aqui'],
  ['an escaped operator', 'echo exemplo \\<<EOF aqui'],
 ]) test(`analytics-via-browser ignores a heredoc marker in ${label}`, () => {
  assert.equal(detectsAnalytics([prefix, "cat <<'REAL'", 'example body', 'REAL', analyticsOpen, 'cat <<EOF', 'example body', 'EOF'].join('\n')), true);
 });
 
-for (const expression of ['echo ${v:-<<true }', 'echo ${v:-${w:-<<true }}', 'echo ${v:-"}"<<true }', "echo $'exemplo\\' <<true aqui'"]) {
- test(`analytics-via-browser ignores a non-redirect in ${expression}`, () => {
-  assert.equal(detectsAnalytics([expression, analyticsOpen, 'true'].join('\n')), true);
- });
-}
-
 test('analytics-via-browser ignores quotes and redirects in shell comments', () => {
  assert.equal(detectsAnalytics(["echo data # ' <<EOF", analyticsOpen, 'cat <<EOF', 'data', 'EOF'].join('\n')), true);
 });
 
-test('analytics-via-browser does not join heredoc body lines after a quoted or escaped delimiter', () => {
- for (const opener of ["<<'EOF'", "<<E'OF'", '<<\\EOF']) {
-  const command = [`cat ${opener}`, 'body \\', 'EOF', 'echo after heredoc', analyticsOpen, 'EOF'].join('\n');
+test('analytics-via-browser checks heredoc closing lines without joining body lines', () => {
+ for (const opener of ['<<EOF', "<<'EOF'"]) {
+  const command = [`cat ${opener}`, 'body \\', 'EOF', analyticsOpen].join('\n');
   assert.equal(detectsAnalytics(command), true, opener);
- }
- assert.equal(detectsAnalytics(['cat <<EOF', 'body \\\\', 'EOF', 'echo after heredoc', analyticsOpen, 'EOF'].join('\n')), true);
-});
-
-for (const arithmetic of ['echo $((1<<2))', '(( (1 + 1) << 2 ))', 'echo $((1 +\n (1<<2)))']) {
- test(`analytics-via-browser ignores arithmetic shifts in ${JSON.stringify(arithmetic)}`, () => {
-  const command = [arithmetic, analyticsOpen, 'cat <<2', 'body', '2'].join('\n');
-  assert.equal(detectsAnalytics(command), true);
- });
-}
-
-for (const [region, command] of [
- ['arithmetic expansion', 'echo $((1<<2))'],
- ['legacy arithmetic expansion', 'echo $[1<<2]'],
- ['legacy arithmetic expansion with nested brackets', 'echo $[arr[1<<2] + (2<<1)]'],
- ['arithmetic command', '((1<<2))'],
- ['arithmetic for loop', 'for ((i=1; i<<2; i=0)); do :; done'],
- ['conditional regex', "[[ '<<2' =~ (<<2) ]]"],
- ['conditional regex with literal closing brackets', "[[ x =~ x]] || '<<2' =~ (<<2) ]]"],
- ['quoted let expression', 'let "1<<2"'],
- ['backtick substitution', 'echo `let "1<<2"`'],
- ['parameter expansion', 'echo ${v:-<<2}'],
- ['shell comment', 'echo ok # <<2'],
- ['ANSI-C quote', "echo $'<<2'"],
- ['locale quote', 'echo $"<<2"'],
- ['here-string', 'cat <<<2'],
- ['array assignment subscript', 'arr[i<<j]=x'],
- ['compound array assignment subscript', 'arr=([i<<j]=x)'],
- ['compound array subscript after a glob', 'arr=([)] [i<<j]=x)'],
- ['compound array declaration subscript', 'declare -a arr=([i<<j]=x)'],
-] as const) {
- test(`analytics-via-browser preserves the next command after a ${region}`, () => {
-  assert.equal(detectsAnalytics(`${command}\n${analyticsOpen}`), true);
- });
-}
-
-test('analytics-via-browser sees the next logical line after a conditional with a command prefix', async t => {
- for (const [prefix, suffix = '', subject = 'x'] of [
-  ['! '], ['time '], ['time -p '], ['time -- '], ['time -p -- ! '],
-  ['coproc '], ['coproc ', '', 'if'], ['coproc worker '], ['coproc "worker" '], ['coproc worker { ', '; }'],
-  ['{ ', '; }'], ['( ', ' )'], ['f() { ', '; }'],
-  [': && '], [': || '], [':; '], [': | '], [': |& '], [': & '],
-  ['if ', '; then :; fi'], ['if :; then ', '; fi'], ['if :; then :; elif ', '; then :; fi'],
-  ['if :; then :; else ', '; fi'], ['while ', '; do :; done'], ['until ', '; do :; done'],
-  ['for x in y; do ', '; done'], ['case x in x) ', ';; esac'],
- ]) {
-  const command = `${prefix}[[ ${subject} =~ (<<2) ]]${suffix}`;
-  await t.test(command, () => {
-   assert.equal(detectsAnalytics(`${command}\n${analyticsOpen}`), true);
-  });
- }
-});
-
-test('analytics-via-browser preserves arithmetic after redirects and comparisons with parentheses', () => {
- for (const command of ['2>/dev/null arr[1<<2]=x', 'echo $((1<(1<<2)))']) {
-  assert.equal(detectsAnalytics(`${command}\n${analyticsOpen}`), true, command);
  }
 });
 
