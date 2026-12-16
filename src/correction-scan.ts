@@ -214,21 +214,33 @@ function shellWords(step: string): ShellWord[] {
 
 type AnalyticsStep = { text: string; transient: boolean };
 
-// external: Only simple Bash heredocs; quoted lookalikes on the header line are not redirects.
-const ANALYTICS_SHELL_SYNTAX = /<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|'[^']*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![<>])&(?![&>])|(?<![^ \t;&|()])\{(?=[ \t]|$))/gu;
+const ANALYTICS_UNKNOWN = '\0';
+const ANSI_QUOTE = /\$'(?:\\.|[^'\\])*(?:'|$)/u.source;
+const BACKTICKS = /`(?:\\.|[^`\\])*(?:`|$)/u.source;
+const SUBSTITUTION = String.raw`\$\((?:\\.|${ANSI_QUOTE}|'[^']*'|"(?:\\.|[^"\\])*"|${BACKTICKS}|\$(?!')|[^)'"\x60\\$])*(?:\)|$)`;
+const DOUBLE_QUOTE = String.raw`"(?:\\.|${SUBSTITUTION}|${BACKTICKS}|\$(?!\()|[^"\\$\x60])*(?:"|$)`;
+
+// external: Only simple, single-line shell constructs; no nested substitution parsing.
+const ANALYTICS_SHELL_SYNTAX = new RegExp(String.raw`<<<|<<(?<tabs>-?)[ \t]*(?:'(?<single>[^']*)'|"(?<double>[^"]*)"|(?<bare>(?!#)[^\s;&|<>(){}'"\\]+))|\\.|(?<opaque>${SUBSTITUTION}|${BACKTICKS}|${ANSI_QUOTE})|'[^']*(?:'|$)|(?<quoted>${DOUBLE_QUOTE})|>\||(?<comment>(?<![^ \t;&|()])#.*)|(?<separator>&&|\|\||[;|()]|(?<![<>])&(?![&>])|(?<![^ \t;&|()])\{(?=[ \t]|$))`, 'gu');
 
 function scanAnalyticsLine(line: string) {
   const steps: AnalyticsStep[] = [];
   const heredocs: { word: string; stripTabs: boolean }[] = [];
   let start = 0;
+  let text = '';
   let transient = false;
   let depth = 0;
   for (const match of line.matchAll(ANALYTICS_SHELL_SYNTAX)) {
-    const { tabs, single, double, bare, separator, comment } = match.groups!;
+    const { tabs, single, double, bare, opaque, quoted, separator, comment } = match.groups!;
     if (tabs !== undefined) heredocs.push({ word: single ?? double ?? bare, stripTabs: tabs === '-' });
+    if (opaque || (quoted && /(?<!\\)(?:\\\\)*(?:\$\(|`)/u.test(quoted))) {
+      text += line.slice(start, match.index) + ANALYTICS_UNKNOWN;
+      start = match.index + match[0].length;
+    }
     if (!separator && !comment) continue;
-    steps.push({ text: line.slice(start, match.index), transient });
+    steps.push({ text: text + line.slice(start, match.index), transient });
     if (comment) return { steps, heredocs };
+    text = '';
     start = match.index + match[0].length;
     if (separator === '|' || separator === '&') steps[steps.length - 1].transient = true;
     if (separator === '(') depth++;
@@ -236,7 +248,7 @@ function scanAnalyticsLine(line: string) {
     const failed = /^\s*false\s*$/u.test(steps[steps.length - 1].text);
     transient = depth > 0 || (separator === '&&' ? failed : ['||', '|', '&'].includes(separator!));
   }
-  steps.push({ text: line.slice(start), transient });
+  steps.push({ text: text + line.slice(start), transient });
   return { steps, heredocs };
 }
 
@@ -274,18 +286,22 @@ function nodeScriptWords(words: ShellWord[]): ShellWord[] {
 
 function readsAnalyticsPage(command: string): boolean {
   if (!command.includes('brave-dentai') && !/\\\r?\n/u.test(command)) return false;
-  const values = new Map<string, string>();
-  const expand = (word: ShellWord) => word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.get(name) ?? '');
+  const values = new Map<string, string | undefined>();
+  const expand = (word: ShellWord) => {
+    const text = word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.has(name) ? values.get(name) ?? ANALYTICS_UNKNOWN : '');
+    return text.includes(ANALYTICS_UNKNOWN) ? undefined : text;
+  };
   for (const { text, transient } of analyticsShellSteps(command)) {
-    const step = text.replace(/^(?:\s*(?:!|then|do|else)(?=\s))+/u, '');
+    const prefix = /^(?:\s*(?:!|then|do|else)(?=\s))+/u.exec(text)?.[0] ?? '';
+    const step = text.slice(prefix.length);
     const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(step);
-    if (assignment && !transient) {
+    if (assignment && !transient && !/\b(?:then|do|else)\b/u.test(prefix)) {
       const [value, extra] = shellWords(assignment[2]);
       if (!extra) values.set(assignment[1], value ? expand(value) : '');
     }
     const [script, verb, target] = nodeScriptWords(shellWords(step));
-    if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script)) &&
-        verb?.text === 'open' && target && isAnalyticsReport(expand(target))) return true;
+    if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script) ?? '') &&
+        verb?.text === 'open' && target && isAnalyticsReport(expand(target) ?? '')) return true;
   }
   return false;
 }

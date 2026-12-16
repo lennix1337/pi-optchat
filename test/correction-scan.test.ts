@@ -132,6 +132,36 @@ test('analytics-via-browser does not evaluate conditional assignments', () => {
  }
 });
 
+const analyticsUrl = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
+const analyticsOpenVariable = 'node brave-dentai.mjs open "$url"';
+
+for (const [form, value] of [
+ ['command substitution', '$(printf /extra)'],
+ ['quoted command substitution', '"$(printf /extra)"'],
+ ['backticks', '`pwd`'],
+ ['ANSI-C quote', "$'/extra'"],
+]) test(`analytics-via-browser treats an assignment with ${form} as unknown`, () => {
+ const command = `url=${analyticsUrl}${value}; ${analyticsOpenVariable}`;
+ assert.equal(detectsAnalytics(command), false, command);
+ assert.equal(detectsAnalytics(`${command}; url=${analyticsUrl}; ${analyticsOpenVariable}`), true);
+});
+
+test('analytics-via-browser does not retain a stale URL or split operators in a substitution', () => {
+ for (const value of ['$(printf "%s" $\'a\\\' ); | <<EOF\')', `\`printf x; url=${analyticsUrl}\``]) {
+  const command = `url=${analyticsUrl}; url=${value}; ${analyticsOpenVariable}`;
+  assert.equal(detectsAnalytics(command), false, command);
+  assert.equal(detectsAnalytics(`${command}; ${analyticsOpen}`), true, command);
+ }
+});
+
+for (const [form, branch] of [
+ ['then', `if false; then url=${analyticsUrl}; fi`],
+ ['do', `for x in; do url=${analyticsUrl}; done`],
+ ['else', `if true; then :; else url=${analyticsUrl}; fi`],
+]) test(`analytics-via-browser does not retain an assignment after ${form}`, () => {
+ assert.equal(detectsAnalytics(`${branch}\n${analyticsOpenVariable}`), false);
+});
+
 test('analytics-via-browser keeps an assignment after a command joined by &&, not after false &&', () => {
  const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
  const open = 'node brave-dentai.mjs open "$url"';
