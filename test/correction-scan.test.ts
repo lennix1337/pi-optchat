@@ -28,6 +28,7 @@ const cases: [string, object, object][] = [
  ['pc-heavy-build', call('bash',{command:'pwsh -File release.ps1'}), call('bash',{command:'echo powershell.exe -File release.ps1; ssh pc echo cargo'})],
  ['analytics-via-browser', call('shell_start',{command:"node brave-dentai.mjs open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer?r=landing-page'"}), call('bash',{command:"node brave-dentai.mjs open 'https://analytics.google.com/analytics/web/#/a1p2/admin/streams?return=reports'"})],
  ['analytics-via-browser', call('bash',{command:"node brave-dentai.mjs open 'https://analytics.google.com/analytics/web/?authuser=1#/a1p2/reports/explorer'"}), call('bash',{command:"node brave-dentai.mjs open 'https://example.org/analytics.google.com/analytics/web/#/a1p2/reports/explorer'"})],
+ ['analytics-via-browser', call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/zjbxo55d8a/heatmaps?url=/'"}), call('bash',{command:"cat > /tmp/f.ps1 <<'EOF'\nnode brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/zjbxo55d8a/heatmaps?url=/'\nEOF"})],
  ['analytics-via-browser', call('bash',{command:"node brave-dentai.mjs open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer'"}), call('bash',{command:"cat > /tmp/g.ps1 <<'EOF'\n$h='C:\\p\\brave-dentai.mjs'\n$o = node $h open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer'\nEOF"})],
  ['analytics-via-browser', call('bash',{command:"url='https://clarity.microsoft.com/projects/view/x1/heatmaps'\nnode brave-dentai.mjs open \"$url\"\nurl='https://clarity.microsoft.com/projects/view/x1/settings'"}), call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/settings'\nprintf '%s' \"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'\""})],
  ['analytics-via-browser', call('bash',{command:"b=brave-dentai.mjs\nnode $b open 'https://clarity.microsoft.com/projects/view/x1/recordings'"}), call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/settings'\nnode $other open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
@@ -35,6 +36,9 @@ const cases: [string, object, object][] = [
  ['analytics-via-browser', call('bash',{command:"$h = 'C:\\Program Files\\brave-dentai.mjs'\nnode $h open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer'"}), call('bash',{command:"node brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/settings; printf \"a \\\" b; node brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps; c\""})],
  ['analytics-via-browser', call('bash',{command:"node \"C:\\Program Files\\tools\\brave-dentai.mjs\" open 'https://analytics.google.com/analytics/web/#/a1p2/reports/explorer'"}), call('bash',{command:"url='https://clarity.microsoft.com/projects/view/x1/heatmaps'\nnode brave-dentai.mjs open '$url'"})],
  ['analytics-via-browser', call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nfalse && url=https://clarity.microsoft.com/projects/view/x1/settings\nnode brave-dentai.mjs open \"$url\""}), call('bash',{command:"node imprimir.mjs brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"})],
+ ['analytics-via-browser', call('bash',{command:"url='https://clarity.microsoft.com/projects/view/x1/heatmaps'; node brave-dentai.mjs open \"$url\""}), call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/settings'; printf 'open %s' 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
+ ['analytics-via-browser', call('bash',{command:"node --require ./setup.cjs brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"}), call('bash',{command:"node --require ./setup.cjs brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/settings"})],
+ ['analytics-via-browser', call('bash',{command:"TZ=UTC node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"node --version brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
   ['analytics-via-browser', call('bash',{command:"node C:/tools/brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings || url=https://clarity.microsoft.com/projects/view/x1/heatmaps; node brave-dentai.mjs open \"$url\""})],
   ['analytics-via-browser', call('bash',{command:"node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"node --check brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'; node -c brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'; node ./brave-dentai/imprimir.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
   ['analytics-via-browser', call('bash',{command:"node --no-warnings brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"}), call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings\ntrue || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open \"$url\""})],
@@ -165,6 +169,38 @@ for (const [label, command, expected] of [
  assert.equal(detectsAnalytics(command), expected, command);
 });
 
+for (const [label, command, expected] of [
+ ['false && x || report assignment', `false && x || url=${analyticsUrl}; ${analyticsOpenVariable}`, true],
+ ['true || x && report assignment', `true || x && url=${analyticsUrl}; ${analyticsOpenVariable}`, true],
+ ['false && x && report assignment', `false && x && url=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+ ['true || x || report assignment', `true || x || url=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+] as const) test(`analytics-via-browser preserves status across a skipped step: ${label}`, () => {
+ assert.equal(detectsAnalytics(command), expected, command);
+});
+
+for (const [label, command, expected] of [
+ ['false before &&', `false &&\n# skip the report\n${analyticsOpen}`, false],
+ ['true before ||', `true || # skip the assignment\n\nurl=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+ ['known false after a skipped && step', `false && x ||\nurl=${analyticsUrl}; ${analyticsOpenVariable}`, true],
+ ['known true after a skipped || step', `true || x &&\nurl=${analyticsUrl}; ${analyticsOpenVariable}`, true],
+ ['false remains false after a skipped && step', `false && x &&\n${analyticsOpen}`, false],
+ ['true remains true after a skipped || step', `true || x ||\n${analyticsOpen}`, false],
+ ['uncertainty survives the newline', `test -d x ||\nurl=${analyticsUrl}; ${analyticsOpenVariable}`, false],
+] as const) test(`analytics-via-browser preserves short-circuit across lines: ${label}`, () => {
+ assert.equal(detectsAnalytics(command), expected, command);
+});
+
+for (const [label, command, expected] of [
+ ['output before script', analyticsOpen.replace('node ', 'node >out '), true],
+ ['quoted filename and fd', analyticsOpen.replace('node ', 'node 2> "error log" '), true],
+ ['input before node', `<in ${analyticsOpen}`, true],
+ ['quoted argument is not a redirect', analyticsOpen.replace('node ', `node '>out' `), false],
+ ['redirect operand is not the script', analyticsOpen.replace('node ', 'node >'), false],
+ ['redirect operand is not the URL', analyticsOpen.replace(' open ', ' open >'), false],
+] as const) test(`analytics-via-browser separates redirections from Node arguments: ${label}`, () => {
+ assert.equal(detectsAnalytics(command), expected, command);
+});
+
 for (const [before, after] of [[settingsUrl, analyticsUrl], [analyticsUrl, settingsUrl]]) {
  test(`analytics-via-browser invalidates a possibly overwritten URL: ${before}`, () => {
   const command = `url=${before}; test -d x || url=${after}`;
@@ -235,6 +271,16 @@ for (const branch of [
  `if test -d x; then :; else url=${settingsUrl}; fi`,
 ]) test(`analytics-via-browser invalidates the URL after an unmodeled branch: ${branch}`, () => {
  assert.equal(detectsAnalytics(`url=${analyticsUrl}\n${branch}\n${analyticsOpenVariable}`), false);
+});
+
+for (const [header, terminator] of [
+ ['if false\nthen', 'fi'],
+ ['if false; then', 'fi'],
+ ['while false\ndo', 'done'],
+ ['if true; then :\nelse', 'fi'],
+]) test(`analytics-via-browser sees a branch marker before a newline: ${header}`, () => {
+ const command = `${header}\n# branch body\n\nurl=${analyticsUrl}\n${terminator}\n${analyticsOpenVariable}`;
+ assert.equal(detectsAnalytics(command), false, command);
 });
 
 test('analytics-via-browser keeps an assignment after a command joined by &&, not after false &&', () => {

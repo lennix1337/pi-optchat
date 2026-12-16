@@ -190,16 +190,36 @@ function runsHeavyPcJob(command: string): boolean {
 
 interface ShellWord { text: string; literal: boolean }
 
-function shellWords(step: string): ShellWord[] {
+const FILE_REDIRECT = /(?:&>>?|>>|<>|>[|&]?|<&|<(?!<))/uy;
+
+function shellWords(step: string, skipRedirections = false): ShellWord[] {
   const words: ShellWord[] = [];
   let text = '';
   let literal = false;
-  let started = false;
+  let start = -1;
+  let redirectOperand = false;
+  const finishWord = (discard = false) => {
+    if (start < 0) return;
+    if (!redirectOperand && !discard) words.push({ text, literal });
+    redirectOperand = false;
+    text = ''; literal = false; start = -1;
+  };
   for (let i = 0; i < step.length; i++) {
     const ch = step[i];
-    if (/\s/u.test(ch)) { if (started) words.push({ text, literal }); text = ''; literal = false; started = false; continue; }
-    if (/[;&|<>]/u.test(ch) || (ch === '#' && !started)) break;
-    started = true;
+    if (/\s/u.test(ch)) { finishWord(); continue; }
+    if (/[;&|<>]/u.test(ch)) {
+      FILE_REDIRECT.lastIndex = i;
+      const redirect = skipRedirections && FILE_REDIRECT.exec(step)?.[0];
+      if (!redirect) break;
+      const fileDescriptor = start >= 0 && !redirect.startsWith('&') && /^\d+$/u.test(step.slice(start, i));
+      finishWord(fileDescriptor);
+      if (redirectOperand) return [];
+      redirectOperand = true;
+      i += redirect.length - 1;
+      continue;
+    }
+    if (ch === '#' && start < 0) break;
+    if (start < 0) start = i;
     if (ch === "'") { const end = step.indexOf("'", i + 1); text += step.slice(i + 1, end < 0 ? undefined : end); literal = true; i = end < 0 ? step.length : end; continue; }
     if (ch === '"') {
       let j = i + 1;
@@ -208,8 +228,8 @@ function shellWords(step: string): ShellWord[] {
     }
     text += ch;
   }
-  if (started) words.push({ text, literal });
-  return words;
+  finishWord();
+  return redirectOperand ? [] : words;
 }
 
 type AnalyticsStep = { text: string; transient: boolean; after: '' | '&&' | '||' };
@@ -255,11 +275,22 @@ function scanAnalyticsLine(line: string) {
 
 function* analyticsShellSteps(command: string): Generator<AnalyticsStep> {
   const lines = command.split(/\r?\n/u);
+  let after: AnalyticsStep['after'] = '';
+  let branch = '';
   for (let i = 0; i < lines.length; i++) {
     let header = lines[i];
     while (i + 1 < lines.length && /(?<!\\)(?:\\\\)*\\$/u.test(header)) header = header.slice(0, -1) + lines[++i];
     const { steps, heredocs } = scanAnalyticsLine(header);
-    yield* steps;
+    steps[0].after = after;
+    const tail = steps[steps.length - 1];
+    after = '';
+    if (!tail.text.trim()) { after = tail.after; steps.pop(); }
+    for (const step of steps) {
+      const text = step.text.trim();
+      if (/^(?:then|do|else)$/u.test(text)) { branch = `${text} `; continue; }
+      yield { ...step, text: branch + step.text };
+      branch = '';
+    }
     for (const { word, stripTabs } of heredocs) {
       while (++i < lines.length) {
         if (lines[i] === word || (stripTabs && lines[i].replace(/^\t+/u, '') === word)) break;
@@ -312,7 +343,7 @@ function readsAnalyticsPage(command: string): boolean {
       }
     }
     if (previous === 'unknown' && ((after === '||' && status === 'false') || (after === '&&' && status === 'true'))) status = 'unknown';
-    const [script, verb, target] = nodeScriptWords(shellWords(step));
+    const [script, verb, target] = nodeScriptWords(shellWords(step, true));
     if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script) ?? '') &&
         verb?.text === 'open' && target && isAnalyticsReport(expand(target) ?? '')) return true;
   }
