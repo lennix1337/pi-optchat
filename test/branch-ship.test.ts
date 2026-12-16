@@ -1652,6 +1652,12 @@ test('Revisor regression: a second t binding stays blocked', t => {
   assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
 });
 
+test('Revisor regression: a t shadowed by a function parameter list stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\nfunction f(t, g) {}\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
 test('Revisor regression: a t shadowed on the binding line stays blocked', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x'); const f = (t) => t;\nconst messages = {\n  password: t('hunter2'),\n}\n");
