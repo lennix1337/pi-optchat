@@ -111,7 +111,10 @@ function readsTranslator(key) {
   const bindings = read.stdout.match(T_BINDING) ?? [];
   if (bindings.length !== 1 || !TRANSLATOR.test(bindings[0])) return false;
   const declaration = /^(?:const|let|var)\s+(?:\{[^}\n]*\}|t\b)/.exec(bindings[0])?.[0];
-  return !!declaration && !T_TOKEN.test(read.stdout.replace(declaration, ''));
+  if (!declaration) return false;
+  const at = read.stdout.indexOf(bindings[0]);
+  const rest = read.stdout.slice(0, at) + read.stdout.slice(at + declaration.length);
+  return !T_TOKEN.test(rest) && !new RegExp(T_BINDING.source).test(rest);
 }
 
 function contentFindings(rows, patterns, body, tree, exemptRows = new Set()) {

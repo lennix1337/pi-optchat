@@ -1682,6 +1682,24 @@ test('Revisor regression: a t redeclared as a function stays blocked', t => {
   assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
 });
 
+test('Revisor regression: a t function declared on the binding line stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x'); { function t(k: string) { return k; } }\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
+test('Revisor regression: a t function expression after the hook stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\nconst f = function t(k: string) { return k; };\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
+test('Revisor regression: a second import of t stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nimport { t } from './local';\nconst t = useTranslations('x');\nconst messages = {\n  password: t('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
 test('Revisor regression: a local hook named useTranslations is not a translator', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'form.ts', "const useTranslations = () => (k: string) => k;\nconst t = useTranslations();\nconst messages = {\n  password: t('hunter2'),\n}\n");
