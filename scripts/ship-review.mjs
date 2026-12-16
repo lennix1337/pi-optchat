@@ -22,6 +22,7 @@ const ENV_EXAMPLE = /(?:^|\/)\.env\.example$/i;
 const ENV_CREDENTIAL = /^(?:export\s+)?([\w]+)\s*=\s*(.*)$/i;
 const ENV_SECRET_NAME = /(?:^|_)(?:password|passwd|senha|secret|token|credential|apikey|api_key|access_key|private_key)(?:_|$)/i;
 const ENV_PLACEHOLDER = /^(["']?)(?:(?:example|placeholder|changeme|your|xxx)(?:[-_][\w-]+)?|<[^<>]+>|\$\{[\w]+\})?\1\s*(?:#.*)?$/i;
+const TRANSLATION_PASSWORD = /^\s*(?:export\s+)?["']?(?:(?:[\w.-]+[_-])?(?:password|passwd)|senha)["']?\s*[:=]\s*t\(\s*(["'`])[\w.-]+\1\s*\)\s*[,;}]?\s*$/i;
 const PASSWORD = /^\s*(?:export\s+)?["']?(?:(?:[\w.-]+[_-])?(?:password|passwd)|senha)["']?\s*[:=]\s*["']?([^\s"'`,;#}]+)/i;
 const PLACEHOLDER = /^(?:example|placeholder|changeme|your[_-]|xxx|<|\$\{|process\.env\b|null$|undefined$|true$|false$)/i;
 const WEB_FILE = /\.(?:html?|[jt]sx?|vue|svelte|astro|php|erb|mdx)$/i;
@@ -87,12 +88,41 @@ function envExampleHasCredential({ file, text }) {
   return !!assignment && ENV_SECRET_NAME.test(assignment[1]) && !ENV_PLACEHOLDER.test(assignment[2]);
 }
 
-function contentFindings(rows, patterns, body) {
+const T_BINDING = /\b(?:const|let|var|function)\s+(?:\{[^}\n]*\bt\b[^}\n]*\}|t\b)[^\n]*/g;
+const T_TOKEN = /(?<![\w.$])t(?![\w$])(?!\()/;
+const I18N_IMPORT = /^\s*import\b[^\n;]*\bfrom\s*['"](?:next-intl(?:\/server)?|react-i18next|vue-i18n|i18next)['"]/m;
+const TRANSLATOR = /=\s*(?:await\s+)?(?:useTranslations|getTranslations|useTranslation|useI18n)\(/;
+
+const bindsByFile = new Map();
+
+function bindsTranslator(file, tree) {
+  if (!tree) return false;
+  const key = `${tree}:${file}`;
+  if (!bindsByFile.has(key)) {
+    if (bindsByFile.size >= 256) bindsByFile.clear();
+    bindsByFile.set(key, readsTranslator(key));
+  }
+  return bindsByFile.get(key);
+}
+
+function readsTranslator(key) {
+  const read = spawnSync('git', ['show', key], { encoding: 'utf8', windowsHide: true });
+  if (read.status !== 0 || !I18N_IMPORT.test(read.stdout)) return false;
+  const bindings = read.stdout.match(T_BINDING) ?? [];
+  if (bindings.length !== 1 || !TRANSLATOR.test(bindings[0])) return false;
+  const declaration = /^(?:const|let|var)\s+(?:\{[^}\n]*\}|t\b)/.exec(bindings[0])?.[0];
+  if (!declaration) return false;
+  const at = read.stdout.indexOf(bindings[0]);
+  const rest = read.stdout.slice(0, at) + read.stdout.slice(at + declaration.length);
+  return !T_TOKEN.test(rest) && !new RegExp(T_BINDING.source).test(rest);
+}
+
+function contentFindings(rows, patterns, body, tree, exemptRows = new Set()) {
   const findings = [];
   const metaRows = body.split(/\r?\n/).map((text, i) => ({ file: 'Descrição da PR', line: i + 1, text, markdown: markdownLine(text) }));
   for (const row of [...rows, ...metaRows]) {
     const value = (PASSWORD.exec(row.text) ?? PASSWORD.exec(row.markdown ?? ''))?.[1];
-    if (value && !PLACEHOLDER.test(value)) findings.push(item('plaintext_password', 'blocker', row.file, 'Possível senha em texto puro.', 'Remova o valor, use um cofre e rotacione se ele foi exposto.', row.line));
+    if (value && !PLACEHOLDER.test(value) && !(exemptRows.has(`${row.file}\0${row.text}`) && TRANSLATION_PASSWORD.test(row.text) && bindsTranslator(row.file, tree))) findings.push(item('plaintext_password', 'blocker', row.file, 'Possível senha em texto puro.', 'Remova o valor, use um cofre e rotacione se ele foi exposto.', row.line));
     if (envExampleHasCredential(row) || patterns.secretContent.some(re => re.test(row.text))) findings.push(item('secret_content', 'blocker', row.file, 'Conteúdo coincide com uma regra de credencial.', 'Remova o valor e guarde-o em um cofre.', row.line));
   }
   return findings;
@@ -397,7 +427,7 @@ function runReviewer(core, source, prompt, env) {
   throw new ReviewerUnavailable(`Revisor indisponível: ${failures.join('; ')}.`);
 }
 
-export async function reviewChange({ diff = '', history = '', paths = [], title = '', body = '', commitMessage = '', commitMessages = [], checks, head, checksHead, merged, localCheck, dryRun, fullDiff, skipReason, allowRules, env = process.env }) {
+export async function reviewChange({ diff = '', history = '', paths = [], title = '', body = '', commitMessage = '', commitMessages = [], checks, head, checksHead, merged, localCheck, dryRun, fullDiff, skipReason, allowRules, tree, env = process.env }) {
   const meta = [title, body, commitMessage, skipReason].filter(Boolean).join('\n');
   const previousRound = previousFindings(body);
   const round = reviewRounds(body) + 1;
@@ -408,7 +438,7 @@ export async function reviewChange({ diff = '', history = '', paths = [], title 
   const messageRows = commitMessages.flatMap(({ sha, message }) => message.split(/\r?\n/).map((text, i) => ({ file: `Commit ${sha.slice(0, 12)}`, line: i + 1, text })));
   const local = [
     ...pathFindings(paths, allowRules, patterns),
-    ...contentFindings([...rows, ...historyRows, ...messageRows], patterns, meta),
+    ...contentFindings([...rows, ...historyRows, ...messageRows], patterns, meta, tree, new Set(rows.map(row => `${row.file}\0${row.text}`))),
     ...evidenceFindings({ rows, body, merged, checks, head, checksHead }),
   ];
   if (skipReason && SENSITIVE_PII.test(skipReason)) {
