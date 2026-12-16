@@ -89,19 +89,22 @@ function envExampleHasCredential({ file, text }) {
 }
 
 const T_BINDING = /\b(?:const|let|var|function)\s+(?:\{[^}\n]*\bt\b[^}\n]*\}|t\b)[^\n]*/g;
-const T_TOKEN = /(?<![\w.$])t(?![\w$])(?!\s*\()/;
+const T_TOKEN = /(?<![\w.$])t(?![\w$])(?!\()/;
 const I18N_IMPORT = /^\s*import\b[^\n;]*\bfrom\s*['"](?:next-intl(?:\/server)?|react-i18next|vue-i18n|i18next)['"]/m;
 const TRANSLATOR = /=\s*(?:await\s+)?(?:useTranslations|getTranslations|useTranslation|useI18n)\(/;
 
-const treeFiles = new Map();
+const bindsByFile = new Map();
 
 function bindsTranslator(file, tree) {
   if (!tree) return false;
   const key = `${tree}:${file}`;
-  if (!treeFiles.has(key)) treeFiles.set(key, spawnSync('git', ['show', key], { encoding: 'utf8', windowsHide: true }));
-  const read = treeFiles.get(key);
-  if (read.status !== 0) return false;
-  if (!I18N_IMPORT.test(read.stdout)) return false;
+  if (!bindsByFile.has(key)) bindsByFile.set(key, readsTranslator(key));
+  return bindsByFile.get(key);
+}
+
+function readsTranslator(key) {
+  const read = spawnSync('git', ['show', key], { encoding: 'utf8', windowsHide: true });
+  if (read.status !== 0 || !I18N_IMPORT.test(read.stdout)) return false;
   const bindings = read.stdout.match(T_BINDING) ?? [];
   if (bindings.length !== 1 || !TRANSLATOR.test(bindings[0])) return false;
   const declaration = /^(?:const|let|var)\s+(?:\{[^}\n]*\}|t\b)/.exec(bindings[0])?.[0];

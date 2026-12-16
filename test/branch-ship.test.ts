@@ -1664,6 +1664,12 @@ test('Revisor regression: a t shadowed on the binding line stays blocked', t => 
   assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
 });
 
+test('Revisor regression: a t reassigned with a spaced call stays blocked', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'form.ts', "import { useTranslations } from 'next-intl';\nconst t = useTranslations('x');\nt = (k: string) => k;\nconst messages = {\n  password: t ('hunter2'),\n}\n");
+  assert.match(ship(fx, ['-b', 'Arquivo de teste.', '-m', 'fixture', 'form.ts', '--wait', '0', '--no-auto']).raw, /plaintext_password/);
+});
+
 test('Revisor regression: a local hook named useTranslations is not a translator', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'form.ts', "const useTranslations = () => (k: string) => k;\nconst t = useTranslations();\nconst messages = {\n  password: t('hunter2'),\n}\n");
