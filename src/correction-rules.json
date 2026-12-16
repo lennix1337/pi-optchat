@@ -269,5 +269,13 @@
     "scope": "PR body (write to a *body*/pr-desc file, gh pr create/edit --body) or slack_send/whatsapp_send text",
     "detector": "feature-off-by-default",
     "precision": "A sentence in shipped text (write of a .md/.txt under /tmp or whose basename has body or pr-desc; the --body/--body=/-b argument inside the gh pr create/edit segment only, title and later commands ignored, $(cat <<EOF) and \"$VAR\" bodies read from the command's heredocs; slack_send/whatsapp_send) saying 'desligado(s) por padrão', 'off by default', 'flags desligadas' or 'default-off', without porque/pois/because/evidência/evidence in the same sentence (a justified flag is allowed). A --body-file outside /tmp with another basename, or an opt-in in other words, is not detected."
+  },
+  {
+    "id": "analytics-via-browser",
+    "quote": "[Slack] 15/12: 'ajusta corretamente pra ter as credenciais do analytics e do clarity por api cli ou mcp ai pra vc na vm, nao é pra usar o navegador, sempre o mais otimizado por favor'",
+    "date": "15/12",
+    "scope": "bash or shell_start call",
+    "detector": "analytics-via-browser",
+    "precision": "A command that drives brave-dentai on a GA4 report page (analytics.google.com/analytics/web/...reports) or a Clarity dashboard/heatmaps/recordings page. Clarity settings (token setup) is allowed. GA4 goes through the google_analytics MCP (ADC on the VM); Clarity through the Data Export API with CLARITY_DENTAI_TOKEN."
   }
 ]
