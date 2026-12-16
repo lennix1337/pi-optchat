@@ -190,8 +190,25 @@ for (const [label, command, expected] of [
  assert.equal(detectsAnalytics(command), expected, command);
 });
 
+for (const gap of [' ', '\n', '\n# fallback follows\n']) {
+ for (const [previous, assigned, expected] of [
+  [settingsUrl, analyticsUrl, true],
+  [analyticsUrl, settingsUrl, false],
+ ] as const) {
+  test(`analytics-via-browser resolves a reachable fallback assignment (${JSON.stringify(gap)}, report=${expected})`, () => {
+   const command = `url=${previous}; false && x ||${gap}url=${assigned}; ${analyticsOpenVariable}`;
+   assert.equal(detectsAnalytics(command), expected, command);
+  });
+ }
+}
+
 for (const [label, command, expected] of [
  ['output before script', analyticsOpen.replace('node ', 'node >out '), true],
+ ['two file redirects', analyticsOpen.replace('node ', 'node >a >b '), true],
+ ['two file redirects without spaces', analyticsOpen.replace('node ', 'node >a>b '), true],
+ ['escaped space in the first of two redirects', analyticsOpen.replace('node ', String.raw`node >access\ log >b `), true],
+ ['escaped operator in the first of two redirects', analyticsOpen.replace('node ', String.raw`node >access\&log >b `), true],
+ ['two redirect operators without a first operand', analyticsOpen.replace('node ', 'node > >b '), false],
  ['quoted filename and fd', analyticsOpen.replace('node ', 'node 2> "error log" '), true],
  ['input before node', `<in ${analyticsOpen}`, true],
  ['quoted argument is not a redirect', analyticsOpen.replace('node ', `node '>out' `), false],
@@ -225,6 +242,7 @@ test('analytics-via-browser handles long malformed input within a deadline', () 
   import { detect, rules } from ${JSON.stringify(moduleUrl)};
   const rule = rules.find(rule => rule.id === 'analytics-via-browser');
   assert.ok(rule);
+  const start = process.cpuUsage();
   for (const prefix of [
    'printf',
    'printf "%s" "$(printf first)" "$(printf second)"',
@@ -233,7 +251,9 @@ test('analytics-via-browser handles long malformed input within a deadline', () 
    const command = prefix + ' "brave-dentai ' + 'sample text '.repeat(12_000);
    assert.equal(detect(rule, { type: 'toolCall', name: 'bash', arguments: { command } }), false, prefix);
   }
- `], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
+  const { user, system } = process.cpuUsage(start);
+  assert.ok(user + system <= 5_000_000, 'malformed input exceeded 5 s of CPU time');
+ `], { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' });
  assert.ifError(result.error);
  assert.equal(result.status, 0, result.stderr);
 });

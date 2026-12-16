@@ -220,6 +220,7 @@ function shellWords(step: string, skipRedirections = false): ShellWord[] {
     }
     if (ch === '#' && start < 0) break;
     if (start < 0) start = i;
+    if (redirectOperand && ch === '\\' && i + 1 < step.length) { i++; continue; }
     if (ch === "'") { const end = step.indexOf("'", i + 1); text += step.slice(i + 1, end < 0 ? undefined : end); literal = true; i = end < 0 ? step.length : end; continue; }
     if (ch === '"') {
       let j = i + 1;
