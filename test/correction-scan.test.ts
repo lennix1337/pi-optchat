@@ -259,11 +259,16 @@ test('analytics-via-browser bounds CPU growth on long malformed input', () => {
   };
   const report = ${JSON.stringify(analyticsOpen)};
   assert.equal(detects(report), true, 'positive control reaches the scanner');
-  const bestBatchCpu = command => Math.min(...Array.from({ length: 3 }, () => {
+  const minBatchCpuUs = 31_250;
+  const bestCpuPerCall = (command, label) => Math.min(...Array.from({ length: 3 }, () => {
    const start = process.threadCpuUsage();
-   for (let i = 0; i < 4; i++) assert.equal(detects(command), false);
-   const { user, system } = process.threadCpuUsage(start);
-   return user + system;
+   for (let calls = 4; calls <= 1024; calls += 4) {
+    for (let i = 0; i < 4; i++) assert.equal(detects(command), false);
+    const { user, system } = process.threadCpuUsage(start);
+    const cpu = user + system;
+    if (cpu >= minBatchCpuUs) return cpu / calls;
+   }
+   assert.fail(label + ': CPU clock did not reach ' + minBatchCpuUs + ' μs');
   }));
   for (const prefix of [
    'printf',
@@ -276,9 +281,9 @@ test('analytics-via-browser bounds CPU growth on long malformed input', () => {
    assert.equal(detects(small), false, prefix);
    assert.equal(detects(large), false, prefix);
    assert.equal(detects(large + '\\n' + report), true, prefix);
-   const smallCpu = bestBatchCpu(small);
-   const largeCpu = bestBatchCpu(large);
-   assert.ok(largeCpu < 12 * smallCpu, prefix + ': 4x input took ' + largeCpu + ' μs vs ' + smallCpu + ' μs');
+   const smallCpu = bestCpuPerCall(small, prefix + ' (small)');
+   const largeCpu = bestCpuPerCall(large, prefix + ' (large)');
+   assert.ok(largeCpu < 12 * smallCpu, prefix + ': 4x input took ' + largeCpu + ' μs per call vs ' + smallCpu);
   }
  `], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
  assert.ifError(result.error);
