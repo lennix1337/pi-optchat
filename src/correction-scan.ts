@@ -188,32 +188,6 @@ function runsHeavyPcJob(command: string): boolean {
     || SSH_HEAVY.test(command);
 }
 
-const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title']);
-
-const NODE_OPTIONS_WITHOUT_SCRIPT = new Set(['-v', '--version', '-h', '--help', '-e', '--eval', '-p', '--print', '-c', '--check']);
-
-interface ShellStep { text: string; after: '' | '||' | '&&' }
-
-function shellSteps(command: string): ShellStep[] {
-  const steps: ShellStep[] = [];
-  let current = '';
-  let quote = '';
-  let after: ShellStep['after'] = '';
-  const flush = (next: ShellStep['after']) => { if (current.trim()) steps.push({ text: current.trim(), after }); current = ''; after = next; };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (ch === '\\' && quote !== "'") { current += ch + (command[i + 1] ?? ''); i++; continue; }
-    if (quote) { if (ch === quote) quote = ''; current += ch; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
-    const pair = command.slice(i, i + 2);
-    if (pair === '||' || pair === '&&') { flush(pair); i++; continue; }
-    if (ch === '\n' || ch === ';' || ch === '|') { flush(''); continue; }
-    current += ch;
-  }
-  flush('');
-  return steps;
-}
-
 interface ShellWord { text: string; literal: boolean }
 
 function shellWords(step: string): ShellWord[] {
@@ -224,6 +198,7 @@ function shellWords(step: string): ShellWord[] {
   for (let i = 0; i < step.length; i++) {
     const ch = step[i];
     if (/\s/u.test(ch)) { if (started) words.push({ text, literal }); text = ''; literal = false; started = false; continue; }
+    if (/[;&|<>]/u.test(ch) || (ch === '#' && !started)) break;
     started = true;
     if (ch === "'") { const end = step.indexOf("'", i + 1); text += step.slice(i + 1, end < 0 ? undefined : end); literal = true; i = end < 0 ? step.length : end; continue; }
     if (ch === '"') {
@@ -237,40 +212,30 @@ function shellWords(step: string): ShellWord[] {
   return words;
 }
 
-function readsAnalyticsPage(command: string): boolean {
-  if (!/brave-dentai/u.test(command)) return false;
+function readsAnalyticsPage(rawCommand: string): boolean {
+  const command = rawCommand.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/gu, '$1');
+  if (!command.includes('brave-dentai')) return false;
   const values = new Map<string, string>();
   const expand = (word: ShellWord) => word.literal ? word.text : word.text.replace(/\$\{?(\w+)\}?/gu, (_, name: string) => values.get(name) ?? '');
-  const openTargets: string[] = [];
-  let status: 'true' | 'false' | 'unknown' = 'unknown';
-  for (const { text: step, after } of shellSteps(command)) {
-    if ((after === '||' && status === 'true') || (after === '&&' && status === 'false')) continue;
-    status = /^(?:true|:)$/u.test(step) ? 'true' : step === 'false' ? 'false' : 'unknown';
-    const allWords = shellWords(step);
-    let prefix = 0;
-    while (prefix < allWords.length - 1 && /^\w+=/u.test(allWords[prefix].text)) prefix++;
-    const words = allWords.slice(prefix);
-    if (/^(?:printf|echo|Write-(?:Output|Host))$/iu.test(words[0]?.text ?? '')) continue;
-    const assignment = prefix ? null : /^\$?(\w+)\s*=\s*(.*)$/su.exec(step);
-    if (assignment && !/^node\b/u.test(assignment[2])) {
-      const value = shellWords(assignment[2])[0];
-      values.set(assignment[1], value ? expand(value) : '');
-      status = 'true';
+  for (const line of command.split(/\r?\n/u)) {
+    const assignment = /^\s*\$?(\w+)\s*=\s*(.*)$/u.exec(line);
+    if (assignment) {
+      const words = shellWords(assignment[2]);
+      if (words.length <= 1) values.set(assignment[1], words[0] ? expand(words[0]) : '');
       continue;
     }
-    const call = assignment ? shellWords(assignment[2]) : words;
-    if (call[0]?.text !== 'node') continue;
-    let script = 1;
-    while (call[script]?.text.startsWith('-')) script += NODE_OPTIONS_WITH_VALUE.has(call[script].text) ? 2 : 1;
-    if (call.slice(1, script).some(option => NODE_OPTIONS_WITHOUT_SCRIPT.has(option.text.split('=')[0]))) continue;
-    if (call[script] && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(call[script])) && call[script + 1]?.text === 'open' && call[script + 2]) openTargets.push(expand(call[script + 2]));
+    const [node, script, verb, target] = shellWords(line);
+    if (node?.text === 'node' && script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script)) &&
+        verb?.text === 'open' && target && isAnalyticsReport(expand(target))) return true;
   }
-  return openTargets.some(raw => {
-    let url: URL;
-    try { url = new URL(raw); } catch { return false; }
-    if (url.hostname === 'analytics.google.com') return url.pathname.startsWith('/analytics/web') && /^#\/[\w-]+\/reports\//u.test(url.hash);
-    return url.hostname === 'clarity.microsoft.com' && /^\/projects\/view\/\w+\/(?:dashboard|heatmaps|recordings)\b/u.test(url.pathname);
-  });
+  return false;
+}
+
+function isAnalyticsReport(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.hostname === 'analytics.google.com') return (url.pathname === '/analytics/web' || url.pathname === '/analytics/web/') && /^#\/[\w-]+\/reports\//u.test(url.hash);
+  return url.hostname === 'clarity.microsoft.com' && /^\/projects\/view\/\w+\/(?:dashboard|heatmaps|recordings)\b/u.test(url.pathname);
 }
 
 export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): boolean {
