@@ -28,6 +28,10 @@ test('a green PR with open Revisor majors accepts the fix push; minors only stay
   assert.equal((await push(revisor('- [model_review:major] a.ts:3: falha real'))).reason, undefined);
   assert.match((await push(revisor('- [model_review:minor] a.ts:3: detalhe'))).reason!, /passed/i);
   assert.match((await push('Sem bloco do Revisor.')).reason!, /passed/i);
+  assert.match((await push(`- [model_review:major] a.ts:3: fora do bloco\n${revisor('- [model_review:minor] a.ts:3: detalhe')}`)).reason!, /passed/i);
+  assert.match((await push('- [model_review:major] a.ts:3: sem bloco')).reason!, /passed/i);
+  assert.match((await freezeGreen('git push origin feature', '/repo', gh({ ...checks('SUCCESS'), body: null }))).reason!, /passed/i);
+  assert.match((await push(revisor('Revisão de modelo pulada: modelo indisponível'))).reason!, /passed/i);
 });
 
 test('the freeze reads the PR body to see the Revisor findings', async () => {
