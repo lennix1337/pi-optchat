@@ -233,7 +233,8 @@ function scanAnalyticsLine(line: string) {
     if (separator === '|' || separator === '&') steps[steps.length - 1].transient = true;
     if (separator === '(') depth++;
     if (separator === ')') depth = Math.max(0, depth - 1);
-    transient = depth > 0 || ['&&', '||', '|', '&'].includes(separator!);
+    const failed = /^\s*false\s*$/u.test(steps[steps.length - 1].text);
+    transient = depth > 0 || (separator === '&&' ? failed : ['||', '|', '&'].includes(separator!));
   }
   steps.push({ text: line.slice(start), transient });
   return { steps, heredocs };

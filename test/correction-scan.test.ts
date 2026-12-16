@@ -132,6 +132,13 @@ test('analytics-via-browser does not evaluate conditional assignments', () => {
  }
 });
 
+test('analytics-via-browser keeps an assignment after a command joined by &&, not after false &&', () => {
+ const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
+ const open = 'node brave-dentai.mjs open "$url"';
+ assert.equal(detectsAnalytics(`cd x && url=${heatmaps}\n${open}`), true);
+ assert.equal(detectsAnalytics(`url=https://clarity.microsoft.com/projects/view/x1/settings\nfalse && url=${heatmaps}\n${open}`), false);
+});
+
 test('analytics-via-browser skips node options that take a value', () => {
  const heatmaps = 'https://clarity.microsoft.com/projects/view/x1/heatmaps';
  for (const option of ['--env-file .env', '-C cond', '--experimental-loader ./l.mjs', '--conditions dev', '--title t']) {
