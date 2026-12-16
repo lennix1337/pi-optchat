@@ -99,7 +99,7 @@ function bindsTranslator(file, tree) {
   if (!tree) return false;
   const key = `${tree}:${file}`;
   if (!bindsByFile.has(key)) {
-    if (bindsByFile.size >= 256) bindsByFile.clear();
+    if (bindsByFile.size >= 256) bindsByFile.delete(bindsByFile.keys().next().value);
     bindsByFile.set(key, readsTranslator(key));
   }
   return bindsByFile.get(key);
