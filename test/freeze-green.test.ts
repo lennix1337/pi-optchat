@@ -20,3 +20,19 @@ test('green pushes are frozen; red, missing and unreadable PRs pass', async () =
   assert.match(unavailable.note!, /could not read/i);
   assert.match((await freezeGreen('node scripts/ship.mjs -m test --all', '/repo', gh(checks('SUCCESS')))).reason!, /passed/i);
 });
+
+const revisor = (...findings: string[]) => ['<!-- ship:revisor:start -->', '## Revisor', '', ...findings, '<!-- ship:revisor:end -->'].join('\n');
+
+test('a green PR with open Revisor majors accepts the fix push; minors only stay frozen', async () => {
+  const push = (body: string) => freezeGreen('git push origin feature', '/repo', gh({ ...checks('SUCCESS'), body }));
+  assert.equal((await push(revisor('- [model_review:major] a.ts:3: falha real'))).reason, undefined);
+  assert.match((await push(revisor('- [model_review:minor] a.ts:3: detalhe'))).reason!, /passed/i);
+  assert.match((await push('Sem bloco do Revisor.')).reason!, /passed/i);
+});
+
+test('the freeze reads the PR body to see the Revisor findings', async () => {
+  let asked: string[] = [];
+  const exec: Exec = async (_cmd, args) => { asked = args; return { code: 0, stdout: JSON.stringify(checks('SUCCESS')), stderr: '' }; };
+  await freezeGreen('git push origin feature', '/repo', exec);
+  assert.ok(asked.join(',').includes('body'), asked.join(' '));
+});
