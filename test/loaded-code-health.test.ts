@@ -64,7 +64,7 @@ test('a checkout parked on a feature branch says so, so the alert is not read as
 });
 
 test('an unmerged commit on a parked feature branch is not stale loaded code: main decides', async () => {
-  const times = (_repo: string, ref?: string) => ref === 'main' ? sec('2026-11-20T21:00:00Z') : sec('2026-11-20T23:51:00Z');
+  const times = (_repo: string, ref?: string) => ref === 'main' ? sec('2026-11-20T21:00:00Z') : ref === undefined ? sec('2026-11-20T23:51:00Z') : undefined;
   const run = (branch: string) => loadedCodeProbe(() => ['/p/pi-optchat'], LOADED, times, () => branch).check() as Promise<{ ok: boolean }>;
   assert.equal((await run('test/effect-helpers')).ok, true, 'a just-opened PR branch woke a wake asking for a reload');
   assert.equal((await run('main')).ok, false);
@@ -73,6 +73,11 @@ test('an unmerged commit on a parked feature branch is not stale loaded code: ma
 test('a parked feature branch falls back to master, then origin/main, when main is absent', async () => {
   const only = (name: string) => (_repo: string, ref?: string) => ref === name ? sec('2026-11-20T21:00:00Z') : ref === undefined ? sec('2026-11-20T23:51:00Z') : undefined;
   for (const name of ['master', 'origin/main']) assert.equal(((await loadedCodeProbe(() => ['/p/x'], LOADED, only(name), () => 'feat').check()) as { ok: boolean }).ok, true, name);
+});
+
+test('a parked feature branch measures the newest default ref, so a stale local main hides no merged code', async () => {
+  const refs = (_repo: string, ref?: string) => ref === 'main' ? sec('2026-11-20T21:00:00Z') : ref === 'origin/main' ? sec('2026-11-20T23:51:00Z') : undefined;
+  assert.equal(((await loadedCodeProbe(() => ['/p/x'], LOADED, refs, () => 'feat').check()) as { ok: boolean }).ok, false);
 });
 
 test('headTime reads the named ref, not the checkout', async t => {

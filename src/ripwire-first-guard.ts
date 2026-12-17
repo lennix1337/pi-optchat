@@ -94,7 +94,7 @@ export function writesSource(call: ToolUse): boolean {
   const command = withoutScratchHeredocs(String(call.arguments?.command ?? ''));
   const inTmp = /^\s*cd\s+\/tmp(?:\/\S*)?\s*(?:&&|;|\n)/u.test(command);
   const inState = OPTCHAT_STATE_CD.test(command);
-  const writesTarget = (target: string) => (!(inTmp || inState) || /^[/~]/u.test(target))
+  const writesTarget = (target: string) => (!(inTmp || inState) || /^[/~]/u.test(target) || PARENT_COMPONENT.test(target))
     && (!target.startsWith('/tmp/') || PARENT_COMPONENT.test(target)) && !NOTES.test(target) && !OPTCHAT_STATE_TARGET.test(target) && SOURCE_EXTENSION.test(target);
   for (const target of redirectTargets(command)) {
     if (writesTarget(target)) return true;

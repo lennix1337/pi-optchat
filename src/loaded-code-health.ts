@@ -42,11 +42,9 @@ export async function currentBranch(repo: string): Promise<string | undefined> {
 const DEFAULT_BRANCHES = new Set(['main', 'master']);
 
 async function defaultBranchTime(repo: string, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined>): Promise<number | undefined> {
-  for (const ref of ['main', 'master', 'origin/main', 'origin/master']) {
-    const at = await time(repo, ref);
-    if (at !== undefined) return at;
-  }
-  return undefined;
+  const times = await Promise.all(['main', 'master', 'origin/main', 'origin/master'].map(ref => time(repo, ref)));
+  const known = times.filter((at): at is number => at !== undefined);
+  return known.length ? Math.max(...known) : undefined;
 }
 
 /** Flags a package whose default branch is newer than the moment this session loaded its code: a merged fix that only a reload makes live. A checkout parked on a feature branch (an open PR) is measured on main, since its own commits are not merged and a reload is not what they need. */
