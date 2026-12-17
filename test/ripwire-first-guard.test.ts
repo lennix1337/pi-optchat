@@ -243,3 +243,17 @@ test('a scratch script piped or evaluated after its heredoc keeps the body under
     assert.match(guard.check({ name: 'bash', arguments: { command: `${heredoc}\n${after}` } }) ?? '', /^Não executado:/, after);
   }
 });
+
+test('bash writes to OptChat state and notes follow the same rule as edit/write', () => {
+  const pass = [
+    `cd ~/.optchat/profiles/p && echo '{"batches":[]}' > hidden.json.tmp && mv hidden.json.tmp hidden.json`,
+    `echo '{}' > ~/.optchat/profiles/p/hidden.json`,
+    `printf 'x' > docs/NOTES.md`,
+  ];
+  for (const command of pass) assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
+  for (const command of [`echo x > src/a.json`, `cd ~/.optchat && echo x > /home/u/repo/src/a.ts`,
+    `echo x > /home/u/repo/src/.optchat/a.ts`, `echo x > ~/.optchat/../repo/a.ts`,
+    `cd /home/u/repo/.optchat/../src && echo x > a.ts`, `cd x/.optchat/y && echo x > a.ts`,
+    `cd ~/.optchat && echo x > ../repo/src/a.ts`, `cd /tmp && echo x > ../home/u/a.ts`])
+    assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
+});
