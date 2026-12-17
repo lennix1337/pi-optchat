@@ -25,9 +25,9 @@ export function localPackages(settingsFile = join(agentDir(), 'settings.json')):
 }
 
 /** Commit time in seconds of the newest commit that changes more than documentation (a reload loads nothing from *.md or docs/), or undefined when the folder is not a repository. */
-export async function headTime(repo: string): Promise<number | undefined> {
+export async function headTime(repo: string, ref = 'HEAD'): Promise<number | undefined> {
   try {
-    const seconds = Number(await gitOut(repo, ['log', '-1', '--format=%ct', '--', '.', ':(exclude)*.md', ':(exclude)docs']));
+    const seconds = Number(await gitOut(repo, ['log', '-1', '--format=%ct', ref, '--', '.', ':(exclude)*.md', ':(exclude)docs']));
     return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
   } catch { return undefined; }
 }
@@ -39,15 +39,19 @@ export async function currentBranch(repo: string): Promise<string | undefined> {
   } catch { return undefined; }
 }
 
-/** Flags a package whose HEAD is newer than the moment this session loaded its code: a merged fix that only a reload makes live. */
-export function loadedCodeProbe(packages: () => string[] = localPackages, loadedAt = LOADED_AT, time: (repo: string) => number | undefined | Promise<number | undefined> = headTime, branch: (repo: string) => string | undefined | Promise<string | undefined> = currentBranch): LocalProbe {
+const DEFAULT_BRANCHES = new Set(['main', 'master']);
+
+/** Flags a package whose default branch is newer than the moment this session loaded its code: a merged fix that only a reload makes live. A checkout parked on a feature branch (an open PR) is measured on main, since its own commits are not merged and a reload is not what they need. */
+export function loadedCodeProbe(packages: () => string[] = localPackages, loadedAt = LOADED_AT, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined> = headTime, branch: (repo: string) => string | undefined | Promise<string | undefined> = currentBranch): LocalProbe {
   return {
     name: 'Código carregado no Pi',
     async check(): Promise<ProbeResult> {
       const stale: { name: string; at: number; branch: string | undefined }[] = [];
       for (const repo of packages()) {
-        const at = await time(repo);
-        if (at !== undefined && at * 1000 > loadedAt) stale.push({ name: basename(repo), at: at * 1000, branch: await branch(repo) });
+        const current = await branch(repo);
+        const feature = current !== undefined && !DEFAULT_BRANCHES.has(current);
+        const at = await time(repo, feature ? 'main' : undefined);
+        if (at !== undefined && at * 1000 > loadedAt) stale.push({ name: basename(repo), at: at * 1000, branch: current });
       }
       if (!stale.length) return { ok: true, ms: 0, detail: `Pi carregou às ${brasiliaDayTime(loadedAt)}; o HEAD de todos os pacotes locais é anterior` };
       return { ok: false, ms: 0, problem: `código carregado desatualizado: ${stale.map(s => `${s.name} (commit ${brasiliaDayTime(s.at)}${s.branch && s.branch !== 'main' ? `, checkout no branch ${s.branch}: volte a main, não é merge` : ''})`).join(', ')}; o Pi carregou às ${brasiliaDayTime(loadedAt)} — falta recarregar` };

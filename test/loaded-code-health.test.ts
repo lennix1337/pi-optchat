@@ -63,6 +63,31 @@ test('a checkout parked on a feature branch says so, so the alert is not read as
   assert.doesNotMatch((await run(undefined)).problem!, /checkout no branch/);
 });
 
+test('an unmerged commit on a parked feature branch is not stale loaded code: main decides', async () => {
+  const times = (_repo: string, ref?: string) => ref === 'main' ? sec('2026-11-20T21:00:00Z') : sec('2026-11-20T23:51:00Z');
+  const run = (branch: string) => loadedCodeProbe(() => ['/p/pi-optchat'], LOADED, times, () => branch).check() as Promise<{ ok: boolean }>;
+  assert.equal((await run('test/effect-helpers')).ok, true, 'a just-opened PR branch woke a wake asking for a reload');
+  assert.equal((await run('main')).ok, false);
+});
+
+test('headTime reads the named ref, not the checkout', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lcode-ref-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (date: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, stdio: 'ignore' });
+  git('2026-11-20T10:00:00Z', 'init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'a.ts'), 'export {};\n'); git('2026-11-20T10:00:00Z', 'add', '.'); git('2026-11-20T10:00:00Z', 'commit', '-qm', 'base');
+  git('2026-11-20T10:00:00Z', 'switch', '-qc', 'feat');
+  writeFileSync(join(dir, 'b.ts'), 'export {};\n'); git('2026-11-22T10:00:00Z', 'add', '.'); git('2026-11-22T10:00:00Z', 'commit', '-qm', 'feature');
+  assert.equal(await headTime(dir), sec('2026-11-22T10:00:00Z'));
+  assert.equal(await headTime(dir, 'main'), sec('2026-11-20T10:00:00Z'));
+});
+
+test('the branch label stays when main itself moved past the load', async () => {
+  const run = (branch: string | undefined) => loadedCodeProbe(() => ['/p/pi-optchat'], LOADED, () => sec('2026-11-20T23:51:00Z'), () => branch).check() as Promise<{ problem?: string }>;
+  assert.match((await run('fix/x')).problem!, /checkout no branch fix\/x/);
+  assert.doesNotMatch((await run('main')).problem!, /checkout no branch/);
+  assert.doesNotMatch((await run(undefined)).problem!, /checkout no branch/);
+});
+
 test('the default git lookups never block the event loop: the probe answers with a promise', async () => {
   const pending = loadedCodeProbe(() => [process.cwd()], LOADED).check();
   assert.ok(pending instanceof Promise, 'a synchronous spawn from the big Pi process stalled the loop ~300 ms per round');
