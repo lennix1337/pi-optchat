@@ -257,3 +257,12 @@ test('bash writes to OptChat state and notes follow the same rule as edit/write'
     `cd ~/.optchat && echo x > ../repo/src/a.ts`, `cd /tmp && echo x > ../home/u/a.ts`])
     assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });
+
+test('edit/write exempt only real scratch, OptChat state and notes, not look-alike paths', () => {
+  for (const name of ['edit', 'write']) {
+    for (const path of ['/tmp/x.ts', '/home/u/.optchat/profiles/p/hidden.json', '~/.optchat/a.json', '/repo/NOTES.md'])
+      assert.equal(ripwireFirstGuard().check({ name, arguments: { path } }), undefined, `${name} ${path}`);
+    for (const path of ['/home/u/repo/src/.optchat/a.ts', '/home/u/.optchat/../repo/src/a.ts', '/tmp/../home/u/repo/a.ts'])
+      assert.match(ripwireFirstGuard().check({ name, arguments: { path } }) ?? '', /^Não executado/, `${name} ${path}`);
+  }
+});

@@ -89,7 +89,10 @@ const OPTCHAT_STATE_CD = new RegExp(`^\\s*cd\\s+${OPTCHAT_STATE}\\s*(?:&&|;|\\n)
 const NOTES = /\.(?:md|txt)$/u;
 
 export function writesSource(call: ToolUse): boolean {
-  if (call.name === 'edit' || call.name === 'write') return !/^(?:\/tmp\/|.*[\\/]\.optchat[\\/])|\.(?:md|txt)$/u.test(String(call.arguments?.path ?? ''));
+  if (call.name === 'edit' || call.name === 'write') {
+    const path = String(call.arguments?.path ?? '');
+    return PARENT_COMPONENT.test(path) || !(path.startsWith('/tmp/') || OPTCHAT_STATE_TARGET.test(path) || NOTES.test(path));
+  }
   if (call.name !== 'bash') return false;
   const command = withoutScratchHeredocs(String(call.arguments?.command ?? ''));
   const inTmp = /^\s*cd\s+\/tmp(?:\/\S*)?\s*(?:&&|;|\n)/u.test(command);
