@@ -1,6 +1,8 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
+import { join } from 'node:path';
 import { bytes, VIEW } from './memory.ts';
+import { appendRecent } from './store.ts';
 
 const DEFAULT_OUTPUT_RESERVE = 16_384;
 
@@ -39,4 +41,12 @@ export function retainedRun(run: readonly AgentMessage[]): AgentMessage[] {
 export function assertContextFits(messages: readonly AgentMessage[], window: number, maxOutputTokens?: number) {
   const tokens = estimatedContextTokens(messages), budget = inputTokenBudget(window, maxOutputTokens);
   if (tokens > budget) throw new Error(`OptChat context is too large: it needs about ${tokens} tokens, over its ${budget}-token input budget after the output reserve. Reduce the current input or use a larger-context model; originals are preserved.`);
+}
+
+const FAULT_LOG_BYTES = 200_000;
+const FAULT_LOG_KEEP_MS = 7 * 86_400_000;
+/** Context assembly aborts the run without a reply, so the cause is kept in context-faults.jsonl; a failing write never hides the abort. */
+export function recordContextFault(dir: string, error: unknown, model: string | undefined, now = Date.now()) {
+  try { appendRecent(join(dir, 'context-faults.jsonl'), { at: now, model, error: error instanceof Error ? error.message : String(error) }, FAULT_LOG_BYTES, FAULT_LOG_KEEP_MS); }
+  catch { console.error('OptChat could not write context-faults.jsonl; the run is still aborted.'); }
 }

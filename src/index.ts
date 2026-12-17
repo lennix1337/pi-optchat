@@ -56,7 +56,7 @@ import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
 import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
-import { assertContextFits, inputTokenBudget, priceTierBudget } from './run-context.ts';
+import { assertContextFits, inputTokenBudget, priceTierBudget, recordContextFault } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
 import { Children, loadedBuiltins } from './agents.ts';
@@ -1350,6 +1350,7 @@ export default function optchat(host: ExtensionAPI) {
     } catch (error) {
       // external: Pi catches extension errors and can fall back to old context.
       ctx.abort();
+      if (active) recordContextFault(active.dir, error, `${ctx.model?.provider}/${ctx.model?.id}`);
       try { flush(); } catch (persistenceError) { fault = errorText(persistenceError); }
       ctx.ui.notify(errorText(error), 'error');
       return { messages: [{ role: 'system', content: 'OptChat context unavailable. Stop.', timestamp: 0 }] };
