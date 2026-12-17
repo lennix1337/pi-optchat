@@ -14,6 +14,8 @@ test('classifies outcomes in plain categories', () => {
   assert.equal(classify(true, 'Not executed: external outcome uncertain'), 'refused');
   assert.equal(classify(true, 'Not run: bash expands $x inside the double quotes before PowerShell starts'), 'refused');
   assert.equal(classify(true, 'Não executado: rode o ripwire antes da primeira escrita de código desta rodada'), 'refused');
+  assert.equal(classify(true, 'Na\u0303o executado: rode o ripwire antes'), 'refused');
+  assert.equal(classify(true, 'o comando falhou. Não executado: foi só citação'), 'error');
   assert.equal(classify(true, 'spawn gh ENOENT', 'ENOENT'), 'not_found');
   assert.equal(classify(true, 'gh: API rate limit exceeded'), 'rate_limited');
   assert.equal(classify(true, 'read ECONNRESET'), 'network');
