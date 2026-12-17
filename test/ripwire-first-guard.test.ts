@@ -251,6 +251,8 @@ test('bash writes to OptChat state and notes follow the same rule as edit/write'
     `printf 'x' > docs/NOTES.md`,
   ];
   for (const command of pass) assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }), undefined, command);
-  for (const command of [`echo x > src/a.json`, `cd ~/.optchat && echo x > /home/u/repo/src/a.ts`])
+  for (const command of [`echo x > src/a.json`, `cd ~/.optchat && echo x > /home/u/repo/src/a.ts`,
+    `echo x > /home/u/repo/src/.optchat/a.ts`, `echo x > ~/.optchat/../repo/a.ts`,
+    `cd /home/u/repo/.optchat/../src && echo x > a.ts`, `cd x/.optchat/y && echo x > a.ts`])
     assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command } }) ?? '', /^Não executado/, command);
 });

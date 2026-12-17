@@ -41,6 +41,14 @@ export async function currentBranch(repo: string): Promise<string | undefined> {
 
 const DEFAULT_BRANCHES = new Set(['main', 'master']);
 
+async function defaultBranchTime(repo: string, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined>): Promise<number | undefined> {
+  for (const ref of ['main', 'master', 'origin/main', 'origin/master']) {
+    const at = await time(repo, ref);
+    if (at !== undefined) return at;
+  }
+  return undefined;
+}
+
 /** Flags a package whose default branch is newer than the moment this session loaded its code: a merged fix that only a reload makes live. A checkout parked on a feature branch (an open PR) is measured on main, since its own commits are not merged and a reload is not what they need. */
 export function loadedCodeProbe(packages: () => string[] = localPackages, loadedAt = LOADED_AT, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined> = headTime, branch: (repo: string) => string | undefined | Promise<string | undefined> = currentBranch): LocalProbe {
   return {
@@ -50,7 +58,7 @@ export function loadedCodeProbe(packages: () => string[] = localPackages, loaded
       for (const repo of packages()) {
         const current = await branch(repo);
         const feature = current !== undefined && !DEFAULT_BRANCHES.has(current);
-        const at = await time(repo, feature ? 'main' : undefined);
+        const at = feature ? await defaultBranchTime(repo, time) : await time(repo);
         if (at !== undefined && at * 1000 > loadedAt) stale.push({ name: basename(repo), at: at * 1000, branch: current });
       }
       if (!stale.length) return { ok: true, ms: 0, detail: `Pi carregou às ${brasiliaDayTime(loadedAt)}; o HEAD de todos os pacotes locais é anterior` };

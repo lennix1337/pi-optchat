@@ -70,6 +70,11 @@ test('an unmerged commit on a parked feature branch is not stale loaded code: ma
   assert.equal((await run('main')).ok, false);
 });
 
+test('a parked feature branch falls back to master, then origin/main, when main is absent', async () => {
+  const only = (name: string) => (_repo: string, ref?: string) => ref === name ? sec('2026-11-20T21:00:00Z') : ref === undefined ? sec('2026-11-20T23:51:00Z') : undefined;
+  for (const name of ['master', 'origin/main']) assert.equal(((await loadedCodeProbe(() => ['/p/x'], LOADED, only(name), () => 'feat').check()) as { ok: boolean }).ok, true, name);
+});
+
 test('headTime reads the named ref, not the checkout', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'lcode-ref-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (date: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, stdio: 'ignore' });

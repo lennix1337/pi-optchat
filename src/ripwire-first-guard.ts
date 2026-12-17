@@ -83,15 +83,19 @@ function* redirectTargets(command: string) {
   for (const layer of shellLayers(command)) yield* layerRedirectTargets(layer);
 }
 
-const NOTES_AND_OPTCHAT_STATE = /(?:^|[\\/])\.optchat[\\/]|\.(?:md|txt)$/u;
+const OPTCHAT_STATE = String.raw`(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+)/\.optchat(?:/(?!\S*\.\.)\S*)?`;
+const OPTCHAT_STATE_TARGET = new RegExp(`^${OPTCHAT_STATE}$`, 'u');
+const OPTCHAT_STATE_CD = new RegExp(`^\\s*cd\\s+${OPTCHAT_STATE}\\s*(?:&&|;|\\n)`, 'u');
+const NOTES = /\.(?:md|txt)$/u;
 
 export function writesSource(call: ToolUse): boolean {
-  if (call.name === 'edit' || call.name === 'write') { const path = String(call.arguments?.path ?? ''); return !path.startsWith('/tmp/') && !NOTES_AND_OPTCHAT_STATE.test(path); }
+  if (call.name === 'edit' || call.name === 'write') return !/^(?:\/tmp\/|.*[\\/]\.optchat[\\/])|\.(?:md|txt)$/u.test(String(call.arguments?.path ?? ''));
   if (call.name !== 'bash') return false;
   const command = withoutScratchHeredocs(String(call.arguments?.command ?? ''));
-  const inScratch = /^\s*cd\s+(?:\/tmp(?:\/\S*)?|\S*[\\/]\.optchat(?:[\\/]\S*)?)\s*(?:&&|;|\n)/u.test(command);
-  const writesTarget = (target: string) => (!inScratch || /^[/~]/u.test(target))
-    && (!target.startsWith('/tmp/') || PARENT_COMPONENT.test(target)) && !NOTES_AND_OPTCHAT_STATE.test(target) && SOURCE_EXTENSION.test(target);
+  const inTmp = /^\s*cd\s+\/tmp(?:\/\S*)?\s*(?:&&|;|\n)/u.test(command);
+  const inState = OPTCHAT_STATE_CD.test(command);
+  const writesTarget = (target: string) => (!(inTmp || inState) || /^[/~]/u.test(target))
+    && (!target.startsWith('/tmp/') || PARENT_COMPONENT.test(target)) && !NOTES.test(target) && !OPTCHAT_STATE_TARGET.test(target) && SOURCE_EXTENSION.test(target);
   for (const target of redirectTargets(command)) {
     if (writesTarget(target)) return true;
   }
