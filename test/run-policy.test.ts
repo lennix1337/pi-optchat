@@ -31,6 +31,8 @@ test('origin matrix: the kind comes from what the runtime observed, never from t
     ['gitwatch with nothing before it', derive({ source: 'notice' }), 'unattended', undefined, /^notice$/],
     ['gitwatch continuing a person turn', derive({ source: 'notice', previous: person }), 'person', undefined, /^terminal$/],
     ['gitwatch after the wake ended', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'unattended', undefined, /^notice$/],
+    ['reload continuing the wake that asked for it', derive({ source: 'notice', previous: derive({ source: 'wake' }), resumes: true }), 'person', undefined, /^wake$/],
+    ['reload continuation with nothing saved', derive({ source: 'notice', resumes: true }), 'unattended', undefined, /^notice$/],
     ['routine handoff, default', derive({ source: 'handoff', delivered: true, ref: 'h1' }), 'routine', 'read', /^handoff:h1$/],
     ['routine handoff, act', derive({ source: 'handoff', delivered: true, ref: 'h2', routineAccess: 'act', scopes: ['memory'] }), 'routine', 'act', /^handoff:h2$/],
     ['handoff text the bridge never delivered', derive({ source: 'handoff', delivered: false, ref: 'h3', routineAccess: 'act' }), 'unattended', undefined, /^untrusted:/],
@@ -372,4 +374,15 @@ test('a worker started under a wake holds no write tools, and one started by a p
     assert.ok(!seen[0]!.includes('write') && !seen[0]!.includes('shell_start') && seen[0]!.includes('read') && seen[0]!.includes('tell_parent'), seen[0]!.join(','));
     assert.ok(seen[1]!.includes('write') && seen[1]!.includes('shell_start'), seen[1]!.join(','));
   } finally { await done(); }
+});
+
+test('a reload continuation reads the wake context from the saved branch, and only the one it continues', () => {
+  const wake = derive({ source: 'wake' });
+  const branch = [{ type: 'custom', customType: RUN_CONTEXT, data: wake }];
+  const continued = derive({ source: 'notice', previous: savedRunContext(branch), resumes: true });
+  assert.equal(continued.kind, 'person');
+  assert.equal(continued.sourceRef, 'wake');
+  const gitwatch = derive({ source: 'notice', previous: savedRunContext(branch), resumes: false });
+  assert.equal(gitwatch.kind, 'unattended', 'a gitwatch notice after the saved wake does not inherit it');
+  assert.equal(derive({ source: 'notice', previous: savedRunContext([]), resumes: true }).kind, 'unattended', 'no saved context, nothing to continue');
 });
