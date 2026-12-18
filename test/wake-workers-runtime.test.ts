@@ -54,7 +54,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     createProfile('fixture'); const profile = profilePath('fixture');
     writeFileSync(join(profile, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'fixture', endpoint: 'http://127.0.0.1:38123', token: 'synthetic' }));
     const choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
-    saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatWakes: 1, compactor: choice, subagent: { ...choice, model: 'child' } });
+    saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1, compactor: choice, subagent: { ...choice, model: 'child' } });
     const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
       models: ['fixture', 'child'].map(id => ({ id, name: id, reasoning: false, input: ['text'] as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),

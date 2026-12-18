@@ -636,6 +636,7 @@ export default function optchat(host: ExtensionAPI) {
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
       ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
       wakeSweep: async signal => {
+        if (own()?.config.heartbeatSweep === false) return [];
         const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now(), undefined, signal);
         if (warnings.length && own() && !signal.aborted) ctx.ui.notify(`Wake sweep: ${warnings.join('; ')}`, 'warning');
         return [...lines, ...warnings.map(warning => `Wake sweep incomplete: ${warning}`)];

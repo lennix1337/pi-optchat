@@ -76,7 +76,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
   const reloadAttempt = new Promise<void>(resolve => { reloadAttempted = resolve; });
   try {
     createProfile('fixture'); const profile = profilePath('fixture');
-    saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatWakes: 1,
+    saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1,
       compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
     const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
