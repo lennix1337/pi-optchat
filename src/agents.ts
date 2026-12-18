@@ -7,7 +7,9 @@ import * as sdk from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
 import { leanProfile, leanSkill, PATROL_TOOLS, WORKER, WORKER_CWD, WORKER_TOOLS, workerBuiltins } from './lean-worker.ts';
-import { patrolBashRefusal, patrolTool } from './patrol.ts';
+import { patrolTool } from './patrol.ts';
+import { AgentBudget, type Reservation } from './agent-budget.ts';
+import { deriveRunContext, exposedTools, type RunContext } from './run-policy.ts';
 import { allowSearch, CONNECTED, cutOffChildren, delegation, NO_DELEGATION, NOT_CONNECTED, RESTARTED, SEARCH_DOC, STEERABLE, SUBAGENT, VIEW_DOC } from './prompts.ts';
 import { memoryTools, runPage, searchTool } from './tools.ts';
 import { DEFER, VIEW, type Memory } from './memory.ts';
@@ -81,7 +83,7 @@ export interface AgentTiming {
   atMs: number; runId?: string; durationMs?: number; promptChars?: number;
 }
 interface Options { parentSession?: string; usage?: UsageLedger; operations?: OperationJournal;
-  unattendedWake?: () => boolean; operatorTurn?: () => boolean; orderGrant?: (effect: import('./autonomy.ts').Effect) => string | undefined; productionHosts?: () => readonly string[] | undefined;
+  unattendedWake?: () => boolean; runContext?: () => RunContext | undefined; operatorTurn?: () => boolean; orderGrant?: (effect: import('./autonomy.ts').Effect) => string | undefined; productionHosts?: () => readonly string[] | undefined;
   recoveryEvent?: (event: unknown) => void; recoveryIncident?: (sessionId: string) => string | undefined; createSession?: typeof createAgentSession; shells?: ShellJobs;
 
   onTiming?: (event: AgentTiming) => void;
@@ -303,6 +305,21 @@ export class Children {
     return handle;
   }
   private cancel(handle: unknown) { if (this.options.clock) this.options.clock.clearTimer(handle); else clearTimeout(handle as ReturnType<typeof setTimeout>); }
+  /** Slots held between the admission check and the moment a batch counts as launching, so two starts on the last slot cannot both pass. */
+  private readonly budget = new AgentBudget();
+  /** Who each run acts for (run-policy.ts), fixed when it starts and kept for its resumes. */
+  private readonly contexts = new Map<string, RunContext>();
+  /**
+   * Fixes the context of run `id` from the context of the one that started it. A patrol is the system's own read routine, not
+   * something a turn lends authority to. With no context to inherit and no wake, nothing is set and the run stays as it was.
+   */
+  private contextFor(id: string, parent: RunContext | undefined, patrol: boolean, unattendedWake: boolean) {
+    const base = { teamId: parent?.teamId ?? 'optchat', agentId: id, accountableOwner: parent?.accountableOwner ?? 'operator', budget: parent?.budget ?? { runs: this.settings.maxAgents, paid: 0 } };
+    const root = patrol ? deriveRunContext(base, { source: 'terminal' }) : parent ?? (unattendedWake ? deriveRunContext(base, { source: 'wake' }) : undefined);
+    if (root) this.contexts.set(id, deriveRunContext(base, { source: 'worker', parent: root, patrol, unattended: unattendedWake && !patrol }));
+  }
+  /** The tools of `names` the run's context allows (run-policy.ts); all of them for a run with no context. */
+  private exposed(id: string, names: readonly string[]) { const context = this.contexts.get(id); return context ? exposedTools(context, names) : [...names]; }
   private full(extra: number) { return this.running.size + this.launching + extra > this.settings.maxAgents; }
   get ids() { return [...this.running.keys()]; }
   get active() { return this.completions.size > 0 || this.launching > 0 || this.settling > 0; }
@@ -533,8 +550,9 @@ export class Children {
     const { subagentLevels, maxAgents, groupReports } = this.settings;
     if (depth > subagentLevels) throw new Error(`Delegation depth limit reached: this profile allows ${subagentLevels} level${subagentLevels === 1 ? '' : 's'} of subagents.`);
     if (this.closing) throw new Error('Profile is closing.');
-    if (this.full(tasks.length)) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
-    this.checkWorkers(tasks, cwd, parentId, replay);
+    const slot = this.budget.reserve('profile', { runs: tasks.length }, { runs: Math.max(0, maxAgents - this.running.size - this.launching), paid: 0 });
+    if (!slot) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
+    try { this.checkWorkers(tasks, cwd, parentId, replay); } catch (error) { slot.release(); throw error; }
     const peers = tasks.flatMap(task => task.peer ?? []);
     for (const peer of peers) this.pairing.add(peer);
     let launched: LiveRun[], views: string[], specialists: Specialist[], queued: QueuedTask[] = [];
@@ -557,9 +575,9 @@ export class Children {
       const run = ready.map(i => tasks[i]), models = ready.map(i => allModels[i]);
       views = this.viewsOf(run, models, cwd, connected);
       this.timed('view', undefined, renderingAt, views.reduce((sum, view) => sum + view.length, 0));
-      launched = run.length ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids: replay === undefined ? undefined : [replay] })) : [];
+      launched = run.length ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids: replay === undefined ? undefined : [replay], slot })) : [];
       for (const live of launched) if (live.info.peer) this.pair(live.info.id, live.info.peer.id);
-    } finally { for (const peer of peers) this.pairing.delete(peer); }
+    } finally { slot.release(); for (const peer of peers) this.pairing.delete(peer); }
 
     const batch = groupReports && !connected ? { ids: launched.map(c => c.info.id), reports: new Map<string, string>() } : undefined;
     onLaunch?.(launched.map(c => c.info.id));
@@ -681,11 +699,12 @@ export class Children {
     launch.then(done, done);
     return launch;
   }
-  private async launchBatch({ tasks, cwd, depth, parentId, connected, models, signal, cancelled, ids }: { tasks: SpawnTask[]; cwd: string; depth: number; parentId?: string; connected: boolean;
+  private async launchBatch({ tasks, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot }: { slot?: Reservation; tasks: SpawnTask[]; cwd: string; depth: number; parentId?: string; connected: boolean;
     models: { selected: ModelChoice; model: Model<Api> }[]; signal?: AbortSignal; cancelled: () => boolean; ids?: string[] }) {
     const launched: LiveRun[] = [];
     let reserved = tasks.length;
     this.launching += reserved;
+    slot?.release();
     try {
       for (const [index, task] of tasks.entries()) {
         const { selected, model } = models[index];
@@ -695,6 +714,7 @@ export class Children {
         const openingAt = performance.now();
         const unattendedWake = !!(this.options.unattendedWake?.() || (parentId && this.history.records.get(parentId)?.unattendedWake));
         if (unattendedWake && task.model !== undefined && !planModel(`${selected.provider}/${selected.model}`) && !this.options.orderGrant?.({ action: 'paid', targets: ['subagent'] })) throw new Error('Unattended wake: a model outside the plan needs an operator grant.');
+        this.contextFor(id, parentId ? this.contexts.get(parentId) : this.options.runContext?.(), task.patrol === true, unattendedWake);
         const session = await this.open({ id, directory, depth, parentId, connected, unattendedWake, provider: selected.provider, model, thinking: selected.thinking, project, peer: task.peer !== undefined, kind: task.kind, contract: task.kind !== undefined, patrol: task.patrol, mcp: task.mcp,
           sessionManager: SessionManager.create(directory, join(this.profileDirectory, 'runs')) });
         this.timed('open', id, openingAt);
@@ -764,14 +784,9 @@ export class Children {
           metrics.record('projection', performance.now() - started); metrics.context(messages);
           return { messages };
         });
-        registerEffectApprovals(pi, { grant: false, unattendedWake: () => this.history.records.get(id)?.unattendedWake ?? !!o.unattendedWake, orderGrant: this.options.orderGrant, productionHosts: this.options.productionHosts });
+        registerEffectApprovals(pi, { grant: false, runContext: () => this.contexts.get(id), unattendedWake: () => this.history.records.get(id)?.unattendedWake ?? !!o.unattendedWake, orderGrant: this.options.orderGrant, productionHosts: this.options.productionHosts });
         registerRipwireFirst(pi);
         registerConfigProtectGuard(pi);
-        if (o.patrol) pi.on('tool_call', event => {
-          const command = event.toolName === 'bash' ? (event.input as { command?: unknown } | undefined)?.command : undefined;
-          const reason = event.toolName === 'bash' ? patrolBashRefusal(typeof command === 'string' ? command : '') : undefined;
-          if (reason) return { block: true, reason };
-        });
         if (parentId === undefined && !connected) {
           let added = false;
           const addPeerTool = () => { if (!added) { added = true; pi.registerTool(this.peerTool(id)); } };
@@ -804,12 +819,13 @@ export class Children {
     const { session } = await (this.options.createSession ?? createAgentSession)({ cwd: directory, resourceLoader: loader, settingsManager,
       model: o.model, thinkingLevel: o.thinking, sessionManager: o.sessionManager,
       customTools: [outputReadTool(() => outputs), performanceTool(() => metrics, () => outputs.stats()), ...memoryTools(() => this.memory, run => this.transcript(run, id)), ...(memorySearch ? [searchTool(() => this.memory)] : []), ...(delegates ? this.delegationTools(id, directory, subagentLevels, maxAgents) : []), this.parentTool(id, parentId, connected), ...specialist, ...patrol],
-      ...(kind ? { tools: [...(o.patrol ? PATROL_TOOLS : WORKER_TOOLS[kind])] } : {}),
+      ...(kind ? { tools: this.exposed(id, o.patrol ? PATROL_TOOLS : WORKER_TOOLS[kind]) } : {}),
       excludeTools: delegates ? [] : ['spawn', 'tell'],
     });
 
     try { await session.bindExtensions({}); }
     catch (error) { await this.shutdown(session); this.dispose(session); throw error; }
+    if (!kind) session.setActiveToolsByName(this.exposed(id, session.getActiveToolNames()));
     return session;
   }
   private delegationTools(parentId: string, cwd: string, levels: number, maxAgents: number) {
@@ -1431,6 +1447,7 @@ export class Children {
     let reserved = true;
     try {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
+      if (!this.contexts.has(id) && unattendedWake) this.contextFor(id, undefined, run.patrol === true, true);
       const session = await this.open({ id, directory: run.cwd, depth: run.depth, parentId: run.parentId, connected: false, unattendedWake, provider, model, thinking, sessionManager: manager, project: run.kind ? run.project : undefined, peer: run.peer !== undefined, kind: (WORKER_KINDS as readonly string[]).includes(run.kind ?? '') ? run.kind as WorkerKind : undefined, contract: run.kind !== undefined, patrol: run.patrol, mcp: run.mcp });
 
       if (!this.resumeOpenValid(id, run, session, snapshot, route, automaticGeneration)) {

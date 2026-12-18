@@ -274,6 +274,15 @@ export class SlackBridge {
   private readonly threads = new Map<string, Origin>();
   private readonly loggedOrigins = new WeakMap<AgentMessage, string>();
   memoryKey(message: AgentMessage) { return this.loggedOrigins.get(message); }
+  /**
+   * What this bridge itself delivered as `prompt`: a Slack message waiting to be consumed, or its current handoff. Words that merely
+   * look like either (`[Slack] …`, a handoff header) were not delivered by it, so they get no provenance here.
+   */
+  provenance(prompt: string): { source: 'slack'; channel: string | null; ref: string } | { source: 'handoff'; ref: string } | undefined {
+    if (this.handoff?.text === prompt) return { source: 'handoff', ref: String(this.handoff.seq) };
+    const origin = this.threads.get(prompt);
+    return origin && { source: 'slack', channel: origin.id ?? null, ref: origin.id && origin.ts ? `${origin.id}:${origin.ts}` : origin.channel ?? 'dm' };
+  }
   /** Approval posts by their DM ts, until decided or expired. */
   private readonly approvals = new Map<string, Post>();
   /** Rewrites of decided approval posts, in order. */

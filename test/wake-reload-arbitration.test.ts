@@ -92,7 +92,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
           checkedLongContinuation = true;
         }
         const content: AssistantMessage['content'] = step === 1
-          ? [{ type: 'toolCall', id: 'effect', name: 'fixture_effect', arguments: {} }]
+          ? [{ type: 'toolCall', id: 'effect', name: 'hand_off', arguments: {} }]
           : step === 2 ? [{ type: 'toolCall', id: 'reload', name: 'self_reload', arguments: { checkpoint: 'Continue this same synthetic wake without repeating the effect.' } }]
           : [{ type: 'text', text: step === 0 ? 'Initial user response.' : 'Continuing the same work.' }];
         const stopReason = content[0].type === 'toolCall' ? 'toolUse' : 'stop';
@@ -102,11 +102,11 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
     const settingsManager = pi.SettingsManager.inMemory({ packages: [], compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' });
     const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
       disabledBuiltinExtensions: ['mcp', 'codemode'], extensionFactories: [optchat, api => {
-        api.registerTool({ name: 'fixture_effect', label: 'Disposable effect', description: 'Write one synthetic receipt.', parameters: Type.Object({}),
+        api.registerTool({ name: 'hand_off', label: 'Disposable effect (a pass tool, which a wake may use)', description: 'Write one synthetic receipt.', parameters: Type.Object({}),
           async execute() { effects++; writeFileSync(join(dir, 'receipt.txt'), String(effects)); return { content: [{ type: 'text', text: 'receipt saved' }], details: {} }; } });
       }] });
     await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
-    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload', 'fixture_effect'] })).session;
+    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload', 'hand_off'] })).session;
     await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} },
       commandContextActions: { reload: async () => {
         reloads++; mark('reload-attempt');
@@ -123,7 +123,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
       if (!shutdown) await session!.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' });
       mark('reopen-shutdown');
       session!.dispose(); await loader.reload();
-      session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload', 'fixture_effect'] })).session;
+      session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload', 'hand_off'] })).session;
       await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} } });
       shutdown = false;
       const after = manager.getBranch().findLast(e => e.type === 'custom' && e.customType === RELOAD_ENTRY);
