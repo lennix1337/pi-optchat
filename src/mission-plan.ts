@@ -192,7 +192,7 @@ export function updateMission(dir: string, id: string, expected: number, actor: 
 /** Gives the first todo item to `claimer`, or undefined when nothing is eligible. Items that are doing, waiting_you, done or
  * dropped are never handed out, so a restart cannot run a step again; independent items are not blocked by a waiting one. */
 export function claimNext(dir: string, id: string, claimer: string, now: number): { plan: MissionPlan; item: MissionItem; receipt: Receipt } | undefined {
-  if (!claimer.trim()) throw new Error('A claim needs a claimer name.');
+  if (!claimer.trim() || claimer.length > 200 || claimer.includes('\0')) throw new Error('A claim needs a claimer name of 1 to 200 characters.');
   for (let tries = 0; tries < CLAIM_TRIES; tries++) {
     const current = readMission(dir, id);
     if (!current) throw new Error(`No mission ${id}.`);
@@ -219,6 +219,7 @@ export function undoMission(dir: string, token: string, actor: string, now: numb
   if (revision > current.revision) throw new Error(`No such version: ${token}.`);
   if (revision < current.revision) throw new Error(`Undo refused: a newer version exists (revision ${current.revision}).`);
   if (revision === 1) throw new Error('Undo refused: the creation cannot be undone.');
+  if (current.change.undoOf !== undefined) throw new Error('Undo refused: an undo of an undo would restore claims nobody made again.');
   if (actor !== current.change.author && actor !== current.owner) throw new Error(`${actor} is not allowed to undo ${token}.`);
   const before = readRevision(dir, id, revision - 1);
   if (!before) throw new Error(`Undo refused: revision ${revision - 1} of ${id} is gone.`);

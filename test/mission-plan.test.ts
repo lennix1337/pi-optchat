@@ -185,6 +185,10 @@ test('undoing a claim frees the item again; the creation cannot be undone', () =
     undoMission(dir, claim.receipt.undo, 'worker-1', T0 + 1);
     assert.deepEqual(states(dir, plan.id), ['i1:todo']);
     assert.equal(readMission(dir, plan.id)!.items[0].claimedBy, undefined);
+    assert.throws(() => undoMission(dir, `${plan.id}@3`, 'U_OWNER', T0 + 2), /undo of an undo/);
+    assert.deepEqual(states(dir, plan.id), ['i1:todo'], 'undoing the undo would hand i1 back to worker-1 without a claim');
+    assert.throws(() => claimNext(dir, plan.id, 'x'.repeat(201), T0 + 3), /claimer/);
+    assert.throws(() => claimNext(dir, plan.id, 'a\0b', T0 + 3), /claimer/);
     const created = open(other);
     assert.throws(() => undoMission(other, `${created.id}@1`, 'U_OWNER', T0), /creation/);
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
