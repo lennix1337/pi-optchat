@@ -321,6 +321,10 @@ export class Children {
   }
   /** The tools of `names` the run's context allows (run-policy.ts); all of them for a run with no context. */
   private exposed(id: string, names: readonly string[]) { const context = this.contexts.get(id); return context ? exposedTools(context, names) : [...names]; }
+  /** The context of the agent that starts or resumes a run: the live one, else the one saved with its record (after a restart), else the current turn's for the main agent. */
+  private starterContext(parentId: string | undefined): RunContext | undefined {
+    return parentId ? this.contexts.get(parentId) ?? this.history.records.get(parentId)?.context : this.options.runContext?.();
+  }
   /** Reserves `count` runs against the profile ceiling and against the budget of the agent that starts them; throws when either is full. The profile part is freed once the runs count as launching, the agent part once they are running. */
   private admit(parentId: string | undefined, count: number): { profile: Reservation; own?: Reservation } {
     const { maxAgents } = this.settings;
@@ -330,7 +334,7 @@ export class Children {
   }
   /** The budget of the agent that starts or resumes runs; spawn and resume share it. Undefined when no context was observed. */
   private reserveOwn(parentId: string | undefined, count: number): Reservation | undefined {
-    const starter = parentId ? this.contexts.get(parentId) ?? this.history.records.get(parentId)?.context : this.options.runContext?.();
+    const starter = this.starterContext(parentId);
     if (!starter) return undefined;
     const live = [...this.running.values()].filter(run => run.info.parentId === parentId).length;
     const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live) });
@@ -730,7 +734,7 @@ export class Children {
         const openingAt = performance.now();
         const unattendedWake = !!(this.options.unattendedWake?.() || (parentId && this.history.records.get(parentId)?.unattendedWake));
         if (unattendedWake && task.model !== undefined && !planModel(`${selected.provider}/${selected.model}`) && !this.options.orderGrant?.({ action: 'paid', targets: ['subagent'] })) throw new Error('Unattended wake: a model outside the plan needs an operator grant.');
-        this.contextFor(id, parentId ? this.contexts.get(parentId) : this.options.runContext?.(), task.patrol === true, unattendedWake);
+        this.contextFor(id, this.starterContext(parentId), task.patrol === true, unattendedWake);
         const session = await this.open({ id, directory, depth, parentId, connected, unattendedWake, provider: selected.provider, model, thinking: selected.thinking, project, peer: task.peer !== undefined, kind: task.kind, contract: task.kind !== undefined, patrol: task.patrol, mcp: task.mcp,
           sessionManager: SessionManager.create(directory, join(this.profileDirectory, 'runs')) });
         this.timed('open', id, openingAt);
@@ -1466,7 +1470,7 @@ export class Children {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
       if (human || !this.contexts.has(id)) {
         if (run.context && !human) this.contexts.set(id, run.context);
-        else this.contextFor(id, run.parentId ? this.contexts.get(run.parentId) : this.options.runContext?.(), run.patrol === true, unattendedWake);
+        else this.contextFor(id, this.starterContext(run.parentId), run.patrol === true, unattendedWake);
       }
       const session = await this.open({ id, directory: run.cwd, depth: run.depth, parentId: run.parentId, connected: false, unattendedWake, provider, model, thinking, sessionManager: manager, project: run.kind ? run.project : undefined, peer: run.peer !== undefined, kind: (WORKER_KINDS as readonly string[]).includes(run.kind ?? '') ? run.kind as WorkerKind : undefined, contract: run.kind !== undefined, patrol: run.patrol, mcp: run.mcp });
 

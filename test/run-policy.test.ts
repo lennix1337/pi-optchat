@@ -273,7 +273,7 @@ const reopenFake = (run: any, records = new Map<string, any>([['p1', run]])) => 
     parkGeneration: new Map(), launching: 0, resuming: new Set(), open: async () => { seen.atOpen = contexts.get('p1'); return session; },
     resumeOpenValid: () => true, saveResume: (info: any) => { records.set('p1', info); }, cancelPark() {}, parkTimers: new Map(),
     execute: async () => {}, completions: new Set(), changed() {} };
-  for (const name of ['resume', 'resumedRoute', 'restoreParkAfterManualOpen', 'contextFor', 'reserveOwn']) fake[name] = (Children.prototype as any)[name];
+  for (const name of ['resume', 'resumedRoute', 'restoreParkAfterManualOpen', 'contextFor', 'reserveOwn', 'starterContext']) fake[name] = (Children.prototype as any)[name];
   return { fake, contexts, seen };
 };
 const finished = (extra: object = {}) => ({ id: 'p1', state: 'completed', model: 'openai-codex/gpt-6', guidance: [], cwd: '/repo', depth: 1, task: 'test', parentSession: 'parent', ...extra });
@@ -313,6 +313,15 @@ test('after a restart a child is resumed under the budget saved with its parent\
   const { fake } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
   fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
   await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
+});
+
+test('after a restart a person resuming a nested worker before its parent still opens it under the parent\'s saved context', async () => {
+  const parent = { ...person, agentId: 'a', budget: { runs: 1 } };
+  const { fake, seen } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
+  fake.options.operatorTurn = () => true;
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.equal(seen.atOpen?.kind, 'person');
+  assert.equal(seen.atOpen?.budget.runs, 1);
 });
 
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {
