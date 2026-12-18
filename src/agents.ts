@@ -1469,7 +1469,7 @@ export class Children {
     try {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
       if (human || !this.contexts.has(id)) {
-        if (run.context && !human) this.contexts.set(id, run.context);
+        if (run.context && !human) this.contexts.set(id, unattendedWake && run.context.kind === 'person' ? deriveRunContext(run.context, { source: 'worker', parent: run.context, unattended: true }) : run.context);
         else { if (human) this.contexts.delete(id); this.contextFor(id, this.starterContext(run.parentId), run.patrol === true, unattendedWake); }
       }
       const session = await this.open({ id, directory: run.cwd, depth: run.depth, parentId: run.parentId, connected: false, unattendedWake, provider, model, thinking, sessionManager: manager, project: run.kind ? run.project : undefined, peer: run.peer !== undefined, kind: (WORKER_KINDS as readonly string[]).includes(run.kind ?? '') ? run.kind as WorkerKind : undefined, contract: run.kind !== undefined, patrol: run.patrol, mcp: run.mcp });

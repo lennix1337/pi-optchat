@@ -315,6 +315,14 @@ test('after a restart a child is resumed under the budget saved with its parent\
   await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
 });
 
+test('an automatic resume under a wake demotes a saved person context instead of restoring it', async () => {
+  const saved: RunContext = { ...person, agentId: 'p1', sourceRef: 'terminal>p1' };
+  const { fake, seen } = reopenFake(finished({ context: saved, unattendedWake: true }));
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.equal(seen.atOpen?.kind, 'unattended');
+  assert.deepEqual(seen.atOpen?.scopes, []);
+});
+
 test('after a restart a person resuming a nested worker before its parent still opens it under the parent\'s saved context', async () => {
   const parent = { ...person, agentId: 'a', budget: { runs: 1 } };
   const { fake, seen } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
