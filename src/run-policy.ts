@@ -67,6 +67,7 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
     case 'handoff':
       if (!seen.delivered) return untrusted(identity, 'handoff');
       return { ...identity, scopes: [...(seen.scopes ?? [])], budget: NO_BUDGET, kind: 'routine', routineAccess: seen.routineAccess ?? 'read', sourceRef: `handoff:${seen.ref}` };
+    /** The wake turn itself is the owner's standing order, so it holds a person's context; what it starts is made unattended by the `worker` case (`unattended: true`). */
     case 'wake': return { ...identity, scopes: [ANY], kind: 'person', sourceRef: 'wake' };
     case 'notice': return seen.previous && seen.previous.sourceRef !== 'wake' ? seen.previous : unattended(identity, 'notice');
     case 'worker': {

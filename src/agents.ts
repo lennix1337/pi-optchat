@@ -1488,7 +1488,7 @@ export class Children {
       this.cancelPark(id);
       const live: LiveRun = { session, info, batch, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
       this.running.set(id, live);
-      this.launching--; reserved = false;
+      this.launching--; reserved = false; own?.release();
       session.subscribe(event => this.observe(live, event));
       const work = this.execute(live, prompt).catch(error => this.warn(`Subagent completion failed: ${String(error)}`))
         .finally(() => { this.completions.delete(work); this.changed(); });
