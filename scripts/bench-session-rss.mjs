@@ -1,7 +1,3 @@
-// Offline SessionManager retention probe. No session content is printed or modified.
-// node --expose-gc scripts/bench-session-rss.mjs <session.jsonl> <pi-coding-agent package dir> [cycles]
-// Uses a temporary copy: the Pi version must be supplied explicitly. This measures the session manager,
-// not the full extension or the live Pi process; RSS may remain high after V8 has released objects.
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
