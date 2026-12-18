@@ -81,6 +81,8 @@
     "src",
     "scripts/scoreboard.mjs",
     "scripts/cost-report.mjs",
+    "scripts/wake-sweep.mjs",
+    "scripts/wake-sweep.d.mts",
     "assistant/src",
     "assistant/scripts",
     "assistant/web/index.html",

@@ -212,3 +212,14 @@ test('a PR-churn radar section signals its project once and stays quiet while it
   assert.equal(found.some(s => s.project === 'harness' && s.lines.some(l => l.includes('closed unmerged in 3 days'))), true);
   assert.deepEqual(quiet(projectDigests(radar(churn)), radar(churn, 9)), []);
 });
+
+
+test('composeWakeBody appends the five highest-ranked stuck items to signal and build wakes', () => {
+  const sweep = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+  for (const trigger of ['signal', 'build']) {
+    const base = trigger === 'signal' ? 'signal' : 'build';
+    assert.equal(composeWakeBody(trigger, () => 'signal', () => 'build', '', undefined, undefined, sweep),
+      `${base}\nWake sweep — stuck items:\n- first\n- second\n- third\n- fourth\n- fifth`);
+  }
+  assert.equal(composeWakeBody('signal', () => 'signal', () => 'build', '', undefined, undefined, []), 'signal');
+});
