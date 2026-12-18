@@ -30,7 +30,7 @@ test('origin matrix: the kind comes from what the runtime observed, never from t
     ['patrol', derive({ source: 'worker', parent: person, patrol: true }, 'p1'), 'routine', 'act', /^terminal>p1$/],
     ['gitwatch with nothing before it', derive({ source: 'notice' }), 'unattended', undefined, /^notice$/],
     ['gitwatch continuing a person turn', derive({ source: 'notice', previous: person }), 'person', undefined, /^terminal$/],
-    ['gitwatch continuing a wake', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'person', undefined, /^wake$/],
+    ['gitwatch after the wake ended', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'unattended', undefined, /^notice$/],
     ['routine handoff, default', derive({ source: 'handoff', delivered: true, ref: 'h1' }), 'routine', 'read', /^handoff:h1$/],
     ['routine handoff, act', derive({ source: 'handoff', delivered: true, ref: 'h2', routineAccess: 'act', scopes: ['memory'] }), 'routine', 'act', /^handoff:h2$/],
     ['handoff text the bridge never delivered', derive({ source: 'handoff', delivered: false, ref: 'h3', routineAccess: 'act' }), 'unattended', undefined, /^untrusted:/],
@@ -260,22 +260,40 @@ test('the starting agent has its own budget on top of the profile ceiling', asyn
   } finally { gate.resolve(); await done(); }
 });
 
-test('reopening a patrol with no saved context rebuilds the read-only patrol context before the session opens', async () => {
-  const { Children } = await import('../src/agents.ts');
-  const run: any = { id: 'p1', state: 'completed', model: 'openai-codex/gpt-6', patrol: true, guidance: [], cwd: '/repo', depth: 1, task: 'test', parentSession: 'parent' };
-  const records = new Map([['p1', run]]), contexts = new Map<string, RunContext>();
-  let atOpen: RunContext | undefined;
+const reopenFake = (run: any, records = new Map<string, any>([['p1', run]])) => {
+  const contexts = new Map<string, RunContext>(), seen: { atOpen?: RunContext } = {};
   const session = { thinkingLevel: 'minimal', subscribe() {} };
-  const fake: any = { deleting: new Set(), uncertainRuns: new Set(), settings: { maxAgents: 4 }, externalRun: () => false, contexts,
-    running: new Map(), history: { records }, options: { unattendedWake: () => false, operatorTurn: () => false }, track: (p: Promise<unknown>) => p,
+  const fake: any = { deleting: new Set(), uncertainRuns: new Set(), settings: { maxAgents: 8 }, externalRun: () => false, contexts, budget: new AgentBudget(),
+    running: new Map(), history: { records }, options: { unattendedWake: () => false, operatorTurn: () => false, runContext: () => person }, track: (p: Promise<unknown>) => p,
     prepareResume: () => ({ run, text: 'continue', automatic: undefined, manager: {}, provider: 'openai-codex', model: { id: 'gpt-6' }, thinking: 'minimal' }),
-    parkGeneration: new Map(), launching: 0, resuming: new Set(), open: async () => { atOpen = contexts.get('p1'); return session; },
+    parkGeneration: new Map(), launching: 0, resuming: new Set(), open: async () => { seen.atOpen = contexts.get('p1'); return session; },
     resumeOpenValid: () => true, saveResume: (info: any) => { records.set('p1', info); }, cancelPark() {}, parkTimers: new Map(),
     execute: async () => {}, completions: new Set(), changed() {} };
-  for (const name of ['resume', 'resumedRoute', 'restoreParkAfterManualOpen', 'contextFor']) fake[name] = (Children.prototype as any)[name];
+  for (const name of ['resume', 'resumedRoute', 'restoreParkAfterManualOpen', 'contextFor', 'reserveOwn']) fake[name] = (Children.prototype as any)[name];
+  return { fake, contexts, seen };
+};
+const finished = (extra: object = {}) => ({ id: 'p1', state: 'completed', model: 'openai-codex/gpt-6', guidance: [], cwd: '/repo', depth: 1, task: 'test', parentSession: 'parent', ...extra });
+
+test('reopening a patrol with no saved context rebuilds the read-only patrol context before the session opens', async () => {
+  const { fake, seen } = reopenFake(finished({ patrol: true }));
   await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
-  assert.equal(atOpen?.kind, 'routine');
-  assert.deepEqual(atOpen?.scopes, ['commitments']);
+  assert.equal(seen.atOpen?.kind, 'routine');
+  assert.deepEqual(seen.atOpen?.scopes, ['commitments']);
+});
+
+test('a resumed worker gets back the context saved with its record, not one derived from the current turn', async () => {
+  const saved: RunContext = { ...id, agentId: 'p1', scopes: [], budget: { runs: 0, paid: 0 }, kind: 'unattended', sourceRef: 'wake>p1' };
+  const { fake, seen } = reopenFake(finished({ context: saved }));
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.deepEqual(seen.atOpen, saved);
+});
+
+test('resuming a finished child takes the starting agent\'s budget like spawn does', async () => {
+  const { fake, contexts } = reopenFake(finished({ parentId: 'a' }));
+  contexts.set('a', { ...person, agentId: 'a', budget: { runs: 1, paid: 0 } });
+  fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
+  await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
+  assert.equal(fake.launching, 0, 'nothing stays reserved after the refusal');
 });
 
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {
@@ -283,6 +301,8 @@ test('a notice with no context of its own continues the one the runtime saved, a
   assert.deepEqual(savedRunContext([entry(person), { type: 'message' }]), person);
   assert.equal(savedRunContext([{ type: 'message' }, entry({ kind: 'admin', scopes: [] })]), undefined, 'a malformed entry is not a context');
   assert.equal(derive({ source: 'notice', previous: savedRunContext([]) }).kind, 'unattended');
+  assert.equal(derive({ source: 'notice', previous: derive({ source: 'wake' }) }).kind, 'unattended', 'a report that arrives after the wake ended does not inherit the wake');
+  assert.equal(derive({ source: 'notice', previous: derive({ source: 'terminal' }) }).kind, 'person');
 });
 
 test('a worker started under a wake holds no write tools, and one started by a person keeps them', async () => {

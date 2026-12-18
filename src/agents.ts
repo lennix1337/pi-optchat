@@ -129,6 +129,7 @@ export function codexFastPayload(payload: unknown, api: string | undefined, unti
   return { ...payload, service_tier: 'priority' };
 }
 
+const contextOf = (context: RunContext | undefined) => context ? { context } : {};
 interface QueuedTask { id: string; model: string; until: number }
 interface QuotaHit { retryAt?: number; message: string }
 const queuedText = (queued: QueuedTask[], now: number) => {
@@ -322,14 +323,19 @@ export class Children {
   private exposed(id: string, names: readonly string[]) { const context = this.contexts.get(id); return context ? exposedTools(context, names) : [...names]; }
   /** Reserves `count` runs against the profile ceiling and against the budget of the agent that starts them; throws when either is full. The profile part is freed once the runs count as launching, the agent part once they are running. */
   private admit(parentId: string | undefined, count: number): { profile: Reservation; own?: Reservation } {
-    const { maxAgents } = this.settings, starter = parentId ? this.contexts.get(parentId) : this.options.runContext?.();
+    const { maxAgents } = this.settings;
     const profile = this.budget.reserve('profile', { runs: count }, { runs: Math.max(0, maxAgents - this.running.size - this.launching), paid: 0 });
     if (!profile) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
-    if (!starter) return { profile };
+    try { return { profile, own: this.reserveOwn(parentId, count) }; } catch (error) { profile.release(); throw error; }
+  }
+  /** The budget of the agent that starts or resumes runs; spawn and resume share it. Undefined when no context was observed. */
+  private reserveOwn(parentId: string | undefined, count: number): Reservation | undefined {
+    const starter = parentId ? this.contexts.get(parentId) : this.options.runContext?.();
+    if (!starter) return undefined;
     const live = [...this.running.values()].filter(run => run.info.parentId === parentId).length;
     const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live), paid: 0 });
-    if (!own) { profile.release(); throw new Error(`Agent budget: ${starter.agentId} may keep at most ${starter.budget.runs} runs active. Wait for one to finish or continue without delegating.`); }
-    return { profile, own };
+    if (!own) throw new Error(`Agent budget: ${starter.agentId} may keep at most ${starter.budget.runs} runs active. Wait for one to finish or continue without delegating.`);
+    return own;
   }
   private full(extra: number) { return this.running.size + this.launching + extra > this.settings.maxAgents; }
   get ids() { return [...this.running.keys()]; }
@@ -730,7 +736,7 @@ export class Children {
         this.timed('open', id, openingAt);
         const info: RunInfo = { id, task: task.task, cwd: directory, model: `${selected.provider}/${selected.model}`, thinking: session.thinkingLevel,
           parentSession: this.options.parentSession ?? '', parentId, depth, sessionFile: session.sessionFile, started: Date.now(), state: 'running', guidance: [], ...(connected ? { connected: true } : {}),
-          ...(unattendedWake ? { unattendedWake: true } : {}), ...(task.kind ? { kind: task.kind, project } : {}), ...(task.patrol ? { patrol: true } : {}), ...(task.mcp !== undefined ? { mcp: task.mcp } : {}), ...(task.peer ? { peer: { id: task.peer, sent: 0 } } : {}) };
+          ...(unattendedWake ? { unattendedWake: true } : {}), ...contextOf(this.contexts.get(id)), ...(task.kind ? { kind: task.kind, project } : {}), ...(task.patrol ? { patrol: true } : {}), ...(task.mcp !== undefined ? { mcp: task.mcp } : {}), ...(task.peer ? { peer: { id: task.peer, sent: 0 } } : {}) };
         const live: LiveRun = { session, info, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
         launched.push(live); this.save(info); this.running.set(id, live);
         this.launching--; reserved--;
@@ -1453,11 +1459,15 @@ export class Children {
     const { run, text, automatic, manager, provider, model, thinking } = this.prepareResume(id, message, caller, route);
     if (automatic) return this.preemptParkResume(id, run, automatic, message, caller, route!);
     const snapshot = { generation: this.parkGeneration.get(id), state: run.state, parked: run.parked, provider, model: model.id, thinking };
+    const own = this.reserveOwn(run.parentId, 1);
     this.launching++; this.resuming.add(id);
     let reserved = true;
     try {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
-      if (!this.contexts.has(id)) this.contextFor(id, run.parentId ? this.contexts.get(run.parentId) : this.options.runContext?.(), run.patrol === true, unattendedWake);
+      if (!this.contexts.has(id)) {
+        if (run.context && !human) this.contexts.set(id, run.context);
+        else this.contextFor(id, run.parentId ? this.contexts.get(run.parentId) : this.options.runContext?.(), run.patrol === true, unattendedWake);
+      }
       const session = await this.open({ id, directory: run.cwd, depth: run.depth, parentId: run.parentId, connected: false, unattendedWake, provider, model, thinking, sessionManager: manager, project: run.kind ? run.project : undefined, peer: run.peer !== undefined, kind: (WORKER_KINDS as readonly string[]).includes(run.kind ?? '') ? run.kind as WorkerKind : undefined, contract: run.kind !== undefined, patrol: run.patrol, mcp: run.mcp });
 
       if (!this.resumeOpenValid(id, run, session, snapshot, route, automaticGeneration)) {
@@ -1467,7 +1477,7 @@ export class Children {
       const { ended: _ended, cutOff: _cutOff, parked: _parked, ...rest } = run;
       const cut = [...this.history.records.values()].filter(r => r.parentId === id && r.cutOff).map(r => r.id);
       const prompt = cutOffChildren(text, cut);
-      const info: RunInfo = { ...rest, ...this.resumedRoute(run, provider, route, automaticGeneration), unattendedWake, model: `${provider}/${model.id}`, thinking: session.thinkingLevel, state: 'running', started: Date.now(), parentSession: this.options.parentSession ?? run.parentSession,
+      const info: RunInfo = { ...rest, ...this.resumedRoute(run, provider, route, automaticGeneration), unattendedWake, ...contextOf(this.contexts.get(id)), model: `${provider}/${model.id}`, thinking: session.thinkingLevel, state: 'running', started: Date.now(), parentSession: this.options.parentSession ?? run.parentSession,
         guidance: [...run.guidance, { text: prompt, date: Date.now(), state: 'queued', from: 'manager' }] };
       const saveFailure = this.saveResume(info, run, session);
       if (saveFailure) await saveFailure;
@@ -1481,6 +1491,7 @@ export class Children {
       this.completions.add(work);
       live.completion = work;
     } finally {
+      own?.release();
       if (reserved) this.launching--;
       this.resuming.delete(id);
       this.restoreParkAfterManualOpen(id, run, reserved, automaticGeneration);

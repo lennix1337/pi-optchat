@@ -45,7 +45,7 @@ export type Observed =
   | { source: 'slack'; delivered: boolean; channel: string | null; ref: string; botChannels?: readonly string[] }
   | { source: 'handoff'; delivered: boolean; ref: string; routineAccess?: 'read' | 'act'; scopes?: readonly string[] }
   | { source: 'wake' }
-  /** A notice or report that started or continued a turn (gitwatch, a worker's end): it keeps the context it arrives in. */
+  /** A notice or report that started or continued a turn (gitwatch, a worker's end): it keeps a person's context, and is unattended after a wake ended. */
   | { source: 'notice'; previous?: RunContext }
   | { source: 'worker'; parent: RunContext; scopes?: readonly string[]; patrol?: boolean; unattended?: boolean };
 
@@ -68,7 +68,7 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
       if (!seen.delivered) return untrusted(identity, 'handoff');
       return { ...identity, scopes: [...(seen.scopes ?? [])], budget: NO_BUDGET, kind: 'routine', routineAccess: seen.routineAccess ?? 'read', sourceRef: `handoff:${seen.ref}` };
     case 'wake': return { ...identity, scopes: [ANY], kind: 'person', sourceRef: 'wake' };
-    case 'notice': return seen.previous ?? unattended(identity, 'notice');
+    case 'notice': return seen.previous && seen.previous.sourceRef !== 'wake' ? seen.previous : unattended(identity, 'notice');
     case 'worker': {
       const { parent } = seen, sourceRef = `${parent.sourceRef}>${identity.agentId}`;
       const own = { teamId: parent.teamId, agentId: identity.agentId, accountableOwner: parent.accountableOwner, sourceRef };

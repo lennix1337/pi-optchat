@@ -19,6 +19,8 @@ export interface RunInfo {
   connected?: boolean;
   /** A wake's descendants retain the unattended fence even after their parent turn settles. */
   unattendedWake?: boolean;
+  /** The run policy context the worker was started with; a restart or a later resume restores it instead of deriving a new one. */
+  context?: import('./run-policy.ts').RunContext;
   /** A contract worker's kind and project (manager mode); absent for a plain subagent. */
   kind?: string; project?: string;
   /** A specialist patrol (see patrol.ts): a read-only worker whose report is recorded, not delivered, unless it fails. */
