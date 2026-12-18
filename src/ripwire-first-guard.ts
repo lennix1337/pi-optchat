@@ -105,7 +105,7 @@ export function writesSource(call: ToolUse): boolean {
   for (const [, operands] of command.matchAll(/(?:^|\n|&&|;)[ \t]*tee(?:[ \t]+-a)?[ \t]+([^\s&|;<>]+(?:[ \t]+[^\s&|;<>]+)*)[ \t]*<<(?!<)/gu)) {
     if (operands.split(/[ \t]+/u).some(writesTarget)) return true;
   }
-  return /\bgit\s+(?:apply|commit)\b|\bship\.mjs\b[^\n]*\s-m\s|open\(\s*(?!['"]\/tmp\/)[^)]*,\s*['"]w/u.test(command) || sedInPlaceOutsideTmp(command);
+  return /\bgit\s+(?:apply|commit)\b|\bship\.mjs\b[^\n]*\s-m\s|open\(\s*(?!['"]\/tmp\/)[^)]*,\s*['"]w/u.test(command) || sedInPlaceOutsideTmp(command, inTmp && !/\bcd\b/u.test(command.replace(/^\s*cd\b/u, '')));
 }
 
 const INERT_TAIL = /^(?:[ \t]*(?:(?:echo|cat|head|tail|wc|ls|pwd)|printf[ \t]+(?:'%s(?:\\n)?'|"%s(?:\\n)?"))(?=[ \t;\r]|$)(?:[ \t]+(?:[^\s'"`$\\<>|;&()]|'[^']*'|"(?:[^"\\`$]|\\[^\r\n])*")+)*[ \t]*(?:;|(?=\r?$)))*[ \t]*(?:#.*)?\r?$/u;
@@ -163,10 +163,10 @@ function withoutScratchHeredocs(command: string): string {
   return command;
 }
 
-function sedInPlaceOutsideTmp(command: string): boolean {
+function sedInPlaceOutsideTmp(command: string, cwdTmp: boolean): boolean {
   return [...command.matchAll(/\bsed\s+-i\b((?:'[^']*'|"[^"]*"|[^\n;&|'"])*)/gu)].some(([, rest]) => {
     const files = rest.replace(/'[^']*'|"[^"]*"/gu, ' ').trim().split(/\s+/u).filter(arg => arg && !arg.startsWith('-') && /[\\/.]/u.test(arg));
-    return !files.length || files.some(file => !/^\/(?:tmp|etc)\//u.test(file));
+    return !files.length || files.some(file => !/^\/(?:tmp|etc)\//u.test(file) && !(cwdTmp && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(file) && !PARENT_COMPONENT.test(file)));
   });
 }
 
