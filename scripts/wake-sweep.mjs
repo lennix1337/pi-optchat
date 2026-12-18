@@ -37,7 +37,7 @@ const gh = async (args, signal) => JSON.parse((await exec('gh', args, {
 })).stdout);
 
 export async function collectWakeSweep(commitments, now, run = gh) {
-  const signal = AbortSignal.timeout(8_000);
+  const signal = AbortSignal.timeout(20_000);
   const warnings = [];
   let prs;
   try {
@@ -49,18 +49,16 @@ export async function collectWakeSweep(commitments, now, run = gh) {
   if (prs.length === 1000) warnings.push('GitHub PR search reached its 1000-result limit');
   const byId = new Map();
   const query = 'query($ids:[ID!]!) { nodes(ids:$ids) { ... on PullRequest { id mergeStateStatus } } }';
-  const batches = [];
-  for (let offset = 0; offset < prs.length; offset += 100) {
+  let failed = false;
+  for (let offset = 0; offset < prs.length && !failed; offset += 100) {
     const ids = prs.slice(offset, offset + 100).map(pr => pr.id);
-    batches.push((async () => {
+    try {
       const { data, errors } = await run(['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`, ...ids.flatMap(id => ['-f', `ids[]=${id}`])], signal);
-      const nodes = data?.nodes ?? [];
-      for (const node of nodes) if (node?.id && node.mergeStateStatus) byId.set(node.id, node.mergeStateStatus);
-      if (errors?.length || ids.some(id => !byId.has(id))) throw new Error('incomplete merge status');
-    })());
+      for (const node of data?.nodes ?? []) if (node?.id && node.mergeStateStatus) byId.set(node.id, node.mergeStateStatus);
+      if (errors?.length || ids.some(id => !byId.has(id))) failed = true;
+    } catch { failed = true; }
   }
-  const results = await Promise.allSettled(batches);
-  if (results.some(result => result.status === 'rejected')) warnings.push('GitHub merge status unavailable for some PRs');
+  if (failed) warnings.push('GitHub merge status unavailable for some PRs');
   const enriched = prs.map(pr => ({ ...pr, mergeStateStatus: byId.get(pr.id) }));
   return { lines: sweep({ prs: enriched, commitments, now }), warnings };
 }

@@ -66,6 +66,20 @@ test('heartbeat collects the sweep once for a dispatched wake, never for sleep',
   assert.deepEqual(h.beats[0].sweep, ['stuck #1']);
 });
 
+test('a hanging sweep times out, still wakes and hides the raw error', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness({ always: true, wakeSweep: () => new Promise<readonly string[]>(() => {}) });
+  t.after(() => rmSync(h.dir, { recursive: true, force: true }));
+  h.beat.arm();
+  const firing = h.advance(30 * MIN);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  t.mock.timers.tick(25_000);
+  await firing;
+  assert.equal(h.woken.length, 1);
+  assert.equal(h.beats[0].sweep, undefined);
+  assert.ok(h.notes.includes('Wake sweep unavailable; the wake goes without it.'));
+});
+
 test('heartbeat does not dispatch a wake after operator activity during the sweep', async t => {
   let release!: (lines: string[]) => void;
   let started!: () => void;

@@ -70,3 +70,19 @@ test('wake sweep keeps overdue commitments when GitHub search is unavailable', a
   assert.deepEqual(result.lines, sweep({ prs: [], commitments: [commitment], now }));
   assert.deepEqual(result.warnings, ['GitHub PR search unavailable']);
 });
+
+test('merge status batches run one at a time and stop at the first failure', async () => {
+  let active = 0, graphql = 0;
+  const many = Array.from({ length: 250 }, (_, i) => ({ ...pr, number: i + 1, id: `PR_${i + 1}` }));
+  const result = await collectWakeSweep([], now, async args => {
+    if (args[0] === 'search') return many;
+    active++; graphql++;
+    assert.equal(active, 1);
+    await Promise.resolve();
+    active--;
+    if (graphql === 2) throw new Error('boom');
+    return { data: { nodes: args.filter(arg => arg.startsWith('ids[]=')).map(arg => ({ id: arg.slice(6), mergeStateStatus: 'CLEAN' })) } };
+  });
+  assert.equal(graphql, 2);
+  assert.deepEqual(result.warnings, ['GitHub merge status unavailable for some PRs']);
+});

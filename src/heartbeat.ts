@@ -336,6 +336,7 @@ export interface HeartbeatDeps {
   clearTimer: (handle: unknown) => void;
 }
 
+const SWEEP_MS = 25_000;
 const DAY = 24 * 60 * 60_000, KEPT_CHECKS = 48, KEPT_WAKES = 48, KEPT_WAKE_DAYS = 7, REPLY_MAX = 300;
 const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX - 1)}…` : reply;
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
@@ -726,8 +727,12 @@ export class Heartbeat {
     }
 
     if (this.deps.wakeSweep) {
-      try { beat = { ...beat, sweep: await this.deps.wakeSweep() }; }
-      catch (error) { this.deps.note(`Wake sweep failed: ${error instanceof Error ? error.message : String(error)}`); }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), SWEEP_MS); });
+        beat = { ...beat, sweep: await Promise.race([this.deps.wakeSweep(), timeout]) };
+      } catch { this.deps.note('Wake sweep unavailable; the wake goes without it.'); }
+      finally { clearTimeout(timer); }
       if (spoke()) return;
       if (this.deps.busy() !== undefined) { this.arm(); return; }
     }

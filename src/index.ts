@@ -638,7 +638,7 @@ export default function optchat(host: ExtensionAPI) {
       wakeSweep: async () => {
         const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now());
         if (warnings.length && own()) ctx.ui.notify(`Wake sweep: ${warnings.join('; ')}`, 'warning');
-        return lines;
+        return [...lines, ...warnings.map(warning => `Wake sweep incomplete: ${warning}`)];
       },
       wake: (beat, radar, choice) => {
         wakeRetried = {}; clearWakeWorkers();
