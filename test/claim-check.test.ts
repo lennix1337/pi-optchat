@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { abandonedCauses, branchEvidenceMessages, claimRetryText, evidenceText, freeActionQuestions, uncheckedAdmissions, unbackedClaims, unbackedPromises, utcTimes } from '../src/claim-check.ts';
+import { CLAIM_CHECK_PREFIX, continuesRun, abandonedCauses, branchEvidenceMessages, claimRetryText, evidenceText, freeActionQuestions, uncheckedAdmissions, unbackedClaims, unbackedPromises, utcTimes } from '../src/claim-check.ts';
 import { memoryShapedReply } from '../src/wake-noise.ts';
 
 test('multiple hash claims normalize the evidence at most once', () => {
@@ -227,4 +227,12 @@ test('a final reply that promises later work needs a commitment, a background jo
   const nowText = claimRetryText([], [], [], [], [], ['Vou medir depois.']);
   assert.match(nowText, /no deadline is for now, never a commitment/, 'operator 15/12: a request without a deadline is done now, not parked as a commitment');
   assert.match(nowText, /waits on an outside event.*or the operator asked for later/, 'outside waits and requested later work still get a commitment or background job');
+});
+
+test('only the runtime reload resume and claim check continue a run', () => {
+  assert.equal(continuesRun({ customType: 'optchat-reload-resume' }), true);
+  assert.equal(continuesRun({ customType: 'optchat-report', content: `${CLAIM_CHECK_PREFIX} revise` }), true);
+  assert.equal(continuesRun({ customType: 'optchat-report', content: 'um relatório comum' }), false);
+  assert.equal(continuesRun({ customType: 'optchat-report', content: [{ type: 'text', text: CLAIM_CHECK_PREFIX }] }), false);
+  assert.equal(continuesRun({ customType: 'gitwatch', content: `${CLAIM_CHECK_PREFIX} x` }), false);
 });
