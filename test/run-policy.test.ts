@@ -375,3 +375,14 @@ test('a worker started under a wake holds no write tools, and one started by a p
     assert.ok(seen[1]!.includes('write') && seen[1]!.includes('shell_start'), seen[1]!.join(','));
   } finally { await done(); }
 });
+
+test('a reload continuation reads the wake context from the saved branch, and only the one it continues', () => {
+  const wake = derive({ source: 'wake' });
+  const branch = [{ type: 'custom', customType: RUN_CONTEXT, data: wake }];
+  const continued = derive({ source: 'notice', previous: savedRunContext(branch), resumes: true });
+  assert.equal(continued.kind, 'person');
+  assert.equal(continued.sourceRef, 'wake');
+  const gitwatch = derive({ source: 'notice', previous: savedRunContext(branch), resumes: false });
+  assert.equal(gitwatch.kind, 'unattended', 'a gitwatch notice after the saved wake does not inherit it');
+  assert.equal(derive({ source: 'notice', previous: savedRunContext([]), resumes: true }).kind, 'unattended', 'no saved context, nothing to continue');
+});
