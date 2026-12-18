@@ -343,10 +343,13 @@ test('a person resuming a worker whose starter has no context gets an unattended
 
 test('a worker started with no parent context and no wake is unattended, never unrestricted', () => {
   const contexts = new Map<string, any>();
-  const fake = { settings: { maxAgents: 4 }, contexts };
+  const fake = { settings: { maxAgents: 4 }, contexts, options: { runContext: () => undefined } };
   (Children.prototype as any).contextFor.call(fake, 'w1', undefined, false, false);
   assert.equal(contexts.get('w1')?.kind, 'unattended');
   assert.deepEqual(contexts.get('w1')?.scopes, []);
+  const bare = { settings: { maxAgents: 4 }, contexts: new Map<string, any>(), options: {} };
+  (Children.prototype as any).contextFor.call(bare, 'w2', undefined, false, false);
+  assert.equal(bare.contexts.size, 0);
 });
 
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {
