@@ -171,6 +171,18 @@ describe('team actions: states', () => {
     store.close();
   });
 
+  it('a claim held past its lease turns uncertain even when its pid still looks alive, and never frees the intent', () => {
+    let now = Date.UTC(2026, 0, 1);
+    const store = teams.openTeamActions({ dir: root(), now: () => now });
+    const first = store.reserve(intent, me);
+    assert.equal(first.status, 'reserved');
+    now += teams.LEASE_MS - 1;
+    assert.equal(store.reserve(intent, me).status, 'in_flight');
+    now += 2;
+    assert.equal(store.reserve(intent, me).status, 'uncertain');
+    store.close();
+  });
+
   it('the target warning is bounded by a 30-day window', () => {
     let now = Date.UTC(2026, 0, 1);
     const store = teams.openTeamActions({ dir: root(), now: () => now });

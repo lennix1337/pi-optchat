@@ -35,6 +35,8 @@ export interface TeamActions {
 export type Options = { dir?: string; now?: () => number };
 
 const WINDOW_MS = 30 * 86_400_000;
+/** A claim with no transition for this long turns uncertain, so a recycled pid cannot hold it forever. */
+export const LEASE_MS = 6 * 3_600_000;
 const NEIGHBORS = 5;
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,63}$/i;
 const ACTION = /^[a-z][a-z0-9_.-]{0,47}$/;
@@ -175,9 +177,9 @@ class Store implements TeamActions {
   }
 
   private sweep(db: DatabaseSync) {
-    const open = db.prepare("SELECT effect_key, owner_pid, owner_start FROM effects WHERE state IN ('reserved', 'dispatching')").all() as Pick<Row, 'effect_key' | 'owner_pid' | 'owner_start'>[];
+    const open = db.prepare("SELECT effect_key, owner_pid, owner_start, updated_at FROM effects WHERE state IN ('reserved', 'dispatching')").all() as Pick<Row, 'effect_key' | 'owner_pid' | 'owner_start' | 'updated_at'>[];
     for (const row of open) {
-      if (!alive(row.owner_pid, row.owner_start)) db.prepare("UPDATE effects SET state = 'uncertain', updated_at = ? WHERE effect_key = ?").run(this.now(), row.effect_key);
+      if (this.now() - row.updated_at > LEASE_MS || !alive(row.owner_pid, row.owner_start)) db.prepare("UPDATE effects SET state = 'uncertain', updated_at = ? WHERE effect_key = ?").run(this.now(), row.effect_key);
     }
   }
 
@@ -200,7 +202,7 @@ class Store implements TeamActions {
   }
 }
 
-/** Opens the team's effect record. Never throws: when the store cannot open, every call answers `unavailable` and the caller must not dispatch. One host only: liveness is a pid on this machine (plus its /proc start time on Linux), so a recycled pid keeps a claim in_flight and a pid from another namespace reads as dead (uncertain); both err toward no dispatch. A state directory under a `profiles` or `worktrees` path segment is refused. */
+/** Opens the team's effect record. Never throws: when the store cannot open, every call answers `unavailable` and the caller must not dispatch. One host only: liveness is a pid on this machine (plus its /proc start time on Linux), so a recycled pid keeps a claim in_flight until its LEASE_MS lease ends and a pid from another namespace reads as dead (uncertain); both err toward no dispatch. A state directory under a `profiles` or `worktrees` path segment is refused. */
 export function openTeamActions(options: Options = {}): TeamActions {
   return new Store(options);
 }
