@@ -320,6 +320,17 @@ export class Children {
   }
   /** The tools of `names` the run's context allows (run-policy.ts); all of them for a run with no context. */
   private exposed(id: string, names: readonly string[]) { const context = this.contexts.get(id); return context ? exposedTools(context, names) : [...names]; }
+  /** Reserves `count` runs against the profile ceiling and against the budget of the agent that starts them; throws when either is full. The profile part is freed once the runs count as launching, the agent part once they are running. */
+  private admit(parentId: string | undefined, count: number): { profile: Reservation; own?: Reservation } {
+    const { maxAgents } = this.settings, starter = parentId ? this.contexts.get(parentId) : this.options.runContext?.();
+    const profile = this.budget.reserve('profile', { runs: count }, { runs: Math.max(0, maxAgents - this.running.size - this.launching), paid: 0 });
+    if (!profile) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
+    if (!starter) return { profile };
+    const live = [...this.running.values()].filter(run => run.info.parentId === parentId).length;
+    const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live), paid: 0 });
+    if (!own) { profile.release(); throw new Error(`Agent budget: ${starter.agentId} may keep at most ${starter.budget.runs} runs active. Wait for one to finish or continue without delegating.`); }
+    return { profile, own };
+  }
   private full(extra: number) { return this.running.size + this.launching + extra > this.settings.maxAgents; }
   get ids() { return [...this.running.keys()]; }
   get active() { return this.completions.size > 0 || this.launching > 0 || this.settling > 0; }
@@ -550,9 +561,8 @@ export class Children {
     const { subagentLevels, maxAgents, groupReports } = this.settings;
     if (depth > subagentLevels) throw new Error(`Delegation depth limit reached: this profile allows ${subagentLevels} level${subagentLevels === 1 ? '' : 's'} of subagents.`);
     if (this.closing) throw new Error('Profile is closing.');
-    const slot = this.budget.reserve('profile', { runs: tasks.length }, { runs: Math.max(0, maxAgents - this.running.size - this.launching), paid: 0 });
-    if (!slot) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
-    try { this.checkWorkers(tasks, cwd, parentId, replay); } catch (error) { slot.release(); throw error; }
+    const slot = this.admit(parentId, tasks.length);
+    try { this.checkWorkers(tasks, cwd, parentId, replay); } catch (error) { slot.profile.release(); slot.own?.release(); throw error; }
     const peers = tasks.flatMap(task => task.peer ?? []);
     for (const peer of peers) this.pairing.add(peer);
     let launched: LiveRun[], views: string[], specialists: Specialist[], queued: QueuedTask[] = [];
@@ -575,9 +585,9 @@ export class Children {
       const run = ready.map(i => tasks[i]), models = ready.map(i => allModels[i]);
       views = this.viewsOf(run, models, cwd, connected);
       this.timed('view', undefined, renderingAt, views.reduce((sum, view) => sum + view.length, 0));
-      launched = run.length ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids: replay === undefined ? undefined : [replay], slot })) : [];
+      launched = run.length ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids: replay === undefined ? undefined : [replay], slot: slot.profile })) : [];
       for (const live of launched) if (live.info.peer) this.pair(live.info.id, live.info.peer.id);
-    } finally { slot.release(); for (const peer of peers) this.pairing.delete(peer); }
+    } finally { slot.profile.release(); slot.own?.release(); for (const peer of peers) this.pairing.delete(peer); }
 
     const batch = groupReports && !connected ? { ids: launched.map(c => c.info.id), reports: new Map<string, string>() } : undefined;
     onLaunch?.(launched.map(c => c.info.id));
@@ -1447,7 +1457,7 @@ export class Children {
     let reserved = true;
     try {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
-      if (!this.contexts.has(id) && unattendedWake) this.contextFor(id, undefined, run.patrol === true, true);
+      if (!this.contexts.has(id)) this.contextFor(id, run.parentId ? this.contexts.get(run.parentId) : this.options.runContext?.(), run.patrol === true, unattendedWake);
       const session = await this.open({ id, directory: run.cwd, depth: run.depth, parentId: run.parentId, connected: false, unattendedWake, provider, model, thinking, sessionManager: manager, project: run.kind ? run.project : undefined, peer: run.peer !== undefined, kind: (WORKER_KINDS as readonly string[]).includes(run.kind ?? '') ? run.kind as WorkerKind : undefined, contract: run.kind !== undefined, patrol: run.patrol, mcp: run.mcp });
 
       if (!this.resumeOpenValid(id, run, session, snapshot, route, automaticGeneration)) {

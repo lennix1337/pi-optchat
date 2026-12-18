@@ -114,7 +114,7 @@ import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
-import { deriveRunContext, policyToolSet, type Identity, type Observed, type RunContext } from './run-policy.ts';
+import { deriveRunContext, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
 import { registerReapingBash } from './shell-reaper.ts';
@@ -1184,12 +1184,14 @@ export default function optchat(host: ExtensionAPI) {
     operatorTurn = event.messageType === 'user' && pendingOperatorInput !== undefined && event.prompt === pendingOperatorInput;
     pendingOperatorInput = undefined;
     if (!active) return;
-    const vouched = operatorTurn || !('prompt' in event) ? undefined : slack.provenance(event.prompt);
+    const vouched = operatorTurn || !('prompt' in event) ? undefined : slack.provenance(event.prompt, event.messageType);
     const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
-      : heartbeat?.waking ? { source: 'wake' } : runContext && { source: 'notice', previous: runContext };
-    runContext = seen && deriveRunContext(identity(), seen);
+      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) };
+    const next = deriveRunContext(identity(), seen);
+    if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
+    runContext = next;
     syncPolicyTools();
     await machineWakeOn(active.dir, active.config, event, wakeHost(ctx), current => {
       const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};

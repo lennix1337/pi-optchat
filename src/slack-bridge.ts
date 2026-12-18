@@ -278,7 +278,8 @@ export class SlackBridge {
    * What this bridge itself delivered as `prompt`: a Slack message waiting to be consumed, or its current handoff. Words that merely
    * look like either (`[Slack] …`, a handoff header) were not delivered by it, so they get no provenance here.
    */
-  provenance(prompt: string): { source: 'slack'; channel: string | null; ref: string } | { source: 'handoff'; ref: string } | undefined {
+  provenance(prompt: string, messageType: string | undefined): { source: 'slack'; channel: string | null; ref: string } | { source: 'handoff'; ref: string } | undefined {
+    if (messageType !== 'user') return undefined;
     if (this.handoff?.text === prompt) return { source: 'handoff', ref: String(this.handoff.seq) };
     const origin = this.threads.get(prompt);
     return origin && { source: 'slack', channel: origin.id ?? null, ref: origin.id && origin.ts ? `${origin.id}:${origin.ts}` : origin.channel ?? 'dm' };

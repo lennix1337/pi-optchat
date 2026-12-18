@@ -22,6 +22,8 @@ import { patrolBashRefusal } from './patrol.ts';
  * A person keeps the existing fence (approvals for production, third parties and money), which this table never lifts.
  */
 export type RunKind = 'person' | 'routine' | 'unattended';
+/** Session entry that keeps the context of the last run, so a reload or reopen resumes it instead of guessing. */
+export const RUN_CONTEXT = 'optchat.run-context';
 export interface RunContext {
   teamId: string;
   agentId: string;
@@ -139,4 +141,10 @@ export function policyToolSet(active: readonly string[], hidden: readonly string
   const taken = active.filter(tool => !may(tool)), known = new Set(registered), present = new Set(active);
   const back = hidden.filter(tool => known.has(tool) && !present.has(tool) && may(tool));
   return { active: [...active.filter(tool => may(tool)), ...back], hidden: [...new Set([...hidden.filter(tool => !back.includes(tool)), ...taken])] };
+}
+
+/** The context the runtime itself saved last in this branch; a notice with no context of its own continues it. */
+export function savedRunContext(branch: readonly { type: string; customType?: string; data?: unknown }[]): RunContext | undefined {
+  const saved = branch.findLast(entry => entry.type === 'custom' && entry.customType === RUN_CONTEXT)?.data as RunContext | undefined;
+  return saved && ['person', 'routine', 'unattended'].includes(saved.kind) && Array.isArray(saved.scopes) ? saved : undefined;
 }
