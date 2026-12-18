@@ -1,3 +1,7 @@
+import { resolve, sep } from 'node:path';
+import type { BudgetLimits } from './agent-budget.ts';
+import { patrolBashRefusal } from './patrol.ts';
+
 /**
  * Who a run acts for, and the one table that says what its tools may do. The context comes from what the runtime
  * observed (an input event, the Slack bridge's own record, the wake flag, a worker's parent), never from message text,
@@ -17,10 +21,6 @@
  *
  * A person keeps the existing fence (approvals for production, third parties and money), which this table never lifts.
  */
-import { resolve, sep } from 'node:path';
-import type { BudgetLimits } from './agent-budget.ts';
-import { patrolBashRefusal } from './patrol.ts';
-
 export type RunKind = 'person' | 'routine' | 'unattended';
 export interface RunContext {
   teamId: string;
