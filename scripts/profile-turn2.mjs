@@ -1,13 +1,10 @@
 #!/usr/bin/env node
-// Offline replay: no tool is executed and no model/network is called. All writes are in a disposable directory.
-// node --experimental-transform-types scripts/profile-turn2.mjs SESSION.jsonl
 import fs, { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-// Count fsync separately, including directory fsyncs, without changing durability.
 let phase = '';
 const fsync = fs.fsyncSync;
 fs.fsyncSync = (...args) => { const start = performance.now(); try { return fsync(...args); } finally { if (phase) record(`${phase} fsync`, performance.now() - start); } };
@@ -31,7 +28,6 @@ for (const { message: m } of entries) {
 if (!calls.length || !messages.length) throw new Error('No tool calls or messages');
 const dir = mkdtempSync(join(tmpdir(), 'optchat-perf-'));
 const originalPath = process.env.PATH;
-// Some safety checks consult git/gh. Do not let a replay spawn them on real paths or contact GitHub.
 process.env.PATH = dir;
 const results = new Map();
 function record(name, duration) { const times = results.get(name) ?? []; times.push(duration); results.set(name, times); }
