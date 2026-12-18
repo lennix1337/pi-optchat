@@ -110,6 +110,15 @@ test('claimNext gives each todo item to one claimer only, in order', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('claimNext refuses a blank claimer and leaves the item todo', () => {
+  const dir = temp();
+  try {
+    const plan = open(dir, ['a']);
+    assert.throws(() => claimNext(dir, plan.id, ' ', T0), /claimer/);
+    assert.deepEqual(states(dir, plan.id), ['i1:todo']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('claimNext skips waiting_you items: a review request does not block independent items', () => {
   const dir = temp();
   try {
