@@ -31,6 +31,8 @@ test('origin matrix: the kind comes from what the runtime observed, never from t
     ['gitwatch with nothing before it', derive({ source: 'notice' }), 'unattended', undefined, /^notice$/],
     ['gitwatch continuing a person turn', derive({ source: 'notice', previous: person }), 'person', undefined, /^terminal$/],
     ['gitwatch after the wake ended', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'unattended', undefined, /^notice$/],
+    ['reload continuing the wake that asked for it', derive({ source: 'notice', previous: derive({ source: 'wake' }), resumes: true }), 'person', undefined, /^wake$/],
+    ['reload continuation with nothing saved', derive({ source: 'notice', resumes: true }), 'unattended', undefined, /^notice$/],
     ['routine handoff, default', derive({ source: 'handoff', delivered: true, ref: 'h1' }), 'routine', 'read', /^handoff:h1$/],
     ['routine handoff, act', derive({ source: 'handoff', delivered: true, ref: 'h2', routineAccess: 'act', scopes: ['memory'] }), 'routine', 'act', /^handoff:h2$/],
     ['handoff text the bridge never delivered', derive({ source: 'handoff', delivered: false, ref: 'h3', routineAccess: 'act' }), 'unattended', undefined, /^untrusted:/],
