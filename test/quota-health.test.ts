@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { accounts, providerLogProbe, quotaProbe, quotaReadBytes, quotaRisks, readQuotaState, routeBlock, QUOTA_HEALTH_FILE } from '../src/quota-health.ts';
+import { accounts, providerLogProbe, quotaProbe, quotaReadBytes, quotaRisks, readQuotaState, routeBlock, staleReadings, QUOTA_HEALTH_FILE } from '../src/quota-health.ts';
 import { defaultMonitors, ProdHealth, readHealth, registerProdHealth } from '../src/prod-health.ts';
 import { QUOTA_HISTORY_FILE } from '../src/quota-history.ts';
 import { DailySummary, localDate } from '../src/slack-reports.ts';
@@ -123,6 +123,18 @@ test('a meter that stopped refreshing is a problem, with its age, even when the 
   assert.doesNotMatch(result.problem!, /live/);
   writeFileSync(file, JSON.stringify({ usageByProvider: { live: fresh } }));
   assert.equal((await quotaProbe(file, () => NOW).check()).ok, true);
+});
+
+test('agy paused on purpose below 10% left is not a stalled meter until its window resets', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'quota-hold-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.json');
+  const old = NOW - 4 * 24 * HOUR;
+  writeFileSync(file, JSON.stringify({ usageByProvider: { agy: { primary: window(33, 2), secondary: window(92, 24), fetchedAt: old } } }));
+  assert.equal((await quotaProbe(file, () => NOW).check()).ok, true, 'the probe is paused until the reset, so the old reading is the truth');
+  assert.deepEqual(staleReadings(JSON.parse(readFileSync(file, 'utf8')), NOW), []);
+  writeFileSync(file, JSON.stringify({ usageByProvider: { agy: { primary: window(33, 2), secondary: window(92, 24), fetchedAt: old }, other: { primary: window(95, 24), fetchedAt: old } } }));
+  assert.match((await quotaProbe(file, () => NOW).check()).problem!, /parada: other desde/, 'only agy is paused by the hold');
+  assert.equal(staleReadings(JSON.parse(readFileSync(file, 'utf8')), NOW + 25 * HOUR).some(s => s.id === 'agy'), true, 'after the reset the probe must run again');
 });
 
 test('a provider failure that repeats in the Pi log is a problem the radar names', () => {

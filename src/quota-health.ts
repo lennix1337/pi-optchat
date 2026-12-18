@@ -103,11 +103,16 @@ const describe = (a: Account) => a.blockedUntil ? `${a.id} esgotada até ${brasi
 /** Meters refresh every 15 minutes at most; one silent for an hour stopped updating and its cached numbers are no longer news. */
 export const QUOTA_STALE_MS = 60 * 60_000;
 
-/** Accounts whose meter has a reading older than QUOTA_STALE_MS, with when it was taken. */
+const AGY_PROBE_PAUSED_BELOW_LEFT_PERCENT = 10;
+const agyProbePausedUntilReset = (id: string, usage: unknown, now: number) => id === 'agy'
+  && windows(usage, now).some(w => 100 - w.usedPercent < AGY_PROBE_PAUSED_BELOW_LEFT_PERCENT);
+
+/** Accounts whose meter has a reading older than QUOTA_STALE_MS, excluding intentional probe pauses. */
 export function staleReadings(state: unknown, now: number) {
   return Object.entries(record(record(state).usageByProvider)).flatMap(([id, usage]) => {
     const at = record(usage).fetchedAt;
-    return safeIdentifier(id) && nonnegative(at) && now - at > QUOTA_STALE_MS ? [{ id, fetchedAt: at }] : [];
+    return safeIdentifier(id) && nonnegative(at) && now - at > QUOTA_STALE_MS && !agyProbePausedUntilReset(id, usage, now)
+      ? [{ id, fetchedAt: at }] : [];
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
