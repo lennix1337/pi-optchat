@@ -332,12 +332,24 @@ test('after a restart a person resuming a nested worker before its parent still 
   assert.equal(seen.atOpen?.budget.runs, 1);
 });
 
-test('a person resuming a worker whose starter has no context does not keep the context the worker held before', async () => {
+test('a person resuming a worker whose starter has no context gets an unattended one, not the context the worker held before', async () => {
   const { fake, seen } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a' }]]));
   fake.contexts.set('p1', { ...person, kind: 'unattended', scopes: [], budget: { runs: 0 }, agentId: 'p1' });
   fake.options.operatorTurn = () => true;
   await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
-  assert.equal(seen.atOpen, undefined);
+  assert.equal(seen.atOpen?.kind, 'unattended');
+  assert.deepEqual(seen.atOpen?.scopes, []);
+});
+
+test('a worker started with no parent context and no wake is unattended, never unrestricted', () => {
+  const contexts = new Map<string, any>();
+  const fake = { settings: { maxAgents: 4 }, contexts, options: { runContext: () => undefined } };
+  (Children.prototype as any).contextFor.call(fake, 'w1', undefined, false, false);
+  assert.equal(contexts.get('w1')?.kind, 'unattended');
+  assert.deepEqual(contexts.get('w1')?.scopes, []);
+  const bare = { settings: { maxAgents: 4 }, contexts: new Map<string, any>(), options: {} };
+  (Children.prototype as any).contextFor.call(bare, 'w2', undefined, false, false);
+  assert.equal(bare.contexts.size, 0);
 });
 
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {

@@ -312,12 +312,13 @@ export class Children {
   private readonly contexts = new Map<string, RunContext>();
   /**
    * Fixes the context of run `id` from the context of the one that started it. A patrol is the system's own read routine, not
-   * something a turn lends authority to. With no context to inherit and no wake, nothing is set and the run stays as it was.
+   * something a turn lends authority to. With no context to inherit the run is unattended (no tools that write or run commands) wherever the runtime observes contexts (`options.runContext`); a Children with no policy wired keeps every run unrestricted.
    */
   private contextFor(id: string, parent: RunContext | undefined, patrol: boolean, unattendedWake: boolean) {
     const base = { teamId: parent?.teamId ?? 'optchat', agentId: id, accountableOwner: parent?.accountableOwner ?? 'operator', budget: parent?.budget ?? { runs: this.settings.maxAgents } };
-    const root = patrol ? deriveRunContext(base, { source: 'terminal' }) : parent ?? (unattendedWake ? deriveRunContext(base, { source: 'wake' }) : undefined);
-    if (root) this.contexts.set(id, deriveRunContext(base, { source: 'worker', parent: root, patrol, unattended: unattendedWake && !patrol }));
+    if (!patrol && !parent && !unattendedWake && !this.options.runContext) return;
+    const root = patrol ? deriveRunContext(base, { source: 'terminal' }) : parent ?? deriveRunContext(base, { source: 'wake' });
+    this.contexts.set(id, deriveRunContext(base, { source: 'worker', parent: root, patrol, unattended: (unattendedWake || !parent) && !patrol }));
   }
   /** The tools of `names` the run's context allows (run-policy.ts); all of them for a run with no context. */
   private exposed(id: string, names: readonly string[]) { const context = this.contexts.get(id); return context ? exposedTools(context, names) : [...names]; }
