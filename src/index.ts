@@ -552,8 +552,10 @@ export default function optchat(host: ExtensionAPI) {
       try {
         const busy = stopping || !active || !ctx.isIdle() || working || reports.length > 0 || !!importing || pendingImport(active.dir) !== undefined || active.children.active
           || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0;
-        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy });
-        if (reason) { ctx.ui.notify(reason, 'warning'); ctx.shutdown(); }
+        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy: false });
+        if (!reason) return;
+        if (busy) { rotateSessionWhenIdle(ctx); return; }
+        ctx.ui.notify(reason, 'warning'); ctx.shutdown();
       } catch (error) { console.error(`OptChat session rotation skipped: ${error instanceof Error ? error.message : String(error)}`); }
     }, SESSION_ROTATE_DELAY_MS);
     rotateTimer.unref?.();
@@ -1025,6 +1027,7 @@ export default function optchat(host: ExtensionAPI) {
   pi.on('model_select', event => { main = { provider: event.model.provider, model: event.model.id }; outage?.recheck(); active?.sync.schedule(); });
   pi.on('session_info_changed', () => title.reapply()); // external: Pi retitles the tab on session rename.
   pi.on('session_shutdown', async event => {
+    clearTimeout(rotateTimer);
     if (event.reason === 'reload') noteReload();
     try { await stop(event.reason); }
 
