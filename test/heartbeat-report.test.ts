@@ -250,6 +250,8 @@ test('a wake with no delivery goes back to the start until it ships, up to the c
   assert.equal(wakeRetry(idle, { empty: MAX_EMPTY_RETRIES }), undefined, 'the cap ends the loop');
   assert.equal(wakeRetry(idle, { memory: true }), EMPTY_WAKE_RETRY, 'the memory nudge does not spend the empty ones');
   assert.match(EMPTY_WAKE_RETRY, /back to the start/);
+  assert.match(EMPTY_WAKE_RETRY, /standing wake focus comes first/, 'the nudge sends the wake to his ordered focus before any repository');
+  assert.ok(EMPTY_WAKE_RETRY.indexOf('wake focus') < EMPTY_WAKE_RETRY.indexOf('any of his repositories'));
   assert.match(EMPTY_WAKE_RETRY, /any of his repositories/);
   assert.match(EMPTY_WAKE_RETRY, /performance|quality/);
 });
