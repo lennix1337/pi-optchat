@@ -186,7 +186,8 @@ describe('team actions: states', () => {
   it('the target warning is bounded by a 30-day window', () => {
     let now = Date.UTC(2026, 0, 1);
     const store = teams.openTeamActions({ dir: root(), now: () => now });
-    store.reserve(intent, me);
+    const first = store.reserve(intent, me);
+    if (first.status === 'reserved') { store.settle(first.claim, 'dispatching'); store.settle(first.claim, 'confirmed'); }
     now += 31 * 86_400_000;
     const later = store.reserve({ ...intent, intentId: 'intent-2' }, me);
     assert.equal(later.status === 'reserved' && later.sameTarget.length, 0);
