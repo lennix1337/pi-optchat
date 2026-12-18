@@ -1,36 +1,23 @@
 /**
- * What one agent may start and spend, reserved before a run is admitted and reconciled with what was observed.
- * A reservation is taken in one synchronous step, so two attempts on the last slot cannot both pass. The limits are
- * given at each call by whoever owns them; quota accounting stays the source of consumption and grants nothing.
+ * How many runs one agent may have open, reserved before a run is admitted. A reservation is taken in one synchronous
+ * step, so two attempts on the last slot cannot both pass. The limit is given at each call by whoever owns it. Paid
+ * runs are not counted here: a model outside the plan needs its own operator grant at spawn and resume.
  */
-export interface BudgetLimits { runs: number; paid: number }
-export interface BudgetRequest { runs?: number; paid?: number }
+export interface BudgetLimits { runs: number }
+export interface BudgetRequest { runs: number }
 export interface Reservation {
-  /** Frees the held amounts without spending anything (the run never started). */
+  /** Frees the held slots; later calls do nothing. */
   release(): void;
-  /** Frees the held amounts and records what was observed; later calls do nothing. */
-  settle(observed?: { paid?: number }): void;
 }
-interface Account { runs: number; paid: number; spent: number }
 
 export class AgentBudget {
-  private readonly accounts = new Map<string, Account>();
-  private account(agent: string): Account {
-    let found = this.accounts.get(agent);
-    if (!found) { found = { runs: 0, paid: 0, spent: 0 }; this.accounts.set(agent, found); }
-    return found;
-  }
-  held(agent: string): Readonly<Account> { return { ...this.account(agent) }; }
+  private readonly open = new Map<string, number>();
+  held(agent: string): { runs: number } { return { runs: this.open.get(agent) ?? 0 }; }
   reserve(agent: string, request: BudgetRequest, limits: BudgetLimits): Reservation | undefined {
-    const runs = request.runs ?? 0, paid = request.paid ?? 0, account = this.account(agent);
-    if (account.runs + runs > limits.runs || account.spent + account.paid + paid > limits.paid && paid > 0) return undefined;
-    account.runs += runs; account.paid += paid;
-    let open = true;
-    const close = (spent: number) => {
-      if (!open) return;
-      open = false;
-      account.runs -= runs; account.paid -= paid; account.spent += spent;
-    };
-    return { release: () => close(0), settle: observed => close(Math.max(0, observed?.paid ?? 0)) };
+    const { runs } = request;
+    if (this.held(agent).runs + runs > limits.runs) return undefined;
+    this.open.set(agent, this.held(agent).runs + runs);
+    let live = true;
+    return { release: () => { if (live) { live = false; this.open.set(agent, this.held(agent).runs - runs); } } };
   }
 }

@@ -212,7 +212,7 @@ export default function optchat(host: ExtensionAPI) {
   /** Who this run acts for (run-policy.ts): derived at each prompt from what the runtime observed, never from its text. A report or notice keeps the context it arrives in. */
   let runContext: RunContext | undefined;
   const agentAllows = bot?.tools ? (name: string) => botAllowsTool(bot.tools!, name) : undefined;
-  const identity = (): Identity => ({ teamId: active?.name ?? 'optchat', agentId: bot?.name ?? 'main', accountableOwner: 'operator', budget: { runs: active?.config.maxAgents ?? 8, paid: 0 } });
+  const identity = (): Identity => ({ teamId: active?.name ?? 'optchat', agentId: bot?.name ?? 'main', accountableOwner: 'operator', budget: { runs: active?.config.maxAgents ?? 8 } });
   let policyHidden: string[] = [];
   const syncPolicyTools = () => {
     if (!runContext) return;

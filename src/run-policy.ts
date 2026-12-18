@@ -49,7 +49,7 @@ export type Observed =
   | { source: 'notice'; previous?: RunContext }
   | { source: 'worker'; parent: RunContext; scopes?: readonly string[]; patrol?: boolean; unattended?: boolean };
 
-const NO_BUDGET: BudgetLimits = { runs: 0, paid: 0 };
+const NO_BUDGET: BudgetLimits = { runs: 0 };
 const ANY = '*';
 const unattended = (identity: Identity, sourceRef: string): RunContext => ({ ...identity, scopes: [], budget: NO_BUDGET, kind: 'unattended', sourceRef });
 const untrusted = (identity: Identity, what: string) => unattended(identity, `untrusted:${what}`);

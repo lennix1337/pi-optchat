@@ -13,7 +13,7 @@ import { Memory } from '../src/memory.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const id: Identity = { teamId: 'dentai', agentId: 'main', accountableOwner: 'operator', budget: { runs: 4, paid: 0 } };
+const id: Identity = { teamId: 'dentai', agentId: 'main', accountableOwner: 'operator', budget: { runs: 4 } };
 const derive = (seen: Observed, agentId = 'main') => deriveRunContext({ ...id, agentId }, seen);
 
 test('origin matrix: the kind comes from what the runtime observed, never from text', () => {
@@ -53,7 +53,7 @@ test('a child never holds more than its parent: kind, scopes and budget only nar
   const unattended = derive({ source: 'worker', parent: derive({ source: 'wake' }), unattended: true }, 'w');
   assert.equal(derive({ source: 'worker', parent: unattended, patrol: true }, 'p').kind, 'unattended');
   assert.equal(derive({ source: 'worker', parent: routine }, 'x').budget.runs, 0, 'a routine delegates nothing');
-  assert.equal(unattended.budget.paid, 0);
+  assert.equal(unattended.budget.runs, 0);
   assert.equal(derive({ source: 'terminal' }).budget.runs, 4);
 });
 
@@ -206,7 +206,7 @@ test('a worker and a bot cannot lift the context: only the runtime-derived conte
 
 test('budget: two attempts on the last slot admit exactly one', async () => {
   const budget = new AgentBudget();
-  const limits = { runs: 2, paid: 0 };
+  const limits = { runs: 2 };
   const attempt = async () => { await Promise.resolve(); return budget.reserve('main', { runs: 1 }, limits); };
   const first = budget.reserve('main', { runs: 1 }, limits);
   assert.ok(first);
@@ -217,21 +217,6 @@ test('budget: two attempts on the last slot admit exactly one', async () => {
   assert.equal(budget.held('main').runs, 1);
   assert.ok(budget.reserve('main', { runs: 1 }, limits), 'a released slot is free again');
   assert.equal(budget.reserve('other', { runs: 1 }, limits) !== undefined, true, 'the limit is per agent');
-});
-
-test('budget: off-plan spend is reserved before admission and reconciled with what was observed', () => {
-  const budget = new AgentBudget();
-  const limits = { runs: 5, paid: 10 };
-  const a = budget.reserve('main', { runs: 1, paid: 6 }, limits);
-  assert.ok(a);
-  assert.equal(budget.reserve('main', { runs: 1, paid: 6 }, limits), undefined, 'the second reservation would pass the cap');
-  a.settle({ paid: 2 });
-  assert.deepEqual(budget.held('main'), { runs: 0, paid: 0, spent: 2 });
-  assert.ok(budget.reserve('main', { runs: 1, paid: 8 }, limits), 'only what was observed counts');
-  assert.equal(budget.reserve('main', { runs: 1, paid: 1 }, limits), undefined);
-  a.settle({ paid: 9 });
-  assert.equal(budget.held('main').spent, 2, 'a reservation settles once');
-  assert.equal(budget.reserve('main', { runs: 1, paid: 1 }, { runs: 5, paid: 0 }), undefined, 'no plan allowance, no paid run');
 });
 
 async function fixtureChildren(options: Record<string, unknown>, settings: { maxAgents: number }) {
@@ -267,7 +252,7 @@ test('budget at the door: two spawns racing for the last slot admit exactly one'
 
 test('the starting agent has its own budget on top of the profile ceiling', async () => {
   const gate = Promise.withResolvers<void>();
-  const own = { ...person, budget: { runs: 1, paid: 0 } };
+  const own = { ...person, budget: { runs: 1 } };
   const { children, dir, done } = await fixtureChildren({ runContext: () => own, createSession: async () => { await gate.promise; throw new Error('stop after the slot was taken'); } }, { maxAgents: 8 });
   try {
     const attempts = [children.spawn([{ task: 'a' }], dir), children.spawn([{ task: 'b' }], dir)].map(attempt => attempt.then(() => 'admitted', (error: Error) => error.message));
@@ -301,7 +286,7 @@ test('reopening a patrol with no saved context rebuilds the read-only patrol con
 });
 
 test('a resumed worker gets back the context saved with its record, not one derived from the current turn', async () => {
-  const saved: RunContext = { ...id, agentId: 'p1', scopes: [], budget: { runs: 0, paid: 0 }, kind: 'unattended', sourceRef: 'wake>p1' };
+  const saved: RunContext = { ...id, agentId: 'p1', scopes: [], budget: { runs: 0 }, kind: 'unattended', sourceRef: 'wake>p1' };
   const { fake, seen } = reopenFake(finished({ context: saved }));
   await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
   assert.deepEqual(seen.atOpen, saved);
@@ -309,7 +294,7 @@ test('a resumed worker gets back the context saved with its record, not one deri
 
 test('resuming a finished child takes the starting agent\'s budget like spawn does', async () => {
   const { fake, contexts } = reopenFake(finished({ parentId: 'a' }));
-  contexts.set('a', { ...person, agentId: 'a', budget: { runs: 1, paid: 0 } });
+  contexts.set('a', { ...person, agentId: 'a', budget: { runs: 1 } });
   fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
   await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
   assert.equal(fake.launching, 0, 'nothing stays reserved after the refusal');
@@ -317,14 +302,14 @@ test('resuming a finished child takes the starting agent\'s budget like spawn do
 
 test('a human tell on a wake worker resumed in the same process gets a fresh context, not the cached unattended one', async () => {
   const { fake, contexts, seen } = reopenFake(finished({ unattendedWake: true }));
-  contexts.set('p1', { ...id, agentId: 'p1', scopes: [], budget: { runs: 0, paid: 0 }, kind: 'unattended', sourceRef: 'wake>p1' });
+  contexts.set('p1', { ...id, agentId: 'p1', scopes: [], budget: { runs: 0 }, kind: 'unattended', sourceRef: 'wake>p1' });
   fake.options.operatorTurn = () => true;
   await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
   assert.equal(seen.atOpen?.kind, 'person');
 });
 
 test('after a restart a child is resumed under the budget saved with its parent\'s record', async () => {
-  const parent = { ...person, agentId: 'a', budget: { runs: 1, paid: 0 } };
+  const parent = { ...person, agentId: 'a', budget: { runs: 1 } };
   const { fake } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
   fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
   await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);

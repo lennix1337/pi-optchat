@@ -315,7 +315,7 @@ export class Children {
    * something a turn lends authority to. With no context to inherit and no wake, nothing is set and the run stays as it was.
    */
   private contextFor(id: string, parent: RunContext | undefined, patrol: boolean, unattendedWake: boolean) {
-    const base = { teamId: parent?.teamId ?? 'optchat', agentId: id, accountableOwner: parent?.accountableOwner ?? 'operator', budget: parent?.budget ?? { runs: this.settings.maxAgents, paid: 0 } };
+    const base = { teamId: parent?.teamId ?? 'optchat', agentId: id, accountableOwner: parent?.accountableOwner ?? 'operator', budget: parent?.budget ?? { runs: this.settings.maxAgents } };
     const root = patrol ? deriveRunContext(base, { source: 'terminal' }) : parent ?? (unattendedWake ? deriveRunContext(base, { source: 'wake' }) : undefined);
     if (root) this.contexts.set(id, deriveRunContext(base, { source: 'worker', parent: root, patrol, unattended: unattendedWake && !patrol }));
   }
@@ -324,7 +324,7 @@ export class Children {
   /** Reserves `count` runs against the profile ceiling and against the budget of the agent that starts them; throws when either is full. The profile part is freed once the runs count as launching, the agent part once they are running. */
   private admit(parentId: string | undefined, count: number): { profile: Reservation; own?: Reservation } {
     const { maxAgents } = this.settings;
-    const profile = this.budget.reserve('profile', { runs: count }, { runs: Math.max(0, maxAgents - this.running.size - this.launching), paid: 0 });
+    const profile = this.budget.reserve('profile', { runs: count }, { runs: Math.max(0, maxAgents - this.running.size - this.launching) });
     if (!profile) throw new Error(`Profile limit: at most ${maxAgents} active agents, including parents and descendants. Reduce the batch or continue without delegating.`);
     try { return { profile, own: this.reserveOwn(parentId, count) }; } catch (error) { profile.release(); throw error; }
   }
@@ -333,7 +333,7 @@ export class Children {
     const starter = parentId ? this.contexts.get(parentId) ?? this.history.records.get(parentId)?.context : this.options.runContext?.();
     if (!starter) return undefined;
     const live = [...this.running.values()].filter(run => run.info.parentId === parentId).length;
-    const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live), paid: 0 });
+    const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live) });
     if (!own) throw new Error(`Agent budget: ${starter.agentId} may keep at most ${starter.budget.runs} runs active. Wait for one to finish or continue without delegating.`);
     return own;
   }
