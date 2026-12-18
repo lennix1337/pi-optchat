@@ -8,6 +8,7 @@ import { openMajors } from '../src/merge-ci-guard.ts';
 
 const OWNER = 'lennix1337';
 const REPO = /^lennix1337\/[a-z0-9_.-]+$/i;
+const BUDGET_MS = 20_000;
 const HOUR = 3_600_000;
 const STATES = new Set(['DIRTY', 'BLOCKED', 'UNSTABLE']);
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -36,8 +37,8 @@ const gh = async (args, signal) => JSON.parse((await exec('gh', args, {
   signal, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GH_HOST: 'github.com' },
 })).stdout);
 
-export async function collectWakeSweep(commitments, now, run = gh) {
-  const signal = AbortSignal.timeout(20_000);
+export async function collectWakeSweep(commitments, now, run = gh, cancel) {
+  const signal = AbortSignal.any([AbortSignal.timeout(BUDGET_MS), ...cancel ? [cancel] : []]);
   const warnings = [];
   let prs;
   try {

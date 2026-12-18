@@ -635,9 +635,9 @@ export default function optchat(host: ExtensionAPI) {
       },
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
       ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
-      wakeSweep: async () => {
-        const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now());
-        if (warnings.length && own()) ctx.ui.notify(`Wake sweep: ${warnings.join('; ')}`, 'warning');
+      wakeSweep: async signal => {
+        const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now(), undefined, signal);
+        if (warnings.length && own() && !signal.aborted) ctx.ui.notify(`Wake sweep: ${warnings.join('; ')}`, 'warning');
         return [...lines, ...warnings.map(warning => `Wake sweep incomplete: ${warning}`)];
       },
       wake: (beat, radar, choice) => {

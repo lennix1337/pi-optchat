@@ -86,3 +86,17 @@ test('merge status batches run one at a time and stop at the first failure', asy
   assert.equal(graphql, 2);
   assert.deepEqual(result.warnings, ['GitHub merge status unavailable for some PRs']);
 });
+
+test('an external cancel stops the sweep before more gh calls', async () => {
+  const cancel = new AbortController();
+  const seen: boolean[] = [];
+  const result = await collectWakeSweep([commitment], now, async (args, signal) => {
+    seen.push(signal.aborted);
+    if (args[0] === 'search') { cancel.abort(); return [{ ...pr, id: 'PR_7' }]; }
+    assert.equal(signal.aborted, true);
+    throw new Error('aborted');
+  }, cancel.signal);
+  assert.deepEqual(seen, [false, true]);
+  assert.deepEqual(result.warnings, ['GitHub merge status unavailable for some PRs']);
+  assert.equal(result.lines.length, 1);
+});

@@ -328,7 +328,7 @@ export interface HeartbeatDeps {
   obligations?: () => Omit<ObligationsInput, 'now'>;
   /** Ideas board configuration for deterministic WAKE triggers (dailyTarget 0 = off). */
   ideas?: () => IdeasConfig | undefined;
-  wakeSweep?: () => Promise<readonly string[]>;
+  wakeSweep?: (signal: AbortSignal) => Promise<readonly string[]>;
   wake: (beat: Beat, radar?: string, choice?: ModelChoice) => void;
   note: (text: string) => void;
   onSuppressed?: (reason: string) => void;
@@ -728,9 +728,10 @@ export class Heartbeat {
 
     if (this.deps.wakeSweep) {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const cancel = new AbortController();
       try {
-        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), SWEEP_MS); });
-        beat = { ...beat, sweep: await Promise.race([this.deps.wakeSweep(), timeout]) };
+        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { cancel.abort(); reject(new Error('timeout')); }, SWEEP_MS); });
+        beat = { ...beat, sweep: await Promise.race([this.deps.wakeSweep(cancel.signal), timeout]) };
       } catch { this.deps.note('Wake sweep unavailable; the wake goes without it.'); }
       finally { clearTimeout(timer); }
       if (spoke()) return;

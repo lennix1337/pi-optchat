@@ -27,7 +27,7 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
   triage = undefined as ((at: number) => Triage | undefined) | undefined, patrol = undefined as ((at: number) => Patrol | undefined) | undefined,
   heap = undefined as ((at: number) => number) | undefined, rss = undefined as ((at: number) => number) | undefined,
   pace = undefined as ((base: number) => number | undefined) | undefined,
-  wakeSweep = undefined as (() => Promise<readonly string[]>) | undefined } = {}) {
+  wakeSweep = undefined as ((signal: AbortSignal) => Promise<readonly string[]>) | undefined } = {}) {
   let now = 0, timer: { at: number; run: () => void } | undefined;
   const checks: number[] = [], woken: string[] = [], notes: string[] = [], checkRadars: (string | undefined)[] = [], wakeRadars: (string | undefined)[] = [], unchanged: boolean[] = [], choices: (ModelChoice | undefined)[] = [], beats: Beat[] = [];
   const beat = new Heartbeat({
@@ -68,7 +68,8 @@ test('heartbeat collects the sweep once for a dispatched wake, never for sleep',
 
 test('a hanging sweep times out, still wakes and hides the raw error', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const h = harness({ always: true, wakeSweep: () => new Promise<readonly string[]>(() => {}) });
+  let signal: AbortSignal | undefined;
+  const h = harness({ always: true, wakeSweep: sig => { signal = sig; return new Promise<readonly string[]>(() => {}); } });
   t.after(() => rmSync(h.dir, { recursive: true, force: true }));
   h.beat.arm();
   const firing = h.advance(30 * MIN);
@@ -77,6 +78,7 @@ test('a hanging sweep times out, still wakes and hides the raw error', async t =
   await firing;
   assert.equal(h.woken.length, 1);
   assert.equal(h.beats[0].sweep, undefined);
+  assert.equal(signal?.aborted, true);
   assert.ok(h.notes.includes('Wake sweep unavailable; the wake goes without it.'));
 });
 

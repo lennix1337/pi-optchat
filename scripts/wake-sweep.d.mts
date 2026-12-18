@@ -11,4 +11,4 @@ interface SweepPR {
 
 export function sweep(input: { prs: readonly SweepPR[]; commitments: readonly Commitment[]; now: number }): string[];
 export function collectWakeSweep(commitments: readonly Commitment[], now: number,
-  run?: (args: string[], signal: AbortSignal) => Promise<unknown>): Promise<{ lines: string[]; warnings: string[] }>;
+  run?: (args: string[], signal: AbortSignal) => Promise<unknown>, cancel?: AbortSignal): Promise<{ lines: string[]; warnings: string[] }>;
