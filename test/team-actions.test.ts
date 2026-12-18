@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
 import { removeDir, tempDir } from './support.ts';
 
-const MODULE = fileURLToPath(new URL('../src/team-actions.ts', import.meta.url));
+const MODULE = pathToFileURL(fileURLToPath(new URL('../src/team-actions.ts', import.meta.url))).href;
 const teams = await import('../src/team-actions.ts');
 
 const CHILD = `
@@ -33,7 +33,7 @@ function root() { const { dir } = tempDir('team-actions-'); roots.push(dir); ret
 afterEach(() => { while (roots.length) removeDir(roots.pop()!); });
 
 function child(dir: string, sink: string, mode: string, name: string) {
-  const proc = spawn(process.execPath, ['--input-type=module', '-e', CHILD, MODULE, dir, sink, mode, name], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-e', CHILD, MODULE, dir, sink, mode, name], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   proc.stdout.on('data', (chunk) => { out += chunk; });
   proc.stderr.on('data', (chunk) => { err += chunk; });
@@ -260,7 +260,7 @@ describe('team actions: runtime', () => {
     const script = `const { openTeamActions } = await import(${JSON.stringify(MODULE)}); const s = openTeamActions({ dir: ${JSON.stringify(dir)} }); console.log(s.reserve({ action: 'push', target: 't', intentId: 'i' }, { team: 'x', origin: 'y' }).status); s.close();`;
     const env = { ...process.env };
     delete env.NODE_OPTIONS;
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env });
+    const run = spawnSync(process.execPath, [...process.execArgv, '--input-type=module', '-e', script], { encoding: 'utf8', env });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.trim(), 'reserved');
   });
