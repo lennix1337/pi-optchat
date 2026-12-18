@@ -112,6 +112,7 @@ import { chooseImport, showProgress } from './import/ui.ts';
 import { UsageLedger } from './usage.ts';
 import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
+import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
@@ -543,6 +544,19 @@ export default function optchat(host: ExtensionAPI) {
       void deliverReport(note).catch(error => ctx.ui.notify(`Wake recovery could not be delivered: ${errorText(error)}`, 'error'));
     }, Math.max(0, deadline - Date.now()));
     wakeReloadTimer.unref?.();
+  };
+  let rotateTimer: ReturnType<typeof setTimeout> | undefined;
+  const rotateSessionWhenIdle = (ctx: ExtensionContext) => {
+    clearTimeout(rotateTimer);
+    rotateTimer = setTimeout(() => {
+      try {
+        const busy = stopping || !active || !ctx.isIdle() || working || reports.length > 0 || !!importing || pendingImport(active.dir) !== undefined || active.children.active
+          || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0;
+        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy });
+        if (reason) { ctx.ui.notify(reason, 'warning'); ctx.shutdown(); }
+      } catch (error) { console.error(`OptChat session rotation skipped: ${error instanceof Error ? error.message : String(error)}`); }
+    }, SESSION_ROTATE_DELAY_MS);
+    rotateTimer.unref?.();
   };
   const startHeartbeat = (ctx: ExtensionContext, profile: Active) => {
     const own = () => active === profile ? profile : undefined;
@@ -1499,6 +1513,7 @@ export default function optchat(host: ExtensionAPI) {
       metrics.record('checkpoint', performance.now() - checkpointStarted);
     }
     active?.metrics.record('settled', performance.now() - settledStarted);
+    rotateSessionWhenIdle(ctx);
   });
   const selfReload = registerSelfReload(pi, () => {
     if (!active) return undefined;
