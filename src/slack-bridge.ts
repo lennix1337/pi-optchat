@@ -282,7 +282,7 @@ export class SlackBridge {
     if (messageType !== 'user') return undefined;
     if (this.handoff?.text === prompt) return { source: 'handoff', ref: String(this.handoff.seq) };
     const origin = this.threads.get(prompt);
-    return origin && { source: 'slack', channel: origin.id ?? null, ref: origin.id && origin.ts ? `${origin.id}:${origin.ts}` : origin.channel ?? 'dm' };
+    return origin && { source: 'slack', channel: origin.channel, ref: origin.id && origin.ts ? `${origin.id}:${origin.ts}` : origin.channel ?? 'dm' };
   }
   /** Approval posts by their DM ts, until decided or expired. */
   private readonly approvals = new Map<string, Post>();

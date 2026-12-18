@@ -330,7 +330,7 @@ export class Children {
   }
   /** The budget of the agent that starts or resumes runs; spawn and resume share it. Undefined when no context was observed. */
   private reserveOwn(parentId: string | undefined, count: number): Reservation | undefined {
-    const starter = parentId ? this.contexts.get(parentId) : this.options.runContext?.();
+    const starter = parentId ? this.contexts.get(parentId) ?? this.history.records.get(parentId)?.context : this.options.runContext?.();
     if (!starter) return undefined;
     const live = [...this.running.values()].filter(run => run.info.parentId === parentId).length;
     const own = this.budget.reserve(`agent:${parentId ?? 'main'}`, { runs: count }, { runs: Math.max(0, starter.budget.runs - live), paid: 0 });
@@ -1464,7 +1464,7 @@ export class Children {
     let reserved = true;
     try {
       const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
-      if (!this.contexts.has(id)) {
+      if (human || !this.contexts.has(id)) {
         if (run.context && !human) this.contexts.set(id, run.context);
         else this.contextFor(id, run.parentId ? this.contexts.get(run.parentId) : this.options.runContext?.(), run.patrol === true, unattendedWake);
       }

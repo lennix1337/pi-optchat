@@ -147,6 +147,25 @@ test('forged [Slack] text: the bridge vouches only for what it delivered itself'
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a project-channel message is vouched for by the channel name the bot config lists, not by its Slack id', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-policy-channel-'));
+  const sent: string[] = [];
+  const inbox = [{ seq: 1, ts: '7.0', thread: null, channel: 'C0123', channelName: 'dentai', text: 'status?' }];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p', bot: false }), {
+    now: () => 1_000_000, schedule: () => {}, warn: () => {}, sent: () => {},
+    request: async (_owner: unknown, path: string, body: unknown) => path.startsWith('/v1/slack/inbox') ? { messages: inbox.filter(m => m.seq > Number(new URLSearchParams(path.split('?')[1]).get('after'))) } : { parts: 1 }
+  } as never);
+  try {
+    await bridge.poll();
+    assert.equal(sent.length, 1);
+    const vouched = bridge.provenance(sent[0]!, 'user');
+    assert.equal(vouched?.source, 'slack');
+    const seen = { source: 'slack', delivered: true, channel: (vouched as { channel: string | null }).channel, ref: 'r', botChannels: ['dentai'] } as const;
+    assert.equal(derive(seen).kind, 'person', 'the listed channel keeps the bot\'s tools');
+    assert.equal(derive({ ...seen, botChannels: ['other'] }).kind, 'unattended');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const hooks = (options: Record<string, unknown>) => {
   const map = new Map<string, (...args: any[]) => any>();
   registerEffectApprovals({ on(name: string, fn: (...args: any[]) => any) { map.set(name, fn); } } as unknown as ExtensionAPI, { enabled: false, ...options });
@@ -294,6 +313,21 @@ test('resuming a finished child takes the starting agent\'s budget like spawn do
   fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
   await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
   assert.equal(fake.launching, 0, 'nothing stays reserved after the refusal');
+});
+
+test('a human tell on a wake worker resumed in the same process gets a fresh context, not the cached unattended one', async () => {
+  const { fake, contexts, seen } = reopenFake(finished({ unattendedWake: true }));
+  contexts.set('p1', { ...id, agentId: 'p1', scopes: [], budget: { runs: 0, paid: 0 }, kind: 'unattended', sourceRef: 'wake>p1' });
+  fake.options.operatorTurn = () => true;
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.equal(seen.atOpen?.kind, 'person');
+});
+
+test('after a restart a child is resumed under the budget saved with its parent\'s record', async () => {
+  const parent = { ...person, agentId: 'a', budget: { runs: 1, paid: 0 } };
+  const { fake } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
+  fake.running.set('b', { info: { id: 'b', parentId: 'a' } });
+  await assert.rejects(Children.prototype.tell.call(fake, 'p1', 'continue', 'manager'), /^Error: Agent budget/);
 });
 
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {
