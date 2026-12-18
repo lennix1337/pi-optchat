@@ -46,7 +46,7 @@ for (const [priorUser, previousExchange] of [[false, false], [true, false], [tru
         const inspect = !compression && (last?.role !== 'toolResult' && textContent(last?.content).includes(notice)
           || last?.role === 'toolResult' && textContent(last.content).includes(largeReceipt));
         const message: AssistantMessage = { role: 'assistant', content: inspect
-          ? [{ type: 'toolCall', id: `inspect-receipt-${inspected + 1}`, name: 'inspect_receipt', arguments: {} }]
+          ? [{ type: 'toolCall', id: `inspect-receipt-${inspected + 1}`, name: 'source_check', arguments: {} }]
           : [{ type: 'text', text: compression ? 'Synthetic summary.' : 'Synthetic response.' }],
           api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
           stopReason: inspect ? 'toolUse' : 'stop', usage: emptyUsage() };
@@ -58,14 +58,14 @@ for (const [priorUser, previousExchange] of [[false, false], [true, false], [tru
     const settingsManager = pi.SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: 'off', retry: { enabled: false } });
     const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager,
       noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, extensionFactories: [optchat, api => {
-        api.registerTool({ name: 'inspect_receipt', label: 'Inspect fixture', description: 'Read the synthetic receipt.', parameters: Type.Object({}),
+        api.registerTool({ name: 'source_check', label: 'Inspect fixture', description: 'Read the synthetic receipt.', parameters: Type.Object({}),
           async execute() { inspected++; return { content: [{ type: 'text', text: inspected === 1 ? largeReceipt : 'Receipt verified; no external action.' }], details: {} }; } });
       }] });
     await loader.reload();
     const manager = pi.SessionManager.create(dir, join(dir, 'sessions'));
     manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
     session = (await pi.createAgentSession({ modelRuntime: runtime, model: runtime.getModel('wake-fixture', 'fixture'),
-      resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['inspect_receipt'] })).session;
+      resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['source_check'] })).session;
     await session.bindExtensions({ onError: error => errors.push(error.error),
       uiContext: { ...session.extensionRunner.getUIContext(), notify: message => { notices.push(message); } } });
     if (priorUser) await session.prompt('Implement locally; never publish. The delegated work may complete later.');

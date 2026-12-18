@@ -114,6 +114,7 @@ import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
+import { deriveRunContext, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
 import { registerReapingBash } from './shell-reaper.ts';
@@ -208,6 +209,18 @@ export default function optchat(host: ExtensionAPI) {
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
   let operatorTurn = false, pendingOperatorInput: string | undefined;
+  /** Who this run acts for (run-policy.ts): derived at each prompt from what the runtime observed, never from its text. A report or notice keeps the context it arrives in. */
+  let runContext: RunContext | undefined;
+  const agentAllows = bot?.tools ? (name: string) => botAllowsTool(bot.tools!, name) : undefined;
+  const identity = (): Identity => ({ teamId: active?.name ?? 'optchat', agentId: bot?.name ?? 'main', accountableOwner: 'operator', budget: { runs: active?.config.maxAgents ?? 8 } });
+  let policyHidden: string[] = [];
+  const syncPolicyTools = () => {
+    if (!runContext) return;
+    const next = policyToolSet(pi.getActiveTools(), policyHidden, runContext, pi.getAllTools().map(tool => tool.name), agentAllows);
+    policyHidden = next.hidden;
+    const active = pi.getActiveTools();
+    if (next.active.length !== active.length || next.active.some((name, index) => name !== active[index])) pi.setActiveTools(next.active);
+  };
 
 
   shells.setEndObserver(job => { const current = active; if (!current || stopping) return; recordShellOutcome(current.dir, current.sessionId, job); });
@@ -263,7 +276,7 @@ export default function optchat(host: ExtensionAPI) {
     catch { return undefined;   }
   };
   const approvals = registerEffectApprovals(pi, { contractDir: () => active?.dir, productionHosts: () => active?.config.productionHosts,
-    unattendedWake: () => !!heartbeat?.waking, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
+    unattendedWake: () => !!heartbeat?.waking, runContext: () => runContext, agentAllows, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
   onPending: (pending, session, gate) => {
     const request = { token: pending.token, summary: pending.summary, detail: pending.detail, label: pending.kind ?? pending.tool, expires: pending.expires };
     void slack.askApproval({ ...request, ...(pending.reason ? { reason: pending.reason } : {}), ...(pending.targets ? { targets: pending.targets } : {}),
@@ -817,7 +830,7 @@ export default function optchat(host: ExtensionAPI) {
         warn: text => ctx.ui.notify(text, 'warning'), note: text => ctx.ui.notify(text, 'info') }));
       const children = spanned('open:children', () => new Children(memory, ctx.modelRegistry, () => modelFor(config, 'subagent', main), () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}\n\n${renderOperationalContext(readOperationalState(join(dir, 'operational-state.json')))}`,
         deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, operations, recoveryEvent, recoveryIncident: sessionId => recoveryIncidents.get(sessionId), shells, events: pi.events,
-          unattendedWake: () => !!heartbeat?.waking, operatorTurn: () => operatorTurn, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
+          unattendedWake: () => !!heartbeat?.waking, operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
           route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run),
@@ -1171,6 +1184,15 @@ export default function optchat(host: ExtensionAPI) {
     operatorTurn = event.messageType === 'user' && pendingOperatorInput !== undefined && event.prompt === pendingOperatorInput;
     pendingOperatorInput = undefined;
     if (!active) return;
+    const vouched = operatorTurn || !('prompt' in event) ? undefined : slack.provenance(event.prompt, event.messageType);
+    const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
+      : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
+      : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
+      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) };
+    const next = deriveRunContext(identity(), seen);
+    if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
+    runContext = next;
+    syncPolicyTools();
     await machineWakeOn(active.dir, active.config, event, wakeHost(ctx), current => {
       const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
       const picked = pickWakeRoute(

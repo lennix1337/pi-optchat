@@ -15,6 +15,7 @@ import { registerRepeatStop } from './repeat-stop-guard.ts';
 import { winPathRefusal } from './winpath-guard.ts';
 import { notifyDesktop } from './terminal-notify.ts';
 import { withProductionHosts } from './external-effects.ts';
+import { toolVerdict, type RunContext } from './run-policy.ts';
 
 const WIDGET = 'optchat-approval';
 type UiContext = Pick<ExtensionContext, 'sessionManager' | 'ui'>;
@@ -211,6 +212,10 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
   /** The operator's typed order that lifts an `ask` rule for one effect (see `orderGrantFor`). */
   orderGrant = undefined as OrderGrant | undefined,
   unattendedWake = (() => false) as () => boolean,
+  /** The run's context as the runtime derived it (see run-policy.ts); its table answers before any guard, grant or approval. */
+  runContext = undefined as (() => RunContext | undefined) | undefined,
+  /** The agent's own powers (a bot's allow and deny lists), which a person's run must also satisfy. */
+  agentAllows = undefined as ((tool: string) => boolean) | undefined,
   wakeOrderGrant = undefined as OrderGrant | undefined,
   /** Called once per call that waits for the operator (after the contract), e.g. to ask on Slack. */
   onPending = undefined as ((pending: PendingApproval, session: string, gate: EffectApprovals) => void) | undefined,
@@ -220,6 +225,11 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
   holdMs = 3 * 60_000 } = {}) {
   const env = process.env.OPTCHAT_EFFECT_APPROVALS;
   const repeatStop = registerRepeatStop(pi);
+  const policy = (event: { toolName: string; input: unknown }) => {
+    const context = runContext?.();
+    const verdict = context && toolVerdict(context, event.toolName, event.input, agentAllows);
+    return verdict && !verdict.allow ? { block: true as const, reason: verdict.reason } : undefined;
+  };
   const guard = async (event: { toolName: string; input: unknown }, cwd: string, session: string) => {
     if (event.toolName !== 'bash' || !event.input || typeof event.input !== 'object' || !('command' in event.input) || typeof event.input.command !== 'string') return;
     const reason = repeatStop(session, event.input.command) ?? pipeStatusRefusal(event.input.command) ?? sleepPollRefusal(event.input.command) ?? (process.env.OPTCHAT_WINPATH_GUARD === 'off' ? undefined : winPathRefusal(event.input.command)) ?? await worktreeRemovalRefusal(event.input.command, cwd) ?? await discardRefusal(event.input.command, cwd) ?? await killRefusal(event.input.command, cwd);
@@ -235,7 +245,7 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
       granted: effects.length > 0 && effects.every(effect => ['deploy', 'publish', 'paid'].includes(effect.action) && !!wakeGrant?.(effect)) };
   };
   if (!(enabled ?? (env === '1' || env === 'risk'))) {
-    pi.on('tool_call', async (event, ctx) => await guard(event, ctx.cwd, ctx.sessionManager.getSessionId()) ?? (await wakeVerdict(event, ctx.cwd))?.refusal);
+    pi.on('tool_call', async (event, ctx) => policy(event) ?? await guard(event, ctx.cwd, ctx.sessionManager.getSessionId()) ?? (await wakeVerdict(event, ctx.cwd))?.refusal);
     return;
   }
   let admission: ReturnType<typeof contractAdmission> | undefined;
@@ -279,6 +289,8 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
     return RESULTS[result];
   });
   pi.on('tool_call', async (event, ctx) => {
+    const denied = policy(event);
+    if (denied) return denied;
     const blocked = await guard(event, ctx.cwd, ctx.sessionManager.getSessionId());
     if (blocked) return blocked;
     const wakeBlock = await wakeVerdict(event, ctx.cwd);
