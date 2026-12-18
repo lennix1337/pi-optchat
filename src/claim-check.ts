@@ -1,6 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { RELOAD_RESUME } from './self-reload.ts';
-import { REPORT_TYPE, textContent } from './transcript.ts';
+import { textContent } from './transcript.ts';
 
 /**
  * A reply's verifiable claims that no output of the run shows: a pass count ("31/31", "105 de 105"), a commit hash, a file:line
@@ -9,12 +8,6 @@ import { REPORT_TYPE, textContent } from './transcript.ts';
  * is still unbacked goes out marked.
  */
 export const CLAIM_CHECK_PREFIX = '[OptChat claim check]';
-
-/** True for the runtime's own custom messages that continue the run that caused them: the reload resume and the claim check. */
-export function continuesRun(message: { customType?: string; content?: unknown }): boolean {
-  if (message.customType === RELOAD_RESUME) return true;
-  return message.customType === REPORT_TYPE && typeof message.content === 'string' && message.content.startsWith(CLAIM_CHECK_PREFIX);
-}
 
 const KEYWORD = /\b(?:test|teste|testes|tests|pass|passed|passou|passaram|passando|verde|green|checks?|specs?|suites?|ok|falh\w*|fail\w*|validad\w*|verificad\w*)\b|✓/iu;
 const MERGED = /\b(?:mesclad[oa]s?|merged|mergead[oa]s?|entrou na main)\b/iu;

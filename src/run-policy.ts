@@ -69,7 +69,7 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
       return { ...identity, scopes: [...(seen.scopes ?? [])], budget: NO_BUDGET, kind: 'routine', routineAccess: seen.routineAccess ?? 'read', sourceRef: `handoff:${seen.ref}` };
     /** The wake turn itself is the owner's standing order, so it holds a person's context; what it starts is made unattended by the `worker` case (`unattended: true`). */
     case 'wake': return { ...identity, scopes: [ANY], kind: 'person', sourceRef: 'wake' };
-    /** The runtime's own reload continuation and claim check belong to the run that caused them, so a wake keeps working through them. */
+    /** The runtime's own reload continuation belongs to the run that asked for the reload, so a wake keeps working through it. */
     case 'notice': return seen.previous && (seen.resumes || seen.previous.sourceRef !== 'wake') ? seen.previous : unattended(identity, 'notice');
     case 'worker': {
       const { parent } = seen, sourceRef = `${parent.sourceRef}>${identity.agentId}`;
