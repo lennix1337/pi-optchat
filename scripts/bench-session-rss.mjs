@@ -6,7 +6,9 @@ import { pathToFileURL } from 'node:url';
 const [file, packageDir, countArg = '3'] = process.argv.slice(2);
 const cycles = Number(countArg);
 if (!file || !packageDir || !Number.isSafeInteger(cycles) || cycles < 1 || !globalThis.gc) {
-  throw new Error('Usage: node --expose-gc scripts/bench-session-rss.mjs <session.jsonl> <pi-coding-agent package dir> [positive cycles]');
+  console.error('Usage: node --expose-gc scripts/bench-session-rss.mjs <session.jsonl> <pi-coding-agent package dir> [positive cycles]');
+  console.error('Measures only the SessionManager on a temporary copy, not the extension or the live Pi; RSS can stay high after V8 frees objects.');
+  process.exit(2);
 }
 const pkg = resolve(packageDir);
 const { version } = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'));
