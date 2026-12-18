@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collectWakeSweep, sweep } from '../scripts/wake-sweep.mjs';
+import { BUDGET_MS, collectWakeSweep, sweep } from '../scripts/wake-sweep.mjs';
+import { SWEEP_MS } from '../src/heartbeat.ts';
 import type { Commitment } from '../src/commitments.ts';
 
 const now = Date.parse('2026-12-18T12:00:00Z');
@@ -99,4 +100,8 @@ test('an external cancel stops the sweep before more gh calls', async () => {
   assert.deepEqual(seen, [false, true]);
   assert.deepEqual(result.warnings, ['GitHub merge status unavailable for some PRs']);
   assert.equal(result.lines.length, 1);
+});
+
+test('the collector budget ends before the heartbeat gives up, so partial results survive', () => {
+  assert.ok(BUDGET_MS < SWEEP_MS);
 });

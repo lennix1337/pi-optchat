@@ -336,7 +336,7 @@ export interface HeartbeatDeps {
   clearTimer: (handle: unknown) => void;
 }
 
-const SWEEP_MS = 25_000;
+export const SWEEP_MS = 25_000;
 const DAY = 24 * 60 * 60_000, KEPT_CHECKS = 48, KEPT_WAKES = 48, KEPT_WAKE_DAYS = 7, REPLY_MAX = 300;
 const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX - 1)}…` : reply;
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
