@@ -125,7 +125,7 @@ const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|merge(?:io|ar|o)?)\b[^?\n]{0,160
 const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
   .some(line => REVIEWER.test(line) && blocks(line) && MERGE_QUESTION.test(line));
 const FLOW_ASK = /\b(?:posso|pode|quer que eu|devo|gero|uso|rodo|crio|fa[çc]o)\b[^?.!\n]{0,120}\bflow\b[^?.!\n]{0,160}\?/iu;
-const FLOW_MEDIA = /\b(?:imag|v[íi]deo|cena|ilustra|abertura|anima|cr[ée]dito|ger[ao])/iu;
+const FLOW_MEDIA = /\b(?:imag|v[íi]deo|cena|ilustra|abertura|cr[ée]dito)/iu;
 const asksFlow = (text: string): boolean => withoutQuotes(text).split(/(?<=[.!?])\s+|\n+/u).some(s => FLOW_ASK.test(s) && FLOW_MEDIA.test(s));
 const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
 const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;

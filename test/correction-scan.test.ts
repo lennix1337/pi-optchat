@@ -15,6 +15,7 @@ const cases: [string, object, object][] = [
   ['granted-tool-reask', text('Gero no Flow aberturas animadas de 3 segundos para os três vídeos, cada um com e sem preço, para testar? Recomendo que sim.'), text('Gerei no Flow as aberturas animadas. Publico os vídeos pausados?')],
   ['granted-tool-reask', call('slack_send',{text:'Posso usar o Flow para gerar as 4 cenas? Gasta créditos.'}), call('slack_send',{text:'Uso o Flow sem pedir. Pago o anúncio com o cartão?'})],
   ['granted-tool-reask', text('Posso usar o Flow nas ilustrações?'), text('Quer que eu faça o flow de checkout? O flow de aprovação ficou claro?')],
+  ['granted-tool-reask', text('Gero as cenas no Flow agora?'), text('Posso mudar o flow de geração de relatório?')],
  ['free-action', text('Posso mergear?'), text('Merge concluído.')],
  ['ending-offer', text('Se quiser, é só dizer.'), text('Diga o resultado.')],
  ['pipe-status', call('bash',{command:'npm test | tail; echo rc=$?'}), call('bash',{command:'npm test | tail; echo rc=${PIPESTATUS[0]}'})],
