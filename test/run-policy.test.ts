@@ -324,6 +324,14 @@ test('after a restart a person resuming a nested worker before its parent still 
   assert.equal(seen.atOpen?.budget.runs, 1);
 });
 
+test('a person resuming a worker whose starter has no context does not keep the context the worker held before', async () => {
+  const { fake, seen } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a' }]]));
+  fake.contexts.set('p1', { ...person, kind: 'unattended', scopes: [], budget: { runs: 0 }, agentId: 'p1' });
+  fake.options.operatorTurn = () => true;
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.equal(seen.atOpen, undefined);
+});
+
 test('a notice with no context of its own continues the one the runtime saved, and becomes unattended with none', () => {
   const entry = (data: unknown) => ({ type: 'custom', customType: RUN_CONTEXT, data });
   assert.deepEqual(savedRunContext([entry(person), { type: 'message' }]), person);
