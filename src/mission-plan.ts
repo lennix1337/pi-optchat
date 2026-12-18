@@ -35,7 +35,7 @@ export interface MissionPlan {
   revision: number;
   createdAt: string;
   updatedAt: string;
-  /** Last claim or status change; undo and notes do not count. */
+  /** Last added item, claim or status change; undo and notes do not count. */
   progressAt: string;
   /** Never reused, so an undone item cannot share its id with a later one. */
   nextItem: number;
@@ -219,7 +219,8 @@ export function undoMission(dir: string, token: string, actor: string, now: numb
   if (revision < current.revision) throw new Error(`Undo refused: a newer version exists (revision ${current.revision}).`);
   if (revision === 1) throw new Error('Undo refused: the creation cannot be undone.');
   if (actor !== current.change.author && actor !== current.owner) throw new Error(`${actor} is not allowed to undo ${token}.`);
-  const before = readRevision(dir, id, revision - 1)!;
+  const before = readRevision(dir, id, revision - 1);
+  if (!before) throw new Error(`Undo refused: revision ${revision - 1} of ${id} is gone.`);
   if (current.items.some(item => (item.status === 'done' || item.status === 'dropped') && before.items.find(old => old.id === item.id)?.status !== item.status))
     throw new Error('Undo refused: that version closed an item, and a closed item stays closed.');
   return commit(dir, current, {
