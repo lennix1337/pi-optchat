@@ -26,7 +26,8 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
   route = undefined as ((at: number, blocks: Record<string, number>) => { choice?: ModelChoice; until?: number; why?: string } | undefined) | undefined,
   triage = undefined as ((at: number) => Triage | undefined) | undefined, patrol = undefined as ((at: number) => Patrol | undefined) | undefined,
   heap = undefined as ((at: number) => number) | undefined, rss = undefined as ((at: number) => number) | undefined,
-  pace = undefined as ((base: number) => number | undefined) | undefined } = {}) {
+  pace = undefined as ((base: number) => number | undefined) | undefined,
+  wakeSweep = undefined as (() => Promise<readonly string[]>) | undefined } = {}) {
   let now = 0, timer: { at: number; run: () => void } | undefined;
   const checks: number[] = [], woken: string[] = [], notes: string[] = [], checkRadars: (string | undefined)[] = [], wakeRadars: (string | undefined)[] = [], unchanged: boolean[] = [], choices: (ModelChoice | undefined)[] = [], beats: Beat[] = [];
   const beat = new Heartbeat({
@@ -37,6 +38,7 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
     ...heap ? { heapMb: () => heap(now) } : {},
     ...rss ? { rssMb: () => rss(now) } : {},
     ...pace ? { pace } : {},
+    ...wakeSweep ? { wakeSweep } : {},
     setTimer: (run, ms) => { timer = { at: now + ms, run }; return timer; },
     clearTimer: handle => { if (timer === handle) timer = undefined; },
     check: async seen => { checks.push(now); checkRadars.push(seen); const v = verdicts.shift() ?? { wake: false, text: 'nothing to do' }; if (v instanceof Error) throw v; return v; },
@@ -50,6 +52,34 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
   };
   return { beat, checks, woken, notes, choices, beats, checkRadars, wakeRadars, unchanged, advance, dir, pending: () => timer && timer.at - now, setMinutes: (m: number) => { minutes = m; } };
 }
+
+test('heartbeat collects the sweep once for a dispatched wake, never for sleep', async t => {
+  let calls = 0;
+  const h = harness({ verdicts: [{ wake: false, text: 'sleep' }, { wake: true, text: 'wake' }],
+    wakeSweep: async () => { calls++; return ['stuck #1']; } });
+  t.after(() => rmSync(h.dir, { recursive: true, force: true }));
+  h.beat.arm();
+  await h.advance(30 * MIN);
+  assert.equal(calls, 0);
+  await h.advance(30 * MIN);
+  assert.equal(calls, 1);
+  assert.deepEqual(h.beats[0].sweep, ['stuck #1']);
+});
+
+test('heartbeat does not dispatch a wake after operator activity during the sweep', async t => {
+  let release!: (lines: string[]) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const h = harness({ always: true, wakeSweep: () => new Promise(resolve => { release = resolve; started(); }) });
+  t.after(() => rmSync(h.dir, { recursive: true, force: true }));
+  h.beat.arm();
+  const firing = h.advance(30 * MIN);
+  await waiting;
+  h.beat.pause();
+  release(['stuck #1']);
+  await firing;
+  assert.deepEqual(h.woken, []);
+});
 
 test('pausing blocks a pending heartbeat and resuming restores its schedule', async () => {
   let paused = false;

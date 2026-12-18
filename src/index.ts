@@ -73,6 +73,7 @@ import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
 import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, pauseOnApiKey, routeFor } from './crew.ts';
 import { lastRunsOf, preTriage } from './wake-signals.ts';
+import { collectWakeSweep } from '../scripts/wake-sweep.mjs';
 import { createPatrol, escalationNote } from './patrol.ts';
 import { registerPowerShellQuotingGuard } from './powershell-quoting.ts';
 import { registerBashTimezoneGuard } from './bash-timezone.ts';
@@ -634,6 +635,11 @@ export default function optchat(host: ExtensionAPI) {
       },
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
       ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
+      wakeSweep: async () => {
+        const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now());
+        if (warnings.length && own()) ctx.ui.notify(`Wake sweep: ${warnings.join('; ')}`, 'warning');
+        return lines;
+      },
       wake: (beat, radar, choice) => {
         wakeRetried = {}; clearWakeWorkers();
         const dream = briefDream(ctx);
@@ -649,7 +655,7 @@ export default function optchat(host: ExtensionAPI) {
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
         const parked = parkedTakeoverNote(profile.children.runs(), Date.now());
         const text = wakeTurn(composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked), previousWake(profile.dir), beat.unchanged, instructions)
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))

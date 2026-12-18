@@ -30,6 +30,7 @@ export interface Beat {
   wake: boolean; text: string; model?: string; unchanged?: boolean;
   /** Set by a profile's wakeTriage: `signal` when projects have news (listed in `signals`), `build` when only the cadence woke it. */
   trigger?: 'signal' | 'build'; signals?: Signal[];
+  sweep?: readonly string[];
   /** Speculative shadow prediction staged during this idle wake. */
   staged?: StagedEntry;
   /** Ranked live obligations observed on this tick, included in the wake prompt when non-empty. */
@@ -266,10 +267,10 @@ export function withWakeNotes(text: string, ...notes: (string | undefined)[]) {
   return notes.reduce<string>((all, note) => note ? `${all}\n${note}` : all, text);
 }
 
-/** The body of a wake turn: a signal wake and a build wake both end with the quota pace and parked-work notes; only the build wake also carries the signal `note`
- * (the signal text already holds it). The texts are thunks so the wake not taken builds nothing. */
-export function composeWakeBody(trigger: string | undefined, signalText: () => string, buildText: () => string, note: string, pace?: string, parked?: string) {
-  return withWakeNotes(trigger === 'signal' ? signalText() : withWakeNotes(buildText(), note), pace, parked);
+/** The body of a wake turn. Signal text already carries `note`; both paths carry the pace, parked-work and sweep notes. */
+export function composeWakeBody(trigger: string | undefined, signalText: () => string, buildText: () => string, note: string, pace?: string, parked?: string, sweep?: readonly string[]) {
+  const stuck = sweep?.length ? `Wake sweep — stuck items:\n${sweep.slice(0, 5).map(line => `- ${line}`).join('\n')}` : undefined;
+  return withWakeNotes(trigger === 'signal' ? signalText() : withWakeNotes(buildText(), note), pace, parked, stuck);
 }
 
 /** The text of a wake that project signals started: what moved (`note`, from crewWakeNote), then the delivery rule, since a signal that
@@ -327,6 +328,7 @@ export interface HeartbeatDeps {
   obligations?: () => Omit<ObligationsInput, 'now'>;
   /** Ideas board configuration for deterministic WAKE triggers (dailyTarget 0 = off). */
   ideas?: () => IdeasConfig | undefined;
+  wakeSweep?: () => Promise<readonly string[]>;
   wake: (beat: Beat, radar?: string, choice?: ModelChoice) => void;
   note: (text: string) => void;
   onSuppressed?: (reason: string) => void;
@@ -723,6 +725,12 @@ export class Heartbeat {
       this.save({ verdict: 'WAKE', text: `${beat.text} (not woken: ${cap} wakes in 24 h)` }); this.arm(); return;
     }
 
+    if (this.deps.wakeSweep) {
+      try { beat = { ...beat, sweep: await this.deps.wakeSweep() }; }
+      catch (error) { this.deps.note(`Wake sweep failed: ${error instanceof Error ? error.message : String(error)}`); }
+      if (spoke()) return;
+      if (this.deps.busy() !== undefined) { this.arm(); return; }
+    }
     this.save({ verdict: 'WAKE', text: beat.text || 'fixed schedule' }, [...recent, at],
       { at, trigger: beat.trigger ?? (scheduled ? 'schedule' : 'check'), reason: scheduled && !beat.trigger ? '' : beat.text, outcome: 'running', ...route?.choice ? { model: `${route.choice.provider}/${route.choice.model}` } : {} }, 'wakes');
 
