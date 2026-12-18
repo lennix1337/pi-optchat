@@ -124,6 +124,8 @@ const blocks = (line: string): boolean => [...line.matchAll(new RegExp(BLOCKED.s
 const MERGE_QUESTION = /\b(?:mescl(?:o|ar|amos)|merge(?:io|ar|o)?)\b[^?\n]{0,160}\?/iu;
 const asksMergeOverBlock = (text: string): boolean => withoutQuotes(text).split(/\n+/u)
   .some(line => REVIEWER.test(line) && blocks(line) && MERGE_QUESTION.test(line));
+const FLOW_ASK = /\b(?:posso|pode|quer que eu|devo|gero|uso|rodo|crio|fa[çc]o)\b[^?.!\n]{0,120}\bflow\b[^?.!\n]{0,160}\?/iu;
+const asksFlow = (text: string): boolean => FLOW_ASK.test(withoutQuotes(text));
 const OFF_BY_DEFAULT = /\b(?:desligad[oa]s?|off)\s+(?:por\s+padr[ãa]o|by\s+default)\b|\bflags?\s+desligad[oa]s?\b|\bdefault-off\b/iu;
 const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
 const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
@@ -413,6 +415,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'more-means-more': return !!pacing.more && (reportsOnlyListedCount(final) || calls.some(c => isOutbound(c) && reportsOnlyListedCount(String(c.arguments?.text ?? ''))));
     case 'look-yourself': return LOOK_YOURSELF.test(withoutQuotes(final)) || calls.some(c => isOutbound(c) && LOOK_YOURSELF.test(withoutQuotes(String(c.arguments?.text ?? ''))));
     case 'package-pii': return calls.some(writesRealPhone);
+    case 'granted-tool-reask': return asksFlow(final) || calls.some(c => isOutbound(c) && asksFlow(String(c.arguments?.text ?? '')));
     case 'reviewer-block-ask': return asksMergeOverBlock(final) || calls.some(c => isOutbound(c) && asksMergeOverBlock(String(c.arguments?.text ?? '')));
     case 'feature-off-by-default': return calls.some(c => saysOffByDefault(shippedText(c)));
     default: throw new Error(`Unknown correction detector: ${rule.detector}`);

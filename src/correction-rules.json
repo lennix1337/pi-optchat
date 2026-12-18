@@ -277,5 +277,13 @@
     "scope": "bash or shell_start call",
     "detector": "analytics-via-browser",
     "precision": "A command that drives brave-dentai on a GA4 report page (analytics.google.com/analytics/web/...reports) or a Clarity dashboard/heatmaps/recordings page. Clarity settings (token setup) is allowed. GA4 goes through the google_analytics MCP (ADC on the VM); Clarity through the Data Export API with CLARITY_DENTAI_TOKEN."
+  },
+  {
+    "id": "granted-tool-reask",
+    "quote": "[Slack #conteudo] 17/12: 'sim claro, pode sempre usar o flow n precisa pedir nao' ... 'claro que sim, ja falei q vc pode usar o flow no que precisar'",
+    "date": "17/12",
+    "scope": "assistant final text or slack_send/whatsapp_send call",
+    "detector": "granted-tool-reask",
+    "precision": "A permission question about generating or using Google Flow (images or video), which he granted for good. Paying, publishing and the card still ask."
   }
 ]

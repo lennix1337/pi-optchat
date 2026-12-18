@@ -29,6 +29,9 @@ test('sed -i on a scratch file under /tmp is not a source write; on a repo file 
   assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/g' /tmp/apphome.ps1 && scp -q /tmp/apphome.ps1 pc:x" } }), undefined);
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/' src/a.ts" } }) ?? '', /^Não executado/);
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/' /tmp/x.ts src/a.ts" } }) ?? '', /^Não executado/);
+  assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "cd /tmp && sed -i 's/t>200/t>150/' flowgen.py && grep -n 150 flowgen.py" } }), undefined);
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "cd /tmp && sed -i 's/a/b/' ../home/u/src/a.ts" } }) ?? '', /^Não executado/);
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "cd /tmp && cd ~/repo && sed -i 's/a/b/' src/a.ts" } }) ?? '', /^Não executado/);
 });
 
 test('scratch scripts in /tmp and system config are not source writes; repo files still are', () => {
