@@ -75,7 +75,7 @@ test('assistant inbox and takeover markup expose semantic live regions without a
   }
 
   const takeoverHtml = readFileSync(new URL('../computer/takeover.html', import.meta.url), 'utf8');
-  assert.match(takeoverHtml, /<p id="status" role="status" aria-atomic="true">/);
+  assert.match(takeoverHtml, /<p id="status" role="status" aria-live="polite">/);
   assert.match(takeoverHtml, /id="live-alert"[^>]*role="alert"[^>]*aria-live="assertive"[^>]*aria-atomic="true"/);
 
   const takeoverClient = readFileSync(new URL('../computer/takeover-client.js', import.meta.url), 'utf8');

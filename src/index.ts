@@ -1580,9 +1580,9 @@ export default function optchat(host: ExtensionAPI) {
       else if (option) throw new Error('Usage: /optchat-perf [payload on|payload off]');
       ctx.ui.notify(JSON.stringify({ ...a.metrics.snapshot(), output: a.outputs.stats() }, null, 2), 'info');
     } });
-  pi.registerTool(operationalStateTool(required, flush));
-  pi.registerTool(predictionsTool(required));
-  pi.registerTool(ideasTool(required));
+  pi.registerTool({ ...operationalStateTool(required, flush), defaultActive: false });
+  pi.registerTool({ ...predictionsTool(required), defaultActive: false });
+  pi.registerTool({ ...ideasTool(required), defaultActive: false });
   pi.registerTool({ ...searchTool(() => required().memory), defaultActive: false });
 
 
@@ -1618,7 +1618,7 @@ export default function optchat(host: ExtensionAPI) {
     },
   });
 
-  pi.registerTool(retargetTool(() => required().children, (id, worker) => { if (heartbeat?.waking) wakeWorkers.launched(id, [worker]); }));
+  pi.registerTool({ ...retargetTool(() => required().children, (id, worker) => { if (heartbeat?.waking) wakeWorkers.launched(id, [worker]); }), defaultActive: false });
 
   /** The settings page's options: every model Pi is logged in to, with the thinking levels it takes, sorted so each provider's models sit together. */
   const settingsOptions = (ctx: ExtensionContext, a: Active) => ({ profile: a.name, config: a.config, main,
