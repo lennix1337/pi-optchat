@@ -800,5 +800,6 @@ test('wake-parked-route flags a wake that parks a mission until a tool limit lif
  assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('O Flow bateu no limite de uso; troquei para o Gemini e gerei as 30 a 48.')]), 0, 'switching routes is the fix');
  assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Mudei para o Gemini e gerei as 30-48 sem esperar o limite do Flow liberar.')]), 0, 'a report that already switched route');
  assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Quando o limite de gastos voltar ao normal, aviso no Slack.')]), 0, 'a spending limit is not a tool route');
+ assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Quando o limite de tokens voltar a caber, resumo o log.')]), 0, 'a text-size limit is not a tool route');
  assert.equal(wakeRuleCount('wake-parked-route', [text('Retomo quando o limite do Flow liberar.')]), 0, 'only wake runs count');
 });
