@@ -4,6 +4,7 @@ import { startVoice, stopVoice } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
 import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
+import { announceStatus } from './live-region.js';
 
 const $ = selector => document.querySelector(selector);
 let state;
@@ -13,6 +14,9 @@ let selectedTask;
 let lifecycle;
 let timer;
 let syncing = false;
+let connectionState = 'connecting';
+let announcedEvidenceTask;
+let announcedEvidenceEmpty;
 let mutationPending = false;
 let draining = false;
 let archive;
@@ -49,10 +53,11 @@ async function request(path, body, { signal } = {}) {
 }
 function signedOut() {
   clearTimeout(timer); state = undefined; csrf = undefined;
+  connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
-  $('#setup').hidden = true; $('#task-list').hidden = false;
+  $('#setup').hidden = true; $('#setup-status').textContent = ''; $('#fleet-status').textContent = ''; $('#task-list').hidden = false;
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -63,6 +68,7 @@ async function start(session) {
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
   selectedTask = undefined; renderedKey = undefined;
+  connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   $('#create-form button').disabled = uncertain();
   startArtifacts(request); startBriefing(request); startInspection(request);
 
@@ -86,11 +92,21 @@ async function sync(manual = false) {
     if (manual && !uncertain() && !reconciled) notice('');
     $('#create-form button').disabled = uncertain() || mutationPending;
     $('#connection').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR')} · evento ${state.after}`;
+    const previousConnection = connectionState;
+    connectionState = 'online';
+    if (previousConnection === 'offline') announceStatus('Conexão restabelecida com o serviço local.', { politeness: 'polite' });
+    else if (manual && previousConnection === 'online') announceStatus('Caixa atualizada.', { politeness: 'polite' });
     render();
     void drainQueue();
   } catch (error) {
     if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
-    else { $('#connection').textContent = 'Sem conexão · estado pode estar desatualizado'; notice('Não foi possível atualizar. Nenhuma ação será reenviada automaticamente.'); }
+    else {
+      const previousConnection = connectionState;
+      connectionState = 'offline';
+      $('#connection').textContent = 'Sem conexão · estado pode estar desatualizado';
+      notice('Não foi possível atualizar. Nenhuma ação será reenviada automaticamente.');
+      if (previousConnection !== 'offline' || manual) announceStatus('Sem conexão · estado pode estar desatualizado', { politeness: 'assertive' });
+    }
   } finally {
     syncing = false;
     $('#more').disabled = false;
@@ -392,7 +408,8 @@ async function mutate(path, input) {
 function renderEvidence() {
   if (!state || !selectedTask) return;
   const task = state.tasks.get(selectedTask);
-  $('#evidence-intro').textContent = task ? task.title : 'Tarefa selecionada';
+  const title = task ? task.title : 'Tarefa selecionada';
+  $('#evidence-intro').textContent = title;
   const entries = state.events.filter(entry => entry.event.taskId === selectedTask);
   const nodes = entries.map(entry => {
     const li = el('li'); const event = entry.event;
@@ -410,8 +427,17 @@ function renderEvidence() {
     }
     return li;
   });
-  if (!entries.length) nodes.push(el('li', 'Ainda não há eventos carregados para esta tarefa. Atualize ou carregue mais eventos.'));
+  const empty = entries.length === 0;
+  if (empty) nodes.push(el('li', 'Ainda não há eventos carregados para esta tarefa. Atualize ou carregue mais eventos.'));
   $('#evidence-list').replaceChildren(...nodes);
+  if (selectedTask !== announcedEvidenceTask || empty !== announcedEvidenceEmpty) {
+    announcedEvidenceTask = selectedTask;
+    announcedEvidenceEmpty = empty;
+    announceStatus(empty
+      ? `Fontes de ${title}: ainda não há eventos carregados para esta tarefa.`
+      : `Fontes de ${title}: ${entries.length} ${entries.length === 1 ? 'evento carregado' : 'eventos carregados'}.`,
+      { politeness: 'polite' });
+  }
 }
 function updateFilters() {
   document.querySelectorAll('[data-filter]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)));
@@ -451,13 +477,15 @@ const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
   $('#setup').hidden = false; $('#task-list').hidden = true; $('#more').hidden = true;
   focusOnTransition({ target: $('#setup-heading') });
-  $('#setup-list').replaceChildren(el('li', 'Verificando localmente\u2026'));
+  $('#setup-status').textContent = 'Verificando localmente\u2026';
+  $('#setup-list').replaceChildren();
+  $('#capability-list').replaceChildren();
   void showFleet();
   let body;
   try { body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`); }
   catch (error) {
     if (error.status === 401) { signedOut(); notice('Sess\u00e3o encerrada. Entre novamente.'); return; }
-    $('#setup-list').replaceChildren(el('li', error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e a configura\u00e7\u00e3o.' : 'N\u00e3o foi poss\u00edvel verificar agora. Nada foi marcado como pronto.')); return;
+    $('#setup-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e a configura\u00e7\u00e3o.' : 'N\u00e3o foi poss\u00edvel verificar agora. Nada foi marcado como pronto.'; return;
   }
   $('#setup-list').replaceChildren(...body.items.map(item => {
     const li = el('li', undefined, `setup-item setup-${item.status}`);
@@ -471,16 +499,23 @@ async function showSetup() {
     return li;
   }));
   $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${cap.capability}: ${cap.reason}`)));
+  const ready = body.items.filter(item => item.status === 'ready').length;
+  $('#setup-status').textContent = body.items.length
+    ? `Verifica\u00e7\u00e3o conclu\u00edda: ${ready} de ${body.items.length} prontos.`
+    : 'Nenhum item de configura\u00e7\u00e3o encontrado.';
 }
 async function showFleet() {
+  $('#fleet-status').textContent = 'Consultando bots\u2026';
+  $('#fleet-list').replaceChildren();
   let fleet;
   try { fleet = await request('/web/api/fleet'); }
-  catch (error) { $('#fleet-list').replaceChildren(el('li', error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.')); return; }
-  if (!fleet.bots.length) { $('#fleet-list').replaceChildren(el('li', `S\u00f3 o coordenador (${fleet.coordinator}); nenhum bot configurado.`)); return; }
+  catch (error) { $('#fleet-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.'; return; }
+  if (!fleet.bots.length) { $('#fleet-status').textContent = `S\u00f3 o coordenador (${fleet.coordinator}); nenhum bot configurado.`; return; }
   $('#fleet-list').replaceChildren(...fleet.bots.map(bot => {
     const state = bot.running === true ? 'rodando' : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
     return el('li', `${bot.name} (${bot.id}): ${state}; canais ${bot.channels.join(', ')}`);
   }));
+  $('#fleet-status').textContent = `${fleet.bots.length} ${fleet.bots.length === 1 ? 'bot carregado' : 'bots carregados'}.`;
 }
 $('#open-setup').addEventListener('click', () => void showSetup());
 $('#close-setup').addEventListener('click', () => {

@@ -90,6 +90,17 @@
       min-width: 0;
       min-height: 15rem;
     }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
     @media (max-width: 30rem) {
       #release-focus {
         margin-inline-start: 0;
@@ -101,6 +112,7 @@
   <header>
     <h1>Isolated computer</h1>
     <p id="status" role="status" aria-live="polite">Isolated computer — human control</p>
+    <div id="live-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <p id="escape-hint">Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Escape</kbd> or <kbd>Shift</kbd>+<kbd>Escape</kbd> to leave the remote display.</p>
     <button type="button" id="release-focus">Release keyboard focus</button>
   </header>

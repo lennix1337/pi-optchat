@@ -42,6 +42,7 @@ const assets: Record<string, { file: string; type: string }> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/app/app.js': { file: 'src/app.js', type: 'text/javascript; charset=utf-8' },
   '/app/focus.js': { file: 'src/focus.js', type: 'text/javascript; charset=utf-8' },
+  '/app/live-region.js': { file: 'src/live-region.js', type: 'text/javascript; charset=utf-8' },
   '/app/state.js': { file: 'src/state.js', type: 'text/javascript; charset=utf-8' },
   '/app/briefing.js': { file: 'src/briefing.js', type: 'text/javascript; charset=utf-8' },
   '/app/time.js': { file: 'src/time.js', type: 'text/javascript; charset=utf-8' },

@@ -1,4 +1,22 @@
 import RFB from '@novnc/novnc/lib/rfb.js';
+const alertRegion = document.getElementById('live-alert') ?? (() => {
+  const node = document.createElement('div');
+  node.id = 'live-alert';
+  node.className = 'sr-only';
+  node.setAttribute('role', 'alert');
+  node.setAttribute('aria-live', 'assertive');
+  node.setAttribute('aria-atomic', 'true');
+  (document.querySelector('header') ?? document.body).append(node);
+  return node;
+})();
+let alertTimer;
+function announceStatus(message) {
+  clearTimeout(alertTimer);
+  const text = String(message ?? '').trim();
+  alertRegion.textContent = '';
+  if (!text) return;
+  alertTimer = setTimeout(() => { alertRegion.textContent = text; }, 50);
+}
 const screen = document.getElementById('screen');
 const status = document.getElementById('status');
 const releaseButton = document.getElementById('release-focus');
@@ -50,6 +68,7 @@ rfb.resizeSession = false;
 rfb.addEventListener('disconnect', () => {
   disconnected = true;
   if (status) status.textContent = 'Disconnected';
+  announceStatus('Disconnected');
 });
 
 if (releaseButton) {
