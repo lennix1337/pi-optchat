@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { parseOutcomeInput, parseSignal } from '../src/contracts/signals.ts';
 import { decideReflex, ATTENTION_COOLDOWN_MS } from '../src/journal/rules.ts';
 import { SignalStore } from '../src/journal/store.ts';
@@ -303,4 +304,175 @@ test('authenticated journal routes validate input and stay absent without the op
     taskStore.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const EXPECTED_INDEXES = [
+  'idx_decisions_profile_decided_at',
+  'idx_outcomes_profile_observed_at',
+  'idx_signals_profile_received_at',
+  'idx_signals_profile_subject',
+];
+
+test('SignalStore creates composite indexes on fresh and pre-existing databases and uses them in query plans', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'journal-indexes-'));
+  try {
+    const freshPath = join(dir, 'fresh.sqlite');
+    const freshStore = new SignalStore(freshPath, PROFILE, () => BASE);
+    const service = new SignalService({ store: freshStore, clock: () => BASE });
+    service.ingest(signal({ signalId: 'plan-1', dedupeKey: 'plan-d1', subject: 'owner/repo#42' }));
+    service.recordOutcome(outcome({ outcomeId: 'plan-o1', observedAt: iso(BASE + 1000) }));
+
+    const inspect = new DatabaseSync(freshPath);
+    try {
+      const indexNames = (inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name").all() as { name: string }[])
+        .map(row => row.name);
+      assert.deepEqual(indexNames, EXPECTED_INDEXES);
+
+      const explain = (sql: string, ...params: (string | number)[]) =>
+        (inspect.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[])
+          .map(row => row.detail)
+          .join('\n');
+
+      const lastAttentionPlan = explain(
+        `SELECT MAX(d.decided_at) AS at FROM decisions d JOIN signals s ON s.sequence = d.sequence
+         WHERE s.profile = ? AND s.subject = ? AND d.action = 'notify'`,
+        PROFILE,
+        'owner/repo#42',
+      );
+      assert.match(lastAttentionPlan, /idx_signals_profile_subject/);
+      assert.doesNotMatch(lastAttentionPlan, /sqlite_autoindex_signals_2/);
+
+      const metricsSignalsPlan = explain(
+        'SELECT source, kind, attention FROM signals WHERE profile = ? AND received_at >= ? AND received_at < ?',
+        PROFILE,
+        BASE,
+        BASE + 86_400_000,
+      );
+      assert.match(metricsSignalsPlan, /COVERING INDEX idx_signals_profile_received_at/);
+
+      const metricsDecisionsPlan = explain(
+        `SELECT d.action, d.latency_ms, d.model_calls, s.attention FROM decisions d
+         JOIN signals s ON s.sequence = d.sequence WHERE d.profile = ? AND d.decided_at >= ? AND d.decided_at < ?`,
+        PROFILE,
+        BASE,
+        BASE + 86_400_000,
+      );
+      assert.match(metricsDecisionsPlan, /COVERING INDEX idx_decisions_profile_decided_at/);
+      assert.doesNotMatch(metricsDecisionsPlan, /\bSCAN d\b/);
+
+      const reviewOutcomesPlan = explain(
+        'SELECT * FROM outcomes WHERE profile = ? AND observed_at >= ? AND observed_at < ? ORDER BY sequence',
+        PROFILE,
+        iso(BASE),
+        iso(BASE + 7 * 86_400_000),
+      );
+      assert.match(reviewOutcomesPlan, /idx_outcomes_profile_observed_at/);
+      assert.doesNotMatch(reviewOutcomesPlan, /sqlite_autoindex_outcomes_1/);
+
+      const digestOutcomesPlan = explain(
+        'SELECT * FROM outcomes WHERE profile = ? AND observed_at >= ? AND observed_at < ?',
+        PROFILE,
+        iso(BASE),
+        iso(BASE + 86_400_000),
+      );
+      assert.match(digestOutcomesPlan, /idx_outcomes_profile_observed_at/);
+      assert.doesNotMatch(digestOutcomesPlan, /sqlite_autoindex_outcomes_1/);
+    } finally {
+      inspect.close();
+      freshStore.close();
+    }
+
+    const legacyPath = join(dir, 'legacy.sqlite');
+    const legacyDb = new DatabaseSync(legacyPath);
+    legacyDb.exec(`
+      CREATE TABLE signals (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, signal_id TEXT NOT NULL, profile TEXT NOT NULL,
+        source TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL, observed_at TEXT NOT NULL,
+        received_at INTEGER NOT NULL, dedupe_key TEXT NOT NULL, subject TEXT NOT NULL, summary TEXT NOT NULL,
+        correlation_id TEXT, attention TEXT NOT NULL, evidence TEXT NOT NULL,
+        UNIQUE(profile, signal_id), UNIQUE(profile, dedupe_key));
+      CREATE TABLE decisions (
+        sequence INTEGER PRIMARY KEY, profile TEXT NOT NULL, rule_id TEXT NOT NULL, action TEXT NOT NULL,
+        reason TEXT NOT NULL, category TEXT, decided_at INTEGER NOT NULL, latency_ms INTEGER NOT NULL,
+        model_calls INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE issues (
+        profile TEXT NOT NULL, subject TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+        opened_sequence INTEGER NOT NULL, opened_at INTEGER NOT NULL, closed_sequence INTEGER, closed_at INTEGER,
+        PRIMARY KEY(profile, subject));
+      CREATE TABLE outcomes (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, outcome_id TEXT NOT NULL, profile TEXT NOT NULL,
+        capability TEXT NOT NULL, expectation TEXT NOT NULL, result TEXT NOT NULL, verification TEXT NOT NULL,
+        evidence TEXT NOT NULL, cost_usd REAL NOT NULL, latency_ms INTEGER NOT NULL, model_calls INTEGER NOT NULL,
+        task_id TEXT, signal_id TEXT, observed_at TEXT NOT NULL, recorded_at TEXT NOT NULL,
+        UNIQUE(profile, outcome_id));
+      CREATE TABLE reviews (
+        profile TEXT NOT NULL, week_start TEXT NOT NULL, created_at INTEGER NOT NULL, snapshot TEXT NOT NULL,
+        PRIMARY KEY(profile, week_start));
+      CREATE TABLE journal_counters (
+        profile TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(profile, name));
+    `);
+    legacyDb.prepare(`INSERT INTO signals
+      (signal_id, profile, source, kind, severity, observed_at, received_at, dedupe_key, subject, summary, correlation_id, attention, evidence)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run('legacy-1', PROFILE, 'ci', 'ci.failed', 'warning', iso(BASE), BASE, 'legacy-d1', 'owner/repo#7', 'legacy signal', null, 'notify', 'gh:run/7');
+    legacyDb.close();
+
+    const upgradedStore = new SignalStore(legacyPath, PROFILE, () => BASE);
+    const verifyLegacy = new DatabaseSync(legacyPath);
+    try {
+      const upgradedIndexes = (verifyLegacy.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name").all() as { name: string }[])
+        .map(row => row.name);
+      assert.deepEqual(upgradedIndexes, EXPECTED_INDEXES);
+      assert.equal(upgradedStore.signals().signals.length, 1);
+      assert.equal(upgradedStore.signals().signals[0].signalId, 'legacy-1');
+    } finally {
+      verifyLegacy.close();
+      upgradedStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('review groups many outcomes per capability with deterministic summaries, medians and tie-breaking', async () => {
+  await withStore((store) => {
+    for (let i = 0; i < 100; i++) {
+      store.recordOutcome(outcome({
+        outcomeId: `bulk-${i}`,
+        capability: 'deploy',
+        verification: i < 2 ? 'not_verified' : 'verified',
+        costUsd: 0.001,
+        latencyMs: (i + 1) * 10,
+        modelCalls: 1,
+        observedAt: iso(BASE + i * 1000),
+      }));
+    }
+    for (const [id, cap, latencyMs] of [
+      ['tie-1', 'zeta', 300],
+      ['tie-2', 'zeta', 500],
+      ['tie-3', 'alpha', 100],
+      ['tie-4', 'alpha', 200],
+    ] as const) {
+      store.recordOutcome(outcome({
+        outcomeId: id,
+        capability: cap,
+        verification: 'not_verified',
+        costUsd: 0.01,
+        latencyMs,
+        modelCalls: 2,
+        observedAt: iso(BASE + 200_000),
+      }));
+    }
+
+    const review = store.review(BASE + 86_400_000);
+    assert.equal(review.outcomes.total, 104);
+    assert.deepEqual(
+      review.capabilities.map(c => [c.capability, c.total, c.medianLatencyMs]),
+      [['deploy', 100, 505], ['alpha', 2, 150], ['zeta', 2, 400]],
+    );
+    assert.deepEqual(
+      review.proposals.map(p => [p.capability, p.priority]),
+      [['alpha', 'high'], ['zeta', 'high'], ['deploy', 'normal']],
+    );
+  });
 });

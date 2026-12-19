@@ -1,1 +1,112 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Isolated computer</title><style>html,body{margin:0;height:100%;background:#222;color:white}#screen{height:95%}</style></head><body><p id="status">Isolated computer — human control</p><div id="screen"></div><script src="/takeover-client.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Isolated computer</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: #1b1b1b;
+      color: #ffffff;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.4;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 1rem;
+      padding: 0.625rem 0.75rem;
+      background: #222222;
+      border-bottom: 1px solid #444444;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    #status {
+      margin: 0;
+      font-size: 0.875rem;
+      color: #f0f0f0;
+      overflow-wrap: anywhere;
+    }
+    #escape-hint {
+      margin: 0;
+      font-size: 0.875rem;
+      color: #d4d4d4;
+      overflow-wrap: anywhere;
+    }
+    kbd {
+      display: inline-block;
+      padding: 0.05rem 0.35rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8125rem;
+      color: #ffffff;
+      background: #333333;
+      border: 1px solid #777777;
+      border-radius: 3px;
+    }
+    #release-focus {
+      margin-inline-start: auto;
+      min-height: 2rem;
+      padding: 0.35rem 0.75rem;
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: #ffffff;
+      background: #333333;
+      border: 1px solid #8a8a8a;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    #release-focus:hover {
+      background: #404040;
+    }
+    #release-focus:focus-visible,
+    #screen:focus-visible {
+      outline: 2px solid #7cc4ff;
+      outline-offset: 2px;
+    }
+    main {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 15rem;
+    }
+    #screen {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 15rem;
+    }
+    @media (max-width: 30rem) {
+      #release-focus {
+        margin-inline-start: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Isolated computer</h1>
+    <p id="status" role="status" aria-live="polite">Isolated computer — human control</p>
+    <p id="escape-hint">Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Escape</kbd> or <kbd>Shift</kbd>+<kbd>Escape</kbd> to leave the remote display.</p>
+    <button type="button" id="release-focus">Release keyboard focus</button>
+  </header>
+  <main>
+    <div id="screen" role="region" aria-label="Isolated computer remote display" aria-describedby="escape-hint"></div>
+  </main>
+  <script src="/takeover-client.js"></script>
+</body>
+</html>

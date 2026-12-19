@@ -110,7 +110,11 @@ export class SignalStore {
           profile TEXT NOT NULL, week_start TEXT NOT NULL, created_at INTEGER NOT NULL, snapshot TEXT NOT NULL,
           PRIMARY KEY(profile, week_start));
         CREATE TABLE IF NOT EXISTS journal_counters (
-          profile TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(profile, name));`);
+          profile TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(profile, name));
+        CREATE INDEX IF NOT EXISTS idx_signals_profile_subject ON signals(profile, subject);
+        CREATE INDEX IF NOT EXISTS idx_signals_profile_received_at ON signals(profile, received_at, source, kind, attention);
+        CREATE INDEX IF NOT EXISTS idx_decisions_profile_decided_at ON decisions(profile, decided_at, action, latency_ms, model_calls);
+        CREATE INDEX IF NOT EXISTS idx_outcomes_profile_observed_at ON outcomes(profile, observed_at);`);
     } catch (error) { this.db.close(); throw error; }
   }
 
@@ -295,7 +299,14 @@ export class SignalStore {
       .map(row => this.outcomeRow(row));
     const outcomes = this.summarize(rows);
     const grouped = new Map<string, Outcome[]>();
-    for (const row of rows) grouped.set(row.capability, [...(grouped.get(row.capability) ?? []), row]);
+    for (const row of rows) {
+      let list = grouped.get(row.capability);
+      if (!list) {
+        list = [];
+        grouped.set(row.capability, list);
+      }
+      list.push(row);
+    }
     const capabilities = [...grouped.entries()].map(([capability, list]) => ({
       capability, ...this.summarize(list), medianLatencyMs: median(list.map(row => row.latencyMs)),
     })).sort((a, b) => b.total - a.total || a.capability.localeCompare(b.capability));
