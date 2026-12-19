@@ -144,3 +144,57 @@ test('memory browser shows a tagged background message as a report, not as the u
     assert.equal(who({ kind: 'user', text: '[Historical Claude Code message]\nHi' })[0], 'You');
   } finally { await memory.close(); removeDir(dir); }
 });
+
+test('memory browser embeds persistent live regions and debounces polite search announcements by 400ms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  try {
+    memory.append('user', 'Alpha status message');
+    memory.append('talk', 'Beta reply message');
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    assert.match(html, /id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"/);
+    assert.match(html, /id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"/);
+
+    const [, data] = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/) ?? [];
+    const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)];
+    const script = scripts.at(-1)?.[1];
+    assert.ok(data && script);
+
+    const elements = new Map<string, BrowserElement & { value?: string; oninput?: () => void; replaceChildren?: () => void }>();
+    const document = {
+      createElement: (tag: string) => new BrowserElement(tag),
+      getElementById: (id: string) => {
+        let element = elements.get(id);
+        if (!element) {
+          const created = new BrowserElement('div') as BrowserElement & { value?: string; oninput?: () => void; replaceChildren?: () => void };
+          created.value = '';
+          created.replaceChildren = () => { created.children = []; };
+          element = created;
+          elements.set(id, element);
+        }
+        return element;
+      },
+    };
+    document.getElementById('data').textContent = data;
+    new Function('document', script)(document);
+
+    const q = document.getElementById('q');
+    const counter = document.getElementById('count');
+    const polite = document.getElementById('live-polite');
+
+    q.value = 'alpha';
+    q.oninput?.();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(counter.textContent, '1 message, newest first');
+    assert.equal(polite.textContent, '', 'polite live region waits for 400ms pause');
+
+    await new Promise(resolve => setTimeout(resolve, 460));
+    assert.equal(polite.textContent, '1 message, newest first');
+
+    q.value = 'nonexistent-query';
+    q.oninput?.();
+    await new Promise(resolve => setTimeout(resolve, 640));
+    assert.equal(counter.textContent, 'No messages match.');
+    assert.equal(polite.textContent, 'No messages match.');
+  } finally { await memory.close(); removeDir(dir); }
+});

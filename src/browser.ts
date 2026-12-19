@@ -60,6 +60,7 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .path .steps button.on{border-color:var(--accent);color:var(--accent)}
 .peek{margin:8px 0 0;padding:10px 14px;background:var(--paper);border:1px solid var(--rule);border-radius:8px;font-size:14px;color:var(--ink)}
 .empty{color:var(--muted);margin-top:40px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 </style>
 <div class="wrap">
 <header><h1>Memory <small id="profile"></small></h1><p class="lede" id="lede"></p>
@@ -69,6 +70,8 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 <main id="view"></main>
 <main id="search" hidden><input type="search" id="q" placeholder="Search every message" autocomplete="off"><p class="count" id="count"></p><div id="hits"></div></main>
 </div>
+<div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
@@ -218,17 +221,33 @@ function path(m) {
   wrap.append(steps, peek);
   return wrap;
 }
+const live = { polite: document.getElementById('live-polite'), assertive: document.getElementById('live-assertive') };
+const liveTimers = { polite: [null, null], assertive: [null, null] };
+function announceStatus(message, options) {
+  const politeness = options && options.politeness === 'assertive' ? 'assertive' : 'polite';
+  const debounceMs = options && options.debounceMs > 0 ? options.debounceMs : 0;
+  const region = live[politeness];
+  if (!region) return;
+  clearTimeout(liveTimers[politeness][0]); clearTimeout(liveTimers[politeness][1]);
+  const text = String(message == null ? '' : message).trim();
+  if (!text) { region.textContent = ''; return; }
+  const write = () => { region.textContent = ''; liveTimers[politeness][1] = setTimeout(() => { region.textContent = text; }, 50); };
+  if (debounceMs > 0) liveTimers[politeness][0] = setTimeout(write, debounceMs);
+  else write();
+}
 let timer;
-q.oninput = () => { clearTimeout(timer); timer = setTimeout(find, 120); };
+q.oninput = () => { clearTimeout(timer); clearTimeout(liveTimers.polite[0]); clearTimeout(liveTimers.polite[1]); timer = setTimeout(find, 120); };
 function find() {
   const s = q.value.trim().toLowerCase();
   hits.replaceChildren(); counter.textContent = '';
-  if (s.length < 2) return;
+  if (s.length < 2) { announceStatus('', { politeness: 'polite' }); return; }
   const found = [];
   for (let i = D.root.length - 1; i >= 0; i--) { if (D.root[i].hidden) continue; const j = lower[i].indexOf(s); if (j >= 0) found.push([i, j]); }
   // Imported history is appended after native messages and may be out of date order, so sort by time.
   found.sort((x, y) => times[y[0]] - times[x[0]] || y[0] - x[0]);
-  counter.textContent = found.length ? found.length.toLocaleString() + (found.length === 1 ? ' message' : ' messages') + ', newest first' + (found.length > 100 ? ' (showing 100)' : '') : 'No messages match.';
+  const summary = found.length ? found.length.toLocaleString() + (found.length === 1 ? ' message' : ' messages') + ', newest first' + (found.length > 100 ? ' (showing 100)' : '') : 'No messages match.';
+  counter.textContent = summary;
+  announceStatus(summary, { politeness: 'polite', debounceMs: 400 });
   for (const [i, j] of found.slice(0, 100)) {
     const e = D.root[i], el = $('div', 'msg ' + who(e)[1]);
     el.append(head(e), snippet(body(e), j, s.length), path(i));
