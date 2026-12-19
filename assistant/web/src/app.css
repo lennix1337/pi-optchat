@@ -11,6 +11,7 @@ a { color: inherit; text-underline-offset: .2em; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, select, input, textarea { min-height: 44px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); padding: .55rem .75rem; }
 button, summary, select { cursor: pointer; }
+summary { min-height: 44px; padding: .6rem 0; }
 button:hover { background: var(--wash); border-color: var(--accent); }
 button:disabled { opacity: .55; cursor: wait; }
 button.primary { background: var(--accent); color: var(--paper); border-color: var(--accent); font-weight: 600; }
@@ -37,7 +38,7 @@ main { padding: 2.5rem 3vw 4rem; }
 .connection { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem; font-size: .8125rem; color: var(--muted); padding-bottom: .75rem; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 #connection { color: var(--accent); }
 .briefing { padding: 1rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.briefing summary { min-height: 44px; padding: .6rem 0; font-weight: 600; }
+.briefing summary { padding: .6rem 0; font-weight: 600; }
 .briefing p, .briefing button { margin-top: .6rem; }
 .briefing li { margin-top: .75rem; }
 .workspace-grid { display: grid; grid-template-columns: 200px minmax(260px, 1fr) minmax(220px, 300px); }

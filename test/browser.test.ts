@@ -13,7 +13,9 @@ class BrowserElement {
   dataset: Record<string, string> = {};
   hidden = false;
   onclick?: () => void;
-  style: Record<string, string> = {};
+  style: Record<string, string | ((name: string, value: string) => void)> = {
+    setProperty(name: string, value: string) { this[name] = value; },
+  };
   title = '';
   private text = '';
   constructor(readonly tagName: string) {}
@@ -142,5 +144,26 @@ test('memory browser shows a tagged background message as a report, not as the u
     assert.equal(who({ kind: 'user', text: '[web-search-results] 3 results.' })[0], 'Subagent');
     assert.equal(who({ kind: 'user', text: 'Fix [the] bug.' })[0], 'You');
     assert.equal(who({ kind: 'user', text: '[Historical Claude Code message]\nHi' })[0], 'You');
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('memory browser preserves visible focus outlines and 24px minimum target sizes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  try {
+    memory.append('user', 'First message');
+    memory.append('talk', 'Second message');
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    const [, css] = html.match(/<style>([\s\S]*?)<\/style>/) ?? [];
+    assert.ok(css);
+    assert.doesNotMatch(css, /\.shape button:focus-visible[^}]*outline\s*:\s*none/);
+    assert.doesNotMatch(css, /input\[type=search\][^}]*outline\s*:\s*none/);
+    assert.match(css, /:focus-visible\{[^}]*outline:2px solid var\(--accent\);[^}]*outline-offset:2px/);
+    assert.match(css, /input\[type=search\]:focus-visible\{[^}]*border-color:var\(--accent\)/);
+    assert.match(css, /\.shape button\{[^}]*min-width:24px;[^}]*min-height:24px;[^}]*height:84px/);
+    assert.match(css, /\.shape button:focus-visible\{[^}]*position:relative;[^}]*z-index:1/);
+    assert.match(css, /button\.link\{[^}]*min-width:24px;[^}]*min-height:24px/);
+    assert.match(css, /\.path \.steps button\{[^}]*min-width:24px;[^}]*min-height:24px/);
+    assert.match(html, /s\.style\.setProperty\('--h',/);
   } finally { await memory.close(); removeDir(dir); }
 });
