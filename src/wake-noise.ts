@@ -48,5 +48,6 @@ export function nothingNewReply(text: string): boolean {
 
 /** A wake report that parks a mission until a tool limit or quota lifts instead of taking another route to the same result (operator 27/12: "porque a missao em aberto travou?"). */
 export function parkedOnLimit(text: string): boolean {
+  if (/\b(?:troquei|mudei para|passei para|switched to|moved to)\b/iu.test(text)) return false;
   return /(?:aguard|esper|retom|quando|assim que|wait|resum|until)[^.\n]{0,80}\b(?:limite|cota|quota|rate limit|usage limit)\b[^.\n]{0,40}(?:liber|reset|volt|frees?|lifts?|clears?)/iu.test(text);
 }
