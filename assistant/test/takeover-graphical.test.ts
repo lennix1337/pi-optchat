@@ -1,12 +1,342 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { ComputerManager } from '../src/computer/manager.ts';
 import { beginGraphicalTakeover } from '../src/computer/graphical-takeover.ts';
+
+function takeoverAssetPath(name: string): string {
+  const local = fileURLToPath(new URL(`../computer/${name}`, import.meta.url));
+  if (existsSync(local)) return local;
+  return join(process.cwd(), 'assistant/computer', name);
+}
+
+function findChromeBinary(): string | undefined {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((value): value is string => Boolean(value));
+  return candidates.find(candidate => existsSync(candidate));
+}
+
+async function createCdpClient(wsUrl: string) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve(), { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  ws.addEventListener('message', event => {
+    const message = JSON.parse(String(event.data)) as { id?: number; result?: unknown; error?: { message?: string } };
+    if (message.id === undefined) return;
+    const entry = pending.get(message.id);
+    if (!entry) return;
+    pending.delete(message.id);
+    if (message.error) entry.reject(new Error(message.error.message ?? 'CDP error'));
+    else entry.resolve(message.result);
+  });
+  const send = (method: string, params: Record<string, unknown> = {}) => new Promise<unknown>((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  return {
+    send,
+    close: () => { ws.close(); },
+  };
+}
+
+test('takeover.html provides viewport meta, landmarks, heading, accessible #screen, and flex reflow styles', () => {
+  const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
+  assert.match(html, /Isolated computer/);
+  assert.match(html, /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1">/);
+  assert.match(html, /<header>[\s\S]*<h1>Isolated computer<\/h1>[\s\S]*<p\s+id="status"\s+role="status"\s+aria-live="polite">/);
+  assert.match(html, /<p\s+id="escape-hint">[\s\S]*Ctrl[\s\S]*Alt[\s\S]*Escape[\s\S]*Shift[\s\S]*Escape[\s\S]*<\/p>/);
+  assert.match(html, /<button\s+type="button"\s+id="release-focus">/);
+  assert.match(html, /<main>[\s\S]*<div\s+id="screen"\s+role="region"\s+aria-label="Isolated computer remote display"\s+aria-describedby="escape-hint"><\/div>[\s\S]*<\/main>/);
+  assert.match(html, /min-height:\s*100vh/);
+  assert.match(html, /min-height:\s*100dvh/);
+  assert.match(html, /display:\s*flex/);
+  assert.doesNotMatch(html, /#screen\s*\{\s*height:\s*95%/);
+});
+
+test('takeover viewer passes landmark/heading checks, reflows at 320px, and releases canvas focus on escape chords', async t => {
+  const chromeBinary = findChromeBinary();
+  if (!chromeBinary) {
+    t.skip('No headless Chromium binary available');
+    return;
+  }
+  const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
+  const clientSource = readFileSync(takeoverAssetPath('takeover-client.js'), 'utf8');
+  const mockRfbPrefix = `class RFB {
+  constructor(target, url) {
+    this.target = target;
+    this.url = url;
+    this.scaleViewport = false;
+    this.resizeSession = true;
+    this.blurCalls = 0;
+    this.focusCalls = 0;
+    this.canvasKeys = [];
+    this.listeners = new Map();
+    this.canvas = document.createElement('canvas');
+    this.canvas.tabIndex = 0;
+    this.canvas.width = 800;
+    this.canvas.height = 600;
+    this.canvas.addEventListener('keydown', (event) => {
+      this.canvasKeys.push({ key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey });
+    });
+    target.appendChild(this.canvas);
+    window.__mockRfb = this;
+  }
+  focus() {
+    this.focusCalls += 1;
+    this.canvas.focus();
+  }
+  blur() {
+    this.blurCalls += 1;
+    this.canvas.blur();
+  }
+  addEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  emit(type) {
+    for (const fn of this.listeners.get(type) ?? []) fn();
+  }
+}
+`;
+  const servedClient = clientSource.replace(/^import RFB from '@novnc\/novnc\/lib\/rfb\.js';\r?\n/, mockRfbPrefix);
+  const server = createServer((req, res) => {
+    if (req.url === '/' || req.url === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+    if (req.url === '/takeover-client.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(servedClient);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}/`;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'takeover-chrome-'));
+  const chrome = spawn(chromeBinary, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let cdp: Awaited<ReturnType<typeof createCdpClient>> | undefined;
+  try {
+    const debugPort = await new Promise<number>((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools port: ${stderr}`)), 15_000);
+      chrome.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match) {
+          clearTimeout(timer);
+          resolve(Number(match[1]));
+        }
+      });
+      chrome.once('exit', code => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early with code ${code}: ${stderr}`));
+      });
+    });
+    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+    const pageTarget = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    assert.ok(pageTarget?.webSocketDebuggerUrl);
+    cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true });
+    await cdp.send('Page.navigate', { url: baseUrl });
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const ready = await cdp.send('Runtime.evaluate', { expression: 'Boolean(window.__mockRfb)', returnByValue: true }) as { result: { value: boolean } };
+      if (ready.result.value) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+
+    const evaluation = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const header = document.querySelector('header');
+        const main = document.querySelector('main');
+        const h1s = Array.from(document.querySelectorAll('h1'));
+        const status = document.getElementById('status');
+        const hint = document.getElementById('escape-hint');
+        const button = document.getElementById('release-focus');
+        const screen = document.getElementById('screen');
+        const visibleOutsideLandmarks = Array.from(document.body.children).filter(el => {
+          if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return false;
+          return !['HEADER', 'MAIN', 'NAV', 'FOOTER', 'ASIDE'].includes(el.tagName);
+        }).length;
+        const headerRect = header.getBoundingClientRect();
+        const mainRect = main.getBoundingClientRect();
+        const statusRect = status.getBoundingClientRect();
+        const hintRect = hint.getBoundingClientRect();
+        const buttonRect = button.getBoundingClientRect();
+        const screenRect = screen.getBoundingClientRect();
+
+        window.__mockRfb.focus();
+        const focusedCanvasBefore = document.activeElement === window.__mockRfb.canvas;
+
+        window.__mockRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const plainEscapeReachedCanvas = window.__mockRfb.canvasKeys.some(k => k.key === 'Escape' && !k.ctrlKey && !k.altKey && !k.shiftKey);
+
+        window.__mockRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+        const afterCtrlAltEscape = {
+          activeId: document.activeElement?.id ?? null,
+          blurCalls: window.__mockRfb.blurCalls,
+          statusText: status.textContent,
+          buttonText: button.textContent,
+          leakedChord: window.__mockRfb.canvasKeys.some(k => k.ctrlKey && k.altKey && k.key === 'Escape'),
+        };
+
+        button.click();
+        const afterRestoreClick = {
+          activeTag: document.activeElement?.tagName ?? null,
+          focusCalls: window.__mockRfb.focusCalls,
+          statusText: status.textContent,
+          buttonText: button.textContent,
+        };
+
+        window.__mockRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, bubbles: true, cancelable: true }));
+        const afterShiftEscape = {
+          activeId: document.activeElement?.id ?? null,
+          blurCalls: window.__mockRfb.blurCalls,
+          leakedChord: window.__mockRfb.canvasKeys.some(k => k.shiftKey && k.key === 'Escape'),
+        };
+
+        button.click();
+        window.__mockRfb.emit('disconnect');
+        const afterDisconnect = {
+          statusText: status.textContent,
+          buttonDisabled: button.disabled,
+        };
+
+        return {
+          mainCount: document.querySelectorAll('main').length,
+          h1Count: h1s.length,
+          h1Text: h1s[0]?.textContent?.trim() ?? '',
+          visibleOutsideLandmarks,
+          statusRole: status.getAttribute('role'),
+          statusLive: status.getAttribute('aria-live'),
+          screenRole: screen.getAttribute('role'),
+          screenLabel: screen.getAttribute('aria-label'),
+          screenDescribedBy: screen.getAttribute('aria-describedby'),
+          scaleViewport: window.__mockRfb.scaleViewport,
+          resizeSession: window.__mockRfb.resizeSession,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          headerBottom: headerRect.bottom,
+          mainTop: mainRect.top,
+          rects: {
+            status: { right: statusRect.right, height: statusRect.height },
+            hint: { right: hintRect.right, height: hintRect.height },
+            button: { right: buttonRect.right, height: buttonRect.height },
+            screen: { right: screenRect.right, height: screenRect.height },
+          },
+          focusedCanvasBefore,
+          plainEscapeReachedCanvas,
+          afterCtrlAltEscape,
+          afterRestoreClick,
+          afterShiftEscape,
+          afterDisconnect,
+        };
+      })()`,
+    }) as { result: { value: Record<string, unknown> }; exceptionDetails?: { text?: string } };
+
+    assert.equal(evaluation.exceptionDetails, undefined, JSON.stringify(evaluation.exceptionDetails));
+    const report = evaluation.result.value as {
+      mainCount: number;
+      h1Count: number;
+      h1Text: string;
+      visibleOutsideLandmarks: number;
+      statusRole: string;
+      statusLive: string;
+      screenRole: string;
+      screenLabel: string;
+      screenDescribedBy: string;
+      scaleViewport: boolean;
+      resizeSession: boolean;
+      scrollWidth: number;
+      innerWidth: number;
+      headerBottom: number;
+      mainTop: number;
+      rects: Record<string, { right: number; height: number }>;
+      focusedCanvasBefore: boolean;
+      plainEscapeReachedCanvas: boolean;
+      afterCtrlAltEscape: { activeId: string | null; blurCalls: number; statusText: string; buttonText: string; leakedChord: boolean };
+      afterRestoreClick: { activeTag: string | null; focusCalls: number; statusText: string; buttonText: string };
+      afterShiftEscape: { activeId: string | null; blurCalls: number; leakedChord: boolean };
+      afterDisconnect: { statusText: string; buttonDisabled: boolean };
+    };
+
+    assert.equal(report.mainCount, 1);
+    assert.equal(report.h1Count, 1);
+    assert.equal(report.h1Text, 'Isolated computer');
+    assert.equal(report.visibleOutsideLandmarks, 0);
+    assert.equal(report.statusRole, 'status');
+    assert.equal(report.statusLive, 'polite');
+    assert.equal(report.screenRole, 'region');
+    assert.equal(report.screenLabel, 'Isolated computer remote display');
+    assert.equal(report.screenDescribedBy, 'escape-hint');
+    assert.equal(report.scaleViewport, true);
+    assert.equal(report.resizeSession, false);
+    assert.ok(report.scrollWidth <= report.innerWidth, `Expected no horizontal overflow at 320px: scrollWidth=${report.scrollWidth}, innerWidth=${report.innerWidth}`);
+    assert.ok(report.headerBottom <= report.mainTop + 1, `Expected header not to overlap main: headerBottom=${report.headerBottom}, mainTop=${report.mainTop}`);
+    for (const [name, rect] of Object.entries(report.rects)) {
+      assert.ok(rect.height > 0, `Expected ${name} to have positive height`);
+      assert.ok(rect.right <= report.innerWidth + 1, `Expected ${name} not to clip horizontally: right=${rect.right}, innerWidth=${report.innerWidth}`);
+    }
+    assert.equal(report.focusedCanvasBefore, true);
+    assert.equal(report.plainEscapeReachedCanvas, true);
+    assert.equal(report.afterCtrlAltEscape.activeId, 'release-focus');
+    assert.equal(report.afterCtrlAltEscape.blurCalls, 1);
+    assert.match(report.afterCtrlAltEscape.statusText, /released/i);
+    assert.equal(report.afterCtrlAltEscape.buttonText, 'Focus remote display');
+    assert.equal(report.afterCtrlAltEscape.leakedChord, false);
+    assert.equal(report.afterRestoreClick.activeTag, 'CANVAS');
+    assert.equal(report.afterRestoreClick.focusCalls, 2);
+    assert.match(report.afterRestoreClick.statusText, /Isolated computer/);
+    assert.equal(report.afterRestoreClick.buttonText, 'Release keyboard focus');
+    assert.equal(report.afterShiftEscape.activeId, 'release-focus');
+    assert.equal(report.afterShiftEscape.blurCalls, 2);
+    assert.equal(report.afterShiftEscape.leakedChord, false);
+    assert.equal(report.afterDisconnect.statusText, 'Disconnected');
+    assert.equal(report.afterDisconnect.buttonDisabled, false);
+  } finally {
+    cdp?.close();
+    const exited = chrome.exitCode !== null
+      ? Promise.resolve()
+      : new Promise<void>(resolve => {
+          chrome.once('close', () => resolve());
+          setTimeout(resolve, 2000);
+        });
+    chrome.kill('SIGKILL');
+    await exited;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 
 test('isolated graphical fixture serves owner and returns the same computer on handback', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'graphical-takeover-'));

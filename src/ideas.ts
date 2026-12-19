@@ -342,6 +342,7 @@ export function ideasTool(current: () => { dir: string }, now: () => number = Da
   return {
     name: 'ideas',
     label: 'Ideas board',
+    exposure: 'deferred' as const,
     description: 'Manage the ideas board (ideas.jsonl). Actions: add (title, why, repo, effort), list (optional status/day), approve (day + numbers from morning DM), update (id + status + worker/pr/note). doing needs worker; done needs a GitHub PR/commit URL in pr.',
     parameters: Type.Object({
       action: Type.Union([Type.Literal('add'), Type.Literal('list'), Type.Literal('approve'), Type.Literal('update')]),

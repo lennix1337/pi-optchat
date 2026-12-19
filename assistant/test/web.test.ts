@@ -139,3 +139,51 @@ test('task create replay is a conflict, never a second task', async () => fixtur
   assert.equal((await post()).status, 200); assert.equal((await post()).status, 409);
   assert.equal(f.store.list().tasks.length, 1);
 }));
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lum = (hex: string) => {
+    const clean = hex.replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+    const [r, g, b] = [0, 2, 4].map(offset => {
+      const s = parseInt(full.slice(offset, offset + 2), 16) / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [l1, l2] = [lum(hexA), lum(hexB)].sort((a, b) => b - a);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+test('assistant stylesheet separates --control-border from decorative --line with >= 3:1 contrast', async () => fixture(async f => {
+  const res = await f.request('/app/app.css');
+  assert.equal(res.status, 200);
+  const css = await res.text();
+  const [lightRoot, darkMedia, darkAttr] = css.split('\n');
+  const token = (line: string, name: string) => {
+    const match = line.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{3,6})`));
+    assert.ok(match, `missing --${name}`);
+    return match[1];
+  };
+
+  assert.equal(token(lightRoot, 'line'), '#d5d9d3');
+  assert.equal(token(lightRoot, 'control-border'), '#727b75');
+  for (const bg of ['paper', 'surface', 'wash']) {
+    assert.ok(contrastRatio(token(lightRoot, 'control-border'), token(lightRoot, bg)) >= 3, `light contrast on --${bg}`);
+  }
+  for (const darkLine of [darkMedia, darkAttr]) {
+    assert.equal(token(darkLine, 'line'), '#46554a');
+    assert.equal(token(darkLine, 'control-border'), '#75887b');
+    for (const bg of ['paper', 'surface', 'wash']) {
+      assert.ok(contrastRatio(token(darkLine, 'control-border'), token(darkLine, bg)) >= 3, `dark contrast on --${bg}`);
+    }
+  }
+
+  assert.match(css, /button, select, input, textarea \{[^}]*border: 1px solid var\(--control-border\)/);
+  assert.match(css, /\.button-link \{[^}]*border: 1px solid var\(--control-border\)/);
+  assert.match(css, /#preview-frame \{[^}]*border: 1px solid var\(--control-border\)/);
+  assert.match(css, /\* \{ scrollbar-color: var\(--control-border\) var\(--paper\)/);
+  assert.match(css, /\.masthead \{[^}]*border-bottom: 1px solid var\(--line\)/);
+  assert.match(css, /\.inbox \{[^}]*border-inline: 1px solid var\(--line\)/);
+  assert.match(css, /\.task \{[^}]*border-bottom: 1px solid var\(--line\)/);
+  assert.match(css, /footer \{ border-top: 1px solid var\(--line\)/);
+}));
