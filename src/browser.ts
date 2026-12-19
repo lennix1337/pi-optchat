@@ -32,10 +32,13 @@ h1{font:400 36px/1.15 "Iowan Old Style",Charter,Georgia,serif;margin:0 0 4px}
 h1 small{font-size:18px;color:var(--muted);margin-left:10px}
 .lede{color:var(--muted);margin:0 0 4px}
 .explain{font-size:14px;color:var(--muted);margin:16px 0 0;max-width:620px}
-.shape{display:flex;align-items:flex-end;gap:1px;height:84px;margin:36px 0 6px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shape{display:flex;align-items:flex-end;gap:1px;overflow-x:auto;padding:4px;margin:32px -4px 2px}
 .shape.dense{gap:0}
-.shape button{flex:1 1 0;min-width:0;border:0;padding:0;background:var(--bar-active);border-radius:1px;cursor:pointer}
-.shape button:hover,.shape button:focus-visible{background:var(--accent);outline:none}
+.shape button{position:relative;flex:1 0 24px;min-width:24px;min-height:24px;height:84px;border:0;padding:0;background:none;border-radius:1px;cursor:pointer}
+.shape button::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--h,6px);background:var(--bar-active);border-radius:1px}
+.shape button:hover::after,.shape button:focus-visible::after{background:var(--accent)}
+.shape button:focus-visible{position:relative;z-index:1}
 .axis{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
 .tabs{display:flex;gap:28px;margin:48px 0 8px;border-bottom:1px solid var(--rule)}
 .tabs button{background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:0 0 10px;font:inherit;color:var(--muted);cursor:pointer}
@@ -56,6 +59,7 @@ button.link,summary.link{background:none;border:0;padding:0;font:inherit;font-si
 button.link:hover,summary.link:hover{text-decoration:underline}
 summary.link{display:inline-block;list-style:none}
 summary.link::-webkit-details-marker{display:none}
+button.link{min-width:24px;min-height:24px;padding:2px 4px}
 .target{background:var(--hl);box-shadow:-12px 0 0 var(--hl),12px 0 0 var(--hl)}
 .search-label{display:block;margin:24px 0 6px;font-size:14px;font-weight:500;color:var(--ink)}
 input[type=search]{width:100%;margin:0 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--control-border);border-radius:10px;background:var(--paper);color:var(--ink)}
@@ -64,7 +68,7 @@ input[type=search]:focus{border-color:var(--accent);outline:2px solid var(--acce
 mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .path{margin-top:10px;font-size:13px;color:var(--muted)}
 .path .steps{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:6px}
-.path .steps button{font:inherit;font-size:12px;padding:2px 9px;border:1px solid var(--control-border);border-radius:99px;background:var(--paper);color:var(--ink);cursor:pointer}
+.path .steps button{font:inherit;font-size:12px;min-width:24px;min-height:24px;padding:3px 9px;border:1px solid var(--control-border);border-radius:99px;background:var(--paper);color:var(--ink);cursor:pointer}
 .path .steps button.on{border-color:var(--accent);color:var(--accent)}
 .peek{margin:8px 0 0;padding:10px 14px;background:var(--paper);border:1px solid var(--rule);border-radius:8px;font-size:14px;color:var(--ink)}
 .empty{color:var(--muted);margin-top:40px}
@@ -236,7 +240,7 @@ else {
   for (const p of D.view) {
     const s = $('button'), a = first(p);
     s.type = 'button';
-    s.style.height = (6 + 78 * p.l / top) + 'px';
+    s.style.setProperty('--h', (6 + 78 * p.l / top) + 'px');
     s.title = when(a, a + count(p) - 1) + ' · ' + count(p).toLocaleString() + (count(p) === 1 ? ' message' : ' messages');
     s.onclick = () => { show('view'); target(view.querySelector('[data-k="' + p.l + ':' + p.i + '"]')); };
     s.setAttribute('aria-label', s.title);
