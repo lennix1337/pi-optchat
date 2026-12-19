@@ -24,6 +24,10 @@ const PAGE = String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><me
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:780px;margin:0 auto;padding:64px 28px 160px}
+.skip{position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden}
+.skip:focus{position:fixed;left:16px;top:16px;width:auto;height:auto;padding:8px 14px;background:var(--paper);color:var(--ink);border:2px solid var(--accent);border-radius:6px;text-decoration:none;font-size:14px;font-weight:600;z-index:100;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+main:focus{outline:none}
+main:focus-visible{outline:2px solid var(--accent);outline-offset:6px;border-radius:4px}
 h1{font:400 36px/1.15 "Iowan Old Style",Charter,Georgia,serif;margin:0 0 4px}
 h1 small{font-size:18px;color:var(--muted);margin-left:10px}
 .lede{color:var(--muted);margin:0 0 4px}
@@ -33,9 +37,10 @@ h1 small{font-size:18px;color:var(--muted);margin-left:10px}
 .shape button{flex:1 1 0;min-width:0;border:0;padding:0;background:var(--bar);border-radius:1px;cursor:pointer}
 .shape button:hover,.shape button:focus-visible{background:var(--accent);outline:none}
 .axis{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
-nav{display:flex;gap:28px;margin:48px 0 8px;border-bottom:1px solid var(--rule)}
-nav button{background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:0 0 10px;font:inherit;color:var(--muted);cursor:pointer}
-nav button.on{color:var(--ink);border-color:var(--ink)}
+.tabs{display:flex;gap:28px;margin:48px 0 8px;border-bottom:1px solid var(--rule)}
+.tabs button{background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:0 0 10px;font:inherit;color:var(--muted);cursor:pointer}
+.tabs button.on,.tabs button[aria-selected=true]{color:var(--ink);border-color:var(--ink)}
+.tabs button:focus-visible,button.link:focus-visible,summary.link:focus-visible,.path .steps button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
 h2.day{font-size:12px;font-weight:600;line-height:1;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:44px 0 0;padding-bottom:10px;border-bottom:1px solid var(--rule)}
 .block,.msg{padding:18px 0;border-bottom:1px solid var(--rule)}
 .children .block,.children .msg{border-bottom:0;padding:12px 0}
@@ -47,11 +52,14 @@ h2.day{font-size:12px;font-weight:600;line-height:1;letter-spacing:.08em;text-tr
 .text{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
 .clamp{display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden}
 .children{margin:4px 0 0 2px;padding-left:20px;border-left:1px solid var(--rule)}
-button.link{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer}
-button.link:hover{text-decoration:underline}
+button.link,summary.link{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer}
+button.link:hover,summary.link:hover{text-decoration:underline}
+summary.link{display:inline-block;list-style:none}
+summary.link::-webkit-details-marker{display:none}
 .target{background:var(--hl);box-shadow:-12px 0 0 var(--hl),12px 0 0 var(--hl)}
-input[type=search]{width:100%;margin:24px 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--rule);border-radius:10px;background:var(--paper);color:var(--ink);outline:none}
-input[type=search]:focus{border-color:var(--bar)}
+.search-label{display:block;margin:24px 0 6px;font-size:14px;font-weight:500;color:var(--ink)}
+input[type=search]{width:100%;margin:0 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--rule);border-radius:10px;background:var(--paper);color:var(--ink);outline:none}
+input[type=search]:focus{border-color:var(--accent)}
 .count{font-size:14px;color:var(--muted);margin:0 0 8px}
 mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .path{margin-top:10px;font-size:13px;color:var(--muted)}
@@ -62,12 +70,15 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .empty{color:var(--muted);margin-top:40px}
 </style>
 <div class="wrap">
+<a class="skip" href="#content">Skip to main content</a>
 <header><h1>Memory <small id="profile"></small></h1><p class="lede" id="lede"></p>
 <p class="explain">Recent messages are kept one by one. Older ones are folded into summaries of 2, 4, 8 or more messages, so the whole history fits in what the model reads each turn. Open a summary to see the two halves it was made from, down to the original messages.</p>
-<div class="shape" id="shape"></div><div class="axis"><span id="from"></span><span>Each bar is one block the model sees. Taller bars fold more messages.</span><span>now</span></div></header>
-<nav><button id="tab-view" class="on">What the model sees</button><button id="tab-search">Search</button></nav>
-<main id="view"></main>
-<main id="search" hidden><input type="search" id="q" placeholder="Search every message" autocomplete="off"><p class="count" id="count"></p><div id="hits"></div></main>
+<section id="timeline" aria-label="Memory timeline"><div class="shape" id="shape"></div><div class="axis"><span id="from"></span><span>Each bar is one block the model sees. Taller bars fold more messages.</span><span>now</span></div></section></header>
+<div class="tabs" role="tablist" aria-label="Memory views"><button type="button" id="tab-view" role="tab" aria-selected="true" aria-controls="view" tabindex="0" class="on">What the model sees</button><button type="button" id="tab-search" role="tab" aria-selected="false" aria-controls="search" tabindex="-1">Search</button></div>
+<main id="content" tabindex="-1">
+<div id="view" role="tabpanel" aria-labelledby="tab-view"></div>
+<div id="search" role="tabpanel" aria-labelledby="tab-search" hidden><label class="search-label" for="q">Search every message</label><input type="search" id="q" placeholder="Search every message" autocomplete="off"><p class="count" id="count" aria-live="polite"></p><div id="hits"></div></div>
+</main>
 </div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
@@ -115,8 +126,17 @@ function message(e) {
   const text = body(e), el = $('div', 'msg ' + who(e)[1]), t = $('div', 'text clamp', text);
   el.dataset.k = '0:' + e.i; el.append(head(e), t);
   if (text.length > 600 || text.split('\n').length > 7) {
+    const tid = 'msg-text-' + e.i;
+    t.id = tid;
     const b = $('button', 'link', 'Show all');
-    b.onclick = () => { b.textContent = t.classList.toggle('clamp') ? 'Show all' : 'Show less'; };
+    b.type = 'button';
+    b.setAttribute('aria-expanded', 'false');
+    b.setAttribute('aria-controls', tid);
+    b.onclick = () => {
+      const clamped = t.classList.toggle('clamp');
+      b.textContent = clamped ? 'Show all' : 'Show less';
+      b.setAttribute('aria-expanded', String(!clamped));
+    };
     el.append(b);
   } else t.classList.remove('clamp');
   return el;
@@ -125,10 +145,16 @@ function message(e) {
 function leaf(p) {
   const e = D.root[p.i], n = nodes.get('0:' + p.i);
   if (!n || n.text === e.kind + ': ' + e.text) return message(e);
-  const el = $('article', 'block'), kids = $('div', 'children'), b = $('button', 'link', 'Show the original');
-  el.dataset.k = '0:' + p.i; kids.hidden = true;
-  el.append($('div', 'meta', who(e)[0] + ' · ' + when(p.i, p.i) + ' · shortened for the model'), $('p', 'summary', n.text), b, kids);
-  b.onclick = () => { if (!kids.childElementCount) kids.append(message(e)); kids.hidden = !kids.hidden; b.textContent = kids.hidden ? 'Show the original' : 'Close'; };
+  const el = $('article', 'block'), d = $('details'), sum = $('summary', 'link', 'Show the original'), kids = $('div', 'children');
+  el.dataset.k = '0:' + p.i;
+  const fill = () => { if (!kids.childElementCount) kids.append(message(e)); };
+  d.append(sum, kids);
+  d.addEventListener('toggle', () => {
+    if (d.open) fill();
+    sum.textContent = d.open ? 'Close' : 'Show the original';
+  });
+  el._open = () => { fill(); d.open = true; sum.textContent = 'Close'; return kids; };
+  el.append($('div', 'meta', who(e)[0] + ' · ' + when(p.i, p.i) + ' · shortened for the model'), $('p', 'summary', n.text), d);
   return el;
 }
 function block(p) {
@@ -137,38 +163,70 @@ function block(p) {
   el.dataset.k = p.l + ':' + p.i;
   el.append($('div', 'meta', when(a, a + count(p) - 1) + ' · ' + count(p).toLocaleString() + ' messages: ' + mix(a, a + count(p))));
   el.append(n ? $('p', 'summary', n.text) : $('p', 'summary pending', 'Not summarized yet.'));
-  const b = $('button', 'link', 'Open the two halves'), kids = $('div', 'children');
-  kids.hidden = true; b.onclick = () => open(el); el.append(b, kids);
+  const d = $('details'), sum = $('summary', 'link', 'Open the two halves'), kids = $('div', 'children');
+  d.append(sum, kids);
+  d.addEventListener('toggle', () => {
+    if (d.open) populate(el);
+    sum.textContent = d.open ? 'Close' : 'Open the two halves';
+  });
+  el.append(d);
   return el;
 }
-function open(el, force) {
-  const [l, i] = el.dataset.k.split(':').map(Number), kids = el.querySelector(':scope > .children'), b = el.querySelector(':scope > button.link');
+function populate(el) {
+  const [l, i] = el.dataset.k.split(':').map(Number), kids = el.querySelector(':scope > details > .children');
   if (!kids.childElementCount) kids.append(block({ l: l - 1, i: 2 * i }), block({ l: l - 1, i: 2 * i + 1 }));
-  kids.hidden = force === undefined ? !kids.hidden : !force;
-  b.textContent = kids.hidden ? 'Open the two halves' : 'Close';
+  return kids;
+}
+function open(el, force) {
+  const d = el.querySelector(':scope > details'), sum = d.querySelector(':scope > summary'), kids = populate(el);
+  d.open = force === undefined ? !d.open : Boolean(force);
+  sum.textContent = d.open ? 'Close' : 'Open the two halves';
   return kids;
 }
 const view = document.getElementById('view'), search = document.getElementById('search');
-function show(tab) {
+const tabs = [document.getElementById('tab-view'), document.getElementById('tab-search')];
+const tabNames = ['view', 'search'];
+function show(tab, focusTab) {
   view.hidden = tab !== 'view'; search.hidden = tab !== 'search';
-  document.getElementById('tab-view').classList.toggle('on', tab === 'view');
-  document.getElementById('tab-search').classList.toggle('on', tab === 'search');
-  if (tab === 'search') document.getElementById('q').focus();
+  tabs.forEach((t, idx) => {
+    const active = tabNames[idx] === tab;
+    t.classList.toggle('on', active);
+    t.setAttribute('aria-selected', String(active));
+    t.tabIndex = active ? 0 : -1;
+    t.setAttribute('tabindex', active ? '0' : '-1');
+  });
+  if (focusTab) tabs[tabNames.indexOf(tab)].focus();
+  else if (tab === 'search') document.getElementById('q').focus();
 }
-document.getElementById('tab-view').onclick = () => show('view');
-document.getElementById('tab-search').onclick = () => show('search');
+tabs.forEach((t, idx) => {
+  t.onclick = () => show(tabNames[idx]);
+  t.onkeydown = ev => {
+    let next = -1;
+    if (ev.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+    else if (ev.key === 'ArrowLeft') next = (idx + tabs.length - 1) % tabs.length;
+    else if (ev.key === 'Home') next = 0;
+    else if (ev.key === 'End') next = tabs.length - 1;
+    if (next < 0) return;
+    ev.preventDefault();
+    show(tabNames[next], true);
+  };
+});
 function target(el) { document.querySelectorAll('.target').forEach(x => x.classList.remove('target')); el.classList.add('target'); el.scrollIntoView({ block: 'center' }); }
 const holder = m => D.view.find(p => first(p) <= m && m < first(p) + count(p));
 function reveal(m) {
   show('view');
   const p = holder(m); let el = view.querySelector('[data-k="' + p.l + ':' + p.i + '"]');
   for (let k = p.l; k > 0; k--) el = open(el, true).querySelector(':scope > [data-k="' + (k - 1) + ':' + Math.floor(m / 2 ** (k - 1)) + '"]');
-  if (el.matches('article')) { const b = el.querySelector(':scope > button.link'); if (b.textContent !== 'Close') b.click(); el = el.querySelector('.children > .msg'); }
+  if (el.matches('article')) {
+    if (el._open) el._open();
+    else { const d = el.querySelector(':scope > details'); if (d) d.open = true; }
+    el = el.querySelector('.children > .msg');
+  }
   target(el);
 }
 
 document.getElementById('profile').textContent = D.profile;
-if (!D.root.length) { document.getElementById('lede').textContent = 'No messages yet.'; document.querySelector('.shape').remove(); document.querySelector('.axis').remove(); }
+if (!D.root.length) { document.getElementById('lede').textContent = 'No messages yet.'; document.getElementById('timeline')?.remove(); }
 else {
   const kb = n => Math.round(n / 1000).toLocaleString() + ' KB';
   document.getElementById('lede').textContent = D.root.length.toLocaleString() + ' messages since ' + day(at(0)) + '. The model sees them as ' + D.view.length.toLocaleString() + ' blocks, using ' + kb(D.size) + ' of its ' + kb(D.budget) + ' memory view.';
@@ -177,6 +235,7 @@ else {
   shape.classList.toggle('dense', D.view.length > 250);
   for (const p of D.view) {
     const s = $('button'), a = first(p);
+    s.type = 'button';
     s.style.height = (6 + 78 * p.l / top) + 'px';
     s.title = when(a, a + count(p) - 1) + ' · ' + count(p).toLocaleString() + (count(p) === 1 ? ' message' : ' messages');
     s.onclick = () => { show('view'); target(view.querySelector('[data-k="' + p.l + ':' + p.i + '"]')); };
@@ -201,16 +260,25 @@ function snippet(text, j, len) {
 function path(m) {
   const p = holder(m), wrap = $('div', 'path'), steps = $('div', 'steps'), peek = $('div', 'peek');
   wrap.append(p.l ? 'The model sees this inside a ' + count(p).toLocaleString() + '-message summary. Each step is one zoom:' : 'The model sees this message on its own.');
-  const go = $('button', 'link', 'Show in memory'); go.onclick = () => reveal(m);
+  const go = $('button', 'link', 'Show in memory'); go.type = 'button'; go.onclick = () => reveal(m);
   if (!p.l) { wrap.append(' ', go); return wrap; }
+  const pid = 'peek-' + m, stepButtons = [];
+  peek.id = pid;
   peek.hidden = true; go.style.marginLeft = '8px';
   for (let k = p.l; k >= 0; k--) {
     const i = Math.floor(m / 2 ** k), b = $('button', null, k ? (2 ** k).toLocaleString() + ' messages' : 'this message');
+    b.type = 'button';
+    b.setAttribute('aria-expanded', 'false');
+    b.setAttribute('aria-controls', pid);
     b.onclick = () => {
-      const on = !b.classList.contains('on'); steps.querySelectorAll('button').forEach(x => x.classList.remove('on'));
-      b.classList.toggle('on', on); peek.hidden = !on;
+      const on = !b.classList.contains('on');
+      stepButtons.forEach(x => { x.classList.remove('on'); x.setAttribute('aria-expanded', 'false'); });
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-expanded', String(on));
+      peek.hidden = !on;
       peek.textContent = (nodes.get(k + ':' + i) || { text: 'Not summarized yet.' }).text;
     };
+    stepButtons.push(b);
     steps.append(b);
     if (k) steps.append('›');
   }
