@@ -163,9 +163,11 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   const token = 'ghp_' + 'a'.repeat(36);
   await assert.rejects(poster.upload(file('vazou.md', `token: ${token}`)), /file_has_secret/);
   await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
+  await poster.upload(file('ilustrado.pdf', Buffer.concat([Buffer.alloc(9000), Buffer.from('Zq8XvB3kLmN0pR7tYw2HcJ5sDf9GaE4uQi6KoT1x')])));
+  assert.equal(sent.at(-1), 'ilustrado.pdf', 'random bytes in a binary (compressed images) are not a secret');
   const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
   await assert.rejects(poster.upload(big), /file_size_not_allowed/);
-  assert.equal(sent.length, 6, 'a refused file never reaches Slack');
+  assert.equal(sent.length, 7, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {
