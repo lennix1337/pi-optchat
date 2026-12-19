@@ -3,6 +3,7 @@ import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
 import { startInspection, stopInspection } from './inspection.js';
+import { focusOnTransition } from './focus.js';
 
 const $ = selector => document.querySelector(selector);
 let state;
@@ -52,6 +53,7 @@ function signedOut() {
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
   $('#setup').hidden = true; $('#task-list').hidden = false;
+  focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
   csrf = session.csrf; state = new PanelState(session.profileId);
@@ -70,7 +72,7 @@ async function start(session) {
   });
   if (uncertain()) notice('Resultado não confirmado. Atualize o histórico antes de repetir a ação.');
   await sync(true);
-  openDeepLink();
+  if (!openDeepLink()) focusOnTransition({ target: $('#page-heading') });
 }
 async function sync(manual = false) {
   if (!state || syncing) return;
@@ -122,6 +124,42 @@ function channelOptions() {
   toggle.hidden = !select.value;
   toggle.textContent = archive.has(select.value) ? 'Restaurar assunto' : 'Arquivar assunto';
 }
+function cardSignature(task, last) {
+  const channel = state.channels.get(task.taskId) ?? '';
+  const project = state.projects.get(task.taskId) ?? '';
+  const promptKey = `${task.taskId}:${task.revision}`;
+  const promptOptions = task.status === 'needs_input' ? (prompts.get(promptKey)?.options ?? null) : null;
+  const draft = task.status === 'needs_input' ? lifecycle.draft(task) : null;
+  const queued = task.status === 'needs_input'
+    ? queue.pending().filter(item => item.taskId === task.taskId).map(item => item.id)
+    : [];
+  return JSON.stringify([
+    task.revision,
+    task.inputRevision,
+    task.status,
+    task.title,
+    task.verification,
+    task.sourceEventId,
+    channel,
+    project,
+    last?.sequence ?? 0,
+    last?.observedAt ?? '',
+    last?.source?.actorId ?? '',
+    last?.evidence?.reference ?? '',
+    uncertain(),
+    mutationPending,
+    promptOptions,
+    draft ? [draft.revision, draft.inputRevision] : null,
+    queued,
+  ]);
+}
+function findByFocusKey(container, focusKey) {
+  if (!container || !focusKey) return null;
+  for (const node of container.querySelectorAll('[data-focus-key]')) {
+    if (node.dataset.focusKey === focusKey) return node;
+  }
+  return null;
+}
 function render() {
   if (!state) return;
   const key = `${state.revision}:${filter}:${$('#channel').value}:${$('#project').value}:${uncertain()}:${mutationPending}:${lifecycle.cursor}:${queue.pending().map(item => item.id).join()}:${[...archive.names].join()}`;
@@ -145,18 +183,52 @@ function render() {
     return task.status !== 'resolved';
   }).sort((a, b) => Number(attention(b)) - Number(attention(a)) || updated(b) - updated(a) || a.title.localeCompare(b.title, 'pt-BR'));
   const list = $('#task-list');
-  const focused = document.activeElement;
-  const focusedTask = focused?.matches('.response-form textarea') ? focused.closest('.task')?.dataset.taskId : undefined;
-  const selection = focusedTask ? [focused.selectionStart, focused.selectionEnd] : null;
-  list.replaceChildren(...visible.map(task => card(task, latest.get(task.taskId))));
-  if (focusedTask) {
-    const replacement = [...list.children].find(node => node.dataset.taskId === focusedTask)?.querySelector('.response-form textarea');
-    if (replacement) { replacement.focus(); replacement.setSelectionRange(...selection); }
+  const active = document.activeElement;
+  const focusInsideList = Boolean(active && list.contains(active));
+  const focusedCard = focusInsideList ? active.closest('.task') : null;
+  const focusedTaskId = focusedCard?.dataset.taskId;
+  const focusedKey = focusInsideList ? active.dataset?.focusKey : undefined;
+  const selection = focusInsideList && active.tagName === 'TEXTAREA' ? [active.selectionStart, active.selectionEnd] : null;
+  const visibleIds = new Set(visible.map(task => task.taskId));
+  const existingCards = new Map();
+  for (const child of [...list.children]) {
+    if (child.classList.contains('task') && child.dataset.taskId && visibleIds.has(child.dataset.taskId)) {
+      existingCards.set(child.dataset.taskId, child);
+    } else {
+      child.remove();
+    }
+  }
+  for (let i = 0; i < visible.length; i++) {
+    const task = visible[i];
+    const last = latest.get(task.taskId);
+    const sig = cardSignature(task, last);
+    const existing = existingCards.get(task.taskId);
+    const slot = list.children[i] ?? null;
+    if (existing && existing.dataset.signature === sig) {
+      if (slot !== existing) list.insertBefore(existing, slot);
+    } else {
+      const nextCard = card(task, last);
+      nextCard.dataset.signature = sig;
+      if (existing) {
+        existing.replaceWith(nextCard);
+        if (list.children[i] !== nextCard) list.insertBefore(nextCard, list.children[i] ?? null);
+      } else {
+        list.insertBefore(nextCard, slot);
+      }
+    }
   }
   if (!visible.length) {
     const empty = el('div', undefined, 'empty');
     empty.append(el('h2', filter === 'attention' ? 'Nenhuma decisão esperando.' : 'Nenhuma tarefa nesta vista.'), el('p', 'O estado mostrado vem deste perfil. Você pode mudar a vista ou colocar uma tarefa na fila.'));
     list.append(empty);
+  }
+  if (focusInsideList && !(active.isConnected && document.activeElement === active && !active.disabled)) {
+    const replacementCard = focusedTaskId ? [...list.children].find(node => node.dataset?.taskId === focusedTaskId) : null;
+    const replacementControl = findByFocusKey(replacementCard, focusedKey);
+    focusOnTransition({ target: [replacementControl, replacementCard], fallback: list });
+    if (replacementControl && document.activeElement === replacementControl && selection && typeof replacementControl.setSelectionRange === 'function') {
+      replacementControl.setSelectionRange(selection[0], selection[1]);
+    }
   }
   $('#more').hidden = !lifecycle.cursor;
   $('#more').disabled = syncing;
@@ -177,24 +249,29 @@ function card(task, last) {
   if (project) meta.append(el('span', PROJECT_NAMES[project] ?? project, `task-project project-${project}`));
   meta.append(el('span', `rev. ${task.revision}`));
   if (last) meta.append(el('span', `atualizado ${new Date(last.observedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`));
-  const heading = el('h3'); const link = el('a', task.title); link.href = taskLink(task.taskId); heading.append(link);
+  const heading = el('h3'); const link = el('a', task.title); link.href = taskLink(task.taskId); link.dataset.focusKey = 'title'; heading.append(link);
   article.tabIndex = -1;
   article.append(meta, heading);
 
   if (['assistant-client', 'draft-executor'].includes(last?.source.actorId) && last.evidence.reference !== '-') article.append(el('p', last.evidence.reference, 'task-note'));
   const verification = { verified: 'Verificado', not_verified: 'Resultado não verificado', blocked: 'Verificação bloqueada' };
   article.append(el('p', verification[task.verification], 'task-verification'));
-  const details = el('details'); details.append(el('summary', 'Identidade da tarefa'), el('p', `${task.taskId} · origem ${task.sourceEventId}`)); article.append(details);
+  const details = el('details'); const summary = el('summary', 'Identidade da tarefa'); summary.dataset.focusKey = 'details'; details.append(summary, el('p', `${task.taskId} · origem ${task.sourceEventId}`)); article.append(details);
   if (task.status === 'needs_input') article.append(responseForm(task));
   if (task.status === 'ready_for_review') article.append(el('p', 'Aceitar muda o estado da tarefa; não autoriza um envio nem verifica um efeito externo.', 'hint'));
   const controls = el('div', undefined, 'task-actions');
   for (const [nextStatus, label] of actions[task.status] ?? []) {
-    const button = el('button', label); button.disabled = uncertain() || mutationPending;
+    const button = el('button', label); button.disabled = uncertain() || mutationPending; button.dataset.focusKey = `action:${nextStatus}`;
     button.addEventListener('click', () => mutate(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { expectedRevision: task.revision, nextStatus }));
     controls.append(button);
   }
-  const evidence = el('button', 'Ver fontes');
-  evidence.addEventListener('click', () => { selectedTask = task.taskId; renderEvidence(); $('#evidence-heading').scrollIntoView({ block: 'nearest', behavior: 'auto' }); });
+  const evidence = el('button', 'Ver fontes'); evidence.dataset.focusKey = 'evidence';
+  evidence.addEventListener('click', () => {
+    selectedTask = task.taskId; renderEvidence();
+    const evidenceHeading = $('#evidence-heading');
+    evidenceHeading.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    focusOnTransition({ target: evidenceHeading, options: { preventScroll: true } });
+  });
   controls.append(evidence); article.append(controls); return article;
 }
 
@@ -205,8 +282,8 @@ function quickReplies(task) {
   if (!prompt?.options.length) return [];
   const group = el('div', undefined, 'quick-replies');
   group.setAttribute('role', 'group'); group.setAttribute('aria-label', `Respostas r\u00e1pidas ao pedido ${task.inputRevision}`);
-  for (const option of prompt.options) {
-    const button = el('button', option); button.type = 'button'; button.disabled = uncertain() || mutationPending;
+  for (const [index, option] of prompt.options.entries()) {
+    const button = el('button', option); button.type = 'button'; button.disabled = uncertain() || mutationPending; button.dataset.focusKey = `quick-reply:${index}`;
     button.addEventListener('click', () => mutate(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, { revision: task.revision, inputRevision: task.inputRevision, text: option }));
     group.append(button);
   }
@@ -225,10 +302,10 @@ function responseForm(task) {
   const id = `response-${crypto.randomUUID()}`;
   const draft = lifecycle.draft(task);
   const label = el('label', `Sua resposta · pedido ${draft.inputRevision}`); label.htmlFor = id;
-  const input = el('textarea'); input.id = id; input.required = true; input.maxLength = 4000; input.value = draft.text;
+  const input = el('textarea'); input.id = id; input.required = true; input.maxLength = 4000; input.value = draft.text; input.dataset.focusKey = 'response-text';
   input.addEventListener('input', () => lifecycle.saveDraft(task, input.value));
   const stale = draft.revision !== task.revision || draft.inputRevision !== task.inputRevision;
-  const button = el('button', mutationPending ? 'Enfileirar resposta' : 'Responder ao pedido atual', 'primary'); button.type = 'submit'; button.disabled = stale || uncertain();
+  const button = el('button', mutationPending ? 'Enfileirar resposta' : 'Responder ao pedido atual', 'primary'); button.type = 'submit'; button.disabled = stale || uncertain(); button.dataset.focusKey = 'response-submit';
   form.append(...quickReplies(task), label, input);
   const queued = queue.pending().filter(item => item.taskId === task.taskId);
   if (queued.length) {
@@ -236,7 +313,7 @@ function responseForm(task) {
     list.setAttribute('aria-label', 'Respostas na fila, na ordem em que você escreveu');
     for (const item of queued) {
       const entry = el('li', `Na fila: ${item.text}`);
-      const remove = el('button', 'Tirar da fila'); remove.type = 'button';
+      const remove = el('button', 'Tirar da fila'); remove.type = 'button'; remove.dataset.focusKey = `queued-remove:${item.id}`;
       remove.addEventListener('click', () => { queue.remove(item.id); renderedKey = undefined; render(); });
       entry.append(remove); list.append(entry);
     }
@@ -244,7 +321,7 @@ function responseForm(task) {
   }
   if (stale) {
     form.append(el('p', `Rascunho: pedido ${draft.inputRevision}, revisão da tarefa ${draft.revision}. Pedido atual: ${task.inputRevision}, revisão da tarefa ${task.revision}. Revise o pedido atual antes de vincular este texto a ele.`, 'hint'));
-    const review = el('button', 'Revisar pedido atual'); review.type = 'button';
+    const review = el('button', 'Revisar pedido atual'); review.type = 'button'; review.dataset.focusKey = 'rebase-draft';
     review.addEventListener('click', () => {
       const current = state.tasks.get(task.taskId);
       if (!current || current.revision !== task.revision || current.inputRevision !== task.inputRevision || current.status !== 'needs_input') {
@@ -356,9 +433,9 @@ window.addEventListener('storage', event => {
 });
 function openDeepLink() {
   const taskId = deepLinkTask(location.hash);
-  if (!taskId || !state) return;
+  if (!taskId || !state) return false;
   const task = state.tasks.get(taskId);
-  if (!task) { notice('A tarefa do link não está carregada neste perfil. Carregue mais tarefas ou confira o link.'); return; }
+  if (!task) { notice('A tarefa do link não está carregada neste perfil. Carregue mais tarefas ou confira o link.'); return false; }
   const channel = state.channels.get(taskId);
   filter = 'all'; if (task.status === 'resolved') filter = 'archive';
   if ($('#channel').value && $('#channel').value !== channel) $('#channel').value = '';
@@ -366,12 +443,14 @@ function openDeepLink() {
   updateFilters(); renderedKey = undefined; render();
   selectedTask = taskId; renderEvidence();
   const node = [...$('#task-list').children].find(child => child.dataset.taskId === taskId);
-  node?.focus(); node?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  node?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  return focusOnTransition({ target: node, options: { preventScroll: true } });
 }
 window.addEventListener('hashchange', openDeepLink);
 const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
   $('#setup').hidden = false; $('#task-list').hidden = true; $('#more').hidden = true;
+  focusOnTransition({ target: $('#setup-heading') });
   $('#setup-list').replaceChildren(el('li', 'Verificando localmente\u2026'));
   void showFleet();
   let body;
@@ -404,7 +483,10 @@ async function showFleet() {
   }));
 }
 $('#open-setup').addEventListener('click', () => void showSetup());
-$('#close-setup').addEventListener('click', () => { $('#setup').hidden = true; $('#task-list').hidden = false; renderedKey = undefined; render(); });
+$('#close-setup').addEventListener('click', () => {
+  $('#setup').hidden = true; $('#task-list').hidden = false; renderedKey = undefined; render();
+  focusOnTransition({ target: $('#open-setup'), fallback: $('#page-heading') });
+});
 $('#archive-channel').addEventListener('click', () => {
   const name = $('#channel').value; if (!name) return;
   if (archive.has(name)) { archive.restore(name); notice(`Assunto ${name} restaurado na lista.`); }

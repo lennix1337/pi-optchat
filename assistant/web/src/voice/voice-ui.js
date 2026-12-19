@@ -1,5 +1,6 @@
 import { VoiceDraft, voiceMessages } from './voice.js';
 import { browserMedia, localVoiceProvider } from './media.js';
+import { focusOnTransition } from '../focus.js';
 
 const $ = selector => document.querySelector(selector);
 const stateMessages = {
@@ -34,9 +35,24 @@ export function stopVoice() {
   draft = undefined;
   $('#voice-review').hidden = true; $('#voice-transcript').value = '';
 }
+function isInsideVoice(active) {
+  if (!active) return false;
+  const voice = $('.voice');
+  if (voice && typeof voice.contains === 'function') return voice.contains(active);
+  return [$('#voice-record'), $('#voice-stop'), $('#voice-cancel'), $('#voice-transcript'), $('#voice-discard')].includes(active);
+}
+function isHiddenOrDisabled(active) {
+  if (!active) return true;
+  if (active.disabled || active.hidden) return true;
+  if (typeof active.closest === 'function' && active.closest('[hidden]')) return true;
+  if ($('#voice-review')?.hidden && typeof $('#voice-review').contains === 'function' && $('#voice-review').contains(active)) return true;
+  return false;
+}
 function render() {
   if (!draft) return;
   const blocked = draft.status?.state !== 'available';
+  const active = document.activeElement;
+  const activeInVoice = isInsideVoice(active);
   $('#voice-status').textContent = (draft.reason && voiceMessages[draft.reason]) || (blocked ? voiceMessages.provider_unavailable : stateMessages[draft.state]);
   $('#voice-record').disabled = blocked || !['idle', 'blocked', 'cancelled', 'failed', 'sent'].includes(draft.state);
   $('#voice-stop').hidden = !['recording', 'captured'].includes(draft.state);
@@ -44,6 +60,18 @@ function render() {
   $('#voice-cancel').hidden = !['requesting', 'recording', 'captured', 'transcribing'].includes(draft.state);
   $('#voice-review').hidden = !['review', 'confirmed', 'sending'].includes(draft.state);
   if (draft.state === 'review' && document.activeElement !== $('#voice-transcript')) $('#voice-transcript').value = draft.transcript;
+  if (activeInVoice && (isHiddenOrDisabled(active) || document.activeElement !== active)) {
+    const heading = $('#voice-heading');
+    if (draft.state === 'recording' || draft.state === 'captured') {
+      focusOnTransition({ target: [$('#voice-stop'), $('#voice-cancel')], fallback: heading });
+    } else if (draft.state === 'requesting' || draft.state === 'transcribing') {
+      focusOnTransition({ target: $('#voice-cancel'), fallback: heading });
+    } else if (draft.state === 'review') {
+      focusOnTransition({ target: $('#voice-transcript'), fallback: heading });
+    } else {
+      focusOnTransition({ target: $('#voice-record'), fallback: heading });
+    }
+  }
 }
 async function act(operation) {
   if (!draft) return;

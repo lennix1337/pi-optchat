@@ -14,7 +14,9 @@ class BrowserElement {
   hidden = false;
   onclick?: () => void;
   style: Record<string, string> = {};
+  tabIndex = 0;
   title = '';
+  events: string[] = [];
   private text = '';
   constructor(readonly tagName: string) {}
   get textContent() { return this.text + this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
@@ -36,12 +38,24 @@ class BrowserElement {
   }
   append(...values: Array<BrowserElement | string>) { this.children.push(...values); }
   setAttribute(_name: string, _value: string) {}
+  matches(selector: string) { return this.tagName === selector; }
+  click() { this.onclick?.(); }
+  scrollIntoView(options?: unknown) { this.events.push(`scroll:${JSON.stringify(options ?? null)}`); }
+  focus(options?: unknown) { this.events.push(`focus:${JSON.stringify(options ?? null)}`); }
   querySelector(selector: string): BrowserElement | undefined {
+    const keyMatch = /^\[data-k="([^"]+)"\]$/.exec(selector);
+    if (keyMatch) return this.children.find((value): value is BrowserElement => value instanceof BrowserElement && value.dataset.k === keyMatch[1]);
     const [parent, child] = selector.split(' > ');
     if (parent === ':scope') {
+      const childKey = /^\[data-k="([^"]+)"\]$/.exec(child);
+      if (childKey) return this.children.find((value): value is BrowserElement => value instanceof BrowserElement && value.dataset.k === childKey[1]);
       const [tag, cls] = child.split('.');
       return this.children.find((value): value is BrowserElement => value instanceof BrowserElement
         && (!tag || value.tagName === tag) && (!cls || value.classList.contains(cls)));
+    }
+    if (parent === '.children' && child === '.msg') {
+      const kids = this.children.find((value): value is BrowserElement => value instanceof BrowserElement && value.classList.contains('children'));
+      return kids?.children.find((value): value is BrowserElement => value instanceof BrowserElement && value.classList.contains('msg'));
     }
     return undefined;
   }
@@ -56,6 +70,7 @@ function render(memory: Memory) {
   const elements = new Map<string, BrowserElement>();
   const document = {
     createElement: (tag: string) => new BrowserElement(tag),
+    querySelectorAll: () => [],
     getElementById: (id: string) => {
       let element = elements.get(id);
       if (!element) { element = new BrowserElement('div'); elements.set(id, element); }
@@ -142,5 +157,42 @@ test('memory browser shows a tagged background message as a report, not as the u
     assert.equal(who({ kind: 'user', text: '[web-search-results] 3 results.' })[0], 'Subagent');
     assert.equal(who({ kind: 'user', text: 'Fix [the] bug.' })[0], 'You');
     assert.equal(who({ kind: 'user', text: '[Historical Claude Code message]\nHi' })[0], 'You');
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('memory browser reveal sets tabIndex = -1 and focuses target message after scrollIntoView', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {}, 1);
+  try {
+    memory.append('user', 'First searchable needle message.');
+    memory.append('talk', 'Second message in memory.');
+    await memory.settle(undefined, 'tree');
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    assert.match(html, /:focus-visible\{outline:/);
+    const [, data] = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/) ?? [];
+    const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)];
+    const script = scripts.at(-1)?.[1];
+    assert.ok(data && script);
+    const elements = new Map<string, BrowserElement>();
+    const document = {
+      createElement: (tag: string) => new BrowserElement(tag),
+      querySelectorAll: () => [],
+      getElementById: (id: string) => {
+        let element = elements.get(id);
+        if (!element) { element = new BrowserElement('div'); elements.set(id, element); }
+        return element;
+      },
+    };
+    document.getElementById('data').textContent = data;
+    const reveal = new Function('document', `${script}\nreturn reveal;`)(document) as (m: number) => void;
+    reveal(0);
+    assert.equal(document.getElementById('view').hidden, false);
+    assert.equal(document.getElementById('search').hidden, true);
+    const parent = document.getElementById('view').children.find(child => child instanceof BrowserElement && child.dataset.k === '1:0') as BrowserElement;
+    const targetMsg = parent.querySelector(':scope > .children')?.children[0] as BrowserElement;
+    assert.ok(targetMsg instanceof BrowserElement);
+    assert.equal(targetMsg.tabIndex, -1);
+    assert.equal(targetMsg.classList.contains('target'), true);
+    assert.deepEqual(targetMsg.events, ['scroll:{"block":"center"}', 'focus:{"preventScroll":true}']);
   } finally { await memory.close(); removeDir(dir); }
 });

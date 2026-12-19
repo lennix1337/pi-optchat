@@ -50,6 +50,7 @@ h2.day{font-size:12px;font-weight:600;line-height:1;letter-spacing:.08em;text-tr
 button.link{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer}
 button.link:hover{text-decoration:underline}
 .target{background:var(--hl);box-shadow:-12px 0 0 var(--hl),12px 0 0 var(--hl)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 input[type=search]{width:100%;margin:24px 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--rule);border-radius:10px;background:var(--paper);color:var(--ink);outline:none}
 input[type=search]:focus{border-color:var(--bar)}
 .count{font-size:14px;color:var(--muted);margin:0 0 8px}
@@ -157,7 +158,13 @@ function show(tab) {
 }
 document.getElementById('tab-view').onclick = () => show('view');
 document.getElementById('tab-search').onclick = () => show('search');
-function target(el) { document.querySelectorAll('.target').forEach(x => x.classList.remove('target')); el.classList.add('target'); el.scrollIntoView({ block: 'center' }); }
+function focusTarget(el) {
+  if (!el) return;
+  el.tabIndex = -1;
+  if (typeof el.focus !== 'function') return;
+  try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+}
+function target(el) { if (!el) return; document.querySelectorAll('.target').forEach(x => x.classList.remove('target')); el.classList.add('target'); el.scrollIntoView({ block: 'center' }); focusTarget(el); }
 const holder = m => D.view.find(p => first(p) <= m && m < first(p) + count(p));
 function reveal(m) {
   show('view');
