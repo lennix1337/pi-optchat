@@ -20,7 +20,7 @@ export function exportBrowser(memory: Memory, profile: string, directory = memor
 
 const PAGE = String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OptChat memory</title>
 <style>
-:root{--bg:#f7f3ea;--paper:#fffdf8;--ink:#2a2723;--muted:#6b6357;--rule:#e4dccd;--accent:#7d5630;--bar:#d5c7ad;--you:#3f6380;--talk:#2a2723;--work:#4c6a41;--tool:#6b6357;--note:#80601f;--hl:#f6e7c1}
+:root{--bg:#f7f3ea;--paper:#fffdf8;--ink:#2a2723;--muted:#6b6357;--rule:#e4dccd;--control-border:#877a66;--accent:#7d5630;--bar:#d5c7ad;--bar-active:#847763;--you:#3f6380;--talk:#2a2723;--work:#4c6a41;--tool:#6b6357;--note:#80601f;--hl:#f6e7c1}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:780px;margin:0 auto;padding:64px 28px 160px}
@@ -34,7 +34,7 @@ h1 small{font-size:18px;color:var(--muted);margin-left:10px}
 .explain{font-size:14px;color:var(--muted);margin:16px 0 0;max-width:620px}
 .shape{display:flex;align-items:flex-end;gap:1px;height:84px;margin:36px 0 6px}
 .shape.dense{gap:0}
-.shape button{flex:1 1 0;min-width:0;border:0;padding:0;background:var(--bar);border-radius:1px;cursor:pointer}
+.shape button{flex:1 1 0;min-width:0;border:0;padding:0;background:var(--bar-active);border-radius:1px;cursor:pointer}
 .shape button:hover,.shape button:focus-visible{background:var(--accent);outline:none}
 .axis{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
 .tabs{display:flex;gap:28px;margin:48px 0 8px;border-bottom:1px solid var(--rule)}
@@ -58,13 +58,13 @@ summary.link{display:inline-block;list-style:none}
 summary.link::-webkit-details-marker{display:none}
 .target{background:var(--hl);box-shadow:-12px 0 0 var(--hl),12px 0 0 var(--hl)}
 .search-label{display:block;margin:24px 0 6px;font-size:14px;font-weight:500;color:var(--ink)}
-input[type=search]{width:100%;margin:0 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--rule);border-radius:10px;background:var(--paper);color:var(--ink);outline:none}
-input[type=search]:focus{border-color:var(--accent)}
+input[type=search]{width:100%;margin:0 0 8px;padding:12px 16px;font:inherit;border:1px solid var(--control-border);border-radius:10px;background:var(--paper);color:var(--ink)}
+input[type=search]:focus{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:2px}
 .count{font-size:14px;color:var(--muted);margin:0 0 8px}
 mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .path{margin-top:10px;font-size:13px;color:var(--muted)}
 .path .steps{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:6px}
-.path .steps button{font:inherit;font-size:12px;padding:2px 9px;border:1px solid var(--rule);border-radius:99px;background:var(--paper);color:var(--ink);cursor:pointer}
+.path .steps button{font:inherit;font-size:12px;padding:2px 9px;border:1px solid var(--control-border);border-radius:99px;background:var(--paper);color:var(--ink);cursor:pointer}
 .path .steps button.on{border-color:var(--accent);color:var(--accent)}
 .peek{margin:8px 0 0;padding:10px 14px;background:var(--paper);border:1px solid var(--rule);border-radius:8px;font-size:14px;color:var(--ink)}
 .empty{color:var(--muted);margin-top:40px}

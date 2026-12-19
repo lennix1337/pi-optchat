@@ -126,15 +126,26 @@ export function mostDue(view: readonly Part[], total: number, built: (part: Part
 
 
 
-class Sawtooth {
+function digits(n: number) {
+  let count = 1;
+  for (let v = n; v >= 10; v = Math.floor(v / 10)) count++;
+  return count;
+}
+
+export class Sawtooth {
   readonly parts: Part[] = [];
   private measured = 0;
   merging = false;
-  constructor(private readonly high: number, private readonly low: number, private readonly node: (part: Part) => Summary | undefined,
+  constructor(private readonly high: number, private readonly low: number,
+    private readonly hasNode: (l: number, i: number) => boolean,
+    private readonly nodeSize: (l: number, i: number) => number | undefined,
     private readonly unbuilt: (i: number) => string, private readonly ceiling = high) {}
-  private lineSize(part: Part) { return bytes(`${start(part)}+${2 ** part.l}|\n`) + (this.node(part)?.size ?? bytes(this.unbuilt(part.i))); }
+  private lineSize(l: number, i: number) {
+    const span = 2 ** l;
+    return digits(i * span) + digits(span) + 3 + (this.nodeSize(l, i) ?? bytes(this.unbuilt(i)));
+  }
   get size() { return VIEW_FRAME_BYTES + this.measured + (this.parts.length ? 0 : 1); }
-  push(part: Part) { this.parts.push(part); this.measured += this.lineSize(part); }
+  push(part: Part) { this.parts.push(part); this.measured += this.lineSize(part.l, part.i); }
 
   covering(at: number): Part | undefined {
     for (let lo = 0, hi = this.parts.length - 1; lo <= hi;) {
@@ -149,18 +160,140 @@ class Sawtooth {
 
   resized(part: Part, delta: number) { if (this.parts.some(p => p.l === part.l && p.i === part.i)) this.measured += delta; }
 
-  built(i: number) { if (this.covering(i)?.l === 0) this.measured += this.node({ l: 0, i })!.size - bytes(this.unbuilt(i)); }
+  built(i: number) { if (this.covering(i)?.l === 0) this.measured += this.nodeSize(0, i)! - bytes(this.unbuilt(i)); }
 
   fit(total: number, force = false, cold = false) {
     const lines = this.parts.length;
     if (force || this.size > (cold ? this.high : this.ceiling)) this.merging = true;
-    for (let best: number; this.merging && this.size > this.low && (best = mostDue(this.parts, total, part => !!this.node(part))) >= 0;) {
-      const a = this.parts[best], b = this.parts[best + 1], parent = { l: a.l + 1, i: a.i / 2 };
-      this.measured += this.lineSize(parent) - this.lineSize(a) - this.lineSize(b);
-      this.parts.splice(best, 2, parent);
+    if (!this.merging || this.size <= this.low || lines < 2) {
+      if (this.size <= this.low) this.merging = false;
+      return false;
     }
+
+    const maxNodes = lines * 2 - 1;
+    const nodeL = new Int32Array(maxNodes);
+    const nodeI = new Float64Array(maxNodes);
+    const nodePrev = new Int32Array(maxNodes);
+    const nodeNext = new Int32Array(maxNodes);
+    const nodeAlive = new Uint8Array(maxNodes);
+    for (let k = 0; k < lines; k++) {
+      const p = this.parts[k];
+      nodeL[k] = p.l;
+      nodeI[k] = p.i;
+      nodePrev[k] = k - 1;
+      nodeNext[k] = k + 1 < lines ? k + 1 : -1;
+      nodeAlive[k] = 1;
+    }
+
+    const heapCap = lines >> 1;
+    const heapLeft = new Int32Array(heapCap);
+    const heapRight = new Int32Array(heapCap);
+    const heapAge = new Float64Array(heapCap);
+    const heapStart = new Float64Array(heapCap);
+    let heapSize = 0;
+
+    const better = (ageA: number, startA: number, ageB: number, startB: number) =>
+      ageA > ageB || (ageA === ageB && startA < startB);
+
+    const pushPair = (left: number, right: number) => {
+      const l = nodeL[left];
+      if (l !== nodeL[right]) return;
+      const aI = nodeI[left], bI = nodeI[right];
+      if (aI % 2 || bI !== aI + 1) return;
+      if (!this.hasNode(l + 1, aI / 2)) return;
+      const span = 2 ** l;
+      const pos = aI * span;
+      const age = (total - (bI * span + span - 1)) / span;
+      let idx = heapSize++;
+      while (idx > 0) {
+        const parent = (idx - 1) >> 1;
+        const pAge = heapAge[parent], pStart = heapStart[parent];
+        if (!better(age, pos, pAge, pStart)) break;
+        heapLeft[idx] = heapLeft[parent];
+        heapRight[idx] = heapRight[parent];
+        heapAge[idx] = pAge;
+        heapStart[idx] = pStart;
+        idx = parent;
+      }
+      heapLeft[idx] = left;
+      heapRight[idx] = right;
+      heapAge[idx] = age;
+      heapStart[idx] = pos;
+    };
+
+    for (let k = 0; k + 1 < lines; k++) pushPair(k, k + 1);
+
+    let head = 0;
+    let nextId = lines;
+    let merged = 0;
+
+    while (this.size > this.low && heapSize > 0) {
+      const left = heapLeft[0], right = heapRight[0];
+      const last = --heapSize;
+      if (last > 0) {
+        const lLeft = heapLeft[last], lRight = heapRight[last], lAge = heapAge[last], lStart = heapStart[last];
+        let idx = 0;
+        for (;;) {
+          let best = idx;
+          let bestAge = lAge, bestStart = lStart;
+          const c1 = idx * 2 + 1;
+          if (c1 < last && better(heapAge[c1], heapStart[c1], bestAge, bestStart)) {
+            best = c1; bestAge = heapAge[c1]; bestStart = heapStart[c1];
+          }
+          const c2 = c1 + 1;
+          if (c2 < last && better(heapAge[c2], heapStart[c2], bestAge, bestStart)) {
+            best = c2;
+          }
+          if (best === idx) break;
+          heapLeft[idx] = heapLeft[best];
+          heapRight[idx] = heapRight[best];
+          heapAge[idx] = heapAge[best];
+          heapStart[idx] = heapStart[best];
+          idx = best;
+        }
+        heapLeft[idx] = lLeft;
+        heapRight[idx] = lRight;
+        heapAge[idx] = lAge;
+        heapStart[idx] = lStart;
+      }
+
+      if (!nodeAlive[left] || !nodeAlive[right]) continue;
+
+      const aL = nodeL[left], aI = nodeI[left], bI = nodeI[right];
+      const pL = aL + 1, pI = aI / 2;
+      this.measured += this.lineSize(pL, pI) - this.lineSize(aL, aI) - this.lineSize(aL, bI);
+
+      nodeAlive[left] = 0;
+      nodeAlive[right] = 0;
+      const p = nextId++;
+      const prev = nodePrev[left];
+      const next = nodeNext[right];
+      nodeL[p] = pL;
+      nodeI[p] = pI;
+      nodePrev[p] = prev;
+      nodeNext[p] = next;
+      nodeAlive[p] = 1;
+      if (prev >= 0) nodeNext[prev] = p; else head = p;
+      if (next >= 0) nodePrev[next] = p;
+      merged++;
+
+      if (pI % 2 === 0) {
+        if (next >= 0) pushPair(p, next);
+      } else if (prev >= 0) {
+        pushPair(prev, p);
+      }
+    }
+
+    if (merged > 0) {
+      let out = 0;
+      for (let id = head; id >= 0; id = nodeNext[id]) {
+        this.parts[out++] = id < lines ? this.parts[id] : { l: nodeL[id], i: nodeI[id] };
+      }
+      this.parts.length = out;
+    }
+
     if (this.size <= this.low) this.merging = false;
-    return this.parts.length < lines;
+    return merged > 0;
   }
 }
 function object(value: unknown): value is Record<string, unknown> {
@@ -275,10 +408,24 @@ class ColdTreeMap implements Map<number, Summary> {
   get size() { return this.warm.size + this.coldCount; }
   get warmSize() { return this.warm.size; }
   get coldSize() { return this.coldCount; }
+  get levelCount() { return this.coldLevels.length; }
+  coldLevel(l: number): Uint32Array | undefined { return this.coldLevels[l]; }
   warmValues() { return this.warm.values(); }
   hasPart(l: number, i: number) {
     if (this.warm.has(l * 2 ** 40 + i)) return true;
     return l >= 0 && l < this.coldLevels.length && i >= 0 && i < (this.coldLevels[l]?.length ?? 0) && this.coldLevels[l][i] !== 0;
+  }
+  partSize(l: number, i: number): number | undefined {
+    const w = this.warm.get(l * 2 ** 40 + i);
+    if (w !== undefined) return w.size;
+    if (l >= 0 && l < this.coldLevels.length) {
+      const level = this.coldLevels[l];
+      if (level && i >= 0 && i < level.length) {
+        const v = level[i];
+        if (v !== 0) return v - 1;
+      }
+    }
+    return undefined;
   }
   has(k: number) {
     if (this.warm.has(k)) return true;
@@ -451,8 +598,8 @@ export class Memory {
   constructor(source: string | { directory: string; store: Store; saved: Saved }, private readonly compress: Compressor,
     private readonly warn: (s: string) => void = console.error,
     readonly budget = VIEW, private readonly jobs = 8, private readonly retryMs?: number, defer = 1, initializeLater = false) {
-    this.chat = new Sawtooth(budget, budget / 2, part => this.node(part), i => this.unbuiltText(i), budget * Math.max(1, defer));
-    this.compaction = new Sawtooth(budget / 4, budget / 8, part => this.node(part), i => this.unbuiltText(i));
+    this.chat = new Sawtooth(budget, budget / 2, (l, i) => this.hasNode(l, i), (l, i) => this.nodeSize(l, i), i => this.unbuiltText(i), budget * Math.max(1, defer));
+    this.compaction = new Sawtooth(budget / 4, budget / 8, (l, i) => this.hasNode(l, i), (l, i) => this.nodeSize(l, i), i => this.unbuiltText(i));
     let saved: Saved;
     if (typeof source === 'string') { const store = new FileStore(source, warn); this.directory = source; this.store = store; this.tree = new ColdTreeMap(store); saved = store.load(HOT_TEXTS, HOT_TEXT_BYTES); }
     else { ({ directory: this.directory, store: this.store, saved } = source); this.tree = new ColdTreeMap(this.store); }
@@ -498,34 +645,53 @@ export class Memory {
       this.schedule();
       return;
     }
-    for (const node of this.tree.values()) { this.queueParent(node); yield; }
+    let step = 0;
+    for (const node of this.tree.warmValues()) { this.queueParentPart(node.l, node.i); if ((++step & 255) === 0) yield; }
+    for (let l = 0; l < this.tree.levelCount; l++) {
+      const level = this.tree.coldLevel(l);
+      if (!level) continue;
+      for (let i = 0; i < level.length; i++) {
+        if (level[i] !== 0) {
+          this.queueParentPart(l, i);
+          if ((++step & 255) === 0) yield;
+        }
+      }
+    }
     for (let i = 0; i < this.root.length; i++) {
-      if (!this.node({ l: 0, i })) {
+      if (!this.hasNode(0, i)) {
         this.unbuilt.add(i);
         const entry = this.root[i];
         if (Object.getOwnPropertyDescriptor(entry, 'text')?.writable) this.unbuiltHotBytes += bytes(entry.text);
       }
-      yield;
+      if ((i & 255) === 0) yield;
     }
     this.chillHot();
+    yield;
 
     const loaded = this.load(saved.view);
     for (const part of this.view) this.compaction.push(part);
     this.compaction.fit(loaded, true);
     for (let i = loaded; i < this.root.length; i++) { this.push(i); this.fit(i + 1); yield; }
     this.fit(); this.save();
+    yield;
     yield* this.chillTree();
     this.schedule();
   }
   /** Summaries outside the shown views are read back from disk when needed instead of held as text. */
   private *chillTree(): Generator<void, void> {
     if (!this.store.hasNode) return;
-    const shown = new Set([...this.chat.parts, ...this.compaction.parts].map(key));
+    const shown = new Set<number>();
     let step = 0;
-    for (const [id, node] of this.tree) {
-      if (shown.has(id)) {
-        if (node instanceof ColdSummary) this.tree.set(id, { l: node.l, i: node.i, text: node.text, size: node.size });
-      } else if (Object.getOwnPropertyDescriptor(node, 'text')?.writable && this.store.hasNode(node.l, node.i)) {
+    for (const part of [...this.chat.parts, ...this.compaction.parts]) {
+      const id = key(part);
+      if (shown.has(id)) continue;
+      shown.add(id);
+      const node = this.tree.get(id);
+      if (node instanceof ColdSummary) this.tree.set(id, { l: node.l, i: node.i, text: node.text, size: node.size });
+      if ((++step & 63) === 0) yield;
+    }
+    for (const node of [...this.tree.warmValues()]) {
+      if (!shown.has(key(node)) && Object.getOwnPropertyDescriptor(node, 'text')?.writable && this.store.hasNode(node.l, node.i)) {
         this.tree.setCold(node.l, node.i, node.size);
       }
       if ((++step & 255) === 0) yield;
@@ -758,6 +924,16 @@ export class Memory {
     if (last) this.changeHidden(this.batches.slice(0, -1), seq);
     return last;
   }
+  private canPersistPart(l: number, i: number): boolean {
+    if (!this.hasHidden) return true;
+    return this.canPersist({ l, i });
+  }
+  private hasNode(l: number, i: number): boolean {
+    return this.canPersistPart(l, i) ? this.tree.hasPart(l, i) : this.projected.has(l * 2 ** 40 + i);
+  }
+  private nodeSize(l: number, i: number): number | undefined {
+    return this.canPersistPart(l, i) ? this.tree.partSize(l, i) : this.projected.get(l * 2 ** 40 + i)?.size;
+  }
   node(part: Part) { return (this.canPersist(part) ? this.tree : this.projected).get(key(part)); }
   *visibleNodes() {
     for (const node of this.tree.values()) if (this.canPersist(node)) yield node;
@@ -817,7 +993,7 @@ export class Memory {
     for (const value of saved) {
       const [l, i] = Array.isArray(value) ? value : [];
       const part = { l, i };
-      if (!Number.isSafeInteger(l) || !Number.isSafeInteger(i) || l < 0 || start(part) !== covered || end(part) > this.root.length || (l > 0 && !this.node(part)))
+      if (!Number.isSafeInteger(l) || !Number.isSafeInteger(i) || l < 0 || start(part) !== covered || end(part) > this.root.length || (l > 0 && !this.hasNode(l, i)))
         return rebuild();
       parts.push(part); covered = end(part);
     }
@@ -836,7 +1012,7 @@ export class Memory {
   private push(i: number) {
     const part = { l: 0, i };
     this.chat.push(part); this.compaction.push(part);
-    if (!this.node(part)) this.unbuilt.add(i);
+    if (!this.hasNode(0, i)) this.unbuilt.add(i);
   }
   get view(): readonly Part[] { return this.chat.parts; }
   /** Cache a displayed summary so repeated renders do not reread it from disk. */
@@ -1062,9 +1238,15 @@ export class Memory {
     for (const p of this.compaction.parts) { if (end(p) > boundary || !this.node(p)) break; lines.push(`${start(p)}+${2 ** p.l}|${flat(this.text(p))}`); }
     return `${VIEW_OPEN}${lines.join('\n')}\n</chat>`;
   }
+  private queueParentPart(l: number, i: number) {
+    const pL = l + 1, pI = Math.floor(i / 2);
+    const span = 2 ** pL, pStart = pI * span;
+    if (!this.isHidden(pStart, pStart + span) && !this.hasNode(pL, pI) && this.hasNode(l, i % 2 ? i - 1 : i + 1)) {
+      this.merges.set(pL * 2 ** 40 + pI, { l: pL, i: pI });
+    }
+  }
   private queueParent({ l, i }: Part) {
-    const parent = { l: l + 1, i: Math.floor(i / 2) };
-    if (!this.isHidden(start(parent), end(parent)) && !this.node(parent) && this.node({ l, i: i % 2 ? i - 1 : i + 1 })) this.merges.set(key(parent), parent);
+    this.queueParentPart(l, i);
   }
   /** A 'turn' waits until every part of the view is built, or until everything pending has failed: it then goes on with placeholders
    * for the missing lines, `lastError` says why, and failed nodes stay available for retry. 'tree' waits through retryable failures,

@@ -397,3 +397,57 @@ test('memory browser shows a tagged background message as a report, not as the u
     assert.equal(who({ kind: 'user', text: '[Historical Claude Code message]\nHi' })[0], 'You');
   } finally { await memory.close(); removeDir(dir); }
 });
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lum = (hex: string) => {
+    const clean = hex.replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+    const [r, g, b] = [0, 2, 4].map(offset => {
+      const s = parseInt(full.slice(offset, offset + 2), 16) / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [l1, l2] = [lum(hexA), lum(hexB)].sort((a, b) => b - a);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+test('memory browser separates control and bar tokens from decorative rules with >= 3:1 contrast', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  try {
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    const [, style] = html.match(/<style>([\s\S]*?)<\/style>/) ?? [];
+    assert.ok(style);
+    const token = (name: string) => {
+      const match = style.match(new RegExp(`--${name}:(#[0-9a-fA-F]{3,6})`));
+      assert.ok(match, `missing --${name}`);
+      return match[1];
+    };
+    const bg = token('bg');
+    const paper = token('paper');
+    const rule = token('rule');
+    const controlBorder = token('control-border');
+    const barActive = token('bar-active');
+    const accent = token('accent');
+
+    assert.equal(rule, '#e4dccd');
+    assert.equal(controlBorder, '#877a66');
+    assert.equal(barActive, '#847763');
+    assert.ok(contrastRatio(controlBorder, bg) >= 3);
+    assert.ok(contrastRatio(controlBorder, paper) >= 3);
+    assert.ok(contrastRatio(barActive, bg) >= 3);
+    assert.ok(contrastRatio(barActive, paper) >= 3);
+    assert.ok(contrastRatio(accent, paper) >= 3);
+
+    assert.match(style, /\.shape button\{[^}]*background:var\(--bar-active\)/);
+    assert.match(style, /input\[type=search\]\{[^}]*border:1px solid var\(--control-border\)/);
+    assert.doesNotMatch(style, /input\[type=search\]\{[^}]*outline:none/);
+    assert.match(style, /input\[type=search\]:focus\{[^}]*border-color:var\(--accent\)[^}]*outline:2px solid var\(--accent\)/);
+    assert.match(style, /\.path \.steps button\{[^}]*border:1px solid var\(--control-border\)/);
+    assert.match(style, /\.tabs\{[^}]*border-bottom:1px solid var\(--rule\)/);
+    assert.match(style, /h2\.day\{[^}]*border-bottom:1px solid var\(--rule\)/);
+    assert.match(style, /\.block,\.msg\{[^}]*border-bottom:1px solid var\(--rule\)/);
+    assert.match(style, /\.children\{[^}]*border-left:1px solid var\(--rule\)/);
+  } finally { await memory.close(); removeDir(dir); }
+});
