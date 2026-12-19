@@ -125,7 +125,7 @@ export function predictionWeek(dir: string, from: number, to: number): { hits: n
 }
 
 export function predictionsTool(current: () => { dir: string }) {
-  return { name: 'predictions', label: 'Nightly predictions', description: 'Read or append predictions; day is the day predicted for. done needs a GitHub PR/commit URL; hit needs a short operator quote.',
+  return { name: 'predictions', label: 'Nightly predictions', exposure: 'deferred' as const, description: 'Read or append predictions; day is the day predicted for. done needs a GitHub PR/commit URL; hit needs a short operator quote.',
     parameters: Type.Object({ day: Type.Optional(Type.String()), text: Type.Optional(Type.String()), status: Type.Optional(Type.Union([Type.Literal('predicted'), Type.Literal('done'), Type.Literal('hit'), Type.Literal('miss')])), evidence: Type.Optional(Type.String()), repo: Type.Optional(Type.String()) }, { additionalProperties: false }),
     async execute(_id: string, args: { day?: string; text?: string; status?: PredictionStatus; evidence?: string; repo?: string }) {
       const { dir } = current();
