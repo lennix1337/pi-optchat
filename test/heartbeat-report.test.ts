@@ -237,6 +237,7 @@ test('a wake that settles with no commit, push, PR or merge is sent back once to
   assert.equal(wakeRetry(readOnly), EMPTY_WAKE_RETRY);
   assert.match(EMPTY_WAKE_RETRY, /new capability/);
   assert.match(EMPTY_WAKE_RETRY, /living assistant/);
+  assert.match(EMPTY_WAKE_RETRY, /blocked route .* is not a reason to stop/, 'a stuck mission switches route in the same wake (27/12)');
   assert.equal(wakeRetry({ reply: '104704-112 OptChat read-only', tools: 0, commits: [] }), MEMORY_REPLY_RETRY);
   assert.equal(wakeRetry({ reply: 'PR #97 aberta.', tools: 3, commits: ['pr https://github.com/x/y/pull/97'] }), undefined);
   assert.equal(wakeRetry({ reply: '', tools: 1, commits: [], stopReason: 'aborted' }), undefined, 'an abort is the operator or a fault, not idleness');

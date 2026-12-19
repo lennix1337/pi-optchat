@@ -8,7 +8,7 @@ import { weakensTest } from './weaken-test-guard.ts';
 import { writesRealPhone } from './package-pii-guard.ts';
 import { runsSuite } from './suite-once-guard.ts';
 import { sleepsToWait, withoutQuotedText } from './sleep-poll-guard.ts';
-import { memoryShapedReply, nothingNewReply, reasksPending } from './wake-noise.ts';
+import { memoryShapedReply, nothingNewReply, parkedOnLimit, reasksPending } from './wake-noise.ts';
 
 /** `guardedAt` (ISO) is when a live guard started refusing or retrying the behaviour: hits after it got past the guard. */
 export type Rule = { id: string; guardedAt?: string; quote: string; date: string; scope: string; detector: string; precision: string };
@@ -372,6 +372,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'ending-offer': return /se quiser\s*,?\s*(?:é|e) só (?:dizer|avisar|falar)[.!]?\s*$/iu.test(final);
     case 'overdue-in-wake': return !!pacing.wake && OVERDUE_LEFT.test(final) && !CLOSED.test(final);
     case 'wake-silence': return !!pacing.wake && !!final && (memoryShapedReply(final) || reasksPending(final) || nothingNewReply(final));
+    case 'wake-parked-route': return !!pacing.wake && parkedOnLimit(final);
     case 'memory-format': return /\bid\+n\||\bUNRESOLVED\b|^(?:user|talk):/mu.test(final);
     case 'utc-time': return UTC_CLOCK.test(final);
     case 'promise-no-action': return endsWithPromise(final);
