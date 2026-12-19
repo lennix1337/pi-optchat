@@ -13,7 +13,9 @@ class BrowserElement {
   dataset: Record<string, string> = {};
   hidden = false;
   onclick?: () => void;
-  style: Record<string, string> = {};
+  style: Record<string, string | ((name: string, value: string) => void)> = {
+    setProperty(name: string, value: string) { this[name] = value; },
+  };
   title = '';
   private text = '';
   constructor(readonly tagName: string) {}
@@ -199,6 +201,27 @@ test('memory browser embeds persistent live regions and debounces polite search 
   } finally { await memory.close(); removeDir(dir); }
 });
 
+test('memory browser preserves visible focus outlines and 24px minimum target sizes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  try {
+    memory.append('user', 'First message');
+    memory.append('talk', 'Second message');
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    const [, css] = html.match(/<style>([\s\S]*?)<\/style>/) ?? [];
+    assert.ok(css);
+    assert.doesNotMatch(css, /\.shape button:focus-visible[^}]*outline\s*:\s*none/);
+    assert.doesNotMatch(css, /input\[type=search\][^}]*outline\s*:\s*none/);
+    assert.match(css, /:focus-visible\{[^}]*outline:2px solid var\(--accent\);[^}]*outline-offset:2px/);
+    assert.match(css, /input\[type=search\]:focus\{[^}]*border-color:var\(--accent\)/);
+    assert.match(css, /\.shape button\{[^}]*min-width:24px;[^}]*min-height:24px;[^}]*height:84px/);
+    assert.match(css, /\.shape button:focus-visible\{[^}]*position:relative;[^}]*z-index:1/);
+    assert.match(css, /button\.link\{[^}]*min-width:24px;[^}]*min-height:24px/);
+    assert.match(css, /\.path \.steps button\{[^}]*min-width:24px;[^}]*min-height:24px/);
+    assert.match(html, /s\.style\.setProperty\('--h',/);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
 function contrastRatio(hexA: string, hexB: string): number {
   const lum = (hex: string) => {
     const clean = hex.replace('#', '');
@@ -241,7 +264,7 @@ test('memory browser separates control and bar tokens from decorative rules with
     assert.ok(contrastRatio(barActive, paper) >= 3);
     assert.ok(contrastRatio(accent, paper) >= 3);
 
-    assert.match(style, /\.shape button\{[^}]*background:var\(--bar-active\)/);
+    assert.match(style, /\.shape button::after\{[^}]*background:var\(--bar-active\)/);
     assert.match(style, /input\[type=search\]\{[^}]*border:1px solid var\(--control-border\)/);
     assert.doesNotMatch(style, /input\[type=search\]\{[^}]*outline:none/);
     assert.match(style, /input\[type=search\]:focus\{[^}]*border-color:var\(--accent\)[^}]*outline:2px solid var\(--accent\)/);
