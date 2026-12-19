@@ -23,6 +23,7 @@ class BrowserElement {
     setProperty(name: string, value: string) { this[name] = value; },
   };
   title = '';
+  events: string[] = [];
   private text = '';
   private _open = false;
   private attributes = new Map<string, string>();
@@ -64,9 +65,10 @@ class BrowserElement {
     list.push(listener);
     this.listeners.set(type, list);
   }
-  focus() { this.onFocus?.(this); }
+  click() { this.onclick?.(); }
+  focus(options?: unknown) { this.events.push(`focus:${JSON.stringify(options ?? null)}`); this.onFocus?.(this); }
   remove() {}
-  scrollIntoView() {}
+  scrollIntoView(options?: unknown) { this.events.push(`scroll:${JSON.stringify(options ?? null)}`); }
   matches(selector: string): boolean {
     const dataMatch = selector.match(/^\[data-k="([^"]+)"\]$/);
     if (dataMatch) return this.dataset.k === dataMatch[1];
@@ -451,6 +453,44 @@ test('memory browser embeds persistent live regions and debounces polite search 
     await new Promise(resolve => setTimeout(resolve, 640));
     assert.equal(counter.textContent, 'No messages match.');
     assert.equal(polite.textContent, 'No messages match.');
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('memory browser reveal sets tabIndex = -1 and focuses target message after scrollIntoView', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {}, 1);
+  try {
+    memory.append('user', 'First searchable needle message.');
+    memory.append('talk', 'Second message in memory.');
+    await memory.settle(undefined, 'tree');
+    const html = readFileSync(exportBrowser(memory, 'test'), 'utf8');
+    assert.match(html, /:focus-visible\{outline:/);
+    const [, data] = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/) ?? [];
+    const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)];
+    const script = scripts.at(-1)?.[1];
+    assert.ok(data && script);
+    const elements = new Map<string, BrowserElement>();
+    const document = {
+      createElement: (tag: string) => new BrowserElement(tag),
+      querySelectorAll: () => [],
+      getElementById: (id: string) => {
+        let element = elements.get(id);
+        if (!element) { element = new BrowserElement('div'); elements.set(id, element); }
+        return element;
+      },
+    };
+    document.getElementById('data').textContent = data;
+    const reveal = new Function('document', `${script}\nreturn reveal;`)(document) as (m: number) => void;
+    reveal(0);
+    assert.equal(document.getElementById('view').hidden, false);
+    assert.equal(document.getElementById('search').hidden, true);
+    const targets = document.getElementById('view').querySelectorAll('.target');
+    assert.equal(targets.length, 1);
+    const targetMsg = targets[0];
+    assert.ok(targetMsg instanceof BrowserElement);
+    assert.equal(targetMsg.tabIndex, -1);
+    assert.equal(targetMsg.classList.contains('target'), true);
+    assert.deepEqual(targetMsg.events, ['scroll:{"block":"center"}', 'focus:{"preventScroll":true}']);
   } finally { await memory.close(); removeDir(dir); }
 });
 

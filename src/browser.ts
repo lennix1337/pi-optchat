@@ -218,7 +218,13 @@ tabs.forEach((t, idx) => {
     show(tabNames[next], true);
   };
 });
-function target(el) { document.querySelectorAll('.target').forEach(x => x.classList.remove('target')); el.classList.add('target'); el.scrollIntoView({ block: 'center' }); }
+function focusTarget(el) {
+  if (!el) return;
+  el.tabIndex = -1;
+  if (typeof el.focus !== 'function') return;
+  try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+}
+function target(el) { if (!el) return; document.querySelectorAll('.target').forEach(x => x.classList.remove('target')); el.classList.add('target'); el.scrollIntoView({ block: 'center' }); focusTarget(el); }
 const holder = m => D.view.find(p => first(p) <= m && m < first(p) + count(p));
 function reveal(m) {
   show('view');

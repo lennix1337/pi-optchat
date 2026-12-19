@@ -1,3 +1,5 @@
+import { focusOnTransition } from '../focus.js';
+
 const $ = selector => document.querySelector(selector);
 export const typeLabels = { document: 'Documento', slides: 'Apresentação', page: 'Página', dashboard: 'Painel de dados', design: 'Design', design_system: 'Design system' };
 export const reviewLabels = { not_reviewed: 'Revisão pendente', approved: 'Revisão: aprovado', rejected: 'Revisão: rejeitado' };
@@ -100,7 +102,7 @@ async function openPreview(artifact, button) {
     $('#preview-title').textContent = `Prévia: ${describe(artifact)}`;
     $('#preview-frame').src = url;
     $('#artifact-preview').hidden = false;
-    $('#preview-title').focus();
+    focusOnTransition({ target: $('#preview-title') });
   } catch (error) {
     status(error.status === 409 ? 'Este arquivo mudou ou saiu do local registrado; a prévia foi recusada.' : 'Não foi possível abrir a prévia.');
   }
@@ -108,7 +110,7 @@ async function openPreview(artifact, button) {
 function closePreview(restoreFocus = true) {
   $('#preview-frame').src = 'about:blank';
   $('#artifact-preview').hidden = true;
-  if (restoreFocus && opener?.isConnected) opener.focus();
+  if (restoreFocus) focusOnTransition({ target: opener, fallback: $('#artifacts-refresh') });
   opener = undefined;
 }
 $('#artifact-type').addEventListener('change', () => { void load(); });
