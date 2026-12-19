@@ -787,3 +787,16 @@ test('more-means-more flag survives every pacing state change until his next mes
  assert.equal(ruleCount('more-means-more', [userSays(MORE_ASK + ' e use os workers porque a quota está acabando'), done]), 1, 'pacing set by the same message');
  assert.equal(ruleCount('more-means-more', [userSays('Quota pacing off. ' + MORE_ASK), done]), 1, 'pacing reset by the same message');
 });
+function wakeRuleCount(id: string, events: object[]): number {
+ const dir = mkdtempSync(join(tmpdir(), 'wake-rule-'));
+ try {
+  writeFileSync(join(dir, 'session.jsonl'), events.map(e => JSON.stringify(e)).join(String.fromCharCode(10)));
+  return scanCorrections(dir, Date.parse('2026-11-14'), Date.parse('2026-11-15')).find(r => r.id === id)!.count;
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+test('wake-parked-route flags a wake that parks a mission until a tool limit lifts (27/12: "porque a missao em aberto travou?")', () => {
+ for (const bad of ['Flow nº30 ainda no limite de uso. Retomo 30–48 quando o limite do Flow liberar.', 'As 30 a 48 esperam o limite do Flow voltar.', 'Items 30-48 wait until the Flow usage limit lifts.'])
+  assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text(bad)]), 1, bad);
+ assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('O Flow bateu no limite de uso; troquei para o Gemini e gerei as 30 a 48.')]), 0, 'switching routes is the fix');
+ assert.equal(wakeRuleCount('wake-parked-route', [text('Retomo quando o limite do Flow liberar.')]), 0, 'only wake runs count');
+});

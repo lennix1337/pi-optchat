@@ -111,6 +111,14 @@
     "precision": "final text shaped like a memory line (date and id range, machine-notice wording, id+n|), a commitment id restated as waiting on the operator, or a 'nothing new' opening, after a [OptChat heartbeat] prompt and before the next user message; a wake that merely reports work in Portuguese is not counted"
   },
   {
+    "id": "wake-parked-route",
+    "quote": "[Slack] 27/12: 'porque a missao em aberto travou? nao faz sentido, ataca porque esta com travamento' ... 'Wake que não faz nada não pode existir, já falei'",
+    "date": "27/12",
+    "scope": "assistant final text of a run started by an OptChat heartbeat prompt",
+    "detector": "wake-parked-route",
+    "precision": "final wake text that parks a mission until a tool limit, quota or rate limit lifts (resume/wait/when ... limit ... frees/resets), instead of reaching the same result by another tool in the same wake; a report that names the limit and the route it switched to is not counted"
+  },
+  {
     "id": "cause-claim",
     "quote": "comentário #168 \"causa achada\" excede a evidência (era hipótese); não mascarar o erro",
     "date": "18/11",

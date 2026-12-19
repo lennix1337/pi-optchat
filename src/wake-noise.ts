@@ -45,3 +45,8 @@ export function reasksPending(text: string): boolean {
 export function nothingNewReply(text: string): boolean {
   return /^(?:nothing new|no news|nada novo|sem novidades|sem mudan[çc]as)\b/iu.test(text.trim());
 }
+
+/** A wake report that parks a mission until a tool limit or quota lifts instead of taking another route to the same result (operator 27/12: "porque a missao em aberto travou?"). */
+export function parkedOnLimit(text: string): boolean {
+  return /(?:aguard|esper|retom|quando|assim que|wait|resum|until)[^.\n]{0,80}\b(?:limite|cota|quota|rate limit|usage limit)\b[^.\n]{0,40}(?:liber|reset|volt|frees?|lifts?|clears?)/iu.test(text);
+}
