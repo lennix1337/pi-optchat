@@ -458,6 +458,8 @@ test('real Pi + OptChat: an operational_state record mid-turn keeps the cached r
   const { session, errors } = await piSession(anthropic, 'cache-state', () => {});
   const requests = anthropic.cache.requests;
   try {
+    assert.ok(!session.getActiveToolNames().includes('operational_state'), 'operational_state starts deferred');
+    session.setActiveToolsByName([...session.getActiveToolNames(), 'operational_state']);
     assert.ok(session.getActiveToolNames().includes('operational_state'));
     await session.prompt('first question');
     let from = requests.length;

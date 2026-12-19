@@ -6,7 +6,7 @@ import { result } from './tools.ts';
 /** Registerable without a UI; dispatch failures are returned by Pi to the calling agent. */
 export function retargetTool(children: () => Children, launched: (toolId: string, workerId: string) => void) {
   return {
-    name: 'retarget', label: 'Retarget worker', description: 'Resume a settled OptChat worker with its saved conversation on an explicitly chosen model or thinking level. Never switches automatically; active and unstarted workers are refused.',
+    name: 'retarget', label: 'Retarget worker', exposure: 'deferred' as const, description: 'Resume a settled OptChat worker with its saved conversation on an explicitly chosen model or thinking level. Never switches automatically; active and unstarted workers are refused.',
     parameters: childToolSchemas.retarget,
     async execute(id: string, args: { id: string; message: string; model?: string; thinking?: ModelChoice['thinking'] }) {
       if (args.model === undefined && args.thinking === undefined) throw new Error('Specify model or thinking; use tell without overrides.');
