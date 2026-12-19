@@ -795,9 +795,10 @@ function wakeRuleCount(id: string, events: object[]): number {
  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 test('wake-parked-route flags a wake that parks a mission until a tool limit lifts (27/12: "porque a missao em aberto travou?")', () => {
- for (const bad of ['Flow nº30 ainda no limite de uso. Retomo 30–48 quando o limite do Flow liberar.', 'As 30 a 48 esperam o limite do Flow voltar.', 'Items 30-48 wait until the Flow usage limit lifts.'])
+ for (const bad of ['Flow nº30 ainda no limite de uso. Retomo 30–48 quando o limite do Flow liberar.', 'As 30 a 48 esperam o limite do Flow voltar.', 'Items 30-48 wait until the Flow usage limit lifts.', 'Troquei o Flow pelo Gemini nas 30-40, mas retomo as 41-48 quando o limite do Flow liberar.'])
   assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text(bad)]), 1, bad);
  assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('O Flow bateu no limite de uso; troquei para o Gemini e gerei as 30 a 48.')]), 0, 'switching routes is the fix');
- assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Gerei 30-48 no Gemini; mudei para ele porque o Flow travou. Quando o limite do Flow liberar, volto a usá-lo.')]), 0, 'a report that already switched route');
+ assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Mudei para o Gemini e gerei as 30-48 sem esperar o limite do Flow liberar.')]), 0, 'a report that already switched route');
+ assert.equal(wakeRuleCount('wake-parked-route', [wakePrompt, text('Quando o limite de gastos voltar ao normal, aviso no Slack.')]), 0, 'a spending limit is not a tool route');
  assert.equal(wakeRuleCount('wake-parked-route', [text('Retomo quando o limite do Flow liberar.')]), 0, 'only wake runs count');
 });
