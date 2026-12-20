@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRuntime as realCreateRuntime, type InternalHandler, type RuntimeOptions } from '../src/runtime/worker.ts';
 import { withDir } from './runtime-support.ts';
@@ -118,6 +119,47 @@ test('cancellation, backpressure, concurrency and idempotent enqueue', () => wit
     assert.equal(runtime.job('hold-1')!.state, 'cancelled');
     assert.equal(runtime.job('hold-1')!.result, null);
   } finally { runtime.close(); }
+}));
+
+test('WorkerRuntime creates jobs_state_seq and outbox_channel_state_seq on new and existing databases and uses them for queries', () => withDir('runtime-indexes-', dir => {
+  const freshPath = join(dir, 'fresh.db');
+  const existingPath = join(dir, 'existing.db');
+
+  const legacy = new DatabaseSync(existingPath);
+  legacy.exec(`CREATE TABLE lease (name TEXT PRIMARY KEY, owner TEXT NOT NULL, token INTEGER NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, parent_id TEXT, input TEXT NOT NULL,
+      state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0, fence INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
+    CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, body TEXT NOT NULL,
+      state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, UNIQUE (id, channel));`);
+  legacy.close();
+
+  for (const databasePath of [freshPath, existingPath]) {
+    const runtime = realCreateRuntime({ databasePath, owner: 'a' });
+    runtime.close();
+    const db = new DatabaseSync(databasePath);
+    try {
+      const jobIndexes = (db.prepare("PRAGMA index_list('jobs')").all() as { name: string }[]).map(row => row.name);
+      assert.ok(jobIndexes.includes('jobs_state_seq'), `missing jobs_state_seq in ${databasePath}`);
+      assert.deepEqual((db.prepare("PRAGMA index_info('jobs_state_seq')").all() as { name: string }[]).map(row => row.name), ['state', 'seq']);
+
+      const outboxIndexes = (db.prepare("PRAGMA index_list('outbox')").all() as { name: string }[]).map(row => row.name);
+      assert.ok(outboxIndexes.includes('outbox_channel_state_seq'), `missing outbox_channel_state_seq in ${databasePath}`);
+      assert.deepEqual((db.prepare("PRAGMA index_info('outbox_channel_state_seq')").all() as { name: string }[]).map(row => row.name), ['channel', 'state', 'seq']);
+
+      const cases: [string, RegExp, boolean][] = [
+        ["SELECT * FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 4", /SEARCH jobs USING INDEX jobs_state_seq/u, true],
+        ["SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running', 'dispatching')", /SEARCH jobs USING (?:COVERING )?INDEX jobs_state_seq/u, true],
+        ["SELECT id, body, attempts FROM outbox WHERE channel = 'slack' AND state = 'pending' ORDER BY seq LIMIT 50", /SEARCH outbox USING INDEX outbox_channel_state_seq/u, true],
+        ["SELECT * FROM jobs WHERE state IN ('running', 'dispatching') ORDER BY seq", /SEARCH jobs USING INDEX jobs_state_seq/u, false],
+      ];
+      for (const [sql, pattern, forbidTempSort] of cases) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(row => row.detail);
+        assert.ok(plan.some(line => pattern.test(line)), `${sql} plan: ${plan.join('; ')}`);
+        assert.ok(!plan.some(line => /\bSCAN\b/u.test(line)), `${sql} must not SCAN: ${plan.join('; ')}`);
+        if (forbidTempSort) assert.ok(!plan.some(line => /USE TEMP B-TREE FOR ORDER BY/u.test(line)), `${sql} must not sort via temp B-tree: ${plan.join('; ')}`);
+      }
+    } finally { db.close(); }
+  }
 }));
 
 function createRuntimeFor(dir: string, owner: string, handlers: Record<string, InternalHandler>, extra: Partial<RuntimeOptions> = {}) {

@@ -45,6 +45,31 @@ test('a slot becomes one queued task in its channel; missed slots are consolidat
   } finally { await f.close(); }
 });
 
+test('RoutineService.pass invokes routines.tick once when idle and twice when worker jobs run', async () => {
+  const f = fixture();
+  try {
+    let ticks = 0;
+    const originalTick = f.service.routines.tick.bind(f.service.routines);
+    f.service.routines.tick = () => { ticks++; return originalTick(); };
+
+    f.service.routines.create({ id: 'resumo', profileId: PROFILE, kind: TASK_KIND, input: { title: 'Resumo', channelId: 'Pessoal' }, schedule: every(5, f.clock.now) });
+    f.service.routines.resume('resumo', 'operador');
+
+    await f.service.tick();
+    assert.equal(ticks, 1, 'idle pass skips redundant second routines.tick()');
+
+    ticks = 0;
+    f.clock.now += 5 * MINUTE;
+    await f.service.tick();
+    assert.equal(ticks, 2, 'active pass calls routines.tick() a second time to settle completed jobs');
+    assert.deepEqual(f.service.routines.history('resumo').map(run => run.status), ['done']);
+
+    ticks = 0;
+    await f.service.tick();
+    assert.equal(ticks, 1, 'subsequent idle pass calls routines.tick() once');
+  } finally { await f.close(); }
+});
+
 test('a task whose source merely claims a routine is not vouched for', async () => {
   const f = fixture();
   try {

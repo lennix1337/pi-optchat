@@ -80,7 +80,9 @@ export class WorkerRuntime {
       CREATE TABLE IF NOT EXISTS jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, parent_id TEXT, input TEXT NOT NULL,
         state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0, fence INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
       CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, body TEXT NOT NULL,
-        state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, UNIQUE (id, channel));`);
+        state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, UNIQUE (id, channel));
+      CREATE INDEX IF NOT EXISTS jobs_state_seq ON jobs (state, seq);
+      CREATE INDEX IF NOT EXISTS outbox_channel_state_seq ON outbox (channel, state, seq);`);
   }
 
   private transaction<T>(fn: () => T): T { return immediate(this.db, fn); }
