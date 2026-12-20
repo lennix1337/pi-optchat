@@ -46,7 +46,7 @@ import { knownProviders, pickWakeRoute, queryLocalTriage } from './wake-route.ts
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
 import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
-import { PROMPT } from './recipe-prompt.ts';
+import { PROMPT, leanPrompt } from './recipe-prompt.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, NAVIGATION_DOC, SEARCH_DOC, TURN_REFRESHED } from './prompts.ts';
 import { cachePayload, coldAfter, prefixRetention, record, ViewEntries } from './cache.ts';
 import { nativeHead, StableHead, type SavedHead } from './stable-head.ts';
@@ -334,7 +334,7 @@ export default function optchat(host: ExtensionAPI) {
     const on = new Set(pi.getActiveTools());
     return { systemPrompt: stateless(promptFor(prompt, active.config)).prompt,
       tools: pi.getAllTools().filter(tool => on.has(tool.name)).map(({ name, description, parameters }) => ({ name, description, parameters })),
-      ...(main ? { model: main } : {}), ...(active.config.compactorFullPrompt ? {} : { lean: PROMPT }) };
+      ...(main ? { model: main } : {}), ...(active.config.compactorFullPrompt ? {} : { lean: leanPrompt(instructions(active.dir)) }) };
   };
   let runStarted = false;
   let fault: string | undefined;

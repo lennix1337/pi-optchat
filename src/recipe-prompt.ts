@@ -89,3 +89,10 @@ absent item can never be found. Copy names, numbers, ids, paths and errors
 exactly. Tag each item with its kind ("user: ...; echo: ..."), and credit quoted
 text to its real author. Never make anything look further along than it was. If
 told the line is too long, shorten it. Non-ASCII characters cost 2-4 bytes.`;
+
+/** The recipe prompt plus the profile's instructions, for a compactor on another model than the turns: without the profile's authority
+ * map and compaction rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
+export function leanPrompt(profile: string): string {
+  const text = profile.replaceAll('\r\n', '\n').trim();
+  return text ? `${PROMPT}\n\n<instructions>\n${text}\n</instructions>` : PROMPT;
+}
