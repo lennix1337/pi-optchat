@@ -136,9 +136,9 @@ const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n
 
 const AD_VIDEO = /\b(?:v[íi]deos?|reels?|mp4|ugc)\b/iu;
 const AD_CONTEXT = /\b(?:an[úu]ncios?|criativos?|ugc|reels?)\b/iu;
-const STILL_VIDEO = /\bencena[çc][ãa]o\b|\bimagens? de ia\b|\b(?:workers ai|pollinations|flux)\b|\bslideshow\b|\bsequ[êe]ncia de (?:fotos|imagens)\b|\b(?:fotos?|imagens?|cenas?) est[áa]ticas?\b/iu;
+const STILL_VIDEO = /\bencena[çc][ãa]o\b|\bimagens? de ia\b|\b(?:imagens?|cenas?|fotos?|stills?)\b[^.;:]{0,40}\b(?:workers ai|pollinations|flux)\b|\b(?:workers ai|pollinations|flux)\b[^.;:]{0,40}\b(?:imagens?|cenas?|fotos?|stills?)\b|\bslideshow\b|\bsequ[êe]ncia de (?:fotos|imagens)\b|\b(?:fotos?|imagens?|cenas?) est[áa]ticas?\b/iu;
 const STILL_FORMAT = /\bslideshow\b|\bsequ[êe]ncia de (?:fotos|imagens)\b|\b(?:fotos?|imagens?|cenas?) est[áa]ticas?\b/iu;
-const ANY_NEGATION = /\b(?:sem|n[ãa]o|nenhuma?|refer[êe]ncias?|storyboard|moodboard|inspira[çc][ãa]o|miniaturas?|thumbnails?|capas?)\b/iu;
+const ANY_NEGATION = /\b(?:sem|n[ãa]o|nenhuma?|refer[êe]ncias?|storyboard|moodboard|inspira[çc][ãa]o|miniaturas?|thumbnails?|capas?|tutoriais?|aprend[ae]r?|ensina)\b/iu;
 const saysStillVideo = (text: string): boolean => withoutQuotes(text).split(/(?<=[.!?])\s+|[\n;]+/u)
   .some(sentence => AD_VIDEO.test(sentence) && (AD_CONTEXT.test(sentence) || STILL_FORMAT.test(sentence)) && STILL_VIDEO.test(sentence) && !ANY_NEGATION.test(sentence));
 
