@@ -1,4 +1,5 @@
 import { writesSource, type ToolUse } from './ripwire-first-guard.ts';
+import { inWake, kindOf } from './message-kind.ts';
 
 const REFUSAL = 'Não executado: delegue a um worker com spawn (kind e model) ou ~/.pi/agent/bin/agy-pc.mjs; se for uma correção de poucas linhas, repita a chamada.';
 
@@ -23,7 +24,7 @@ export function registerSelfBuildGuard(pi: Hooks, opts: { perInput?: boolean } =
   let writes = 0;
   let refused = false;
   let lines = 0;
-  const reset = (text = '') => { wake = text.startsWith('[OptChat heartbeat]'); writes = 0; lines = 0; refused = false; };
+  const reset = (text = '') => { wake = inWake(kindOf(text)); writes = 0; lines = 0; refused = false; };
   if (opts.perInput) {
     pi.on('input', (event: { text?: string }) => { reset(event.text); });
     pi.on('before_agent_start', (event: { messageType: string; message?: { customType?: string; content?: unknown } }) => {

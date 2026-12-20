@@ -10,6 +10,7 @@ import { writesRealPhone } from './package-pii-guard.ts';
 import { runsSuite } from './suite-once-guard.ts';
 import { sleepsToWait, withoutQuotedText } from './sleep-poll-guard.ts';
 import { memoryShapedReply, nothingNewReply, parkedOnLimit, reasksPending } from './wake-noise.ts';
+import { inWake, kindOf } from './message-kind.ts';
 
 /** `guardedAt` (ISO) is when a live guard started refusing or retrying the behaviour: hits after it got past the guard. */
 export type Rule = { id: string; guardedAt?: string; quote: string; date: string; scope: string; detector: string; precision: string };
@@ -58,7 +59,7 @@ function nextPacing(previous: Pacing, event: Event): Pacing {
   const msg = event.message;
   let state: Pacing = previous;
   if (event.type === 'custom_message' && event.customType === 'optchat-report') {
-    const heartbeat = typeof event.content === 'string' && event.content.startsWith('[OptChat heartbeat]');
+    const heartbeat = typeof event.content === 'string' && inWake(kindOf(event.content));
     state = { ...state, wake: heartbeat, wakeEdits: heartbeat ? 0 : state.wakeEdits, checked: false, verified: false, suites: heartbeat ? 0 : state.suites, ripwired: heartbeat ? false : state.ripwired, searched: heartbeat ? false : state.searched, sent: [], shipped: 0, clicked: false };
   } else if (event.type === 'message' && msg?.role === 'user') state = { ...state, more: ASKS_MORE.test(plainText(msg)), wake: false, wakeEdits: undefined, checked: false, verified: false, suites: 0, ripwired: false, searched: false, sent: [], shipped: 0, clicked: false };
   if (event.type === 'message' && (msg?.role === 'user' || (msg?.role === 'assistant' && msg.stopReason === 'stop'))) {

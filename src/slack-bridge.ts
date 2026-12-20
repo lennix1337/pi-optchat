@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { CLAIM_CHECK_PREFIX } from './claim-check.ts';
+import { FROM_SLACK, fromMachine, kindOf } from './message-kind.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
@@ -56,8 +56,6 @@ import {
 export const SLACK_PREFIX = '[Slack] ';
 
 const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] ` : SLACK_PREFIX;
-export const FROM_SLACK = /^\[Slack(?: #([a-z0-9][a-z0-9_-]{0,79}))?\] /;
-const FROM_WHATSAPP = /^\[WhatsApp\] /;
 export type SlackOwner = { dir: string; name: string; bot?: boolean };
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
@@ -236,8 +234,6 @@ function failure(messages: readonly AgentMessage[]): string {
   const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
   return last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `⚠️ A execução parou sem resposta (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
 }
-
-const MACHINE_NOTICE = /^\[(?:gitwatch\]|shell [\w-]+\]|OptChat (?:claim check|status|heartbeat)\]|optchat-reload-resume\]|[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
 
 export class SlackBridge {
   private generation = 0;
@@ -800,9 +796,10 @@ export class SlackBridge {
     }
     if (wake) { this.waking = true; if (!resumed) this.wakeTopic = wakeTask(text) ?? ''; return; }
 
-    this.machineOnly = (this.machineOnly ?? true) && !match && MACHINE_NOTICE.test(text);
-    if (text.startsWith(CLAIM_CHECK_PREFIX)) return;
-    if (FROM_WHATSAPP.test(text)) this.whatsapp = true;
+    const kind = kindOf(text);
+    this.machineOnly = (this.machineOnly ?? true) && fromMachine(kind);
+    if (kind === 'claim-check') return;
+    if (kind === 'whatsapp') this.whatsapp = true;
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
 

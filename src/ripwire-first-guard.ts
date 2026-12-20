@@ -1,3 +1,4 @@
+import { inWake, kindOf } from './message-kind.ts';
 export type ToolUse = { name?: string; arguments?: Record<string, unknown> };
 
 export function usesRipwire(call: ToolUse): boolean {
@@ -195,7 +196,7 @@ export function registerRipwireFirst(pi: Hooks, opts: { perInput?: boolean } = {
   if (opts.perInput) {
     pi.on('input', () => { guard.reset(); });
     pi.on('before_agent_start', (event: { messageType: string; message?: { customType?: string; content?: unknown } }) => {
-      if (event.messageType === 'custom' && event.message?.customType === 'optchat-report' && typeof event.message.content === 'string' && event.message.content.startsWith('[OptChat heartbeat]')) guard.reset();
+      if (event.messageType === 'custom' && event.message?.customType === 'optchat-report' && typeof event.message.content === 'string' && inWake(kindOf(event.message.content))) guard.reset();
     });
   }
   pi.on('session_start', () => { guard.reset(); });

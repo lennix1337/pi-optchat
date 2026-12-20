@@ -4,6 +4,7 @@ import type { Entry } from './memory.ts';
 import { record } from './cache.ts';
 import { atomicWrite } from './store.ts';
 import { observations, type ObservedCheck, type ObservedPR } from './catchup-evidence.ts';
+import { inWake, kindOf } from './message-kind.ts';
 
 export interface CatchupSpan { id: string; from: number; to: number; start: string; end: string; provenance: 'interactive' | 'explicit-range' }
 interface Cursor { cursor: number; at: string }
@@ -76,7 +77,7 @@ export function buildCatchup(entries: readonly Entry[], span: CatchupSpan): Catc
       for (const pr of observed.prs) prs.set(pr.url, pr);
       for (const check of observed.checks) checks.set(`${check.root}\0${check.name}`, check);
     }
-    if (entry.kind === 'work' && entry.text.startsWith('[OptChat heartbeat]')) {
+    if (entry.kind === 'work' && inWake(kindOf(entry.text))) {
       finish(); report.wakes.push({ source: entry.i, at: entry.date });
     }
     if (entry.kind === 'talk') {

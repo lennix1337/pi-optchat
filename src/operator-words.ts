@@ -1,7 +1,7 @@
 import type { Entry } from './memory.ts';
+import { FROM_SLACK, kindOf } from './message-kind.ts';
 
 
-const SLACK_HEAD = /^\[Slack(?: #[\w-]+)?\]\s+/;
 /**
  * What the operator himself wrote, or undefined for a machine notice that also arrives as a user message (gitwatch,
  * shell ends, reload resumes, status notes, Slack approval relays) or an approval token. Counting notices let a
@@ -10,7 +10,7 @@ const SLACK_HEAD = /^\[Slack(?: #[\w-]+)?\]\s+/;
 export function operatorWords(raw: string): string | undefined {
   const text = raw.replace(/\s+/g, ' ').trim();
   if (!text || /^approve-(?:effect|standing)\b/.test(text)) return undefined;
-  if (SLACK_HEAD.test(text)) { const said = text.replace(SLACK_HEAD, ''); return /^\(aprova\u00e7\u00e3o\)/.test(said) ? undefined : said; }
+  if (kindOf(text) === 'slack') { const said = text.replace(FROM_SLACK, '').trimStart(); return /^\(aprova\u00e7\u00e3o\)/.test(said) ? undefined : said; }
   return text.startsWith('[') ? undefined : text;
 }
 
