@@ -1363,11 +1363,15 @@ export default function optchat(host: ExtensionAPI) {
           const size = refresh?.size ?? run.slice(keep, cut).reduce((sum, message) => sum + messageChars(message), 0), began = Date.now();
           ctx.ui.setWorkingMessage(`OptChat: moving this turn's ${Math.round(size / 4000)}k tokens into memory…`);
           try { flush(); await a.memory.settle(ctx.signal); } finally { ctx.ui.setWorkingMessage(); }
-          if (!a.memory.ready) throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
-          view = a.memory.render(); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++;
-          ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
-          budgeted = contextBudget === undefined ? undefined
-            : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+          if (!a.memory.ready) {
+            if (!budgeted || budgeted.fits) ctx.ui.notify('OptChat skipped this refresh: some summaries are still missing. The run goes on with its originals.', 'warning');
+            else throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
+          } else {
+            view = a.memory.render(); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++;
+            ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
+            budgeted = contextBudget === undefined ? undefined
+              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+          }
         }
       }
       if (budgeted) {
