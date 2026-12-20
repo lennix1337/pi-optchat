@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beatSnapshot, previousWakeNote, type WakeRecord } from '../src/heartbeat.ts';
-import { EMPTY_WAKE_RETRY, heartbeatCommand, MAX_EMPTY_RETRIES, MEMORY_REPLY_RETRY, memoryShapedReply, renderReport, silentWake, summarizeTurn, wakeRetry } from '../src/heartbeat-report.ts';
+import { afterRetry, EMPTY_WAKE_RETRY, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, memoryShapedReply, renderReport, silentWake, summarizeTurn, wakeRetry } from '../src/heartbeat-report.ts';
 import { queueFile } from '../src/heartbeat-queue.ts';
 import { ACCEPT_CALL, acceptResult, FAILED, REFUSED, SHIPPED, UNCERTAIN } from './accept-answer.ts';
 
@@ -44,10 +44,10 @@ test('only git commit and git push commands that succeeded count; other commands
 });
 
 test('a turn that ended on an error or an abort carries that, and one with no text has an empty reply', () => {
-  assert.deepEqual(summarizeTurn([assistant([call('1', 'bash', { command: 'ls' })], 'aborted')]), { reply: '', tools: 1, commits: [], stopReason: 'aborted' });
+  assert.deepEqual(summarizeTurn([assistant([call('1', 'bash', { command: 'ls' })], 'aborted')]), { reply: '', tools: 1, commits: [], deliveries: 0, stopReason: 'aborted' });
   const failed = summarizeTurn([assistant([{ type: 'text', text: 'trying' }]), assistant([], 'error', '429 quota exhausted')]);
-  assert.equal(failed.stopReason, 'error'); assert.equal(failed.reply, '429 quota exhausted');
-  assert.deepEqual(summarizeTurn([]), { reply: '', tools: 0, commits: [] });
+  assert.equal(failed.stopReason, 'error'); assert.equal(failed.reply, 'trying [429 quota exhausted]');
+  assert.deepEqual(summarizeTurn([]), { reply: '', tools: 0, commits: [], deliveries: 0 });
 });
 
 const at = (hour: number, minute = 0, day = 15) => new Date(2026, 5, day, hour, minute).getTime();
@@ -127,7 +127,7 @@ test('a worker\'s branch shipped with crew accept counts as a delivery: its PR i
     assistant([{ type: 'text', text: 'Entreguei o trabalho do worker. A https://github.com/acme/app/pull/8 continua aberta.' }]),
   ]);
   assert.deepEqual(summary.commits, ['pr https://github.com/acme/app/pull/7']);
-  assert.equal(wakeRetry(summary), undefined);
+  assert.equal(wakeRetry(summary), MORE_WAKE_RETRY, 'a delivered wake goes on, never to the empty nudge');
   assert.doesNotMatch(previousWakeNote(wake({ reply: summary.reply, tools: summary.tools, commits: summary.commits })), /committed nothing/);
   const manual = await acceptResult({ code: 3, out: 'status: not_queued\npr: 9\nurl: "https://github.com/acme/app/pull/9"\nreason: sem check obrigatório\nrc: 3\n' });
   assert.deepEqual(summarizeTurn([assistant([call('1', 'crew', ACCEPT_CALL)], 'toolUse'), result('1', 'crew', manual.text, manual.isError)]).commits,
@@ -239,7 +239,7 @@ test('a wake that settles with no commit, push, PR or merge is sent back once to
   assert.match(EMPTY_WAKE_RETRY, /living assistant/);
   assert.match(EMPTY_WAKE_RETRY, /blocked route .* is not a reason to stop/, 'a stuck mission switches route in the same wake (27/12)');
   assert.equal(wakeRetry({ reply: '104704-112 OptChat read-only', tools: 0, commits: [] }), MEMORY_REPLY_RETRY);
-  assert.equal(wakeRetry({ reply: 'PR #97 aberta.', tools: 3, commits: ['pr https://github.com/x/y/pull/97'] }), undefined);
+  assert.equal(wakeRetry({ reply: 'PR #97 aberta.', tools: 3, commits: ['pr https://github.com/x/y/pull/97'] }), MORE_WAKE_RETRY);
   assert.equal(wakeRetry({ reply: '', tools: 1, commits: [], stopReason: 'aborted' }), undefined, 'an abort is the operator or a fault, not idleness');
   assert.equal(wakeRetry({ reply: '429', tools: 1, commits: [], stopReason: 'error' }), undefined);
 });
@@ -267,7 +267,7 @@ test('a quiet commit and a gh pr merge count as delivery even when git prints no
   ]);
   assert.equal(summary.commits.length, 2);
   assert.match(summary.commits[1], /^ran gh pr merge 62/);
-  assert.equal(wakeRetry(summary), undefined);
+  assert.equal(wakeRetry(summary), MORE_WAKE_RETRY);
 });
 
 test('a wake started by a project signal or the build cadence says so in the listing', () => {
@@ -278,4 +278,40 @@ test('a wake started by a project signal or the build cadence says so in the lis
   assert.match(text, /09:00 signal: genexus18mcp, harness → done/);
   assert.match(text, /11:00 build → done/);
   assert.ok(!text.includes('fixed schedule'));
+});
+
+test('a wake that delivered goes on, one round per delivery, up to the cap, even when rounds repeat a label (operator 20/12: "mais, quero que o wake faça mais")', () => {
+  const merge = (id: string) => [assistant([call(id, 'bash', { command: 'gh pr merge 5 --auto' })]), result(id, 'bash', 'ok')];
+  let messages: unknown[] = [...merge('a')];
+  let retried = {};
+  for (let round = 1; round <= MAX_MORE_RETRIES; round++) {
+    const summary = summarizeTurn(messages as never);
+    assert.equal(summary.commits.length, 1, 'the report lists the repeated label once');
+    const retry = wakeRetry(summary, retried);
+    assert.equal(retry, MORE_WAKE_RETRY, `round ${round} went on although its label repeats`);
+    retried = afterRetry(retried, retry!, summary);
+    messages = [...messages, assistant([{ type: 'text', text: 'ok' }]), ...merge(`r${round}`)];
+  }
+  assert.equal(wakeRetry(summarizeTurn(messages as never), retried), undefined, 'the cap ends the wake');
+  const first = [...merge('b'), assistant([{ type: 'text', text: 'PR 5 validada com 3 testes.' }])];
+  const firstSummary = summarizeTurn(first as never);
+  const afterFirst = afterRetry({}, wakeRetry(firstSummary)!, firstSummary);
+  const idleSummary = summarizeTurn([...first, assistant([{ type: 'text', text: '' }])] as never);
+  assert.equal(wakeRetry(idleSummary, afterFirst), undefined, 'a round with no delivery ends it without the empty nudge');
+  assert.equal(idleSummary.reply, 'PR 5 validada com 3 testes.', 'an idle last round keeps the report of what was delivered');
+  const announcing = summarizeTurn([...first, assistant([{ type: 'text', text: 'Vou checar mais um repo.' }, call('z', 'bash', { command: 'ls' })]), result('z', 'bash', 'x'), assistant([{ type: 'text', text: '' }])] as never);
+  assert.equal(announcing.reply, 'PR 5 validada com 3 testes.', 'a tool announcement never replaces the closing of a delivery');
+  const talkingIdle = summarizeTurn([...first, assistant([{ type: 'text', text: 'Nada mais a entregar.' }])] as never);
+  assert.equal(talkingIdle.reply, 'PR 5 validada com 3 testes. Nada mais a entregar.', 'every round closes into the final report');
+  const emptyThenDelivered = { empty: MAX_MORE_RETRIES - 1 };
+  assert.equal(wakeRetry(summarizeTurn(first as never), emptyThenDelivered), MORE_WAKE_RETRY);
+  assert.equal(wakeRetry(summarizeTurn(first as never), { empty: MAX_MORE_RETRIES, more: 0 }), undefined, 'empty and more rounds share one budget');
+  assert.equal(wakeRetry(summarizeTurn(first as never), { memory: true, empty: 1, more: 1 }), undefined, 'the memory nudge spends the same budget');
+  const bare = { reply: 'x', tools: 1, commits: ['pr https://github.com/x/y/pull/1'] };
+  assert.equal(wakeRetry(bare, afterRetry({}, MORE_WAKE_RETRY, bare)), undefined, 'a summary with no delivery count is counted by its commits in both places');
+  const failedLast = summarizeTurn([...first, assistant([], 'error', '429 quota exhausted')] as never);
+  assert.equal(failedLast.reply, 'PR 5 validada com 3 testes. [429 quota exhausted]', 'an error after a delivery keeps the report');
+  assert.equal(summarizeTurn([assistant([call('p', 'bash', { command: 'git push' })]), result('p', 'bash', ' * [new branch] a -> a\n * [new tag] b -> b')] as never).deliveries, 1, 'one push is one delivery');
+  assert.match(MORE_WAKE_RETRY, /standing wake focus first/);
+  assert.match(MORE_WAKE_RETRY, /pt-BR/);
 });
