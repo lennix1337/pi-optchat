@@ -272,3 +272,31 @@ test('diagnostic files rotate instead of growing without bound', async () => {
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'compactor-diagnostics.jsonl'), 'utf8')), diagnostic);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('each attempt records why its summary was accepted or refused', async () => {
+  let calls = 0;
+  const result = await run(() => [{ type: 'text', text: calls++ === 0 ? 'talk: ' + 'y'.repeat(700) : 'talk: short' }]);
+  assert.equal(result.line, 'talk: short');
+  assert.deepEqual(result.diagnostics.map(d => d.verdict), ['too_long', 'accepted']);
+  assert.ok(result.diagnostics[0].summaryBytes! > result.diagnostics[0].limitBytes!);
+  assert.equal(result.diagnostics[1].summaryBytes, 11);
+  const dir = mkdtempSync(join(tmpdir(), 'oc-verdict-'));
+  try {
+    writeCompactorDiagnostic(dir, { ...result.diagnostics[0], verdict: 'SECRET' as never });
+    writeCompactorDiagnostic(dir, result.diagnostics[0]);
+    const rows = readFileSync(join(dir, 'compactor-diagnostics.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(rows[0].verdict, undefined);
+    assert.equal(rows[1].verdict, 'too_long');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a refused reply records the size of its text too', async () => {
+  const result = await run([{ type: 'text', text: 'talk: cut' }], 'length');
+  assert.ok(result.error);
+  assert.ok(result.diagnostics.length >= 1);
+  for (const diagnostic of result.diagnostics) {
+    assert.equal(diagnostic.verdict, 'truncated');
+    assert.equal(diagnostic.summaryBytes, 9);
+    assert.ok(diagnostic.limitBytes! > 0);
+  }
+});
