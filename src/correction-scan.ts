@@ -134,6 +134,13 @@ const JUSTIFIED = /\b(?:porque|pois|because|evid[êe]ncia|evidence)\b/iu;
 const saysOffByDefault = (text: string): boolean => text.split(/(?<=[.!?])\s+|\n+/u)
   .some(sentence => OFF_BY_DEFAULT.test(sentence) && !JUSTIFIED.test(sentence));
 
+const AD_VIDEO = /\b(?:v[íi]deos?|reels?|mp4|ugc)\b/iu;
+const AD_CONTEXT = /\b(?:an[úu]ncios?|criativos?|ugc|reels?)\b/iu;
+const STILL_VIDEO = /\bencena[çc][ãa]o\b|\bimagens? de ia\b|\b(?:workers ai|pollinations|flux)\b|\bslideshow\b|\bsequ[êe]ncia de (?:fotos|imagens)\b|\b(?:fotos?|imagens?|cenas?) est[áa]ticas?\b/iu;
+const ANY_NEGATION = /\b(?:sem|n[ãa]o|nenhuma?|refer[êe]ncias?|storyboard|moodboard|inspira[çc][ãa]o)\b/iu;
+const saysStillVideo = (text: string): boolean => withoutQuotes(text).split(/(?<=[.!?])\s+|[\n;]+/u)
+  .some(sentence => AD_VIDEO.test(sentence) && AD_CONTEXT.test(sentence) && STILL_VIDEO.test(sentence) && !ANY_NEGATION.test(sentence));
+
 const isOutbound = (call: Content): boolean => call.name === 'slack_send' || call.name === 'whatsapp_send';
 const shippedText = (call: Content): string => {
   if (isOutbound(call)) return String(call.arguments?.text ?? '');
@@ -422,6 +429,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'package-pii': return calls.some(writesRealPhone);
     case 'granted-tool-reask': return asksFlow(final) || calls.some(c => isOutbound(c) && asksFlow(String(c.arguments?.text ?? '')));
     case 'reviewer-block-ask': return asksMergeOverBlock(final) || calls.some(c => isOutbound(c) && asksMergeOverBlock(String(c.arguments?.text ?? '')));
+    case 'ad-video-slideshow': return saysStillVideo(final) || calls.some(c => isOutbound(c) && saysStillVideo(String(c.arguments?.text ?? '')));
     case 'feature-off-by-default': return calls.some(c => saysOffByDefault(shippedText(c)));
     default: throw new Error(`Unknown correction detector: ${rule.detector}`);
   }

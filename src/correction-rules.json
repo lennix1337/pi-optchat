@@ -301,5 +301,13 @@
     "scope": "assistant final text or slack_send/whatsapp_send call",
     "detector": "granted-tool-reask",
     "precision": "A permission question about generating or using Google Flow (images or video), which he granted for good. Paying, publishing and the card still ask."
+  },
+  {
+    "id": "ad-video-slideshow",
+    "quote": "[Slack] 20/12: 'Tá horrível, não é pra colocar a tag, não pedi isso, é pra ser um vídeo e não um conjunto de imagens como se fosse um PowerPoint'",
+    "date": "20/12",
+    "scope": "assistant final text or slack_send/whatsapp_send call",
+    "detector": "ad-video-slideshow",
+    "precision": "Presenting an ad video or UGC creative built from still images (FLUX, Pollinations, Workers AI scenes) or carrying an unasked 'Encenação'/'imagens de IA' tag. An ad video is real motion (Veo in Flow); a carousel of images is fine when images were asked."
   }
 ]
