@@ -65,11 +65,13 @@ test('assembled request budget includes the actual system prompt and tool schema
   assert.throws(() => assertWithOutputReserve(request, 10_000, 7_000), /context.*too large/i);
 });
 
-for (const failing of [false, true]) test(failing ? 'a long run refuses to drop unsummarized results when the compactor fails' : 'a long tool run refreshes through the existing tree, keeps originals and completes; automatic/manual Pi snapshots do not cancel', async () => {
+for (const [failing, small] of [[false, false], [true, false], [true, true]] as const) test(small ? 'a run that still fits skips the refresh instead of aborting when the compactor fails'
+  : failing ? 'a long run refuses to drop unsummarized results when the compactor fails' : 'a long tool run refreshes through the existing tree, keeps originals and completes; automatic/manual Pi snapshots do not cancel', async () => {
+  const dumps = small ? 4 : 18, payload = small ? 200 : 2200;
   const dir = mkdtempSync(join(tmpdir(), 'oc-roll-'));
-  const name = failing ? 'active-run-failing' : 'active-run'; createProfile(name);
+  const name = small ? 'active-run-small' : failing ? 'active-run-failing' : 'active-run'; createProfile(name);
   const profile = profilePath(name);
-  saveConfig(profile, { ...loadConfig(profile), compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
+  saveConfig(profile, { ...loadConfig(profile), ...(small ? { refreshTokensK: 1 } : {}), compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
   const contexts: AgentMessage[][] = [], errors: string[] = [], notices: string[] = [];
   let calls = 0, compactions = 0;
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
@@ -80,11 +82,11 @@ for (const failing of [false, true]) test(failing ? 'a long run refuses to drop 
       const compression = isCompaction(context);
       if (compression) compactions++; else { calls++; contexts.push(structuredClone(context.messages) as AgentMessage[]); }
       const content: AssistantMessage['content'] = compression ? [{ type: 'text', text: 'tool/echo: dump produced a large synthetic result; originals remain available through zoom.' }]
-        : calls <= 18 ? [{ type: 'toolCall', id: `dump-${calls}`, name: 'dump', arguments: { i: calls } }] : [{ type: 'text', text: 'DONE' }];
+        : calls <= dumps ? [{ type: 'toolCall', id: `dump-${calls}`, name: 'dump', arguments: { i: calls } }] : [{ type: 'text', text: 'DONE' }];
 
-      const input = !compression && calls === 19 ? 50000 : Math.ceil(JSON.stringify(context.messages).length / 4);
+      const input = !compression && calls === 19 && !small ? 50000 : Math.ceil(JSON.stringify(context.messages).length / 4);
       const message: AssistantMessage = { role: 'assistant', content, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-        stopReason: compression || calls > 18 ? 'stop' : 'toolUse', usage: { ...emptyUsage(), input, totalTokens: input } };
+        stopReason: compression || calls > dumps ? 'stop' : 'toolUse', usage: { ...emptyUsage(), input, totalTokens: input } };
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
         if (compression && failing) { message.stopReason = 'error'; message.errorMessage = 'synthetic unavailable'; stream.push({ type: 'error', reason: 'error', error: message }); }
@@ -97,13 +99,18 @@ for (const failing of [false, true]) test(failing ? 'a long run refuses to drop 
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 100 }, cacheWarming: 'off', retry: { enabled: false } });
   const loader = new DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
     extensionFactories: [optchat, pi => pi.registerTool({ name: 'dump', label: 'Dump', description: 'Synthetic output.', parameters: Type.Object({ i: Type.Number() }),
-      async execute(_id, { i }) { return { content: [{ type: 'text', text: `Result ${i}: ` + 'payload '.repeat(2200) }], details: {} }; } })] });
+      async execute(_id, { i }) { return { content: [{ type: 'text', text: `Result ${i}: ` + 'payload '.repeat(payload) }], details: {} }; } })] });
   await loader.reload();
   const manager = SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name });
   const { session } = await createAgentSession({ modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['dump'] });
   await session.bindExtensions({ mode: 'print', onError: error => errors.push(error.error), uiContext: { ...session.extensionRunner.getUIContext(), notify: text => notices.push(text) } });
   try {
     await session.prompt('Run the complete task using dump 18 times; keep all originals.');
+    if (small) {
+      assert.equal(session.getLastAssistantText(), 'DONE');
+      assert.ok(notices.some(text => /skipped this refresh/i.test(text)), notices.join('\n'));
+      return;
+    }
     if (failing) {
       assert.notEqual(session.getLastAssistantText(), 'DONE');
       assert.ok(calls < 19, 'the oversized request is not sent as fallback');
