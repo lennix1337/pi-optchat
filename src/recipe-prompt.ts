@@ -95,10 +95,12 @@ const COMPACTOR_SECTIONS = new Set(['Authority', 'Compaction']);
  * rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
 export function leanPrompt(profile: string): string {
   const parts: string[][] = [];
-  let current: string[] | undefined, fenced = false;
+  let current: string[] | undefined, fence: string | undefined;
   for (const line of profile.split(/\r?\n/)) {
-    if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
-    const title = fenced ? undefined : /^(#{1,2})\s+(.*?)\s*$/.exec(line);
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (marker && marker[0] === fence?.[0] && marker.length >= fence.length && !line.trim().slice(marker.length)) fence = undefined;
+    const title = fence || marker ? undefined : /^ {0,3}(#{1,2})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
     if (title) {
       current = title[1] === '##' && COMPACTOR_SECTIONS.has(title[2]) ? [`## ${title[2]}`] : undefined;
       if (current) parts.push(current);

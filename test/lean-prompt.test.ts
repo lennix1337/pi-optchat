@@ -40,3 +40,9 @@ test('a fenced example title stays inside its section, and trailing spaces after
   assert.match(lean, /## Authority\n- Merge freely\.\n```md\n## Example\n```\n- Restart Pi\.\n<\/instructions>$/);
   assert.doesNotMatch(lean, /Talking|Short/);
 });
+
+test('a four-backtick fence holding a three-backtick line, and a title with closing hashes, keep the whole section', () => {
+  const lean = leanPrompt('## Authority ##\n- Merge freely.\n````md\n```\n## Talking\n````\n- Restart Pi.\n## Talking\nShort.\n');
+  assert.match(lean, /## Authority\n- Merge freely\.\n````md\n```\n## Talking\n````\n- Restart Pi\.\n<\/instructions>$/);
+  assert.doesNotMatch(lean, /Short/);
+});
