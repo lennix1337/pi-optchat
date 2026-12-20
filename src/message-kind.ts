@@ -6,6 +6,8 @@ const FROM_WHATSAPP = /^\[WhatsApp\] /;
 const WAKE_PROMPT = /^\[OptChat heartbeat\] You have been idle for \d+ min and the operator is away\./;
 const SHELL_END = /^\[shell [^\]]+\]/;
 const WORKER = /^\[(?:[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
+const SHELL_END_ID = /^\[shell ([^\]]+)\]/;
+const WORKER_ID = /^\[(?:([0-9a-f]{8})\] |([\w-]+)\] Message from subagent)/;
 const MACHINE = /^\[(?:OptChat[\] ]|gitwatch\]|optchat-reload-resume\])/;
 const MACHINE_TYPES = ['gitwatch', 'optchat-reload-resume'];
 
@@ -33,3 +35,9 @@ export const isNotice = (kind: MessageKind): boolean => kind === 'machine' || ki
 
 /** Not written by a person: the operator's chats (Slack, WhatsApp, terminal) are the only others. */
 export const fromMachine = (kind: MessageKind): boolean => kind !== 'human' && kind !== 'slack' && kind !== 'whatsapp';
+
+/** The ID a shell end notice or a worker report names in its first line; text further down is output and names nothing. */
+export function jobIdsOf(text: string, kind: MessageKind): string[] {
+  const id = kind === 'shell' ? SHELL_END_ID.exec(text)?.[1] : kind === 'worker' ? WORKER_ID.exec(text)?.[1] ?? WORKER_ID.exec(text)?.[2] : undefined;
+  return id ? [id] : [];
+}

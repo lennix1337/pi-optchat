@@ -642,7 +642,7 @@ test('with every answer on, a run woken only by machine notices (gitwatch, shell
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
   try {
     for (const notice of ['[3b809131] Message from subagent (still running): lote concluído', '[worker-1] Message from subagent (still running): lote', '[gitwatch] lennix1337/pi-optchat #56 MERGED',
-      '[shell fe3ca5df-5507-42ca-a2e1-0dcb7ac99251] finished · exit 0', '[3b809131] worker report: done', '[OptChat status] 1 shell running', `${CLAIM_CHECK_PREFIX} confira`]) {
+      '[shell fe3ca5df-5507-42ca-a2e1-0dcb7ac99251] finished · exit 0', envelope('3b809131', 'done'), '[OptChat status] 1 shell running', `${CLAIM_CHECK_PREFIX} confira`]) {
       f.bridge.sawUserMessage(notice);
       await f.bridge.runEnded(replies('Nada novo para você.'));
     }
@@ -1925,4 +1925,455 @@ test('App Home: passos de exploração, edição e testes viram uma linha de con
     assert.match(text, /\u{1f50d} Explorou 3 · ✏️ editou 2 arquivos · \u{1f9ea} 1 teste\n/u);
     assert.match(text, /Agora: rodando `npm run` · rodando há 0s · 7 passos/);
   } finally { f.bridge.stop(); f.close(); }
+});
+
+const posts = (f: ReturnType<typeof fixture>) => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body);
+const SHELL_A = 'fe3ca5df-5507-42ca-a2e1-0dcb7ac99251', SHELL_B = '0b7d2c11-5507-42ca-a2e1-0dcb7ac99251';
+const envelope = (id: string, body: string) => `[${id}] ${body}\n\nFull chat: zoom("${id}")`;
+const started = (id: string) => `Background shell ${id} started. Inspect with shell_status or /optchat shells.`;
+const ended = (id: string) => `[shell ${id}] completed · exit 0 · ran 12.3s\nok`;
+
+test('a turn woken by the end of a background job the Slack run started answers in that thread, once', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta o Neon' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('Enviei ao Neon, mando o veredito quando voltar.'));
+    assert.deepEqual(posts(f), [{ text: 'Enviei ao Neon, mando o veredito quando voltar.', threadTs: '4.0' }]);
+
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    f.bridge.assistantSaid(replies('Veredito do Neon: aprovado.')[0]!);
+    await f.bridge.runEnded(replies('Veredito do Neon: aprovado.'));
+    assert.deepEqual(posts(f).slice(1), [{ text: 'Veredito do Neon: aprovado.', threadTs: '4.0' }], 'the verdict reaches the thread the task came from');
+  } finally { f.close(); }
+});
+
+test('a background shell that the bash tool moved to the background also answers its Slack task', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'roda a suíte' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('bash', `Long command still running after 30 s (test suite): moved to background shell ${SHELL_A}. Its outcome arrives as a "[shell ${SHELL_A}]" message.`, { id: SHELL_A });
+    await f.bridge.runEnded(replies('Rodando a suíte.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    await f.bridge.runEnded(replies('Suíte verde.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Suíte verde.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('a job ending after another thread took over answers its own thread, and an unknown job answers nobody', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_B), { id: SHELL_B });
+    await f.bridge.runEnded(replies('B enviada.'));
+
+    f.bridge.sawUserMessage(ended(SHELL_B));
+    await f.bridge.runEnded(replies('Resultado de B.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    await f.bridge.runEnded(replies('Resultado de A.'));
+    assert.deepEqual(posts(f).slice(2), [{ text: 'Resultado de B.', threadTs: '8.0' }, { text: 'Resultado de A.', threadTs: '4.0' }], 'out of order, each result goes to the thread that started its job');
+
+    f.bridge.sawUserMessage(ended('99999999-5507-42ca-a2e1-0dcb7ac99251'));
+    await f.bridge.runEnded(replies('Shell de um wake.'));
+    assert.equal(posts(f).length, 4, 'a shell no Slack run started posts nothing');
+  } finally { f.close(); }
+});
+
+test('a subagent report answers the Slack task that spawned it, and a job older than six hours no longer does', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131, 4c91a242. Models: 3b809131 on haiku, 4c91a242 on haiku. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('Delegado.'));
+    f.bridge.reportedJobs(envelope('3b809131', 'done'), ['3b809131']);
+    f.bridge.sawUserMessage(envelope('3b809131', 'done'));
+    await f.bridge.runEnded(replies('Relatório recebido.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Relatório recebido.', threadTs: '4.0' });
+    f.advance(7 * 60 * 60_000);
+    f.bridge.reportedJobs(envelope('4c91a242', 'done'), ['4c91a242']);
+    f.bridge.sawUserMessage(envelope('4c91a242', 'done'));
+    await f.bridge.runEnded(replies('Tarde demais.'));
+    assert.equal(posts(f).length, 2);
+  } finally { f.close(); }
+});
+
+test('a completion turn that the claim check re-asks posts only its last final reply', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta o Neon' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('Enviei, aviso quando voltar.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    f.bridge.assistantSaid(replies('API 31/31 verde.')[0]!);
+    f.bridge.sawUserMessage(claimRetryText(['31/31']));
+    f.bridge.assistantSaid(replies('API: 27 de 31 passaram.')[0]!);
+    await f.bridge.runEnded(replies('API: 27 de 31 passaram.'));
+    assert.deepEqual(posts(f).slice(1), [{ text: 'API: 27 de 31 passaram.', threadTs: '4.0' }]);
+  } finally { f.close(); }
+});
+
+test('re-reading a job start does not move the job to another thread', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'olha o shell da A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('read', `Notas: ${started(SHELL_A)}`);
+    f.bridge.toolEnded('bash', `cat log: moved to background shell ${SHELL_A}.`);
+    f.bridge.toolEnded('bash', `cat log: Background shell ${SHELL_A} started.`, { id: SHELL_B });
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('Olhei.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    await f.bridge.runEnded(replies('Resultado de A.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de A.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('a grouped report of subagents from two threads goes to the DM, not to one of the threads', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 4c91a242. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('B delegada.'));
+    const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
+    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    f.bridge.sawUserMessage(group);
+    await f.bridge.runEnded(replies('A e B prontos.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'A e B prontos.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('a grouped report with an unlinked subagent goes to the DM, and two turns of one thread count as one task', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '6.0', thread: '4.0', text: 'e mais uma' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('aaaaaaaa', 'de fora')}`;
+    f.bridge.reportedJobs(group, ['3b809131', 'aaaaaaaa']);
+    f.bridge.sawUserMessage(group);
+    await f.bridge.runEnded(replies('Dois relatórios.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Dois relatórios.', threadTs: null }, 'a report no Slack task owns keeps the group out of the thread');
+
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 4c91a242. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('Segunda delegada.'));
+    const both = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
+    f.bridge.reportedJobs(both, ['3b809131', '4c91a242']);
+    f.bridge.sawUserMessage(both);
+    await f.bridge.runEnded(replies('Os dois da thread.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Os dois da thread.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('a message from a named subagent no Slack run started posts nothing', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    f.bridge.sawUserMessage('[neon-review] Message from subagent (still running): olha isto');
+    await f.bridge.runEnded(replies('Aviso de outro.'));
+    assert.deepEqual(posts(f).map(p => (p as { text: string }).text), ['A delegada.'], 'a named subagent no Slack run started posts nothing');
+  } finally { f.close(); }
+});
+
+test('a report quoted inside a subagent report names no other worker', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    const quoted = envelope('3b809131', `relatório colado:\n${envelope('deadbeef', 'de outro job')}\n[feedface] linha de log`);
+    f.bridge.reportedJobs(quoted, ['3b809131']);
+    f.bridge.sawUserMessage(quoted);
+    await f.bridge.runEnded(replies('A feito.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'A feito.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('the real events carry a job from its Slack run to the thread when its end arrives as a report message', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-job-'));
+  const { pi, fire } = hookedPi();
+  const sent: { text: string; threadTs?: string | null }[] = [];
+  const inbox = [{ seq: 1, ts: '5.0', thread: '4.0', channel: 'D0TEST', text: 'consulta o Neon' }];
+  const received: string[] = [];
+  Object.assign(pi as object, { sendUserMessage: (text: string) => received.push(text) });
+  const bridge = registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { request: async (_o, path, body) => {
+    if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.splice(0) };
+    if (path === '/v1/slack/send') sent.push(body as { text: string; threadTs?: string | null });
+    return { parts: 1, ts: '6.0' }; } });
+  const user = (text: string) => fire('message_end', { message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() } });
+  try {
+    await bridge.poll();
+    user(received[0]!);
+    fire('agent_start');
+    fire('tool_execution_start', { toolName: 'shell_start', args: { command: 'neon ask' } });
+    fire('tool_execution_end', { toolName: 'shell_start', result: { content: [{ type: 'text', text: started(SHELL_A) }], details: { id: SHELL_A } } });
+    await fire('agent_end', { messages: replies('Enviei ao Neon.') });
+    fire('message_end', { message: { role: 'custom', customType: REPORT_TYPE, content: ended(SHELL_A), display: true, timestamp: Date.now() } });
+    fire('agent_start');
+    await fire('agent_end', { messages: replies('Veredito: aprovado.') });
+    assert.deepEqual(sent.map(s => [s.text, s.threadTs]), [['Enviei ao Neon.', '4.0'], ['Veredito: aprovado.', '4.0']]);
+  } finally { bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('two job ends from different threads in one turn answer in the DM, and the same thread keeps its thread', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    f.bridge.toolEnded('shell_start', started('1c8e4d22-5507-42ca-a2e1-0dcb7ac99251'), { id: '1c8e4d22-5507-42ca-a2e1-0dcb7ac99251' });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_B), { id: SHELL_B });
+    await f.bridge.runEnded(replies('B enviada.'));
+
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    f.bridge.sawReportNotice(ended('1c8e4d22-5507-42ca-a2e1-0dcb7ac99251'));
+    await f.bridge.runEnded(replies('As duas de A.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'As duas de A.', threadTs: '4.0' });
+
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    f.bridge.sawReportNotice(ended(SHELL_B));
+    await f.bridge.runEnded(replies('De A e de B.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'De A e de B.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('a worker report without producer metadata is never sent to a thread, and metadata outlives many newer reports', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131, 4c91a242. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
+    f.bridge.sawReportNotice(group);
+    await f.bridge.runEnded(replies('Sem metadados.'));
+    assert.deepEqual(posts(f).map(p => (p as { text: string }).text), ['A delegada.']);
+    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    for (let i = 0; i < 120; i++) f.bridge.reportedJobs(`outro ${i}`, []);
+    f.bridge.sawReportNotice(group);
+    await f.bridge.runEnded(replies('Com metadados.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Com metadados.', threadTs: '4.0' });
+  } finally { f.close(); }
+});
+
+test('a job end no Slack run started mixed with one it started sends the turn to the DM, in either order', async () => {
+  const OTHER = '77777777-5507-42ca-a2e1-0dcb7ac99251';
+  for (const order of [[SHELL_A, OTHER], [OTHER, SHELL_A]]) {
+    const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+    try {
+      await f.bridge.poll();
+      f.bridge.sawUserMessage(f.sent[0]!.text);
+      f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+      await f.bridge.runEnded(replies('A enviada.'));
+      for (const id of order) f.bridge.sawReportNotice(ended(id));
+      await f.bridge.runEnded(replies('Os dois resultados.'));
+      assert.deepEqual(posts(f).at(-1), { text: 'Os dois resultados.', threadTs: null }, order.join(' then '));
+      f.bridge.sawReportNotice(ended(OTHER));
+      await f.bridge.runEnded(replies('Só o de fora.'));
+      assert.equal(posts(f).length, 2, 'the mix ends with the turn: a later foreign end alone posts nothing');
+    } finally { f.close(); }
+  }
+});
+
+test('a job end of thread A arriving while the run answers thread B sends the turn to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    await f.bridge.runEnded(replies('B e o resultado de A.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'B e o resultado de A.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('a grouped report with a member that has no worker ID goes to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    const group = `${envelope('3b809131', 'A feito')}\n\n[quota] aviso`;
+    f.bridge.reportedJobs(group, ['3b809131', 'unlinked']);
+    f.bridge.sawReportNotice(group);
+    await f.bridge.runEnded(replies('Grupo misto.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Grupo misto.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('a job a turn starts after its answer went to the DM still belongs to the task behind the turn', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    f.bridge.toolEnded('shell_start', started(SHELL_B), { id: SHELL_B });
+    await f.bridge.runEnded(replies('B enviada, e A voltou.'));
+    f.bridge.sawReportNotice(ended(SHELL_B));
+    await f.bridge.runEnded(replies('Resultado de B.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de B.', threadTs: '8.0' });
+  } finally { f.close(); }
+});
+
+test('a grouped report with jobs of threads A and B, when A is already answered, goes to the DM', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 4c91a242. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('B delegada.'));
+    await f.bridge.poll();
+    f.inbox.push({ seq: 3, ts: '12.0', thread: '4.0', text: 'e então?' });
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent.at(-1)!.text);
+    const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
+    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    f.bridge.sawReportNotice(group);
+    await f.bridge.runEnded(replies('A e B.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'A e B.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('a terminal shell ending while the run answers a thread sends the turn to the DM, but the run\'s own subagent message does not', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.sawReportNotice('[neon-review] Message from subagent (still running): meio do caminho');
+    f.bridge.sawUserMessage('Segue.');
+    await f.bridge.runEnded(replies('Resposta A.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Resposta A.', threadTs: '4.0' });
+    f.inbox.push({ seq: 2, ts: '9.0', thread: '4.0', text: 'e agora?' });
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent.at(-1)!.text);
+    f.bridge.sawReportNotice(ended('77777777-5507-42ca-a2e1-0dcb7ac99251'));
+    await f.bridge.runEnded(replies('Resposta com o shell alheio.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Resposta com o shell alheio.', threadTs: null });
+  } finally { f.close(); }
+});
+
+test('after two separate job ends of different threads, a job the turn starts belongs to neither', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_B), { id: SHELL_B });
+    await f.bridge.runEnded(replies('B enviada.'));
+    const third = '3d3d3d3d-5507-42ca-a2e1-0dcb7ac99251';
+    for (const order of [[SHELL_A, SHELL_B], [SHELL_B, SHELL_A]]) {
+      for (const id of order) f.bridge.sawReportNotice(ended(id));
+      const before = posts(f).length;
+      f.bridge.toolEnded('shell_start', started(third), { id: third });
+      await f.bridge.runEnded(replies('Juntei os dois.'));
+      f.bridge.sawReportNotice(ended(third));
+      await f.bridge.runEnded(replies('Resultado do terceiro.'));
+      assert.equal((posts(f).at(-1) as { text: string }).text, 'Juntei os dois.', order.join(' then '));
+      assert.equal(posts(f).length, before + 1, 'the third job answers nobody');
+    }
+  } finally { f.close(); }
+});
+
+test('the task behind a turn keeps its jobs through job ends of other tasks, in any order', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('A enviada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_B), { id: SHELL_B });
+    await f.bridge.runEnded(replies('B enviada.'));
+
+    const later = ['5a5a5a5a-5507-42ca-a2e1-0dcb7ac99251', '6b6b6b6b-5507-42ca-a2e1-0dcb7ac99251'];
+    await f.bridge.poll();
+    f.inbox.push({ seq: 3, ts: '12.0', thread: '8.0', text: 'B de novo' });
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent.at(-1)!.text);
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    f.bridge.sawReportNotice(ended(SHELL_B));
+    f.bridge.toolEnded('shell_start', started(later[0]!), { id: later[0]! });
+    await f.bridge.runEnded(replies('B de novo, com A.'));
+    f.bridge.sawReportNotice(ended(later[0]!));
+    await f.bridge.runEnded(replies('Resultado do novo.'));
+    assert.deepEqual(posts(f).slice(-2), [{ text: 'B de novo, com A.', threadTs: null }, { text: 'Resultado do novo.', threadTs: '8.0' }], 'a Slack run keeps its jobs');
+
+    const fresh = later[1]!, count = posts(f).length;
+    f.bridge.sawReportNotice(ended(SHELL_A));
+    f.bridge.sawReportNotice(ended('77777777-5507-42ca-a2e1-0dcb7ac99251'));
+    f.bridge.toolEnded('shell_start', started(fresh), { id: fresh });
+    await f.bridge.runEnded(replies('Mistura.'));
+    f.bridge.sawReportNotice(ended(fresh));
+    await f.bridge.runEnded(replies('Nada a ver.'));
+    assert.deepEqual(posts(f).slice(count).map(p => (p as { text: string }).text), ['Mistura.'], 'a turn woken by a mixed job end starts jobs that answer nobody');
+  } finally { f.close(); }
+});
+
+test('a final subagent report without metadata, or a group opening with a notice, never answers a thread of its own', async () => {
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta A' }, { seq: 2, ts: '9.0', thread: '8.0', text: 'consulta B' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
+    await f.bridge.runEnded(replies('A delegada.'));
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[1]!.text);
+    f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
+    await f.bridge.runEnded(replies('B, com um relatório de A sem metadados.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'B, com um relatório de A sem metadados.', threadTs: null });
+
+    const group = `[quota] pausa\n\n${envelope('3b809131', 'A feito')}`;
+    f.bridge.reportedJobs(group, ['unlinked', '3b809131']);
+    f.bridge.sawReportNotice(group);
+    await f.bridge.runEnded(replies('Aviso e A.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'Aviso e A.', threadTs: null });
+    const only = `[quota] pausa\n\n${envelope('3b809131', 'A de novo')}`;
+    f.bridge.reportedJobs(only, ['3b809131']);
+    f.bridge.sawReportNotice(only);
+    await f.bridge.runEnded(replies('A de volta.'));
+    assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0' }, 'a notice-first group is routed by the producer metadata');
+  } finally { f.close(); }
 });

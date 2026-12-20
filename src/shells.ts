@@ -398,7 +398,7 @@ export function longCommandMover(jobs: ShellJobs, settings: ShellSettings, canMo
         return { content: [{ type: 'text' as const, text: `${output}${stopped}${job.log ? `\n\n[Full output: ${job.log}]` : ''}` }], isError: job.state === 'stopped' || job.failedItself === true };
       }
       const text = `Long command still running after ${graceMs / 1000} s (${reason}): moved to background shell ${id}. Its outcome arrives as a "[shell ${id}]" message with exit code and the end of its output. Do not poll or sleep; go on with other work or end the turn. shell_status reads more output while it runs.`;
-      return { content: [{ type: 'text' as const, text }] };
+      return { content: [{ type: 'text' as const, text }], details: { id } };
     });
   };
 }

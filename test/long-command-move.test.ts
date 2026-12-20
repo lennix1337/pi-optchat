@@ -108,6 +108,7 @@ test('the bash tool moves a long call to a shell, runs a short one in place, and
   const cwd = process.cwd(), ctx = { cwd, sessionManager: { getSessionId: () => 'test-session', getSessionFile: () => undefined } };
   const moved = await bash.execute('long', { command: slow, timeout: 121 }, undefined, undefined, ctx);
   assert.match(text(moved), /moved to background shell/);
+  assert.equal(moved.details?.id, jobs.list()[0]?.id, 'the result carries the shell ID as data');
   await waitEnded(jobs);
   const short = await bash.execute('short', { command: `node -e "console.log('short-ok')"` }, undefined, undefined, ctx);
   assert.match(text(short), /short-ok/);
