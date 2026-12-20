@@ -67,6 +67,10 @@ export class FakeGoogle {
   messageDelayMs = 0;
   messagesInFlight = 0;
   peakMessagesInFlight = 0;
+  /** Latency of each thread read; tracks peak concurrency for weekly thread checks. */
+  threadDelayMs = 0;
+  threadsInFlight = 0;
+  peakThreadsInFlight = 0;
   /** Latency of every Gmail or Calendar request, with the most in flight at once. */
   apiLatencyMs = 0;
   apiInFlight = 0;
@@ -194,6 +198,9 @@ export class FakeGoogle {
     const thread = /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/.exec(url.pathname);
     if (thread) {
       if (!grant.scopes.includes(MAIL_SCOPE)) { send(403, { error: 'insufficient_scope' }); return; }
+      this.threadsInFlight++; this.peakThreadsInFlight = Math.max(this.peakThreadsInFlight, this.threadsInFlight);
+      if (this.threadDelayMs > 0) await new Promise(resolve => setTimeout(resolve, this.threadDelayMs));
+      this.threadsInFlight--;
       const id = decodeURIComponent(thread[1]);
       const messages = this.mail[grant.account].filter(m => (m.threadId ?? `thread-${m.id}`) === id).map(m => { const full = gmailResource(m); return { id: full.id, threadId: full.threadId, labelIds: full.labelIds, internalDate: full.internalDate }; });
       if (!messages.length) { send(404, { error: 'not_found' }); return; }
