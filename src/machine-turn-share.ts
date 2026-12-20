@@ -1,3 +1,4 @@
+import { inWake, isNotice, kindOf } from './message-kind.ts';
 export type Trigger = 'human' | 'machine' | 'heartbeat' | 'unknown' | 'worker';
 type Content = string | { type?: string; text?: string }[];
 type Event = { type?: string; customType?: string; content?: Content; timestamp?: string; message?: { role?: string; content?: Content; model?: string } };
@@ -9,11 +10,10 @@ const textOf = (content?: Content): string => typeof content === 'string' ? cont
 
 export function classifyTrigger(event: Event): Trigger {
   const text = textOf(event.type === 'custom_message' ? event.content : event.message?.content);
-  if (text.startsWith('[OptChat heartbeat]')) return 'heartbeat';
-
-  if (event.customType === 'optchat-report' && /^\[[0-9a-f]{8}\] /.test(text)) return 'worker';
-  if (['gitwatch', 'optchat-report', 'optchat-reload-resume'].includes(event.customType ?? '') ||
-      ['[gitwatch]', '[optchat-reload-resume]', '[shell ', '[OptChat claim check]'].some(prefix => text.startsWith(prefix))) return 'machine';
+  const kind = kindOf(text, event.customType);
+  if (inWake(kind)) return 'heartbeat';
+  if (kind === 'worker' && event.customType === 'optchat-report') return 'worker';
+  if (event.customType === 'optchat-report' || isNotice(kind)) return 'machine';
   return event.type === 'message' && event.message?.role === 'user' ? 'human' : 'unknown';
 }
 

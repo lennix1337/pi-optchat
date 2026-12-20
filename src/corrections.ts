@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { FROM_SLACK } from './slack-bridge.ts';
+import { FROM_SLACK } from './message-kind.ts';
 import { appendRecent, readJsonl } from './store.ts';
 
 /**

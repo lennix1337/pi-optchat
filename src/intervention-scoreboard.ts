@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { operatorWords } from './operator-words.ts';
+import { FROM_SLACK } from './message-kind.ts';
 
 type Kind = 'corrections' | 'approvals' | 'questions' | 'other';
 type Event = { type?: string; customType?: string; data?: { name?: string }; timestamp?: string; message?: { role?: string; content?: string | { type?: string; text?: string }[] } };
@@ -32,7 +33,7 @@ export function tallyScoreboard(sessions: readonly (readonly Event[])[], prs: re
       const d = byDate.get(date(at)); if (!d) continue;
       const content = e.message.content;
       const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(p => p.type === 'text').map(p => p.text ?? '').join('') : '';
-      if (/^\[Slack #[^\]]+\]/.test(text)) continue;
+      if (FROM_SLACK.exec(text)?.[1]) continue;
       const words = operatorWords(text); if (!words) continue;
       d.interventions++; kinds[classifyIntervention(words)]++;
     }

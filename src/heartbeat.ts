@@ -24,6 +24,7 @@ import { projectDigests, signals as findSignals, stalledMissions, steadyLine, ty
 import type { StagedEntry } from './predictions.ts';
 import { suppressedWake } from './wake-refusal.ts';
 import { ideasWakeReasons, readIdeas, type IdeasConfig } from './ideas.ts';
+import { kindOf } from './message-kind.ts';
 
 /** `unchanged`: the radar reads as at the last wake, so nothing pending moved and the wake must start something new. */
 export interface Beat {
@@ -173,13 +174,11 @@ export async function checkBeat(registry: ModelRegistry, choice: ModelChoice, sn
   return { wake: word === 'WAKE', text: reason, model };
 }
 
-const WAKE_INTRO = /^\[OptChat heartbeat\] You have been idle for \d+ min and the operator is away\./;
-
 const WAKE_TASK = /\bA cheap check \([^)]*\) woke you and suggests: ([^\n]*)/;
 
 /** Reads back a wakeText() prompt: the check's suggestion, '' for a fixed-schedule wake, undefined for any other message. */
 export function wakeTask(text: string): string | undefined {
-  if (!WAKE_INTRO.test(text)) return undefined;
+  if (kindOf(text) !== 'wake') return undefined;
   return WAKE_TASK.exec(text)?.[1] ?? '';
 }
 
