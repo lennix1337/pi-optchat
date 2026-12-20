@@ -252,6 +252,8 @@ test('a wake with no delivery goes back to the start until it ships, up to the c
   assert.equal(wakeRetry(idle, { memory: true }), EMPTY_WAKE_RETRY, 'the memory nudge does not spend the empty ones');
   assert.match(EMPTY_WAKE_RETRY, /back to the start/);
   assert.match(EMPTY_WAKE_RETRY, /standing wake focus comes first/, 'the nudge sends the wake to his ordered focus before any repository');
+  assert.match(EMPTY_WAKE_RETRY, /read the live funnel itself/, 'a sales wake opens the ad account and its events dataset, not only PRs');
+  for (const part of ['the ad account', 'its events dataset', 'the sales page', 'the checkout']) assert.ok(EMPTY_WAKE_RETRY.includes(part), part);
   assert.ok(EMPTY_WAKE_RETRY.indexOf('wake focus') < EMPTY_WAKE_RETRY.indexOf('any of his repositories'));
   assert.match(EMPTY_WAKE_RETRY, /any of his repositories/);
   assert.match(EMPTY_WAKE_RETRY, /performance|quality/);
