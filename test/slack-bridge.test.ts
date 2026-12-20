@@ -709,6 +709,18 @@ test('a wake delivered the way OptChat really sends it, as a report custom messa
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a wake that self-reloaded and ends in the resumed run is still logged in #wakes', async () => {
+  const f = fixture([], {}, ['wakes']);
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string });
+  try {
+    f.bridge.sawUserMessage('[optchat-reload-resume] system continuation after native Pi reload. Checkpoint: verify the fleet.');
+    await f.bridge.runEnded(calling([['bash', { command: 'cd C:/projetos/pi-optchat && git commit -qm x && git push' }]], 'Verifiquei a frota.'), undefined, false, true, true);
+    assert.equal(sends().length, 1, 'the host knows the run is a wake even when its opener is the reload continuation');
+    assert.equal(sends()[0]!.channel, 'wakes');
+    assert.match(sends()[0]!.text, /\*Relato:\* Verifiquei a frota\.$/);
+  } finally { f.close(); }
+});
+
 test('with a #wakes channel every wake is logged there, idle ones too, with the effects its calls had', async () => {
   const f = fixture([], {}, ['wakes']);
   const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string });

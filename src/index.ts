@@ -1527,7 +1527,7 @@ export default function optchat(host: ExtensionAPI) {
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false;
-      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly);
+      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake);
       clearWakeWorkers();
     }
     if (waitingWorkers || waitingReload || retry) heldWakeMessages = messages;
