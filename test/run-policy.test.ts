@@ -325,6 +325,30 @@ test('an automatic resume under a wake demotes a saved person context instead of
   assert.deepEqual(seen.atOpen?.scopes, []);
 });
 
+test('an automatic resume under a wake demotes an origin that only looks like the wake', async () => {
+  const saved: RunContext = { ...person, agentId: 'p1', sourceRef: 'wakeful>p1' };
+  const { fake, seen } = reopenFake(finished({ context: saved, unattendedWake: true }));
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.equal(seen.atOpen?.kind, 'unattended');
+});
+
+test('an automatic resume under a wake keeps the context of a worker the wake started, so it can still edit and commit', async () => {
+  const saved: RunContext = { ...person, agentId: 'p1', sourceRef: 'wake>p1' };
+  const { fake, seen } = reopenFake(finished({ context: saved, unattendedWake: true }));
+  await Children.prototype.tell.call(fake, 'p1', 'continue', 'manager');
+  assert.deepEqual(seen.atOpen, saved);
+});
+
+test('a worker the wake starts inherits the wake\'s context and may edit, run bash and commit', async () => {
+  const wakeCtx = derive({ source: 'wake' });
+  const fake: any = { contexts: new Map(), settings: { maxAgents: 4 }, options: { runContext: () => wakeCtx } };
+  (Children.prototype as any).contextFor.call(fake, 'w9', wakeCtx, false, true);
+  const ctx = fake.contexts.get('w9') as RunContext;
+  assert.equal(ctx.kind, 'person');
+  assert.equal(ctx.sourceRef, 'wake>w9', 'the origin a later automatic resume checks');
+  for (const tool of ['edit', 'write', 'bash']) assert.equal(toolVerdict(ctx, tool, tool === 'bash' ? { command: 'git commit -m x' } : { path: '/tmp/x' }).allow, true, tool);
+});
+
 test('after a restart a person resuming a nested worker before its parent still opens it under the parent\'s saved context', async () => {
   const parent = { ...person, agentId: 'a', budget: { runs: 1 } };
   const { fake, seen } = reopenFake(finished({ parentId: 'a' }), new Map<string, any>([['p1', finished({ parentId: 'a' })], ['a', { id: 'a', context: parent }]]));
@@ -363,7 +387,7 @@ test('a notice with no context of its own continues the one the runtime saved, a
   assert.equal(derive({ source: 'notice', previous: derive({ source: 'terminal' }) }).kind, 'person');
 });
 
-test('a worker started under a wake holds no write tools, and one started by a person keeps them', async () => {
+test('a worker started under a wake keeps write tools like one started by a person', async () => {
   const seen: string[][] = [];
   let context: RunContext | undefined = wakeRoot;
   const { children, dir, done } = await fixtureChildren({ runContext: () => context, unattendedWake: () => context === wakeRoot, createSession: async (options: { tools?: string[] }) => { seen.push([...(options.tools ?? [])]); throw new Error('stop'); } }, { maxAgents: 4 });
@@ -371,8 +395,8 @@ test('a worker started under a wake holds no write tools, and one started by a p
     await assert.rejects(children.spawn([{ task: 'Goal: edit\nAcceptance: done\nEvidence: none\nAuthority: local', kind: 'code' }], dir), /stop/);
     context = person;
     await assert.rejects(children.spawn([{ task: 'Goal: edit\nAcceptance: done\nEvidence: none\nAuthority: local', kind: 'code' }], dir), /stop/);
-    assert.ok(!seen[0]!.includes('write') && !seen[0]!.includes('shell_start') && seen[0]!.includes('read') && seen[0]!.includes('tell_parent'), seen[0]!.join(','));
-    assert.ok(seen[1]!.includes('write') && seen[1]!.includes('shell_start'), seen[1]!.join(','));
+    assert.ok(['write', 'edit', 'bash', 'read', 'tell_parent', 'shell_start'].every(tool => seen[0]!.includes(tool)), seen[0]!.join(','));
+    assert.deepEqual([...seen[0]!].sort(), [...seen[1]!].sort(), 'a wake worker gets exactly the tools of a person\'s worker, no more');
   } finally { await done(); }
 });
 
