@@ -90,21 +90,9 @@ exactly. Tag each item with its kind ("user: ...; echo: ..."), and credit quoted
 text to its real author. Never make anything look further along than it was. If
 told the line is too long, shorten it. Non-ASCII characters cost 2-4 bytes.`;
 
-const COMPACTOR_SECTIONS = new Set(['Authority', 'Compaction']);
-/** The recipe prompt plus the profile sections a compactor on another model still needs: without its authority map and compaction
- * rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
+/** The recipe prompt plus the profile's instructions, for a compactor on another model than the turns: without the profile's authority
+ * map and compaction rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
 export function leanPrompt(profile: string): string {
-  const parts: string[][] = [];
-  let current: string[] | undefined, fence: string | undefined;
-  for (const line of profile.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker && !fence) fence = marker;
-    else if (marker && marker[0] === fence?.[0] && marker.length >= fence.length && !line.trim().slice(marker.length)) fence = undefined;
-    const title = fence || marker ? undefined : /^ {0,3}(#{1,2})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
-    if (title) {
-      current = title[1] === '##' && COMPACTOR_SECTIONS.has(title[2]) ? [`## ${title[2]}`] : undefined;
-      if (current) parts.push(current);
-    } else current?.push(line);
-  }
-  return parts.length ? `${PROMPT}\n\n<instructions>\n${parts.map(part => part.join('\n').trim()).join('\n\n')}\n</instructions>` : PROMPT;
+  const text = profile.replaceAll('\r\n', '\n').trim();
+  return text ? `${PROMPT}\n\n<instructions>\n${text}\n</instructions>` : PROMPT;
 }
