@@ -181,6 +181,21 @@ test('policy refusals block a node across appends and reopen until explicitly re
   } finally { await memory.close(); removeDir(dir); }
 });
 
+test('a refused message shown as its original does not keep the view from being ready, so a refresh can still run', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-ready-'));
+  const compress = async ({ part, source }: Compression) => {
+    if (part.l === 0 && part.i === 0) throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' });
+    return source.slice(0, 60);
+  };
+  const memory = new Memory(dir, compress, () => {}, 128_000, 8, 1);
+  try {
+    memory.append('user', 'refused '.repeat(120));
+    for (let i = 0; i < 5; i++) memory.append('user', `later ${i} ${'text '.repeat(120)}`);
+    await memory.settle(AbortSignal.timeout(2000));
+    assert.equal(memory.ready, true);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
 test('tree and ahead waits reject when a policy refusal leaves no progress path', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-policy-wait-')); let attempts = 0;
   const memory = new Memory(dir, async () => {

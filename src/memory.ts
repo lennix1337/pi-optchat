@@ -1024,7 +1024,7 @@ export class Memory {
     return warm;
   }
   render() { return `${VIEW_OPEN}${this.view.map(p => `${start(p)}+${2 ** p.l}|${flat(this.viewNode(p)?.text ?? (p.l === 0 ? this.unbuiltText(p.i) : UNBUILT))}`).join('\n')}\n</chat>`; }
-  get ready() { return this.view.every(p => this.node(p)); }
+  get ready() { return this.view.every(p => this.node(p) || p.l === 0 && this.terminal.has(key(p))); }
   get pending() { return this.unbuilt.size; }
   get active() { return this.busy.size; }
   get size() { return this.chat.size; }
