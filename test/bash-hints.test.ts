@@ -77,8 +77,6 @@ EOF`,
     'sed -n /foo/p src/a.ts',
     'sed s/a/b/ src/a.ts',
     'grep -n foo src/a.ts src/b.ts',
-    'grep -rn foo src',
-    'rg foo src',
 
     'ripwire .',
     'ripwire . --json',
@@ -92,6 +90,14 @@ EOF`,
 test('the ripwire hint needs the native ripwire tool to exist', () => {
   assert.equal(bashHint('ripwire . --for x', false), undefined);
   assert.equal(bashHint('ripwire . --for x', true), 'ripwire');
+});
+
+test('a recursive grep, rg or git grep over code points at the ripwire tool; output filters do not', () => {
+  const searches = ['grep -rn "MAX_RETRIES" src', 'cd repo && grep -Rn foo .', 'rg -n parseArgs src/', 'git grep -n wakeRetry', 'timeout 30 grep -n --include=*.ts -r foo src', 'grep -n foo -r src', 'ls; rg foo'];
+  for (const command of searches) assert.equal(bashHint(command, true), 'codesearch', command);
+  const filters = ['npm test 2>&1 | grep -E "not ok"', 'git log --oneline | rg fix', 'grep -n foo src/a.ts', 'grep -c ok log.txt', 'ps aux | grep -r x', 'echo rg foo'];
+  for (const command of filters) assert.equal(bashHint(command, true), undefined, command);
+  assert.equal(bashHint('grep -rn foo src', false), undefined, 'needs the native ripwire tool');
 });
 
 test('the edit hint wins over the read hint and ripwire hint', () => {
@@ -196,7 +202,7 @@ test('a hinted result keeps its text, appends one short line and does not set is
 
 test('hint lines stay under about 30 tokens', () => {
   const { result } = harness(['ripwire']);
-  for (const command of ['cat src/a.ts', 'sed -i s/a/b/ src/a.ts', 'ripwire . --for x']) {
+  for (const command of ['cat src/a.ts', 'sed -i s/a/b/ src/a.ts', 'ripwire . --for x', 'grep -rn foo src']) {
     const line = result(`len-${command}`, command)!.content[0].text.split('\n')[1];
     assert.ok(line.split(/[\s/;(),]+/).length <= 30, line);
     assert.ok(line.length <= 170, line);
