@@ -172,8 +172,8 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     let request = 0, failures = 0, attempts = 0, summaries = 0;
     let shortest: string | undefined, blank: string | undefined, stale: string | undefined, closedRetries = 0;
     let pending: CompactorDiagnostic | undefined;
-    const report = (verdict: SummaryVerdict, summaryBytes?: number) => {
-      if (pending) diagnose({ ...pending, verdict, limitBytes: limit, ...summaryBytes === undefined ? {} : { summaryBytes } });
+    const report = (verdict: SummaryVerdict, summaryBytes: number) => {
+      if (pending) diagnose({ ...pending, verdict, limitBytes: limit, summaryBytes });
       pending = undefined;
     };
     const ask = async (): Promise<AssistantMessage> => {
@@ -236,17 +236,18 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
       attempts++;
       const reply = await ask();
       const detail = `${model.provider}/${model.id}, ${thinking ?? 'off'}, stop=${reply.stopReason}`;
-      if (reply.stopReason === 'length') { report('truncated'); continue; }
-      if (reply.content.some(block => block.type === 'toolCall')) { report('tool_call'); continue; }
+      const textBytes = bytes(reply.content.map(block => block.type === 'text' ? block.text : '').join(''));
+      if (reply.stopReason === 'length') { report('truncated', textBytes); continue; }
+      if (reply.content.some(block => block.type === 'toolCall')) { report('tool_call', textBytes); continue; }
       // external: Haiku can return an empty end-turn response.
 
       if (reply.stopReason === 'stop' && !reply.content.some(block => block.type === 'text' && block.text.trim())) {
-        report('blank');
+        report('blank', textBytes);
         blank = `${detail}; blocks=${reply.content.map(block => block.type).join(',') || 'none'}`;
         continue;
       }
       let line: string;
-      try { line = summaryText(reply, detail); } catch (error) { report('invalid'); throw error; }
+      try { line = summaryText(reply, detail); } catch (error) { report('invalid', textBytes); throw error; }
       summaries++;
       const size = bytes(line);
       if (size <= limit) {

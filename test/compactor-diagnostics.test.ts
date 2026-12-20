@@ -289,3 +289,14 @@ test('each attempt records why its summary was accepted or refused', async () =>
     assert.equal(rows[1].verdict, 'too_long');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a refused reply records the size of its text too', async () => {
+  const result = await run([{ type: 'text', text: 'talk: cut' }], 'length');
+  assert.ok(result.error);
+  assert.ok(result.diagnostics.length >= 1);
+  for (const diagnostic of result.diagnostics) {
+    assert.equal(diagnostic.verdict, 'truncated');
+    assert.equal(diagnostic.summaryBytes, 9);
+    assert.ok(diagnostic.limitBytes! > 0);
+  }
+});
