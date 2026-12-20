@@ -342,7 +342,7 @@ const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slic
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
 
 /** What a woken turn did, read from its messages when the chat settles. */
-export interface WakeSummary { reply: string; tools: number; commits: string[]; stopReason?: string;   model?: string }
+export interface WakeSummary { reply: string; tools: number; commits: string[]; stopReason?: string;   model?: string; deliveries?: number }
 /** One wake in heartbeat.json: why it fired and how its turn ended. `running` and `unsettled` have no end; `interrupted` is the operator speaking or aborting. */
 export interface WakeRecord {
   at: number; trigger: 'schedule' | 'check' | 'signal' | 'build' | 'pre-triage'; reason: string; outcome: 'running' | 'done' | 'interrupted' | 'error' | 'unsettled' | 'dropped';

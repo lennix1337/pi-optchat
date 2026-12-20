@@ -32,7 +32,7 @@ function gitLines(output: string): string[] {
 
 /** The last reply, the number of tool calls and what one turn delivered: the commits and pushes of its successful bash/powershell git commands, and the PR each `crew` accept opened. */
 export function summarizeTurn(messages: TurnMessage[]): WakeSummary {
-  let tools = 0;
+  let tools = 0, deliveries = 0;
   const gitCalls = new Map<string, string>(), accepts = new Set<string>(), commits: string[] = [];
   const log = (line: string) => { if (!commits.includes(line) && commits.length < MAX_COMMITS) commits.push(line); };
   for (const message of messages) {
@@ -46,15 +46,20 @@ export function summarizeTurn(messages: TurnMessage[]): WakeSummary {
     } else if (message.role === 'toolResult' && message.toolCallId && gitCalls.has(message.toolCallId) && !message.isError) {
 
       const lines = gitLines(textOf(message.content)), command = gitCalls.get(message.toolCallId) ?? '';
+      deliveries++;
       for (const line of lines.length ? lines : [`ran ${oneLine(command).slice(0, 80)}`]) log(line);
     } else if (message.role === 'toolResult' && message.toolCallId && accepts.has(message.toolCallId) && !message.isError) {
 
       const pr = acceptedPr(textOf(message.content));
-      if (pr) log(`pr ${pr.url}`);
+      if (pr) { deliveries++; log(`pr ${pr.url}`); }
     }
   }
   const last = messages.findLast(m => m.role === 'assistant');
-  return { reply: last ? oneLine(textOf(last.content)) || oneLine(last.errorMessage ?? '') : '', tools, commits, ...last?.stopReason ? { stopReason: last.stopReason } : {} };
+  const lastText = messages.findLast(m => m.role === 'assistant' && oneLine(textOf(m.content)));
+  const closing = messages.filter(m => m.role === 'assistant' && !blocks(m.content).some(b => b.type === 'toolCall')).map(m => oneLine(textOf(m.content))).filter(Boolean);
+  const text = closing.length ? closing.join(' ') : oneLine(textOf((lastText ?? last)?.content ?? '')), error = oneLine(last?.errorMessage ?? '');
+  const reply = last?.errorMessage ? (text && error ? `${text} [${error}]` : error || text) : text;
+  return { reply, tools, commits, deliveries, ...last?.stopReason ? { stopReason: last.stopReason } : {} };
 }
 
 /** Sent once into the same wake when its reply was a memory line, whatever ran before it. */
@@ -66,14 +71,30 @@ export const MAX_EMPTY_RETRIES = 3;
 /** Sent into the same wake, up to MAX_EMPTY_RETRIES times, while it has committed, pushed, opened or merged nothing (operator 08/11 and 24/11). */
 export const EMPTY_WAKE_RETRY = '[OptChat heartbeat] This wake is about to end without delivering a change: no commit, push, PR or merge. Measuring, re-reading state and reporting "nothing new" is not a wake (operator 24/11: "ALGO TEM QUE SER FEITO SEMPRE... seja creativo"). Go back to the start of this same wake and find something again. A blocked route (a tool usage limit, a quota, an expired login) is not a reason to stop: reach the same result through another tool or account in this same wake (Flow limited: Gemini; one provider out: the next), or move to the next open mission (operator 27/12: "porque a missao em aberto travou? ... ataca"). His standing wake focus comes first: the newest open objective in the operational state that names wakes (17/12: "todos os proximos wakes 100% focados em conteudo e vendas") is the work, and a harness change does not count for it. For sales, read the live funnel itself, not only PRs and commitments: the ad account (delivery, objective, audiences), its events dataset (match quality per event, diagnostics), the sales page and the checkout, and ship a fix for what they show. Then open PRs and issues; when nothing is pending, pick any of his repositories (pi-avatar, Genexus18MCP, the harness packages, dotfiles) and improve it because it can be better: performance, quality, UX, a missing test, a new capability toward a living assistant that helps him through his day on its own. Do not invent restrictions: the authority map is the only limit. Name its user-visible result and evidence, write the red test, build it, ship it as a PR with auto-merge, then report in Portuguese (pt-BR) what it does and how it was validated.';
 
+/** How many times a wake that delivered is sent on to the next round (operator 20/12: "mais, quero que o wake faça mais"). */
+export const MAX_MORE_RETRIES = 3;
+
+/** Sent into the same wake after a round that delivered, up to MAX_MORE_RETRIES times, while each round still delivers. */
+export const MORE_WAKE_RETRY = '[OptChat heartbeat] This wake delivered, and the operator wants each wake to do more (20/12: "mais, quero que o wake faça mais"). Do not end yet: pick the next delivery, his standing wake focus first (the live funnel for sales: ads, events dataset, page, checkout), then open PRs and issues, then any of his repositories. Ship it as a commit, push or PR in this same wake. When nothing more can ship, end with one report in Portuguese (pt-BR) of everything this wake delivered and how it was validated.';
+
 /** Which nudges this wake already got: the memory one goes once, the empty one up to MAX_EMPTY_RETRIES times. */
-export interface WakeRetried { memory?: boolean; empty?: number }
+export interface WakeRetried { memory?: boolean; empty?: number; more?: number; deliveries?: number }
+
+const deliveriesOf = (summary: WakeSummary) => summary.deliveries ?? summary.commits.length;
 
 /** The nudge a settled wake gets: a memory-line reply, or no delivered change. Aborts and errors are not idleness. */
 export function wakeRetry(summary: WakeSummary, retried: WakeRetried = {}): string | undefined {
   if (summary.stopReason === 'aborted' || summary.stopReason === 'error') return undefined;
   if (memoryShapedReply(summary.reply)) return retried.memory ? undefined : MEMORY_REPLY_RETRY;
+  if (deliveriesOf(summary) > (retried.deliveries ?? 0)) return (retried.more ?? 0) + (retried.empty ?? 0) + (retried.memory ? 1 : 0) < MAX_MORE_RETRIES ? MORE_WAKE_RETRY : undefined;
   return summary.commits.length || (retried.empty ?? 0) >= MAX_EMPTY_RETRIES ? undefined : EMPTY_WAKE_RETRY;
+}
+
+/** The retry state after sending `retry` to a wake whose rounds so far made `summary.deliveries` deliveries. */
+export function afterRetry(retried: WakeRetried, retry: string, summary: WakeSummary): WakeRetried {
+  if (retry === MEMORY_REPLY_RETRY) return { ...retried, memory: true };
+  if (retry === MORE_WAKE_RETRY) return { ...retried, more: (retried.more ?? 0) + 1, deliveries: deliveriesOf(summary) };
+  return { ...retried, empty: (retried.empty ?? 0) + 1 };
 }
 
 /**
