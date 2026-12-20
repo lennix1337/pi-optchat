@@ -57,7 +57,7 @@ function signedOut() {
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
-  $('#setup').hidden = true; $('#setup-status').textContent = ''; $('#fleet-status').textContent = ''; $('#task-list').hidden = false;
+  $('#setup').hidden = true; $('#setup-status').textContent = ''; $('#fleet-status').textContent = ''; $('#tasks-section').hidden = false; $('#task-list').hidden = false;
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -475,7 +475,7 @@ function openDeepLink() {
 window.addEventListener('hashchange', openDeepLink);
 const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
-  $('#setup').hidden = false; $('#task-list').hidden = true; $('#more').hidden = true;
+  $('#setup').hidden = false; $('#tasks-section').hidden = true; $('#task-list').hidden = true; $('#more').hidden = true;
   focusOnTransition({ target: $('#setup-heading') });
   $('#setup-status').textContent = 'Verificando localmente\u2026';
   $('#setup-list').replaceChildren();
@@ -519,7 +519,7 @@ async function showFleet() {
 }
 $('#open-setup').addEventListener('click', () => void showSetup());
 $('#close-setup').addEventListener('click', () => {
-  $('#setup').hidden = true; $('#task-list').hidden = false; renderedKey = undefined; render();
+  $('#setup').hidden = true; $('#tasks-section').hidden = false; $('#task-list').hidden = false; renderedKey = undefined; render();
   focusOnTransition({ target: $('#open-setup'), fallback: $('#page-heading') });
 });
 $('#archive-channel').addEventListener('click', () => {

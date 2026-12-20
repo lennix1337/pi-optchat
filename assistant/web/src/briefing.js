@@ -27,7 +27,7 @@ export function renderBriefing(root, value) {
   const sources = node('ul', '');
   for (const source of value.sources) sources.append(node('li', `${source.sourceId}: ${sourceState[source.state]}${source.error ? ` (${source.error})` : ''}`));
   root.append(sources);
-  if (value.meetingPrep?.length) root.append(node('h3', 'Preparo para reuniões · próximas 24 horas'), renderMeetingPrep(value.meetingPrep));
+  if (value.meetingPrep?.length) root.append(node('h2', 'Preparo para reuniões · próximas 24 horas'), renderMeetingPrep(value.meetingPrep));
   const items = node('ol', '');
   for (const item of value.items) {
     const li = node('li', '');

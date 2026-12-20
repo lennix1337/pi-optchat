@@ -79,8 +79,8 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 <header><h1>Memory <small id="profile"></small></h1><p class="lede" id="lede"></p>
 <p class="explain">Recent messages are kept one by one. Older ones are folded into summaries of 2, 4, 8 or more messages, so the whole history fits in what the model reads each turn. Open a summary to see the two halves it was made from, down to the original messages.</p>
 <section id="timeline" aria-label="Memory timeline"><div class="shape" id="shape"></div><div class="axis"><span id="from"></span><span>Each bar is one block the model sees. Taller bars fold more messages.</span><span>now</span></div></section></header>
-<div class="tabs" role="tablist" aria-label="Memory views"><button type="button" id="tab-view" role="tab" aria-selected="true" aria-controls="view" tabindex="0" class="on">What the model sees</button><button type="button" id="tab-search" role="tab" aria-selected="false" aria-controls="search" tabindex="-1">Search</button></div>
 <main id="content" tabindex="-1">
+<div class="tabs" role="tablist" aria-label="Memory views"><button type="button" id="tab-view" role="tab" aria-selected="true" aria-controls="view" tabindex="0" class="on">What the model sees</button><button type="button" id="tab-search" role="tab" aria-selected="false" aria-controls="search" tabindex="-1">Search</button></div>
 <div id="view" role="tabpanel" aria-labelledby="tab-view"></div>
 <div id="search" role="tabpanel" aria-labelledby="tab-search" hidden><label class="search-label" for="q">Search every message</label><input type="search" id="q" placeholder="Search every message" autocomplete="off"><p class="count" id="count" aria-live="polite"></p><div id="hits"></div></div>
 </main>
