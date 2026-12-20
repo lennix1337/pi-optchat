@@ -189,7 +189,7 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
         try {
           const stream = registry.streamSimple(model, { ...base, messages }, {
             sessionId: 'optchat-compactor', transport: 'sse', reasoning: thinking, signal, cacheRetention: 'short', toolChoice: 'none',
-            onPayload: payload => { const cached = model.api === 'anthropic-messages' ? cachePayload(payload) : payload; trace.payload(cached); return cached; },
+            onPayload: payload => { const cached = model.api === 'anthropic-messages' ? cachePayload(payload, { end: false }) : payload; trace.payload(cached); return cached; },
             onResponse: response => trace.response(response),
             onProviderStreamEvent: event => trace.native(event),
           });

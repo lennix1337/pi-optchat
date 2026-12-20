@@ -28,8 +28,9 @@ const PREFIX_MARKS = [0, 20];
  * only with the session's setup, while the view's batch merges rewrite it from near its top every ~150 messages: replayed
  * over the profile's log, a quarter of turn starts found no view entry, and with no mark before the view each rewrote the
  * ~18K-token system prompt and tools too. `long` keeps that entry an hour, past the 5-minute gaps between most turns, for a
- * write premium paid only when the prefix changes. Leave it off where the system prompt is too short to cache (the compactor). */
-export interface CacheOptions { prefix?: 'short' | 'long'; entries?: ViewEntries }
+ * write premium paid only when the prefix changes. Leave it off where the system prompt is too short to cache (the compactor).
+ * `end: false` leaves the request end unmarked: a compaction's task is never sent again, so marking it only writes it at 1.25x. */
+export interface CacheOptions { prefix?: 'short' | 'long'; entries?: ViewEntries; end?: boolean }
 
 // external: Anthropic cache lookup searches at most 20 blocks.
 const LOOKBACK = 20;
@@ -228,6 +229,7 @@ export function cachePayload(payload: unknown, options: CacheOptions = {}): unkn
     if (record(last)) last.cache_control = { type: 'ephemeral', ...(options.prefix === 'long' ? { ttl: '1h' } : {}) };
   }
 
+  if (options.end === false) return payload;
   // external: Pi may end a request with an empty system message carrying settings.
   const [before, last] = messages.filter(message => !record(message) || message.role !== 'system').slice(-2);
   const turn = isAtWork(last) && record(before) && before.role === 'user' ? lastBlock(before) : undefined;

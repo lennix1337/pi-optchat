@@ -13,12 +13,15 @@ import { textContent } from '../src/transcript.ts';
 async function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-compactor-'));
   const calls: { source: string; answer: () => void; finish: () => void; fail: (error?: string) => void }[] = [];
+  const payloads: unknown[] = [];
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
   runtime.registerProvider('optchat-test', {
     baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'anthropic-messages',
     models: [{ id: 'compactor', name: 'Synthetic compactor', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 }],
-    streamSimple(model, context) {
+    streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
+      payloads.push(options?.onPayload?.({ messages: context.messages.map(m => ({ role: m.role,
+        content: typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : (m.content as object[]).map(c => ({ ...c })) })) }, model));
       const source = textContent(context.messages.findLast(m => m.role === 'user')?.content).split('\n').at(-2) ?? '';
       const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: `summary of ${source}` }], api: model.api, provider: model.provider,
         model: model.id, timestamp: Date.now(), stopReason: 'stop', usage: emptyUsage() };
@@ -45,7 +48,7 @@ async function setup() {
 
   const run = (source: string, context = view, signal = new AbortController().signal) => compress({ context, source: `${'x'.repeat(600)}\n${source}`, part: { l: 0, i: 0 } }, signal);
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-  return { calls, run, settle, view };
+  return { calls, payloads, run, settle, view };
 }
 
 test('parallel calls on a cold view wait until one call has a response started, and a warm view skips the wait', async () => {
@@ -123,4 +126,17 @@ test('an error that is not transient surfaces at once, and a transient one after
   for (let i = 1; i <= 3; i++) { await settle(); calls[i].fail('terminated'); }
   assert.match(await dropped, /stream interrupted before a usable summary/);
   assert.equal(calls.length, 4);
+});
+
+test('a compaction marks its view for the cache but not its task, which is never sent again', async () => {
+  const { calls, payloads, run, settle } = await setup();
+  const reply = run('a');
+  await settle();
+  calls[0].answer(); calls[0].finish();
+  await reply;
+  const payload = await payloads[0] as { cache_control?: unknown; messages: { content: { cache_control?: unknown }[] }[] };
+  const marked = payload.messages.flatMap(m => m.content).filter(b => b.cache_control);
+  assert.ok(marked.length > 0, 'the view keeps its marks');
+  assert.equal(payload.cache_control, undefined, 'no automatic end-of-request mark');
+  assert.equal(payload.messages.at(-1)!.content.at(-1)!.cache_control, undefined, 'the task block is not marked');
 });
