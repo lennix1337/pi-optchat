@@ -89,3 +89,20 @@ absent item can never be found. Copy names, numbers, ids, paths and errors
 exactly. Tag each item with its kind ("user: ...; echo: ..."), and credit quoted
 text to its real author. Never make anything look further along than it was. If
 told the line is too long, shorten it. Non-ASCII characters cost 2-4 bytes.`;
+
+const COMPACTOR_SECTIONS = new Set(['Authority', 'Compaction']);
+/** The recipe prompt plus the profile sections a compactor on another model still needs: without its authority map and compaction
+ * rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
+export function leanPrompt(profile: string): string {
+  const parts: string[][] = [];
+  let current: string[] | undefined, fenced = false;
+  for (const line of profile.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
+    const title = fenced ? undefined : /^(#{1,2})\s+(.*?)\s*$/.exec(line);
+    if (title) {
+      current = title[1] === '##' && COMPACTOR_SECTIONS.has(title[2]) ? [`## ${title[2]}`] : undefined;
+      if (current) parts.push(current);
+    } else current?.push(line);
+  }
+  return parts.length ? `${PROMPT}\n\n<instructions>\n${parts.map(part => part.join('\n').trim()).join('\n\n')}\n</instructions>` : PROMPT;
+}
