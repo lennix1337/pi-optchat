@@ -509,6 +509,8 @@ export default function optchat(host: ExtensionAPI) {
       bundles.set(text, report.members);
       for (const key of [...bundles.keys()].slice(0, -BUNDLES_KEPT)) bundles.delete(key);
     }
+    const workers = (report.members ?? [report]).flatMap(carried => carried.runIds?.length ? carried.runIds : ['unlinked']);
+    if (report.members || report.runIds) slack.reportedJobs(text, workers);
     if (prompt) pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true, details: { count } }, { triggerTurn: true, deliverAs: 'steer' });
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };

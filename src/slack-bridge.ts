@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { FROM_SLACK, fromMachine, kindOf } from './message-kind.ts';
+import { FROM_SLACK, fromMachine, jobIdsOf, kindOf, type MessageKind } from './message-kind.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
@@ -73,6 +73,9 @@ const OFF_FOR_MS = 5 * 60_000;
 const LONG_POLL_MS = 15_000;
 
 const HELD_MS = 1_000;
+const REPORTS_KEPT = 500;
+const FOLLOW_UP_MS = 6 * 60 * 60_000;
+const WORKERS_STARTED = /^Started: ([0-9a-f]{8}(?:, [0-9a-f]{8})*)\./;
 const TASK_THREAD_AFTER_MS = 60_000;
 
 const COMMAND_APPROVAL_MS = 10 * 60_000;
@@ -255,6 +258,18 @@ export class SlackBridge {
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
+  /** Background jobs (shell or subagent IDs) started by a run that answers Slack: the turn a job's end wakes answers there. */
+  private readonly jobs = new Map<string, { origin: Origin; at: number }>();
+  /** The worker IDs each delivered report carries, from the producer: a report's text can quote other reports. */
+  private readonly reported = new Map<string, string[]>();
+  /** The destination a background job's end gave the current turn; a second end in the same turn from another task sends it to the DM. */
+  private claimed: Origin | undefined;
+  /** The Slack task behind the current turn, kept when its answer is sent to the DM: jobs the turn starts belong to this task. */
+  private taskOrigin: Origin | undefined;
+  /** Set when a `[Slack]` message started the current turn; a job end cannot change which task owns its jobs. */
+  private slackStarted: Origin | undefined;
+  /** A job end no Slack run started reached the current turn: the turn's answer cannot go to one task's thread. */
+  private foreignEnd = false;
   private handoff: { dir: string; seq: number; text: string } | undefined;
   private taskThreadTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set when a heartbeat wake started the current run: what it delivered is reported to the repo's channel. */
@@ -362,7 +377,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.answering = undefined; this.handoff = undefined; this.waking = false; this.running = false;
+    this.answering = undefined; this.jobs.clear(); this.reported.clear(); this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.handoff = undefined; this.waking = false; this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
@@ -380,6 +395,24 @@ export class SlackBridge {
     this.work.stepSince = this.options.now();
     if (this.work.steps === 1 || this.options.now() - this.work.shown >= HOME_STEP_MS) this.showWork();
     if (!this.workTimer) this.scheduleWork();
+  }
+
+  /** The result of a tool call that starts a background shell or subagents: its jobs are remembered with the Slack task that asked for them. */
+  toolEnded(tool: string, result: string, details?: unknown): void {
+    const origin = this.answering && this.taskOrigin;
+    if (!origin) return;
+    const id = (details as { id?: unknown } | undefined)?.id;
+    const ids = (tool === 'shell_start' || tool === 'bash' || tool === 'powershell') && typeof id === 'string' ? [id]
+      : tool === 'spawn' ? WORKERS_STARTED.exec(result)?.[1]?.split(', ') ?? [] : [];
+    const now = this.options.now();
+    for (const [old, job] of this.jobs) if (now - job.at > FOLLOW_UP_MS) this.jobs.delete(old);
+    for (const job of ids) if (job && !this.jobs.has(job)) this.jobs.set(job, { origin, at: now });
+  }
+
+  /** The report text about to reach the model, with the IDs of the workers it reports on. */
+  reportedJobs(text: string, ids: string[]): void {
+    this.reported.set(text, ids);
+    for (const old of [...this.reported.keys()].slice(0, -REPORTS_KEPT)) this.reported.delete(old);
   }
 
   private scheduleWork(): void {
@@ -780,7 +813,11 @@ export class SlackBridge {
     this.answered(null);
   }
 
-  sawReportNotice(): void { this.machineOnly = this.machineOnly ?? true; }
+  /** A report delivered as a custom message (a shell end, a subagent's report): machine text, and the end of a job a Slack run started. */
+  sawReportNotice(text = ''): void {
+    this.machineOnly = this.machineOnly ?? true;
+    this.claimJob(text, kindOf(text));
+  }
 
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
   sawUserMessage(text: string, message?: AgentMessage): void {
@@ -800,6 +837,7 @@ export class SlackBridge {
     this.machineOnly = (this.machineOnly ?? true) && fromMachine(kind);
     if (kind === 'claim-check') return;
     if (kind === 'whatsapp') this.whatsapp = true;
+    this.claimJob(text, kind);
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
 
@@ -814,9 +852,41 @@ export class SlackBridge {
     this.threads.delete(text);
     if (message && origin.id && origin.ts) this.loggedOrigins.set(message, slackMemoryKey(origin.id, origin.ts));
     if (this.answering?.startText !== undefined) return;
-    this.answering = origin;
+    this.answering = origin; this.taskOrigin = this.slackStarted = origin;
     this.sentToOrigin = '';
     this.scheduleTaskThread(origin);
+  }
+
+  /**
+   * The end of a job a Slack run started (a shell, a subagent's report) wakes a turn of its own; without this its answer
+   * stays in the terminal. That turn answers where the task came from, found by the job's ID.
+   */
+  private claimJob(text: string, kind: MessageKind): void {
+    const reported = this.reported.get(text);
+    if (!reported && kind !== 'shell' && kind !== 'worker') return;
+    const now = this.options.now();
+    const named = jobIdsOf(text, kind);
+    const ids = reported ?? (kind === 'worker' ? named.filter(id => /^[0-9a-f]{8}$/.test(id)).map(() => 'unlinked') : named);
+    const bound = ids.flatMap(id => { const job = this.jobs.get(id); return job && now - job.at <= FOLLOW_UP_MS ? [job.origin] : []; });
+    const [first] = bound;
+    const slackRun = this.answering ? this.slackStarted : undefined;
+    if (slackRun) {
+      const foreign = kind === 'shell' && !reported ? bound.length === 0 : bound.length < ids.length;
+      const mixed = foreign || bound.some(o => o.channel !== slackRun.channel || o.thread !== slackRun.thread);
+      if (mixed) this.answering = this.claimed = { thread: null, channel: null };
+      return;
+    }
+    if (!first) {
+      if (this.answering) { this.answering = this.claimed = { thread: null, channel: null }; this.taskOrigin = undefined; }
+      else this.foreignEnd = true;
+      return;
+    }
+    const sameTask = bound.length === ids.length && bound.every(o => o.channel === first.channel && o.thread === first.thread);
+    const { thread, channel, ts, opening, threaded } = first;
+    const next: Origin = sameTask && !this.foreignEnd ? { thread, channel, ...(ts ? { ts } : {}), ...(opening ? { opening } : {}), ...(threaded ? { threaded } : {}) } : { thread: null, channel: null };
+    const held = this.claimed && this.answering === this.claimed ? this.claimed : undefined;
+    if (!held) { this.answering = this.claimed = next; this.taskOrigin = sameTask && !this.foreignEnd ? next : undefined; return; }
+    if (held.thread !== next.thread || held.channel !== next.channel) { this.answering = this.claimed = { thread: null, channel: null }; this.taskOrigin = undefined; }
   }
 
   private scheduleTaskThread(origin: Origin): void {
@@ -891,7 +961,7 @@ export class SlackBridge {
     const answering = this.answering, text = this.replied;
     if (!answering || !text) return;
     this.cancelTaskThread();
-    this.answering = undefined; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
+    this.answering = undefined; this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
     await this.answer(answering, text, true);
   }
 
@@ -919,7 +989,7 @@ export class SlackBridge {
     const answering = this.answering, waking = this.waking || wake, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.machineOnly = undefined; this.continuationOnly = undefined;
-    this.answering = undefined; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
+    this.answering = undefined; this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
     this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined;
@@ -1225,11 +1295,12 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);
     if (text !== undefined) bridge.sawUserMessage(text, message);
-    else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice();
+    else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice(textContent(message.content, false));
     else bridge.assistantSaid(message);
   });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));
   pi.on('tool_execution_start', event => bridge.toolStarted(event.toolName, event.args));
+  pi.on('tool_execution_end', event => bridge.toolEnded(event.toolName, textContent(event.result?.content, false), event.result?.details));
   pi.on('agent_end', event => { if (!options.deferEnd) return bridge.runEnded(event.messages); });
   pi.registerTool({
     name: 'slack_send', label: 'Message the operator on Slack', exposure: 'deferred', defaultActive: false,
