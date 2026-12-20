@@ -512,7 +512,7 @@ async function showFleet() {
   catch (error) { $('#fleet-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.'; return; }
   if (!fleet.bots.length) { $('#fleet-status').textContent = `S\u00f3 o coordenador (${fleet.coordinator}); nenhum bot configurado.`; return; }
   $('#fleet-list').replaceChildren(...fleet.bots.map(bot => {
-    const state = bot.running === true ? 'rodando' : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
+    const state = bot.running === true ? (bot.busy === true ? 'trabalhando' : 'ocioso, esperando mensagem') : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
     return el('li', `${bot.name} (${bot.id}): ${state}; canais ${bot.channels.join(', ')}`);
   }));
   $('#fleet-status').textContent = `${fleet.bots.length} ${fleet.bots.length === 1 ? 'bot carregado' : 'bots carregados'}.`;

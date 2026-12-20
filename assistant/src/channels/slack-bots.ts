@@ -32,6 +32,7 @@ export function createSlackBots(options: {
   const hasUnread = (id: string) => byId.get(id)!.relay.hasAfter(checkpoint(id), inboxScope(id));
   const unreadOrNull = (id: string) => { try { return hasUnread(id); } catch { return null; } };
   const launch = (id: string) => options.launch(id, options.bots[id]!, () => hasUnread(id));
+  const busy = new Map<string, boolean>();
   let toLaunch: string[] = [];
   try {
     for (const [id, bot] of Object.entries(options.bots)) {
@@ -81,9 +82,10 @@ export function createSlackBots(options: {
       const message = { delivery: id, sender: from, channel: HANDOFF_CHANNEL, ts: '', text: envelope.text };
       return (toCoordinator ? coordinator.enqueue(message) : deliver(to, message)) === 'relayed';
     },
+    seen(id: string, inTurn: boolean) { busy.set(id, inTurn); },
     status() {
       return Object.entries(options.bots).map(([id, bot]) => ({
-        id, name: bot.name ?? id, icon: bot.icon ?? null, channels: [...bot.channels], running: options.running?.(id) ?? null, unread: unreadOrNull(id),
+        id, name: bot.name ?? id, icon: bot.icon ?? null, channels: [...bot.channels], running: options.running?.(id) ?? null, busy: busy.get(id) ?? null, unread: unreadOrNull(id),
       }));
     },
     close() { for (const { relay } of byId.values()) relay.close(); },

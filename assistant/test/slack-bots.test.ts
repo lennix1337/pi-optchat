@@ -1953,11 +1953,17 @@ test('GET /v1/fleet lists each bot with name, icon, channels and process state, 
   assert.deepEqual(JSON.parse(text), {
     coordinator: PROFILE,
     bots: [
-      { id: 'atlas', name: 'Atlas', icon: ':compass:', channels: ['CATLAS'], running: true, unread: false },
-      { id: 'beryl', name: 'Beryl', icon: 'https://example.test/beryl.png', channels: ['CBERYL'], running: false, unread: false },
+      { id: 'atlas', name: 'Atlas', icon: ':compass:', channels: ['CATLAS'], running: true, busy: null, unread: false },
+      { id: 'beryl', name: 'Beryl', icon: 'https://example.test/beryl.png', channels: ['CBERYL'], running: false, busy: null, unread: false },
     ],
   });
   for (const secret of [token, 'xoxb-fake', 'SECRET_NAME', 'bash']) assert.ok(!text.includes(secret), `fleet JSON leaks ${secret}`);
+  const inbox = (busy: string) => fetch(`${base.replace('/v1/fleet', '')}/v1/slack/inbox?after=0${busy}`, { headers: { authorization: `Bearer ${fleet.byId.get('atlas')!.token}`, 'x-optchat-bot': 'atlas' } });
+  const atlas = async () => (await (await fetch(base, { headers: { authorization: `Bearer ${token}` } })).json()).bots[0].busy;
+  assert.equal((await inbox('&busy=1')).status, 200);
+  assert.equal(await atlas(), true, 'a read made during a turn marks the bot as working');
+  assert.equal((await inbox('')).status, 200);
+  assert.equal(await atlas(), false, 'a read made between turns marks the bot as idle');
 });
 
 test('GET /v1/fleet answers an empty fleet when no bots are configured', async t => {

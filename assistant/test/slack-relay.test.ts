@@ -409,10 +409,12 @@ test('Home Fleet button opens the fleet modal for the operator only, from the Ho
     assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000300', { trigger_id: 'TR3', view: { type: 'modal' } })).outcome, 'ignored');
     assert.deepEqual(opened, ['TR1']);
   } finally { f.close(); }
-  const view = fleetView([{ id: 'dara', name: 'Dara', channels: ['C0DENTAI'], running: true, unread: true }, { id: 'nexo', name: 'Nexo <x>', channels: [], running: false, unread: null }]);
+  const view = fleetView([{ id: 'dara', name: 'Dara', channels: ['C0DENTAI'], running: true, busy: true, unread: true }, { id: 'nexo', name: 'Nexo <x>', channels: [], running: false, unread: null }]);
   const text = JSON.stringify(view);
   assert.equal(view.type, 'modal');
-  for (const part of ['*Dara*', 'rodando', '<#C0DENTAI>', 'não lidas', 'Nexo &lt;x&gt;', 'parado', 'nenhum']) assert.ok(text.includes(part), part);
+  const idle = JSON.stringify(fleetView([{ id: 'dara', name: 'Dara', channels: [], running: true, busy: false, unread: false }]));
+  assert.ok(idle.includes('ocioso, esperando mensagem') && !idle.includes('trabalhando'), 'a bot process waiting for messages is not shown as working');
+  for (const part of ['*Dara*', 'trabalhando', '<#C0DENTAI>', 'não lidas', 'Nexo &lt;x&gt;', 'parado', 'nenhum']) assert.ok(text.includes(part), part);
   assert.match(JSON.stringify(fleetView([])), /Nenhum bot configurado/);
   const many = fleetView(Array.from({ length: 95 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, channels: ['C0X', 'x><y'], running: null, unread: null })));
   const blocks = many.blocks as unknown[];
