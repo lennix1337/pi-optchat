@@ -8,7 +8,7 @@ import { IMPORT_GUIDANCE, SUMMARY_SIGNPOSTS, compaction, tooLong } from './promp
 import { bytes, NODE, start, type Compressor, type Compression, type Part } from './memory.ts';
 import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
-import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic } from './compactor-diagnostics.ts';
+import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic, type SummaryVerdict } from './compactor-diagnostics.ts';
 import type { UsageAttribution } from './usage.ts';
 import { assertContextFits } from './run-context.ts';
 import { carriedFeedback, dropCarried, foreignIds } from './carried-ids.ts';
@@ -171,6 +171,11 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     const carriedIn = (line: string) => input.part.l === 0 && input.revise === undefined ? foreignIds(line, own) : [];
     let request = 0, failures = 0, attempts = 0, summaries = 0;
     let shortest: string | undefined, blank: string | undefined, stale: string | undefined, closedRetries = 0;
+    let pending: CompactorDiagnostic | undefined;
+    const report = (verdict: SummaryVerdict, summaryBytes?: number) => {
+      if (pending) diagnose({ ...pending, verdict, limitBytes: limit, ...summaryBytes === undefined ? {} : { summaryBytes } });
+      pending = undefined;
+    };
     const ask = async (): Promise<AssistantMessage> => {
       for (;;) {
         signal.throwIfAborted();
@@ -208,7 +213,9 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
           markPolicyRefusal(trace, error);
         } finally {
           if (!responded) warmed(false);
-          diagnose(trace.finish(signal));
+          const finished = trace.finish(signal);
+          if (failure !== undefined || reply?.stopReason === 'error') diagnose(finished);
+          else pending = finished;
         }
         const retryError = failure ?? (reply?.stopReason === 'error' ? reply : undefined);
         if (retryError !== undefined) {
@@ -229,27 +236,32 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
       attempts++;
       const reply = await ask();
       const detail = `${model.provider}/${model.id}, ${thinking ?? 'off'}, stop=${reply.stopReason}`;
-      if (reply.stopReason === 'length' || reply.content.some(block => block.type === 'toolCall')) continue;
+      if (reply.stopReason === 'length') { report('truncated'); continue; }
+      if (reply.content.some(block => block.type === 'toolCall')) { report('tool_call'); continue; }
       // external: Haiku can return an empty end-turn response.
 
       if (reply.stopReason === 'stop' && !reply.content.some(block => block.type === 'text' && block.text.trim())) {
+        report('blank');
         blank = `${detail}; blocks=${reply.content.map(block => block.type).join(',') || 'none'}`;
         continue;
       }
-      const line = summaryText(reply, detail);
+      let line: string;
+      try { line = summaryText(reply, detail); } catch (error) { report('invalid'); throw error; }
       summaries++;
       const size = bytes(line);
       if (size <= limit) {
         const hits = cited(line, closed()), carried = carriedIn(line);
-        if (!hits.length && !carried.length) return line;
+        if (!hits.length && !carried.length) { report('accepted', size); return line; }
 
 
         stale = dropCarried(dropClosed(line, hits), carried);
-        if (closedRetries++ >= (hits.length ? 2 : 1)) return stale;
+        if (closedRetries++ >= (hits.length ? 2 : 1)) { report('accepted_trimmed', size); return stale; }
+        report(hits.length ? 'cited_closed' : 'carried_ids', size);
         const feedback = [...hits.length ? [closedFeedback(hits)] : [], ...carried.length ? [carriedFeedback(carried)] : []].join('\n\n');
         messages.push(reply, { role: 'user', content: feedback, timestamp: Date.now() });
         continue;
       }
+      report('too_long', size);
       if (size < sourceBytes && (shortest === undefined || size < bytes(shortest))) shortest = line;
       messages.push(reply);
       const cut = Buffer.from(line).subarray(0, limit).toString('utf8').replace(/\uFFFD$/, '');

@@ -18,7 +18,11 @@ export interface CompactorDiagnostic {
   transportCode?: string; aborted?: boolean; abortSource?: 'reload' | 'shutdown' | 'import' | 'memory_close' | 'unknown'; lastEventElapsedMs?: number;
   /** Local correlation ID shared by recovery and all attempts in one compaction operation. */
   incidentId?: string; recoveryIncidentId?: string; sessionId?: string; kind?: 'compaction'; failed?: boolean;
+  /** Why the compactor kept or refused this attempt's text, with its size against the accepted limit. */
+  verdict?: SummaryVerdict; summaryBytes?: number; limitBytes?: number;
 }
+export type SummaryVerdict = 'accepted' | 'accepted_trimmed' | 'too_long' | 'cited_closed' | 'carried_ids' | 'blank' | 'truncated' | 'tool_call' | 'invalid';
+const verdicts = new Set<string>(['accepted', 'accepted_trimmed', 'too_long', 'cited_closed', 'carried_ids', 'blank', 'truncated', 'tool_call', 'invalid']);
 export type RecoveryPhase = 'started' | 'recovering' | 'stopped' | 'completed';
 export type RecoveryCategory = 'policy_refusal' | 'quota' | 'context_limit' | 'transient' | 'unknown';
 export interface RecoveryIncidentEvent {
@@ -102,7 +106,8 @@ export function sanitizeCompactorDiagnostic(value: CompactorDiagnostic): Compact
   if (safeIdentifier(value.recoveryIncidentId)) diagnostic.recoveryIncidentId = value.recoveryIncidentId;
   if (identifier(value.sessionId)) diagnostic.sessionId = value.sessionId;
   if (typeof value.thinking === 'string' && thinkings.has(value.thinking)) diagnostic.thinking = value.thinking;
-  for (const key of ['requestBytes', 'nativeTextBytes', 'lastEventElapsedMs'] as const) if (boundedNumber(value[key])) diagnostic[key] = value[key];
+  if (typeof value.verdict === 'string' && verdicts.has(value.verdict)) diagnostic.verdict = value.verdict;
+  for (const key of ['requestBytes', 'nativeTextBytes', 'lastEventElapsedMs', 'summaryBytes', 'limitBytes'] as const) if (boundedNumber(value[key])) diagnostic[key] = value[key];
   if (Number.isInteger(value.httpStatus) && value.httpStatus! >= 100 && value.httpStatus! <= 599) diagnostic.httpStatus = value.httpStatus;
   if (typeof value.toolChoice === 'string' && choices.has(value.toolChoice)) diagnostic.toolChoice = value.toolChoice;
   if (typeof value.aborted === 'boolean') diagnostic.aborted = value.aborted;
