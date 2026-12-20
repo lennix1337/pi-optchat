@@ -180,6 +180,14 @@
     "precision": "The first source write of a run with no ripwire tool call or ripwire CLI call before it; one hit per run; trivial edits and repos already known count too, so candidates require review."
   },
   {
+    "id": "ripwire-search",
+    "quote": "[Slack] 20/12: 'atualiza o ripwire q vc ta usando, e vc ta usando o ripwire? ta nos parametros ai pra usar? era pra estar'",
+    "date": "20/12",
+    "scope": "bash call of one run (since the last user message or wake)",
+    "detector": "ripwire-search",
+    "precision": "The first recursive grep, rg or git grep of a run, run as a command (not piped output filtering) with no ripwire tool or CLI call before it; one hit per run; searches of logs or non-code trees count too, so candidates require review."
+  },
+  {
     "id": "destructive-git",
     "quote": "Destructive or irreversible actions need a clear scope and explicit authorization",
     "date": "AGENTS",

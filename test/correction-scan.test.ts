@@ -708,6 +708,15 @@ test('ripwire-first flags the first source write of a run without ripwire before
  const notice = { type: 'custom_message', customType: 'optchat-report', timestamp: '2026-11-14T00:00:00Z', content: '[shell abc] finished' };
  assert.equal(ruleCount('ripwire-first', [operator, viaTool, notice, write]), 0, 'a shell or worker notice mid-run does not start a new run; the guard resets only on a new input');
 });
+test('ripwire-search flags the first recursive code grep of a run without ripwire before it, once', () => {
+ const search = call('bash', { command: 'cd /r && grep -rn wakeRetry src' });
+ const viaTool = call('ripwire', { root: '/r', action: 'search', query: 'wakeRetry' });
+ assert.equal(ruleCount('ripwire-search', [operator, search, search]), 1);
+ assert.equal(ruleCount('ripwire-search', [operator, viaTool, search]), 0);
+ assert.equal(ruleCount('ripwire-search', [operator, search, operator, search]), 2, 'a new order starts a new run');
+ assert.equal(ruleCount('ripwire-search', [operator, call('bash', { command: 'gh run view 1 --log | grep -n fail' })]), 0, 'filtering piped output is not a code search');
+ assert.equal(ruleCount('ripwire-first', [operator, search, call('edit', { path: 'src/a.ts', edits: [] })]), 1, 'a code grep does not satisfy ripwire-first');
+});
 test('repeated-reply flags a final reply or send that repeats one already sent in the run, and resets on a new order', () => {
  const send = call('slack_send', { text: 'Mesclei o #192; o deploy ainda não foi verificado.' });
  const other = call('slack_send', { text: 'Outro assunto: o CI do #193 ficou verde nos seis jobs.' });
