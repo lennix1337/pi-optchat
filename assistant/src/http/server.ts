@@ -78,11 +78,11 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     send(res, 200, { queued: true }); return;
   }
   if (req.method === 'GET' && url.pathname === '/v1/slack/inbox') {
-    query(url, ['after', 'limit', 'wait']);
+    query(url, ['after', 'limit', 'wait', 'busy']);
     const names = new Map(Object.entries(slack.channels ?? {}).map(([name, id]) => [id, name]));
 
     const after = numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
-    if (bot !== undefined) slack.relay.acknowledge(bot, after);
+    if (bot !== undefined) { slack.relay.acknowledge(bot, after); slack.bots?.seen(bot, url.searchParams.get('busy') === '1'); }
     const messages = await slack.relay.waitAfter(after, numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: slack.poster?.nameOf(m.channel) ?? names.get(m.channel) ?? null })) }); return;
   }

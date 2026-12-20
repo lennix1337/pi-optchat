@@ -437,8 +437,9 @@ export class SlackBridge {
     try {
       const seq = readSlackCursor(owner.dir);
       const wait = this.options.waitMs > 0 ? `&wait=${this.options.waitMs}` : '';
+      const busy = owner.bot && this.running ? '&busy=1' : '';
       let value: unknown;
-      try { value = await this.options.request(owner, `/v1/slack/inbox?after=${seq}&limit=20${wait}`, undefined, cancel); }
+      try { value = await this.options.request(owner, `/v1/slack/inbox?after=${seq}&limit=20${wait}${busy}`, undefined, cancel); }
       catch (error) {
 
         if (cancel?.aborted) return 0;
