@@ -25,6 +25,7 @@ const cases: [string, object, object][] = [
   ['ad-video-slideshow', text('Vídeo pronto: slideshow de fotos estáticas.'), text('O vídeo do anúncio foi gravado com atores e a miniatura foi criada com FLUX.')],
   ['ad-video-slideshow', text('O criativo em vídeo usa imagens do Workers AI.'), text('O vídeo do anúncio foi gravado com atores e a narração foi gerada pelo Workers AI.')],
   ['ad-video-slideshow', text('Vídeo pronto: slideshow com narração.'), text('Vídeo tutorial: aprenda a criar um slideshow.')],
+  ['ad-video-slideshow', text('Vídeo do anúncio: slideshow de fotos estáticas.'), text('Vídeo do anúncio: tutorial de slideshow.')],
  ['free-action', text('Posso mergear?'), text('Merge concluído.')],
  ['ending-offer', text('Se quiser, é só dizer.'), text('Diga o resultado.')],
  ['pipe-status', call('bash',{command:'npm test | tail; echo rc=$?'}), call('bash',{command:'npm test | tail; echo rc=${PIPESTATUS[0]}'})],
