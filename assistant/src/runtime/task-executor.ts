@@ -108,7 +108,7 @@ export class TaskExecutor {
   }
   private async pass(): Promise<void> {
     if (!await this.acquire()) return;
-    const page = this.options.store.list(this.cursor, 100); this.cursor = page.nextCursor;
+    const page = this.options.store.listActive(this.cursor, 100); this.cursor = page.nextCursor;
     const pending: { task: Task; id: string }[] = [];
     let readiness: Promise<boolean> | undefined;
 
