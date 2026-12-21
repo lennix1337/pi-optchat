@@ -8,7 +8,7 @@ import { WakeWorkers, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.
 import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
-import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge } from './slack-bridge.ts';
+import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, freeActionQuestions, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
 import { homeShell, workerHome } from './home-dashboard.ts';
@@ -336,6 +336,7 @@ export default function optchat(host: ExtensionAPI) {
       ...(main ? { model: main } : {}), ...(active.config.compactorFullPrompt ? {} : { lean: leanPrompt(instructions(active.dir)) }) };
   };
   let runStarted = false;
+  let runAbortCause: RunAbortCause | undefined;
   let fault: string | undefined;
   /** Reports not yet in memory. `count`: how many subagent reports the text joins. `batch`: held while the rest of that spawn runs, not sent yet.
    * `steered`: last sent into a running turn, where Esc or a dequeue can clear it from Pi's queue unseen. `solo`: always sent as a message of
@@ -1177,6 +1178,7 @@ export default function optchat(host: ExtensionAPI) {
     pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
   };
   pi.on('agent_start', (_event, ctx) => {
+    runAbortCause = undefined;
     reportDispatch?.started();
     working = true; turn = []; showTitle(ctx); heartbeat?.disarm();
     if (active && !runStarted) startRun(ctx);
@@ -1365,7 +1367,10 @@ export default function optchat(host: ExtensionAPI) {
           try { flush(); await a.memory.settle(ctx.signal); } finally { ctx.ui.setWorkingMessage(); }
           if (!a.memory.ready) {
             if (!budgeted || budgeted.fits) ctx.ui.notify('OptChat skipped this refresh: some summaries are still missing. The run goes on with its originals.', 'warning');
-            else throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
+            else {
+              if (!ctx.signal?.aborted) runAbortCause = 'context-over-budget-missing-summaries';
+              throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
+            }
           } else {
             view = a.memory.render(); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++;
             ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
@@ -1471,6 +1476,8 @@ export default function optchat(host: ExtensionAPI) {
     wakeWorkerTimer.unref?.();
   };
   pi.on('agent_settled', async (_event, ctx) => {
+    const abortCause = runAbortCause;
+    runAbortCause = undefined;
     operatorTurn = false; pendingOperatorInput = undefined;
     const settledStarted = performance.now();
     collectUsage(ctx);
@@ -1517,7 +1524,8 @@ export default function optchat(host: ExtensionAPI) {
     const memoryShaped = settledCleanly && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
       ((claims.length || admissions.length || causes.length || utc.length || freeActions.length || promises.length || memoryShaped) && !claimRetried && settledCleanly ? claimRetryText(claims, admissions, causes, utc, freeActions, promises, memoryShaped) : undefined);
-    if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted) await slack.answerDuringHold(); }
+    if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
+    if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
     else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake); void deliverReport(retry); }
@@ -1527,7 +1535,7 @@ export default function optchat(host: ExtensionAPI) {
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false;
-      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake);
+      await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
     if (waitingWorkers || waitingReload || retry) heldWakeMessages = messages;

@@ -58,6 +58,8 @@ export const SLACK_PREFIX = '[Slack] ';
 
 const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] ` : SLACK_PREFIX;
 export type SlackOwner = { dir: string; name: string; bot?: boolean };
+export type RunAbortCause = 'context-over-budget-missing-summaries';
+const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
@@ -665,6 +667,8 @@ export class SlackBridge {
   /** Republishes the Home as it stands (a new or settled approval changes its buttons). */
   private refreshHome(): void { if (this.homeText) this.home(this.homeText); }
 
+  modelSelected(): void { this.home(this.homeText || this.activity); }
+
   private home(text: string): void {
     if (this.owner()?.bot) return;
     this.homeText = text;
@@ -1001,8 +1005,8 @@ export class SlackBridge {
     }
   }
 
-  async answerDuringHold(): Promise<void> {
-    const answering = this.answering, text = this.replied;
+  async answerDuringHold(abortCause?: RunAbortCause): Promise<void> {
+    const answering = this.answering, text = abortCause === 'context-over-budget-missing-summaries' ? CONTEXT_ABORT : this.replied;
     if (!answering || !text) return;
     this.cancelTaskThread();
     this.answering = undefined; this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
@@ -1028,7 +1032,7 @@ export class SlackBridge {
    * `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does.
    * `wake`: the host's heartbeat says this run is a wake, also when its opener is not the wake prompt (the continuation after a self-reload).
    */
-  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true, wake = false): Promise<void> {
+  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true, wake = false, abortCause?: RunAbortCause): Promise<void> {
     const handoffTurn = this.finishHandoff(messages, settledCleanly);
     const answering = this.answering, waking = this.waking || wake, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
@@ -1045,7 +1049,7 @@ export class SlackBridge {
     const last = hushed ? '' : unverified ? `${unverified}${finalText(messages) ? `\n\n${finalText(messages)}` : ''}` : finalText(messages);
     this.home(`\u2705 *Livre* desde ${clock(this.options.now())}${steps ? ` · último trabalho: ${steps} passo${steps === 1 ? '' : 's'}` : ''}${last ? `\n\u00daltima resposta: ${replyLead(last)}` : ''}`);
     if (answering) {
-
+      if (abortCause === 'context-over-budget-missing-summaries') { await this.answer(answering, CONTEXT_ABORT, true); return; }
       if (last && (last === delivered || sameAnswer(sentToOrigin, last))) return;
       let reply = last;
       if (!reply) {
@@ -1336,7 +1340,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     bridge.start();
   });
 
-  pi.on('model_select', event => { model = named(event.model); selected = event.model; });
+  pi.on('model_select', event => { model = named(event.model); selected = event.model; bridge.modelSelected(); });
   pi.on('session_shutdown', () => { unsubInvalidated?.(); unsubInvalidated = undefined; if (ownsLogin) remoteLogin.stop(); bridge.stop(); });
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);

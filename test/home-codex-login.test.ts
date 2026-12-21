@@ -44,6 +44,46 @@ async function renderHome(t: TestContext, auth: object, sidecar: object = {}, qu
   return { blocks, card, text: sent[0]! };
 }
 
+for (const scenario of ['idle', 'first publish', 'in flight'] as const) {
+  test(`Home model selection refreshes without a new conversation: ${scenario}`, async t => {
+    const { dir, close } = tempDir('home-model-');
+    const handlers = new Map<string, (event?: unknown, ctx?: unknown) => unknown>();
+    const pi = { on: handlers.set.bind(handlers), registerTool: () => {}, getThinkingLevel: () => 'off' };
+    const models = ['before', 'middle', 'after'].map(id => ({ provider: 'fixture', id, reasoning: false }));
+    const home: { text: string; settings: { model: string } }[] = [];
+    const sends: unknown[] = [];
+    const pending = Promise.withResolvers<void>();
+    const bridge = registerSlackBridge(pi as never, () => ({ dir, name: 'test' }), undefined, {
+      request: async (_owner, path, body) => {
+        if (path === '/v1/slack/home') {
+          home.push(body as typeof home[number]);
+          if (scenario === 'in flight' && home.length === 1) await pending.promise;
+        }
+        if (path === '/v1/slack/send') sends.push(body);
+        return { messages: [] };
+      },
+    });
+    t.after(() => { pending.resolve(); handlers.get('session_shutdown')!(); close(); });
+    handlers.get('session_start')!({}, { model: models[0], modelRegistry: { getAvailable: () => models }, ui: { notify: () => {} } });
+    if (scenario !== 'first publish') {
+      await bridge.runEnded([]);
+      await setImmediate();
+      assert.deepEqual(home.map(view => view.settings.model), ['fixture/before']);
+    }
+    if (scenario === 'in flight') handlers.get('model_select')!({ model: models[1] });
+    handlers.get('model_select')!({ model: models[2] });
+    if (scenario === 'in flight') {
+      assert.equal(home.length, 1, 'the older publish must finish before the newest starts');
+      pending.resolve();
+    }
+    await setImmediate();
+    assert.deepEqual(home.map(view => view.settings.model), scenario === 'first publish' ? ['fixture/after'] : ['fixture/before', 'fixture/after']);
+    assert.equal(home.at(-1)!.text.split('\n')[0], home[0]!.text.split('\n')[0]);
+    assert.match(home.at(-1)!.text, /^✅ \*Livre\*/);
+    assert.deepEqual(sends, [], 'changing the model does not send a DM');
+  });
+}
+
 test('Codex Home: OAuth card shows masked email and Brasília expiry with its quota gauge', async t => {
   const login = oauth('alexandra@example.test', NOW + 30 * 60_000);
   const { card } = await renderHome(t, { [BASE]: login }, { [BASE]: oauth('other@example.test', NOW + 60_000) }, {
