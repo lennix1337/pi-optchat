@@ -1,12 +1,7 @@
-/** `Wake \u00b7 alpha` -> ['Wake', 'alpha']; a channel without the ` \u00b7 ` suffix has no project. */
+/** `Wake \u00b7 harness` -> ['Wake', 'harness']; a channel without the suffix has no project. */
 export function splitChannel(channelId) {
-  if (typeof channelId !== 'string') return [channelId, undefined];
-  const separator = ' \u00b7 ';
-  const index = channelId.lastIndexOf(separator);
-  if (index <= 0) return [channelId, undefined];
-  const subject = channelId.slice(0, index).trim();
-  const project = channelId.slice(index + separator.length).trim();
-  return subject && project ? [subject, project] : [channelId, undefined];
+  const match = /^(.*) \u00b7 (dentai|genexus18mcp|harness)$/.exec(channelId);
+  return match ? [match[1], match[2]] : [channelId, undefined];
 }
 /** How a subject reads in the panel: a Slack conversation id becomes a name; the id stays the filter value. */
 export function subjectLabel(channel) {
@@ -22,7 +17,7 @@ export class PanelState {
     this.after = 0;
     this.revision = 0;
     this.channels = new Map();
-    /** taskId -> project: the latest event's `<subject> \u00b7 <project>` suffix. */
+    /** taskId -> project (dentai, genexus18mcp, harness): the latest event's `<channel> \u00b7 <project>` suffix. */
     this.projects = new Map();
   }
   upsert(task) {
