@@ -107,7 +107,7 @@ test('when every Google source is down the review is held, however many tries', 
 
 test('an outage of tasks and every Google source never stores a weekly review', () => withGoogle(async rig => {
   await seed(rig);
-  rig.store.list = () => { throw new Error('store_down'); };
+  rig.store.listOpen = () => { throw new Error('store_down'); };
   rig.fake.failures.set('/calendar/v3/calendars/primary/events', 500);
   rig.fake.failures.set('/gmail/v1/users/me/messages', 500);
   rig.clock.now = SUNDAY_EVENING;
@@ -127,7 +127,7 @@ test('an outage of tasks and every Google source never stores a weekly review', 
 
 test('a partial Google outage with tasks down stores a degraded weekly review on the third try', () => withGoogle(async rig => {
   await seed(rig);
-  rig.store.list = () => { throw new Error('store_down'); };
+  rig.store.listOpen = () => { throw new Error('store_down'); };
   rig.fake.failures.set('/gmail/v1/users/me/messages', 500);
   rig.clock.now = SUNDAY_EVENING;
   const c = composer(rig, ['personal']);
@@ -203,7 +203,7 @@ test('an unexpected failure is not counted as an unavailable source, so it never
 test('an unavailable task store is named as missing, not as a calendar or mail', () => withGoogle(async rig => {
   await seed(rig);
   rig.clock.now = SUNDAY_EVENING;
-  rig.store.list = () => { throw new Error('store_down'); };
+  rig.store.listOpen = () => { throw new Error('store_down'); };
   const c = composer(rig);
   for (let i = 0; i < 3; i++) { await c.weekly(); rig.clock.now += 16 * 60_000; }
   const missing = c.latestWeekly()!.items.filter(i => i.reason === 'source_unavailable');

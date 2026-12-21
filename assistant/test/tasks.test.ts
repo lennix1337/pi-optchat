@@ -62,3 +62,99 @@ test('event snapshots replay to the live projection', () => {
     assert.deepEqual(projection.get(task.taskId), store.get(task.taskId)); store.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('list, listActive, and listOpen use sargable index plans and filter statuses cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-indexes-')); const path = join(dir, 'db');
+  try {
+    const store = new TaskStore(path, 'p');
+    const other = new TaskStore(path, 'q');
+    const statuses = ['suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled', 'resolved'] as const;
+    try {
+      const raw = new DatabaseSync(path);
+      try {
+        assert.equal(raw.prepare('PRAGMA user_version').get()!.user_version, 1);
+        const insert = raw.prepare('INSERT INTO tasks (profile, id, snapshot) VALUES (?, ?, ?)');
+        for (const [index, status] of statuses.entries()) {
+          const id = `t-${String(index).padStart(2, '0')}-${status}`;
+          insert.run('p', id, JSON.stringify({ ...task, taskId: id, title: `Task ${status}`, status, sourceEventId: `src-${id}` }));
+        }
+        insert.run('q', 't-00-other', JSON.stringify({ ...task, profileId: 'q', taskId: 't-00-other', status: 'queued', sourceEventId: 'src-other' }));
+
+        const explainCaptured = (call: () => void): string => {
+          const internalDb = (store as unknown as { db: DatabaseSync }).db;
+          const originalPrepare = internalDb.prepare.bind(internalDb);
+          let captured: { sql: string; args: unknown[] } | undefined;
+          internalDb.prepare = ((sql: string) => {
+            const stmt = originalPrepare(sql);
+            const originalAll = stmt.all.bind(stmt);
+            stmt.all = ((...args: unknown[]) => {
+              captured = { sql, args };
+              return originalAll(...args);
+            }) as typeof stmt.all;
+            return stmt;
+          }) as typeof internalDb.prepare;
+          try { call(); } finally { internalDb.prepare = originalPrepare; }
+          assert.ok(captured, 'expected store call to execute a prepared query');
+          return raw.prepare(`EXPLAIN QUERY PLAN ${captured.sql}`).all(...captured.args as never[]).map(row => String(row.detail)).join(' | ');
+        };
+
+        const listFirstPlan = explainCaptured(() => store.list(null, 5));
+        assert.match(listFirstPlan, /SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 \(profile=\?\)/, listFirstPlan);
+
+        const listAfterPlan = explainCaptured(() => store.list('t-02-working', 5));
+        assert.match(listAfterPlan, /SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 \(profile=\? AND id>\?\)/, listAfterPlan);
+
+        const activeFirstPlan = explainCaptured(() => store.listActive(null, 5));
+        assert.match(activeFirstPlan, /SEARCH tasks USING INDEX tasks_active \(profile=\?\)/, activeFirstPlan);
+
+        const activeAfterPlan = explainCaptured(() => store.listActive('t-01-queued', 5));
+        assert.match(activeAfterPlan, /SEARCH tasks USING INDEX tasks_active \(profile=\? AND id>\?\)/, activeAfterPlan);
+
+        const openFirstPlan = explainCaptured(() => store.listOpen(null, 5));
+        assert.match(openFirstPlan, /SEARCH tasks USING INDEX tasks_open \(profile=\?\)/, openFirstPlan);
+
+        const openAfterPlan = explainCaptured(() => store.listOpen('t-01-queued', 5));
+        assert.match(openAfterPlan, /SEARCH tasks USING INDEX tasks_open \(profile=\? AND id>\?\)/, openAfterPlan);
+
+        const activeIds: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = store.listActive(cursor, 1);
+          activeIds.push(...page.tasks.map(item => item.taskId));
+          cursor = page.nextCursor;
+        } while (cursor !== null);
+        assert.deepEqual(activeIds, ['t-01-queued', 't-02-working']);
+
+        const openIds: string[] = [];
+        cursor = null;
+        do {
+          const page = store.listOpen(cursor, 2);
+          openIds.push(...page.tasks.map(item => item.taskId));
+          cursor = page.nextCursor;
+        } while (cursor !== null);
+        assert.deepEqual(openIds, ['t-00-suggested', 't-01-queued', 't-02-working', 't-03-needs_input', 't-04-ready_for_review', 't-06-failed']);
+
+        assert.deepEqual(other.listActive(null, 10).tasks.map(item => item.taskId), ['t-00-other']);
+        assert.deepEqual(other.listOpen(null, 10).tasks.map(item => item.taskId), ['t-00-other']);
+
+        for (const method of ['list', 'listActive', 'listOpen'] as const) {
+          assert.throws(() => store[method](null, 0), TypeError);
+          assert.throws(() => store[method](null, 101), TypeError);
+          assert.throws(() => store[method]('', 10), TypeError);
+        }
+
+        raw.exec('DROP INDEX tasks_active; DROP INDEX tasks_open;');
+      } finally { raw.close(); }
+    } finally { other.close(); store.close(); }
+
+    const upgraded = new TaskStore(path, 'p');
+    try {
+      const check = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.equal(check.prepare('PRAGMA user_version').get()!.user_version, 1);
+        const indexes = check.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN ('tasks_active', 'tasks_open') ORDER BY name").all().map(row => String(row.name));
+        assert.deepEqual(indexes, ['tasks_active', 'tasks_open']);
+      } finally { check.close(); }
+    } finally { upgraded.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
