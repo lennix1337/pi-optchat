@@ -174,6 +174,31 @@ function linksOf(given: LinksInput | undefined, old?: Links): Links | undefined 
   return { ...prs.length ? { prs } : {}, ...runs.length ? { runs } : {}, ...reload ? { reload } : {}, ...next ? { next } : {}, ...merged.seen?.length ? { seen: merged.seen } : {} };
 }
 
+function spawnCommitment(items: readonly Commitment[], id: string): Commitment {
+  const item = items.find(c => c.id === id);
+  if (!item) throw new Error(`No commitment ${id}. Nothing was started.`);
+  if (closed(item.status)) throw new Error(`${id} is already ${item.status}. Nothing was started.`);
+  return item;
+}
+
+/** Validate the requested commitments before opening worker sessions. */
+export function readSpawnCommitments(dir: string, ids: readonly string[]) {
+  if (!ids.length) return [];
+  const items = readCommitments(dir);
+  return ids.map(id => spawnCommitment(items, id));
+}
+
+/** Append accepted runs in one write, preserving changes made while their sessions were opening. */
+export function linkSpawnedRuns(dir: string, links: readonly { commitmentId: string; runId: string }[], now = Date.now()) {
+  if (!links.length) return;
+  const items = readCommitments(dir), updated = new Map<string, Commitment>();
+  for (const { commitmentId, runId } of links) {
+    const item = updated.get(commitmentId) ?? spawnCommitment(items, commitmentId);
+    updated.set(commitmentId, { ...item, updatedAt: iso(now), links: linksOf({ runs: [...(item.links?.runs ?? []), runId] }, item.links) });
+  }
+  write(dir, items.map(item => updated.get(item.id) ?? item), now);
+}
+
 export type AddInput = { probe?: Probe; text: string; source: string; owner?: CommitmentOwner; next?: string; due?: string; dueInMinutes?: number; supersedes?: string; project?: string; choices?: string[]; links?: LinksInput };
 export function addCommitment(dir: string, input: AddInput, now = Date.now()): Commitment {
   if (input.probe) validateProbe(input.probe, dir);
