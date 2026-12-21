@@ -6,6 +6,7 @@ import { TaskStore } from '../src/store/db.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import type { Event } from '../src/contracts/events.ts';
 import type { PromptSource } from '../src/channels/web.ts';
+import { mutationHash } from '../web/src/state.js';
 
 const token = 'disposable-web-test-token';
 async function fixture(fn: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>, prompt?: PromptSource) {
@@ -134,10 +135,182 @@ test('malformed and privileged requests fail closed, no journal changes', async 
 test('task create replay is a conflict, never a second task', async () => fixture(async f => {
   const session = await f.login();
   const headers = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
-  const body = JSON.stringify({ requestId: randomUUID(), title: 'Once', channelId: 'Pessoal' });
+  const reqId = randomUUID();
+  const body = JSON.stringify({ requestId: reqId, title: 'Once', channelId: 'Pessoal' });
   const post = () => f.request('/web/api/tasks', { method: 'POST', headers, body });
-  assert.equal((await post()).status, 200); assert.equal((await post()).status, 409);
+  const first = await post();
+  assert.equal(first.status, 200);
+  const created = await first.json() as { taskId: string };
+  const second = await post();
+  assert.equal(second.status, 409);
+  const conflict = await second.json() as { error: string; task?: { taskId: string; sourceEventId: string } };
+  assert.equal(conflict.task?.taskId, created.taskId);
+  assert.equal(conflict.task?.sourceEventId, reqId);
   assert.equal(f.store.list().tasks.length, 1);
+}));
+
+test('GET /web/api/requests/:requestId reports committed and absent requests with auth, validation, and read-only guarantees', async () => fixture(async f => {
+  const session = await f.login();
+  const authHeaders = { cookie: session.cookie };
+  const postHeaders = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
+  const missingId = randomUUID();
+
+  assert.equal((await f.request(`/web/api/requests/${missingId}`)).status, 401);
+  assert.equal((await f.request(`/web/api/requests/${missingId}`, { headers: { authorization: `Bearer ${token}` } })).status, 401);
+  assert.equal((await f.request('/web/api/requests/not-a-uuid', { headers: authHeaders })).status, 400);
+  assert.equal((await f.request(`/web/api/requests/${missingId}?profileId=foreign`, { headers: authHeaders })).status, 400);
+
+  const absentRes = await f.request(`/web/api/requests/${missingId}`, { headers: authHeaders });
+  assert.equal(absentRes.status, 200);
+  assert.match(absentRes.headers.get('content-security-policy')!, /default-src 'none'/);
+  assert.deepEqual(await absentRes.json(), { committed: false, entry: null });
+
+  const createReqId = randomUUID();
+  const createRes = await f.request('/web/api/tasks', {
+    method: 'POST',
+    headers: postHeaders,
+    body: JSON.stringify({ requestId: createReqId, title: 'Verificar envio', channelId: 'Pessoal' }),
+  });
+  assert.equal(createRes.status, 200);
+  const task = await createRes.json() as { taskId: string };
+
+  const eventsBefore = f.store.events().length;
+  const committedCreate = await f.request(`/web/api/requests/${createReqId}`, { headers: authHeaders });
+  assert.equal(committedCreate.status, 200);
+  const createBody = await committedCreate.json() as { committed: boolean; entry: { operation: string; event: { source: { sourceEventId: string }; profileId: string }; task: { taskId: string; title: string } } };
+  assert.equal(createBody.committed, true);
+  assert.equal(createBody.entry.operation, 'create');
+  assert.equal(createBody.entry.event.profileId, 'panel-test');
+  assert.equal(createBody.entry.event.source.sourceEventId, createReqId);
+  assert.equal(createBody.entry.task.taskId, task.taskId);
+  assert.equal(f.store.events().length, eventsBefore, 'request lookup must be strictly read-only');
+
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const respondReqId = randomUUID();
+  const respondRes = await f.request(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, {
+    method: 'POST',
+    headers: postHeaders,
+    body: JSON.stringify({ requestId: respondReqId, revision: 3, inputRevision: 2, text: 'PRIVATE-LOOKUP-CANARY', channelId: 'Pessoal' }),
+  });
+  assert.equal(respondRes.status, 200);
+  const committedRespond = await f.request(`/web/api/requests/${respondReqId}`, { headers: authHeaders });
+  assert.equal(committedRespond.status, 200);
+  const respondText = await committedRespond.text();
+  assert.doesNotMatch(respondText, /PRIVATE-LOOKUP-CANARY/);
+  const respondBody = JSON.parse(respondText) as { committed: boolean; entry: { operation: string; task: { revision: number; status: string } } };
+  assert.equal(respondBody.committed, true);
+  assert.equal(respondBody.entry.operation, 'respond');
+  assert.equal(respondBody.entry.task.revision, 4);
+  assert.equal(respondBody.entry.task.status, 'working');
+}));
+
+test('POST /web/api/requests/:requestId/cancel records the request as cancelled, so a late original POST is refused and creates nothing', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const requests = (path: string, headers: Record<string, string> = {}) => f.request(path, { method: 'POST', headers: { origin: f.base, 'content-type': 'application/json', ...headers }, body: '{}' });
+  const lateId = randomUUID();
+  const cancelPath = (id: string) => `/web/api/requests/${id}/cancel`;
+
+  assert.equal((await requests(cancelPath(lateId), { cookie: session.cookie })).status, 403, 'cancel needs the CSRF token');
+  assert.equal((await requests(cancelPath('not-a-uuid'), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 400);
+  const cancelled = await requests(cancelPath(lateId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await cancelled.json(), { committed: false, entry: null, cancelled: true });
+  assert.equal((await requests(cancelPath(lateId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 200, 'cancelling twice is harmless');
+
+  const lookedUp = await f.request(`/web/api/requests/${lateId}`, { headers: { cookie: session.cookie } });
+  assert.deepEqual(await lookedUp.json(), { committed: false, entry: null, cancelled: true }, 'a lookup after a lost cancel reply still sees the cancellation');
+
+  const late = await post('/web/api/tasks', { requestId: lateId, title: 'Chegou tarde' });
+  assert.equal(late.status, 409);
+  assert.deepEqual(await late.json(), { error: 'Cancelled', cancelled: true });
+  assert.deepEqual(f.store.list().tasks, [], 'the late POST must not create a task');
+  assert.deepEqual(f.store.events(), []);
+
+  const created = await post('/web/api/tasks', { title: 'Criada antes' });
+  assert.equal(created.status, 200);
+  const task = await created.json() as { taskId: string; revision: number };
+  const lateTransition = randomUUID();
+  assert.equal((await requests(cancelPath(lateTransition), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 200);
+  const refused = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { requestId: lateTransition, expectedRevision: task.revision, nextStatus: 'cancelled' });
+  assert.equal(refused.status, 409);
+  assert.equal(f.store.get(task.taskId)!.status, 'queued', 'a late transition with a cancelled request ID must not apply');
+
+  const committedId = f.store.events()[0].event.source.sourceEventId;
+  const committed = await requests(cancelPath(committedId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf });
+  assert.equal(committed.status, 200);
+  const body = await committed.json() as { committed: boolean; entry: { task: { taskId: string } }; cancelled?: boolean };
+  assert.equal(body.committed, true, 'a request that already committed cannot be cancelled');
+  assert.equal(body.cancelled, undefined);
+  assert.equal(body.entry.task.taskId, task.taskId);
+}));
+
+test('a cancelled request ID is refused as Cancelled even when the task moved on, for transitions and responses', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const cancel = (id: string) => f.request(`/web/api/requests/${id}/cancel`, { method: 'POST', headers: { cookie: session.cookie, origin: f.base, 'content-type': 'application/json', 'x-assistant-csrf': session.csrf }, body: '{}' });
+  const task = await (await post('/web/api/tasks', { title: 'Avançou' })).json() as { taskId: string; revision: number };
+  const staleTransition = randomUUID();
+  const staleRespond = randomUUID();
+  assert.equal((await cancel(staleTransition)).status, 200);
+  assert.equal((await cancel(staleRespond)).status, 200);
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const transition = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { requestId: staleTransition, expectedRevision: task.revision, nextStatus: 'cancelled' });
+  assert.equal(transition.status, 409);
+  assert.deepEqual(await transition.json(), { error: 'Cancelled', cancelled: true });
+  const respond = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, { requestId: staleRespond, revision: 1, inputRevision: 1, text: 'tarde', channelId: 'Pessoal' });
+  assert.equal(respond.status, 409);
+  assert.deepEqual(await respond.json(), { error: 'Cancelled', cancelled: true });
+}));
+
+test('a request lookup answers match, mismatch or unknown for the full mutation body and never returns its text', async () => fixture(async f => {
+  const session = await f.login();
+  const authHeaders = { cookie: session.cookie };
+  const postHeaders = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
+  const create = { channelId: 'Pessoal', title: 'Verificar envio' };
+  const createId = randomUUID();
+  const created = await f.request('/web/api/tasks', { method: 'POST', headers: postHeaders, body: JSON.stringify({ requestId: createId, ...create }) });
+  const task = await created.json() as { taskId: string };
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const reply = { channelId: 'Pessoal', revision: 3, inputRevision: 2, text: 'PRIVATE-HASH-CANARY' };
+  const respondId = randomUUID();
+  const responded = await f.request(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, { method: 'POST', headers: postHeaders, body: JSON.stringify({ requestId: respondId, ...reply }) });
+  assert.equal(responded.status, 200);
+
+  type Marker = { action: string; taskId?: string; payload: Record<string, unknown> };
+  const lookup = async (id: string, marker: Marker | null) => {
+    const hash = marker ? `?hash=${await mutationHash(marker)}` : '';
+    const res = await f.request(`/web/api/requests/${id}${hash}`, { headers: authHeaders });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.doesNotMatch(text, /PRIVATE-HASH-CANARY/);
+    return (JSON.parse(text) as { body?: string }).body;
+  };
+  const answer: Marker = { action: 'respond', taskId: task.taskId, payload: reply };
+  assert.equal(await lookup(respondId, answer), 'match');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, text: 'another reply' } }), 'mismatch', 'same ID, task and channel, different text');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, channelId: 'Operação' } }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, inputRevision: 1 } }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, taskId: 'other-task' }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, action: 'transition' }), 'mismatch');
+  assert.equal(await lookup(respondId, null), 'unknown', 'without a client hash the service cannot confirm');
+  assert.equal(await lookup(createId, { action: 'create', payload: create }), 'match');
+  assert.equal(await lookup(createId, { action: 'create', payload: { ...create, title: 'Outro título' } }), 'mismatch');
+  assert.equal(await lookup(createId, { action: 'create', payload: { ...create, channelId: 'Operação' } }), 'mismatch');
+  assert.equal((await f.request(`/web/api/requests/${respondId}?hash=not-a-hash`, { headers: authHeaders })).status, 400);
+
+  const cancel = async (marker: Marker) => {
+    const res = await f.request(`/web/api/requests/${respondId}/cancel`, { method: 'POST', headers: postHeaders, body: JSON.stringify({ bodyHash: await mutationHash(marker) }) });
+    assert.equal(res.status, 200);
+    return await res.json() as { committed: boolean; body?: string };
+  };
+  const wrong = await cancel({ ...answer, payload: { ...reply, text: 'another reply' } });
+  assert.equal(wrong.committed, true, 'a committed request cannot be cancelled');
+  assert.equal(wrong.body, 'mismatch');
+  assert.equal((await cancel(answer)).body, 'match');
 }));
 
 function contrastRatio(hexA: string, hexB: string): number {

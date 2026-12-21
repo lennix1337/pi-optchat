@@ -61,6 +61,14 @@ export class PanelState {
     this.after = after;
   }
 }
+export async function mutationHash(marker) {
+  if (!marker.payload) return null;
+  const body = marker.payload;
+  const keys = Object.keys(body).filter(key => key !== 'requestId').sort();
+  const canonical = JSON.stringify([marker.action, marker.taskId ?? null, keys.map(key => [key, body[key]])]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
 export class PanelLifecycle {
   constructor(profileId, storage) {
     this.profileId = profileId;
@@ -93,17 +101,36 @@ export class PanelLifecycle {
     if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) return false;
     this.storage.removeItem(this.key); this.marker = null; return true;
   }
-  reconcile(entries) {
+  reconcileLookup(expected, lookup) {
     this.refreshMarker();
-    if (!this.marker) return false;
-    const found = entries.some(({ event }) => event.profileId === this.profileId && event.source?.sourceEventId === this.marker.requestId && (!this.marker.taskId || event.taskId === this.marker.taskId));
-    return found && this.clearMarker();
+    const current = this.marker;
+    if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) {
+      return { status: 'stale' };
+    }
+    if (lookup?.committed === true) {
+      const event = lookup.entry?.event;
+      const ours = event?.profileId === this.profileId && event.source?.sourceEventId === current.requestId;
+      if (lookup.body === 'match' && ours) {
+        this.clearMarker(current);
+        return { status: 'committed', entry: lookup.entry };
+      }
+      return { status: lookup.body === 'mismatch' || !ours ? 'mismatch' : 'unverifiable', marker: current };
+    }
+    if (lookup?.committed === false && lookup.cancelled === true) return { status: 'cancelled', marker: current };
+    if (lookup?.committed === false) return { status: 'absent', marker: current };
+    return { status: 'unknown', marker: current };
   }
   async write(marker, send, history) {
     this.refreshMarker();
     if (this.marker) throw new Error('pending mutation');
 
-    const pending = { requestId: marker.requestId, action: marker.action, ...(marker.taskId ? { taskId: marker.taskId } : {}) };
+    const pending = {
+      requestId: marker.requestId,
+      action: marker.action,
+      ...(marker.taskId ? { taskId: marker.taskId } : {}),
+      ...(marker.path ? { path: marker.path } : {}),
+      ...(marker.payload ? { payload: marker.payload } : {}),
+    };
     this.storage.setItem(this.key, JSON.stringify(pending));
     this.marker = pending;
     let task;
@@ -117,6 +144,35 @@ export class PanelLifecycle {
     try { await history(); return { task }; }
     catch (historyError) { return { task, historyError }; }
   }
+  async replay(expected, send, history, lookup) {
+    this.refreshMarker();
+    const current = this.marker;
+    if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) {
+      throw new Error('marker changed');
+    }
+    let task;
+    try { task = await send(current); }
+    catch (error) {
+      if (error.status === 409 && error.body?.cancelled !== true && lookup) task = await this.settleConflict(current, error, lookup);
+      else {
+        if ([400, 404, 409].includes(error.status)) this.clearMarker(current);
+        throw error;
+      }
+    }
+    this.clearMarker(current);
+    try { await history(); return { task }; }
+    catch (historyError) { return { task, historyError }; }
+  }
+  async settleConflict(current, conflict, lookup) {
+    let result;
+    try { result = this.reconcileLookup(current, await lookup(current)); } catch { throw new Error('conflict unverified'); }
+    if (result.status === 'committed') return result.entry.task;
+    if (result.status === 'absent' || result.status === 'cancelled') {
+      this.clearMarker(current);
+      throw result.status === 'cancelled' ? Object.assign(conflict, { body: { ...conflict.body, cancelled: true } }) : conflict;
+    }
+    throw new Error('conflict unverified');
+  }
 }
 export async function coordinatedWrite(lifecycle, locks, marker, send, history) {
   if (!locks?.request) throw new Error('coordination unavailable');
@@ -125,9 +181,43 @@ export async function coordinatedWrite(lifecycle, locks, marker, send, history) 
     return lifecycle.write(marker, send, history);
   });
 }
-export async function coordinatedReconcile(lifecycle, locks, entries) {
-  if (!locks?.request) return false;
-  return locks.request(lifecycle.key, { ifAvailable: true }, lock => lock ? lifecycle.reconcile(entries) : false);
+export async function coordinatedVerify(lifecycle, locks, lookup) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('panel busy');
+    lifecycle.refreshMarker();
+    const expected = lifecycle.marker;
+    if (!expected) return { status: 'none' };
+    const result = await lookup(expected);
+    return lifecycle.reconcileLookup(expected, result);
+  });
+}
+export async function coordinatedReplay(lifecycle, locks, expected, send, history, lookup) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error('panel busy');
+    return lifecycle.replay(expected, send, history, lookup);
+  });
+}
+/** Discards the marker only when the service, under the same lock, records the request as cancelled before any write used it. */
+export async function coordinatedDiscardIfAbsent(lifecycle, locks, expected, cancel) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('panel busy');
+    lifecycle.refreshMarker();
+    const current = lifecycle.marker;
+    if (!expected || !current || current.requestId !== expected.requestId) return { status: 'stale' };
+    const result = lifecycle.reconcileLookup(current, await cancel(current));
+    if (result.status !== 'cancelled') return result;
+    return lifecycle.clearMarker(current) ? { status: 'discarded' } : { status: 'stale' };
+  });
+}
+export async function coordinatedDiscard(lifecycle, locks, expected = lifecycle.marker) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error('panel busy');
+    return lifecycle.clearMarker(expected);
+  });
 }
 export const labels = {
   suggested: 'Sugestão', queued: 'Na fila', working: 'Em andamento', needs_input: 'Precisa de você',
