@@ -36,6 +36,10 @@ export function stopVoice() {
   draft = undefined;
   $('#voice-review').hidden = true; $('#voice-transcript').value = '';
 }
+/** Leaving the Voice view hides the stop and discard controls, so an open capture or transcription is cancelled first. */
+export function cancelVoiceCapture() {
+  if (draft && ['requesting', 'recording', 'captured', 'transcribing'].includes(draft.state)) { draft.cancel(); render(); }
+}
 function isInsideVoice(active) {
   if (!active) return false;
   const voice = $('.voice');
