@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SlackBridge } from '../src/slack-bridge.ts';
+import { setProjectRegistry } from '../src/projects.ts';
 import { awayRecap, buildRecap, nextAction, renderRecap } from '../src/away-recap.ts';
 import { recordRun } from '../src/home-day.ts';
 import { recordInbound } from '../src/slack-metrics.ts';
@@ -94,6 +95,7 @@ test('a red CI is never held back in a burst, and two changes stay two posts', (
 test('the PR watch posts three merges in one pass as one message', async () => {
   const f = fixture();
   writeFileSync(join(f.dir, 'assistant.json'), '{}');
+  setProjectRegistry({ version: 1, workspaceRoots: ['projetos'], projects: [{ project: 'harness', repos: ['^pi-'] }] });
   try {
     const node = (n: number, state: string) => ({ number: n, title: `Item ${n}`, url: `https://github.com/lennix1337/pi-optchat/pull/${n}`, state, isDraft: false, createdAt: '2020-01-01T00:00:00Z',
       repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } });
@@ -105,7 +107,7 @@ test('the PR watch posts three merges in one pass as one message', async () => {
     assert.equal(await watch.poll(), 1);
     assert.match(posts[0]!.text, /^\*3 PRs mudaram\* \u00b7 3\u00d7 /u);
     assert.equal((posts[0]!.text.match(/pull\/\d/g) ?? []).length, 3);
-  } finally { f.close(); }
+  } finally { setProjectRegistry(null); f.close(); }
 });
 
 test('the desktop notification uses the sequence the terminal knows, and no control character from a tool call reaches it', () => {
