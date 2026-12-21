@@ -1,6 +1,6 @@
 import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
-import { startVoice, stopVoice } from './voice/voice-ui.js';
+import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
 import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
@@ -111,8 +111,12 @@ function applyView(view) {
   });
 }
 function activateView(view, { focus = true } = {}) {
+  if (activeView === 'voice' && view !== 'voice') cancelVoiceCapture();
   applyView(view);
-  if (state && activeView !== 'tasks' && !initializedViews.has(activeView)) {
+  if (state && activeView === 'setup') {
+    void showSetup();
+    startInspection(request);
+  } else if (state && activeView !== 'tasks' && !initializedViews.has(activeView)) {
     initializedViews.add(activeView);
     if (activeView === 'briefing') startBriefing(request);
     else if (activeView === 'artifacts') startArtifacts(request);
@@ -121,9 +125,6 @@ function activateView(view, { focus = true } = {}) {
         if (uncertain() || mutationPending) throw new Error('panel busy');
         await mutate('/web/api/tasks', { title: text, channelId: 'Voz' });
       });
-    } else if (activeView === 'setup') {
-      void showSetup();
-      startInspection(request);
     }
   }
   if (focus) focusOnTransition({ target: $(VIEW_HEADINGS[activeView]), fallback: $('#page-heading') });
