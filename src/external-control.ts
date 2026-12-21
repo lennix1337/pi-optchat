@@ -22,7 +22,6 @@ export function stopRequestsDir(asyncDir: string) { return join(controlInboxDir(
 export function steerRequestsDir(asyncDir: string) { return join(controlInboxDir(asyncDir), 'steer-requests'); }
 export function interruptRequestPath(asyncDir: string) { return join(controlInboxDir(asyncDir), 'interrupt.json'); }
 export function stopInboxClosedPath(asyncDir: string) { return join(controlInboxDir(asyncDir), 'stop-inbox-closed.json'); }
-export function steerInboxClosedPath(asyncDir: string) { return join(controlInboxDir(asyncDir), 'steer-inbox-closed.json'); }
 
 function writeAtomicJson(file: string, payload: object) {
   mkdirSync(dirname(file), { recursive: true });
