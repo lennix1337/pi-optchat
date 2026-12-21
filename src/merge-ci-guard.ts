@@ -2,7 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
 
 /**
@@ -18,7 +18,6 @@ import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
  */
 export const localVerifyDir = () => process.env.PI_LOCAL_VERIFY_DIR ?? join(homedir(), '.pi', 'agent', 'local-verify');
 const locallyVerified = (sha?: string) => !!sha && /^[0-9a-f]{40}$/.test(sha) && existsSync(join(localVerifyDir(), `${sha}.json`));
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 export type Exec = (command: string, args: string[], options: { cwd: string; timeout: number }) => Promise<{ code: number; stdout: string; stderr: string; killed?: boolean }>;
 
 /** The direct merges in shell text: the PR (number, URL or branch, or none = current branch), its `--repo` and folder. */
