@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { mutationHash } from '../web/src/state.js';
 
 const webRoot = fileURLToPath(new URL('../web', import.meta.url));
 
@@ -62,9 +63,29 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let failPrompt = true;
   let failVersions = true;
   let failRespond = false;
+  let respondConflict = false;
+  let lookupCommitted = false;
+  let lookupCancelled = false;
+  let cancelCommitted = false;
+  let cancelResponseLost = false;
+  let lookupMismatch = false;
+  let respondCancelled = false;
   let promptFetches = 0;
   let versionFetches = 0;
   let syncFetches = 0;
+  const seenRespondRequestIds = [];
+  const seenCancelRequestIds = [];
+  const recordedHashes = new Map();
+  const verdictFor = (requestId, hash) => (!hash ? 'unknown' : recordedHashes.get(requestId) === hash ? 'match' : 'mismatch');
+  const seenLookupHashes = [];
+  const completeMarker = (requestId, text = 'Sim, continuar') => ({
+    requestId,
+    action: 'respond',
+    taskId: 'task-1',
+    path: '/web/api/tasks/task-1/respond',
+    payload: { revision: 2, inputRevision: 1, text, channelId: 'Operação' },
+  });
+  const recordServiceBody = async (requestId, text) => { recordedHashes.set(requestId, await mutationHash(completeMarker(requestId, text))); };
 
   const task = {
     version: 1,
@@ -139,8 +160,59 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       return json(200, { revision: 2, inputRevision: 1, prompt: { options: ['Sim, continuar', 'Aguardar'] } });
     }
     if (url.pathname === '/web/api/tasks/task-1/respond') {
-      if (failRespond) return json(500, { error: 'uncertain' });
-      return json(200, { task: { ...task, revision: 3, status: 'working' } });
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        seenRespondRequestIds.push(body.requestId);
+        if (failRespond) return json(500, { error: 'uncertain' });
+        if (respondCancelled) return json(409, { error: 'Cancelled', cancelled: true });
+        if (respondConflict) return json(409, { error: 'Conflict', task: { ...task, revision: 3, status: 'working' } });
+        return json(200, { ...task, revision: 3, status: 'working' });
+      });
+      return;
+    }
+    if (req.method === 'POST' && !cancelCommitted && /^\/web\/api\/requests\/[^/]+\/cancel$/.test(url.pathname)) {
+      seenCancelRequestIds.push(decodeURIComponent(url.pathname.split('/')[4]));
+      if (cancelResponseLost) {
+        lookupCancelled = true;
+        req.socket.destroy();
+        return;
+      }
+      return json(200, { committed: false, entry: null, cancelled: true });
+    }
+    if (url.pathname.startsWith('/web/api/requests/')) {
+      const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length)).replace(/\/cancel$/, '');
+      const answer = hash => {
+        seenLookupHashes.push({ method: req.method, requestId: reqId, hash });
+        const body = verdictFor(reqId, hash);
+        if (lookupMismatch) return json(200, { committed: true, body, entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'task-1', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, revision: 3, status: 'working' } } });
+        if (lookupCommitted || (cancelCommitted && url.pathname.endsWith('/cancel'))) {
+          return json(200, {
+            committed: true,
+            body,
+            entry: {
+              operation: 'respond',
+              event: {
+                sequence: 2,
+                profileId: 'recovery-test',
+                taskId: 'task-1',
+                channelId: 'Operação',
+                observedAt: '2026-12-20T12:01:00.000Z',
+                source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId },
+                evidence: { kind: 'observed', reference: 'web-panel' },
+              },
+              task: { ...task, revision: 3, status: 'working' },
+            },
+          });
+        }
+        return json(200, lookupCancelled ? { committed: false, entry: null, cancelled: true } : { committed: false, entry: null });
+      };
+      if (req.method !== 'POST') return answer(url.searchParams.get('hash'));
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => answer(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}').bodyHash ?? null));
+      return;
     }
     if (url.pathname === '/web/api/artifacts') {
       return json(200, { artifacts: [artifact], more: false });
@@ -314,9 +386,222 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       };
     })()`);
     assert.match(uncertainBanner.text, /Resultado não confirmado/);
-    assert.equal(uncertainBanner.actionText, 'Atualizar');
+    assert.equal(uncertainBanner.actionText, 'Verificar');
     assert.equal(uncertainBanner.inViewport, true);
     assert.equal(uncertainBanner.createDisabled, true);
+
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+    const absentBanner = await evalJson(`(() => {
+      const notice = document.getElementById('notice');
+      return {
+        text: notice.querySelector('.notice-message')?.textContent ?? '',
+        buttons: Array.from(notice.querySelectorAll('.notice-action')).map(b => b.textContent),
+        createDisabled: document.querySelector('#create-form button').disabled,
+      };
+    })()`);
+    assert.match(absentBanner.text, /não foi salva/i);
+    assert.deepEqual(absentBanner.buttons, ['Tentar novamente', 'Descartar']);
+    assert.equal(absentBanner.createDisabled, true);
+
+    const shownMarker = await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`);
+    const otherMarker = JSON.stringify({ requestId: '33333333-3333-4333-8333-333333333333', action: 'respond', taskId: 'task-1' });
+    await evalJson(`localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(otherMarker)})`);
+    await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('/mudou em outra aba/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.equal(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), otherMarker, 'discard must not clear a marker the operator did not see');
+    await evalJson(`localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(shownMarker)})`);
+    await evalJson('document.querySelector("#create-form button").disabled');
+    await evalJson(`window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }))`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=discard]"))');
+
+    await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('!document.querySelector("#create-form button").disabled');
+    const afterDiscard = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      createDisabled: document.querySelector('#create-form button').disabled,
+      submitDisabled: document.querySelector('.response-form button[type=submit]').disabled,
+      quickReplyDisabled: document.querySelector('.quick-replies button').disabled,
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterDiscard.stored, null);
+    assert.deepEqual(seenCancelRequestIds, [JSON.parse(shownMarker).requestId], 'discard asks the service to cancel exactly the displayed request');
+    assert.equal(afterDiscard.createDisabled, false);
+    assert.equal(afterDiscard.submitDisabled, false);
+    assert.equal(afterDiscard.quickReplyDisabled, false);
+    assert.match(afterDiscard.noticeText, /descartada/i);
+
+    const beforeRetryCount = seenRespondRequestIds.length;
+    await evalJson('document.querySelector(".response-form button[type=submit]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=verify]"))');
+    const firstAttemptId = seenRespondRequestIds[beforeRetryCount];
+    assert.ok(firstAttemptId);
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+
+    failRespond = false;
+    respondConflict = true;
+    await evalJson('document.querySelector("#notice [data-recovery-action=retry]").click()');
+    await waitFor('!document.querySelector("#create-form button").disabled');
+    assert.equal(seenRespondRequestIds[beforeRetryCount + 1], firstAttemptId, 'Try again must reuse the original requestId');
+    const afterConflict = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterConflict.stored, null);
+    assert.match(afterConflict.noticeText, /atualizado/i);
+
+    await recordServiceBody('11111111-1111-4111-8111-111111111111');
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('11111111-1111-4111-8111-111111111111')))});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    lookupCommitted = true;
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCommittedVerify = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCommittedVerify.stored, null);
+    assert.match(afterCommittedVerify.noticeText, /confirmada/i);
+    const verifyLookup = seenLookupHashes.find(entry => entry.requestId === '11111111-1111-4111-8111-111111111111' && entry.method === 'GET');
+    assert.equal(verifyLookup?.hash, recordedHashes.get('11111111-1111-4111-8111-111111111111'), 'the client sends the hash of the complete pending mutation');
+
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '99999999-9999-4999-8999-999999999999', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('/antes da atualização/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.notEqual(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), null, 'a marker without a payload cannot be confirmed');
+    assert.equal(seenLookupHashes.find(entry => entry.requestId === '99999999-9999-4999-8999-999999999999')?.hash, null, 'no payload, no hash');
+    await evalJson('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    assert.equal(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), null);
+
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '22222222-2222-4222-8222-222222222222', action: 'create' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson(`(() => {
+      localStorage.removeItem('assistant-panel-pending:recovery-test');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+
+    lookupCommitted = false;
+    lookupCancelled = true;
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '44444444-4444-4444-8444-444444444444', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCancelledVerify = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCancelledVerify.stored, null);
+    assert.match(afterCancelledVerify.noticeText, /cancelamento.*Nada foi aplicado/i);
+
+    lookupCancelled = false;
+    respondCancelled = true;
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '55555555-5555-4555-8555-555555555555', action: 'respond', taskId: 'task-1', path: '/web/api/tasks/task-1/respond', payload: { revision: 2, inputRevision: 1, text: 'Sim, continuar', channelId: 'Operação' } }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+    await evalJson('document.querySelector("#notice [data-recovery-action=retry]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCancelledReplay = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCancelledReplay.stored, null);
+    assert.match(afterCancelledReplay.noticeText, /cancelad.*Nada foi aplicado/i, 'a refused replay of a cancelled request must not claim the action was saved');
+
+    cancelResponseLost = true;
+    await recordServiceBody('77777777-7777-4777-8777-777777777777');
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('77777777-7777-4777-8777-777777777777')))});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=discard]"))');
+    await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('/resultado desconhecido/i.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    const afterLostCancel = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+      verify: Boolean(document.querySelector('#notice [data-recovery-action=verify]')),
+      locked: document.querySelector('#create-form button').disabled,
+    })`);
+    assert.notEqual(afterLostCancel.stored, null, 'a lost cancel response keeps the marker');
+    assert.match(afterLostCancel.noticeText, /Use Verificar/);
+    assert.doesNotMatch(afterLostCancel.noticeText, /Nada foi descartado/);
+    assert.equal(afterLostCancel.verify, true, 'Verificar stays available');
+    assert.equal(afterLostCancel.locked, true, 'the panel stays locked until the result is known');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    assert.equal(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), null, 'Verificar learns the cancel was recorded and clears the marker');
+    cancelResponseLost = false;
+    lookupCancelled = false;
+
+    cancelCommitted = true;
+    await recordServiceBody('66666666-6666-4666-8666-666666666666');
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('66666666-6666-4666-8666-666666666666')))});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=discard]"))');
+    await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCommittedDiscard = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCommittedDiscard.stored, null);
+    assert.match(afterCommittedDiscard.noticeText, /confirmada/i);
+    assert.equal(seenLookupHashes.find(entry => entry.requestId === '66666666-6666-4666-8666-666666666666' && entry.method === 'POST')?.hash, recordedHashes.get('66666666-6666-4666-8666-666666666666'), 'the cancel call carries the body hash');
+
+    cancelCommitted = false;
+    lookupMismatch = true;
+    await recordServiceBody('88888888-8888-4888-8888-888888888888', 'Texto diferente gravado');
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('88888888-8888-4888-8888-888888888888')))});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('/para outra operação/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    const afterMismatch = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      verifyDisabled: document.querySelector('#notice [data-recovery-action=verify]')?.disabled ?? null,
+    })`);
+    assert.notEqual(afterMismatch.stored, null, 'a mismatching answer keeps the marker');
+    assert.equal(afterMismatch.verifyDisabled, false, 'Verificar stays available after a mismatching answer');
+    const mismatchButtons = await evalJson(`Array.from(document.querySelectorAll('#notice .notice-action')).map(b => b.textContent)`);
+    assert.deepEqual(mismatchButtons, ['Verificar', 'Descartar aviso']);
+    await evalJson('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterDismiss = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterDismiss.stored, null, 'dismissing the notice clears the marker');
+    assert.match(afterDismiss.noticeText, /NÃO foi aplicada/);
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null

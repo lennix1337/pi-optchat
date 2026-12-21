@@ -92,9 +92,18 @@ test('bulkActionForTask and summarizeSelection classify eligible archive and dis
 test('PanelLifecycle reconciles interrupted bulk-transition markers via correlationId', async () => {
   const store = storage();
   const life = new PanelLifecycle('p', store);
-  await assert.rejects(life.write({ requestId: 'bulk-req-1', action: 'bulk-transition' }, async () => { throw new Error('timeout'); }, async () => {}));
-  assert.equal(life.reconcile([{ event: { profileId: 'p', taskId: 't1', correlationId: 'other', source: { sourceEventId: 'other:t1' } } }]), false);
-  assert.equal(life.reconcile([{ event: { profileId: 'p', taskId: 't1', correlationId: 'bulk-req-1', source: { sourceEventId: 'bulk-req-1:t1' } } }]), true);
+  const marker = { requestId: 'bulk-req-1', action: 'bulk-transition' };
+  await assert.rejects(life.write(marker, async () => { throw new Error('timeout'); }, async () => {}));
+  assert.equal(life.reconcileLookup(marker, {
+    committed: true,
+    body: 'match',
+    entry: { event: { profileId: 'p', taskId: 't1', correlationId: 'other', source: { sourceEventId: 'other:t1' } } },
+  }).status, 'mismatch');
+  assert.equal(life.reconcileLookup(marker, {
+    committed: true,
+    body: 'match',
+    entry: { event: { profileId: 'p', taskId: 't1', correlationId: 'bulk-req-1', source: { sourceEventId: 'bulk-req-1:t1' } } },
+  }).status, 'committed');
   assert.equal(life.marker, null);
 });
 

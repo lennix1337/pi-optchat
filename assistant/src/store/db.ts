@@ -24,6 +24,15 @@ const TASK_STATUSES = new Set<string>(['suggested', 'queued', 'working', 'needs_
  */
 export const RESTORE_HOLDS_TABLE = 'CREATE TABLE IF NOT EXISTS restore_holds (profile TEXT NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(profile,task_id))';
 /**
+ * Request IDs the operator cancelled before any write used them. `append` refuses them in the same transaction that
+ * records them, so an original request that reaches the service late cannot create or change anything.
+ */
+export const CANCELLED_REQUESTS_TABLE = 'CREATE TABLE IF NOT EXISTS cancelled_requests (profile TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(profile,request_id))';
+/** SHA-256 of the canonical mutation body recorded with each panel request, so a lookup can compare content without returning it. */
+export const REQUEST_BODIES_TABLE = 'CREATE TABLE IF NOT EXISTS request_bodies (profile TEXT NOT NULL, request_id TEXT NOT NULL, body_hash TEXT NOT NULL, PRIMARY KEY(profile,request_id))';
+/** A write used a request ID that was cancelled first. */
+export class RequestCancelled extends Error {}
+/**
  * Finds the event that created a task. The executor asks this for every active task on every pass, so it goes through
  * TASK_CREATION_INDEX (same expressions, same `create` filter) instead of parsing the JSON of every stored event.
  */
@@ -58,6 +67,8 @@ export class TaskStore {
         this.db.exec('CREATE TABLE IF NOT EXISTS task_store_identity (id TEXT PRIMARY KEY)');
         if (!this.db.prepare('SELECT id FROM task_store_identity LIMIT 1').get()) this.db.prepare('INSERT INTO task_store_identity VALUES (?)').run(randomUUID());
         this.db.exec(RESTORE_HOLDS_TABLE);
+        this.db.exec(CANCELLED_REQUESTS_TABLE);
+        this.db.exec(REQUEST_BODIES_TABLE);
         this.db.exec(TASK_CREATION_INDEX);
         this.db.exec(TASK_ACTIVE_INDEX);
         this.db.exec(TASK_OPEN_INDEX);
@@ -87,18 +98,26 @@ export class TaskStore {
     return Number(row.sequence) + 1;
   }
   private transaction<T>(fn: () => T): T { return immediate(this.db, fn); }
-  private append(eventInput: Event, task: Task, operation: StoredEvent['operation']): void {
+  private append(eventInput: Event, task: Task, operation: StoredEvent['operation'], bodyHash?: string): void {
     const event = parseEvent(eventInput);
     if (event.profileId !== this.profileId || event.taskId !== task.taskId) throw new TypeError('Event identity mismatch');
     if (event.sequence !== this.nextSequence()) throw new TypeError('Invalid event sequence');
+    if (this.isRequestCancelled(event.source.sourceEventId) || this.isRequestCancelled(event.correlationId)) throw new RequestCancelled();
     const payload: StoredEvent = { event, operation, task };
     this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(this.profileId, event.sequence, event.eventId, event.source.sourceEventId, JSON.stringify(payload));
+    if (bodyHash) this.db.prepare('INSERT INTO request_bodies VALUES (?, ?, ?)').run(this.profileId, event.source.sourceEventId, bodyHash);
   }
-  create(taskInput: Task, event: Event): Task {
+  /** Whether the body recorded for this request is the one the caller hashed; `unknown` when no hash was recorded or given. */
+  bodyMatch(requestId: string, bodyHash: string | null): 'match' | 'mismatch' | 'unknown' {
+    const row = this.db.prepare('SELECT body_hash FROM request_bodies WHERE profile = ? AND request_id = ?').get(this.profileId, requestId);
+    if (!row || !bodyHash) return 'unknown';
+    return row.body_hash === bodyHash ? 'match' : 'mismatch';
+  }
+  create(taskInput: Task, event: Event, bodyHash?: string): Task {
     return this.transaction(() => {
       const task = parseTask(taskInput);
       if (task.profileId !== this.profileId || !['suggested', 'queued'].includes(task.status) || task.revision !== 1 || task.inputRevision !== 1 || task.verification !== 'not_verified' || task.sourceEventId !== parseEvent(event).source.sourceEventId) throw new TypeError('Invalid initial task');
-      this.append(event, task, 'create');
+      this.append(event, task, 'create', bodyHash);
       this.db.prepare('INSERT INTO tasks VALUES (?, ?, ?)').run(this.profileId, task.taskId, JSON.stringify(task));
       return structuredClone(task);
     });
@@ -156,18 +175,46 @@ export class TaskStore {
     if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new TypeError('Invalid event cursor');
     return this.db.prepare('SELECT payload FROM events WHERE profile = ? AND sequence > ? ORDER BY sequence LIMIT ?').all(this.profileId, afterSequence, limit).map(row => JSON.parse(String(row.payload)) as StoredEvent);
   }
+  eventBySourceId(sourceId: string): StoredEvent | null {
+    if (typeof sourceId !== 'string' || !sourceId.length) throw new TypeError('Invalid source event ID');
+    const row = this.db.prepare('SELECT payload FROM events WHERE profile = ? AND source_id = ?').get(this.profileId, sourceId);
+    if (row) return JSON.parse(String(row.payload)) as StoredEvent;
+    const bulk = this.db.prepare("SELECT payload FROM events WHERE profile = ? AND source_id >= ? AND source_id < ? AND json_extract(payload, '$.event.correlationId') = ? ORDER BY sequence LIMIT 1").get(this.profileId, `${sourceId}:`, `${sourceId};`, sourceId);
+    return bulk ? JSON.parse(String(bulk.payload)) as StoredEvent : null;
+  }
+  /**
+   * Atomically settles a request that may still be in flight: the event it already wrote, or null after recording it as
+   * cancelled so that no later write can use it.
+   */
+  cancelRequest(requestId: string): StoredEvent | null {
+    if (typeof requestId !== 'string' || !requestId.length) throw new TypeError('Invalid request ID');
+    return this.transaction(() => {
+      const written = this.eventBySourceId(requestId);
+      if (!written) this.db.prepare('INSERT OR IGNORE INTO cancelled_requests VALUES (?, ?)').run(this.profileId, requestId);
+      return written;
+    });
+  }
+  /** Whether `cancelRequest` recorded this request before any write used it. */
+  private refuseCancelled(event: Event): void {
+    if (this.isRequestCancelled(event.source.sourceEventId) || this.isRequestCancelled(event.correlationId)) throw new RequestCancelled();
+  }
+  isRequestCancelled(requestId: string): boolean {
+    if (typeof requestId !== 'string' || !requestId.length) throw new TypeError('Invalid request ID');
+    return Boolean(this.db.prepare('SELECT 1 FROM cancelled_requests WHERE profile = ? AND request_id = ?').get(this.profileId, requestId));
+  }
   private checkLimit(limit: number): void { if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid page limit'); }
-  private update(task: Task, event: Event, operation: StoredEvent['operation']): Task {
-    this.append(event, task, operation);
+  private update(task: Task, event: Event, operation: StoredEvent['operation'], bodyHash?: string): Task {
+    this.append(event, task, operation, bodyHash);
     this.db.prepare('UPDATE tasks SET snapshot = ? WHERE profile = ? AND id = ?').run(JSON.stringify(task), this.profileId, task.taskId);
     return structuredClone(task);
   }
-  transition(taskId: string, expectedRevision: number, nextStatus: TaskStatus, event: Event): Task {
+  transition(taskId: string, expectedRevision: number, nextStatus: TaskStatus, event: Event, bodyHash?: string): Task {
     return this.transaction(() => {
+      this.refuseCancelled(event);
       const current = this.get(taskId);
       assertTaskTransition(current, nextStatus, this.profileId, expectedRevision);
       const task = parseTask({ ...current!, status: nextStatus, revision: current!.revision + 1, inputRevision: current!.inputRevision + (nextStatus === 'needs_input' ? 1 : 0) });
-      return this.update(task, event, 'transition');
+      return this.update(task, event, 'transition', bodyHash);
     });
   }
   /** Validates and applies all transitions inside one SQLite transaction, rolling back on any conflict or invalid transition. */
@@ -175,6 +222,7 @@ export class TaskStore {
     items: readonly BulkTransitionItem[],
     buildEvent: (item: BulkTransitionItem, sequence: number) => Event,
     allowedTransitions?: Readonly<Record<TaskStatus, readonly TaskStatus[]>>,
+    bodyHash?: string,
   ): BulkTransitionResult {
     if (!Array.isArray(items) || items.length < 1 || items.length > 100) throw new TypeError('Invalid bulk transition batch');
     const seen = new Set<string>();
@@ -185,6 +233,7 @@ export class TaskStore {
       seen.add(item.taskId);
     }
     return this.transaction(() => {
+      this.refuseCancelled(buildEvent(items[0], this.nextSequence()));
       const currentTasks = new Map<string, Task>();
       const conflicts: BulkTransitionConflict[] = [];
       let disallowed = false;
@@ -201,11 +250,17 @@ export class TaskStore {
       if (conflicts.length) return { ok: false, reason: 'conflict', conflicts, tasks: conflicts.map(entry => entry.task) };
       if (disallowed) return { ok: false, reason: 'invalid_transition' };
       const updated: Task[] = [];
+      let recordedHash = false;
       for (const item of items) {
         const current = currentTasks.get(item.taskId)!;
         assertTaskTransition(current, item.nextStatus, this.profileId, item.expectedRevision);
         const task = parseTask({ ...current, status: item.nextStatus, revision: current.revision + 1, inputRevision: current.inputRevision + (item.nextStatus === 'needs_input' ? 1 : 0) });
-        updated.push(this.update(task, buildEvent(item, this.nextSequence()), 'transition'));
+        const event = buildEvent(item, this.nextSequence());
+        updated.push(this.update(task, event, 'transition'));
+        if (bodyHash && !recordedHash) {
+          this.db.prepare('INSERT INTO request_bodies VALUES (?, ?, ?)').run(this.profileId, event.correlationId, bodyHash);
+          recordedHash = true;
+        }
       }
       return { ok: true, tasks: updated };
     });
@@ -221,14 +276,15 @@ export class TaskStore {
       return this.update(task, event, 'transition');
     });
   }
-  respond(responseInput: TaskResponse, event: Event): Task {
+  respond(responseInput: TaskResponse, event: Event, bodyHash?: string): Task {
     return this.transaction(() => {
+      this.refuseCancelled(event);
       if (!responseInput || responseInput.profileId !== this.profileId) throw new TypeError('Invalid response profile');
       const current = this.get(responseInput.taskId);
       const response = parseTaskResponse(responseInput, current);
       const task = parseTask({ ...current!, status: 'working', revision: current!.revision + 1 });
       this.db.prepare('INSERT INTO responses VALUES (?, ?, ?, ?)').run(this.profileId, task.taskId, response.inputRevision, response.text);
-      return this.update(task, event, 'respond');
+      return this.update(task, event, 'respond', bodyHash);
     });
   }
   /** Exact accepted answer, never a different input round or profile's text. */

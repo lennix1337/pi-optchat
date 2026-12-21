@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -20,6 +20,9 @@ let connectionState = 'connecting';
 let announcedEvidenceTask;
 let announcedEvidenceEmpty;
 let mutationPending = false;
+let verifying = false;
+let verifiedAbsentRequestId = null;
+let pendingReason = '';
 let draining = false;
 let archive;
 let declined;
@@ -63,20 +66,62 @@ function el(tag, text, className) {
   return node;
 }
 const refreshAction = { label: 'Atualizar', onClick: () => { void sync(true); } };
-function notice(message, action) {
+const verifyAction = { label: 'Verificar', recovery: 'verify', onClick: () => { void verifyPending({ manual: true }); } };
+function showMismatchNotice(marker, unverifiable = false, prefix = '') {
+  const message = prefix + (unverifiable
+    ? 'O serviço gravou uma ação com este identificador antes da atualização e não guarda como conferi-la. Não sei dizer se foi esta ação pendente. Confira a caixa e descarte o aviso.'
+    : 'O serviço usou o identificador desta ação pendente para outra operação. A ação pendente NÃO foi aplicada. Verifique de novo ou descarte o aviso.');
+  notice(message, [
+    verifyAction,
+    { label: 'Descartar aviso', recovery: 'dismiss', onClick: () => { void dismissMismatch(marker, unverifiable); } },
+  ]);
+}
+function notice(message, actionOrActions) {
   const box = $('#notice');
   if (!message) {
     box.replaceChildren();
     return;
   }
   const nodes = [el('p', message, 'notice-message')];
-  if (action?.label && typeof action.onClick === 'function') {
-    const button = el('button', action.label, 'notice-action');
-    button.type = 'button';
-    button.addEventListener('click', action.onClick);
-    nodes.push(button);
+  const list = (Array.isArray(actionOrActions) ? actionOrActions : [actionOrActions])
+    .filter(item => item?.label && typeof item.onClick === 'function');
+  if (list.length) {
+    const group = el('div', undefined, 'notice-actions');
+    for (const action of list) {
+      const button = el('button', action.label, action.primary ? 'notice-action primary' : 'notice-action');
+      button.type = 'button';
+      if (action.recovery) button.dataset.recoveryAction = action.recovery;
+      button.addEventListener('click', action.onClick);
+      group.append(button);
+    }
+    nodes.push(group);
   }
   box.replaceChildren(...nodes);
+}
+function failureReason(error) {
+  if (error?.status >= 500) return `erro interno do serviço (HTTP ${error.status})`;
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'tempo esgotado aguardando resposta';
+  return 'falha de conexão';
+}
+function showAbsentRecoveryNotice(marker) {
+  const canReplay = Boolean(marker?.path && marker?.payload);
+  const recoveryActions = [];
+  if (canReplay) recoveryActions.push({ label: 'Tentar novamente', primary: true, recovery: 'retry', onClick: () => { void replayPending(marker); } });
+  recoveryActions.push({ label: 'Descartar', recovery: 'discard', onClick: () => { void discardPending(marker); } });
+  notice(
+    canReplay
+      ? 'A ação ainda não foi salva no serviço. Tentar novamente reutiliza a mesma identificação e não duplica a ação. Descartar pede ao serviço que cancele o envio original: o painel só libera os controles depois que o serviço confirmar o cancelamento ou informar que a ação já foi aplicada.'
+      : 'A ação ainda não foi salva no serviço, mas o envio original pode terminar depois. Verifique de novo antes de descartar e refazer a ação, para não duplicá-la.',
+    recoveryActions,
+  );
+}
+function showUncertainNotice(reason = pendingReason) {
+  if (verifiedAbsentRequestId && lifecycle?.marker?.requestId === verifiedAbsentRequestId) {
+    showAbsentRecoveryNotice(lifecycle.marker);
+    return;
+  }
+  const detail = reason ? ` (${reason})` : '';
+  notice(`Resultado não confirmado${detail}. Verifique no serviço se a ação foi salva antes de tentar novamente.`, verifyAction);
 }
 class RequestError extends Error {
   constructor(status, body) { super(`request_${status}`); this.status = status; this.body = body; }
@@ -144,6 +189,7 @@ function signedOut() {
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
   setupGeneration++; initializedViews.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
+  verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
   applyView('tasks'); updateFilters();
@@ -168,6 +214,7 @@ async function start(session) {
   declined = new DeclinedSources(session.profileId, localStorage);
   setupGeneration++; initializedViews.clear(); prompts.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
+  verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   applyView('tasks'); updateFilters(); syncFilterDrawer(); updateFilterSummary('0');
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
@@ -176,7 +223,7 @@ async function start(session) {
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
   $('#create-form button').disabled = uncertain();
-  if (uncertain()) notice('Resultado não confirmado. Atualize o histórico antes de repetir a ação.', refreshAction);
+  if (uncertain()) showUncertainNotice();
   await sync(true);
   if (!openDeepLink()) focusOnTransition({ target: $('#page-heading') });
 }
@@ -188,12 +235,14 @@ async function sync(manual = false) {
     for (const task of page.tasks) state.upsert(task);
     state.seedChannels(page.channels);
     lifecycle.pollPage(page.nextCursor);
-    const reconciled = await events();
-    if (manual && !uncertain() && !reconciled) notice('');
+    await events();
+    const verified = uncertain() ? await verifyPending({ manual: false }) : false;
+    if (manual && !uncertain() && !verified) notice('');
     $('#create-form button').disabled = uncertain() || mutationPending;
     $('#connection').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR')} · evento ${state.after}`;
     const previousConnection = connectionState;
     connectionState = 'online';
+    if (uncertain() && previousConnection === 'offline') showUncertainNotice();
     if (previousConnection === 'offline') announceStatus('Conexão restabelecida com o serviço local.', { politeness: 'polite' });
     else if (manual && previousConnection === 'online') announceStatus('Caixa atualizada.', { politeness: 'polite' });
     render();
@@ -216,14 +265,8 @@ async function sync(manual = false) {
 async function events() {
   const entries = await request(`/web/api/events?after=${state.after}&limit=100`);
   state.apply(entries);
-  const reconciled = await coordinatedReconcile(lifecycle, navigator.locks, state.events);
-  if (reconciled) {
-    notice('A ação anterior foi encontrada no histórico. Confira o resultado antes de continuar.');
-    $('#create-form button').disabled = mutationPending;
-  }
   $('#more-events').hidden = entries.length < 100;
   renderEvidence();
-  return reconciled;
 }
 function projectOptions() {
   const field = $('#project-field');
@@ -589,8 +632,9 @@ async function mutate(path, input) {
   try {
     const requestId = crypto.randomUUID();
     const match = /^\/web\/api\/tasks\/([^/]+)\/(transition|respond)$/.exec(path);
-    const marker = { requestId, action: match?.[2] ?? 'create', ...(match ? { taskId: decodeURIComponent(match[1]) } : {}) };
-    const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, channelId, ...input }), events);
+    const payload = { channelId, ...input };
+    const marker = { requestId, action: match?.[2] ?? 'create', ...(match ? { taskId: decodeURIComponent(match[1]) } : {}), path, payload };
+    const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, ...payload }), events);
     state.upsert(result.task);
     if (marker.action === 'respond') lifecycle.clearDraft(marker.taskId);
     if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', refreshAction);
@@ -606,7 +650,11 @@ async function mutate(path, input) {
     else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Use Edge ou Chromium neste computador; nada foi enviado.');
     else {
-      if (uncertain()) notice('Resultado não confirmado. Não repita o clique: use Atualizar para procurar a ação no histórico. As ações ficam bloqueadas até a confirmação.', refreshAction);
+      if (uncertain()) {
+        verifiedAbsentRequestId = null;
+        pendingReason = failureReason(error);
+        showUncertainNotice(pendingReason);
+      }
       else notice('Não foi possível guardar o marcador de segurança. Nenhuma ação foi enviada.');
     }
   } finally {
@@ -627,8 +675,10 @@ async function bulkMutate(targets, nextStatus) {
     const requestId = crypto.randomUUID();
     const { batch, remaining } = bulkBatch(targets);
     const items = batch.map(task => ({ taskId: task.taskId, expectedRevision: task.revision, nextStatus }));
-    const marker = { requestId, action: 'bulk-transition' };
-    const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request('/web/api/tasks/bulk-transition', { requestId, channelId, items }), events);
+    const path = '/web/api/tasks/bulk-transition';
+    const payload = { channelId, items };
+    const marker = { requestId, action: 'bulk-transition', path, payload };
+    const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, ...payload }), events);
     const updated = Array.isArray(result.task?.tasks) ? result.task.tasks : [];
     for (const task of updated) {
       state.upsert(task);
@@ -658,7 +708,11 @@ async function bulkMutate(targets, nextStatus) {
     } else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Use Edge ou Chromium neste computador; nada foi enviado.');
     else {
-      if (uncertain()) notice('Resultado não confirmado. Não repita o clique: use Atualizar para procurar a ação no histórico. As ações ficam bloqueadas até a confirmação.', refreshAction);
+      if (uncertain()) {
+        verifiedAbsentRequestId = null;
+        pendingReason = failureReason(error);
+        showUncertainNotice(pendingReason);
+      }
       else notice('Não foi possível guardar o marcador de segurança. Nenhuma ação foi enviada.');
     }
   } finally {
@@ -669,6 +723,208 @@ async function bulkMutate(targets, nextStatus) {
     if (confirmed && !draining) void drainQueue();
   }
   return confirmed;
+}
+async function cancelRequest(marker) {
+  const bodyHash = await mutationHash(marker);
+  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, bodyHash ? { bodyHash } : {});
+}
+async function lookupRequest(marker) {
+  const hash = await mutationHash(marker);
+  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}${hash ? `?hash=${hash}` : ''}`);
+}
+async function verifyPending({ manual = false } = {}) {
+  if (!state || !lifecycle || verifying || mutationPending || !uncertain()) return false;
+  verifying = true;
+  if (manual) document.querySelectorAll('#notice .notice-action').forEach(button => { button.disabled = true; });
+  try {
+    const result = await coordinatedVerify(lifecycle, navigator.locks, lookupRequest);
+    if (result.status === 'committed') {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      if (result.entry?.task) state.upsert(result.entry.task);
+      if (result.entry?.event?.channelId && result.entry?.task?.taskId) state.seedChannels({ [result.entry.task.taskId]: result.entry.event.channelId });
+      if (result.entry?.operation === 'respond' && result.entry?.task?.taskId) lifecycle.clearDraft(result.entry.task.taskId);
+      try { await events(); } catch {}
+      notice('A ação anterior foi confirmada no serviço. O estado foi atualizado.');
+      $('#create-form button').disabled = uncertain() || mutationPending;
+      renderedKey = undefined; render();
+      if (!draining) void drainQueue();
+      return true;
+    }
+    if (result.status === 'cancelled') {
+      await coordinatedDiscard(lifecycle, navigator.locks, result.marker);
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('O serviço registrou o cancelamento desta ação. Nada foi aplicado.');
+      $('#create-form button').disabled = uncertain() || mutationPending;
+      renderedKey = undefined; render();
+      return !uncertain();
+    }
+    if (result.status === 'absent') {
+      if (manual || verifiedAbsentRequestId === result.marker.requestId) {
+        verifiedAbsentRequestId = result.marker.requestId;
+        showAbsentRecoveryNotice(result.marker);
+      }
+      return false;
+    }
+    if (result.status === 'none' || result.status === 'stale') {
+      if (!uncertain()) {
+        verifiedAbsentRequestId = null; pendingReason = '';
+        if (manual) notice('O bloqueio pendente já foi resolvido em outra aba.');
+      }
+      $('#create-form button').disabled = uncertain() || mutationPending;
+      renderedKey = undefined; render();
+      return !uncertain();
+    }
+    if (result.status === 'mismatch' || result.status === 'unverifiable') showMismatchNotice(result.marker, result.status === 'unverifiable');
+    else if (manual) notice('Não foi possível confirmar no serviço. O marcador foi mantido. Verifique de novo.', verifyAction);
+    return false;
+  } catch (error) {
+    if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
+    else if (manual) {
+      if (error.message === 'panel busy') notice('Outra aba está verificando ou enviando uma ação. Tente novamente em instantes.', verifyAction);
+      else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
+      else notice('Não foi possível verificar no serviço agora. Nenhuma ação foi reenviada automaticamente.', verifyAction);
+    }
+    return false;
+  } finally {
+    verifying = false;
+  }
+}
+function markerChanged(shown, expected) {
+  if (!shown || expected?.requestId === shown.requestId) return false;
+  verifiedAbsentRequestId = null; pendingReason = '';
+  notice('O marcador pendente mudou em outra aba. Confira o estado atual.', uncertain() ? verifyAction : undefined);
+  $('#create-form button').disabled = uncertain() || mutationPending;
+  renderedKey = undefined; render();
+  return true;
+}
+async function replayPending(shown) {
+  if (!state || !lifecycle || mutationPending || verifying) return false;
+  lifecycle.refreshMarker();
+  const expected = lifecycle.marker;
+  if (markerChanged(shown, expected)) return false;
+  if (!expected?.path || !expected?.payload) {
+    $('#create-form button').disabled = uncertain() || mutationPending;
+    renderedKey = undefined; render();
+    return false;
+  }
+  let confirmed = false;
+  mutationPending = true;
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button, #notice .notice-action').forEach(button => { button.disabled = true; });
+  try {
+    const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events, lookupRequest);
+    verifiedAbsentRequestId = null; pendingReason = '';
+    if (Array.isArray(result.task?.tasks)) {
+      for (const task of result.task.tasks) {
+        state.upsert(task);
+        selectedIds.delete(task.taskId);
+      }
+    } else if (result.task) {
+      state.upsert(result.task);
+    }
+    if (expected.action === 'respond' && expected.taskId) lifecycle.clearDraft(expected.taskId);
+    if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', refreshAction);
+    else notice('Estado salvo. Nenhum efeito externo foi autorizado.');
+    if (expected.path === '/web/api/tasks') { $('#title').value = ''; filter = 'active'; updateFilters(); }
+    confirmed = true;
+  } catch (error) {
+    if (error.status === 409 && error.body?.cancelled === true) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('Esta ação foi cancelada antes de chegar ao serviço. Nada foi aplicado.');
+    } else if (error.status === 409) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      if (Array.isArray(error.body?.tasks)) {
+        for (const task of error.body.tasks) state.upsert(task);
+      } else if (error.body?.task) {
+        state.upsert(error.body.task);
+      }
+      try { await events(); } catch {}
+      notice('A ação já havia sido salva ou a tarefa mudou. O estado foi atualizado.');
+    } else if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
+    else if (error.status === 403 && uncertain()) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('O reenvio foi recusado e o envio original continua sem confirmação. Atualize a página para renovar a sessão e use Verificar.', verifyAction);
+    } else if ([400, 403, 404].includes(error.status)) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('Pedido recusado sem alterar a tarefa. Atualize a página para renovar a sessão e revise o pedido antes de tentar novamente.');
+    } else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.', verifyAction);
+    else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Nada foi enviado.');
+    else if (error.message === 'marker changed') {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
+    } else {
+      verifiedAbsentRequestId = null;
+      pendingReason = failureReason(error);
+      if (uncertain()) showUncertainNotice(pendingReason);
+      else notice('Não foi possível reenviar a ação.');
+    }
+  } finally {
+    mutationPending = false;
+    $('#create-form button').disabled = uncertain();
+    renderedKey = undefined;
+    render();
+    if (confirmed && !draining) void drainQueue();
+  }
+  return confirmed;
+}
+async function dismissMismatch(shown, unverifiable = false) {
+  if (!state || !lifecycle || mutationPending || verifying) return false;
+  try {
+    const cleared = await coordinatedDiscard(lifecycle, navigator.locks, shown);
+    if (!cleared) { notice('O marcador pendente mudou em outra aba. Confira o estado atual.'); return false; }
+    verifiedAbsentRequestId = null; pendingReason = '';
+    notice(unverifiable
+      ? 'Aviso descartado. O painel não sabe se a ação foi aplicada: confira a caixa antes de repetir. O painel foi destravado.'
+      : 'Aviso descartado. A ação pendente NÃO foi aplicada: o serviço usou o identificador dela para outra operação. O painel foi destravado.');
+  } catch (error) {
+    if (error.message === 'panel busy') showMismatchNotice(shown, unverifiable, 'Outra aba está usando o marcador pendente. Tente novamente em instantes. ');
+    else notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
+    return false;
+  }
+  $('#create-form button').disabled = uncertain() || mutationPending;
+  renderedKey = undefined; render();
+  return true;
+}
+const unknownDiscardNotice = 'Resultado desconhecido: o serviço pode ter registrado o cancelamento. Use Verificar para saber o que aconteceu.';
+async function discardPending(shown) {
+  if (!state || !lifecycle || mutationPending || verifying) return false;
+  lifecycle.refreshMarker();
+  const expected = lifecycle.marker;
+  if (markerChanged(shown, expected)) return false;
+  if (!expected) {
+    verifiedAbsentRequestId = null; pendingReason = '';
+    $('#create-form button').disabled = uncertain() || mutationPending;
+    renderedKey = undefined; render();
+    return false;
+  }
+  try {
+    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, cancelRequest);
+    if (result.status === 'discarded') {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('Ação pendente descartada. O serviço recusará o envio original se ele chegar depois. O painel foi destravado.');
+    } else if (result.status === 'committed') {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      if (result.entry?.task) state.upsert(result.entry.task);
+      if (result.entry?.event?.channelId && result.entry?.task?.taskId) state.seedChannels({ [result.entry.task.taskId]: result.entry.event.channelId });
+      if (result.entry?.operation === 'respond' && result.entry?.task?.taskId) lifecycle.clearDraft(result.entry.task.taskId);
+      try { await events(); } catch {}
+      notice('A ação anterior foi confirmada no serviço. Nada foi descartado.');
+    } else if (result.status === 'mismatch' || result.status === 'unverifiable') {
+      showMismatchNotice(result.marker, result.status === 'unverifiable');
+    } else if (result.status === 'absent' || result.status === 'unknown') {
+      notice(unknownDiscardNotice, verifyAction);
+    } else {
+      notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
+    }
+    $('#create-form button').disabled = uncertain() || mutationPending;
+    renderedKey = undefined; render();
+    return result.status === 'discarded';
+  } catch (error) {
+    if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
+    else if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
+    else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
+    else notice(unknownDiscardNotice, verifyAction);
+    return false;
+  }
 }
 async function runSearch(queryText, cursor = null) {
   if (!state) return;
@@ -814,9 +1070,13 @@ $('#filters').addEventListener('click', event => {
 window.addEventListener('storage', event => {
   if (!state || (event.key !== null && event.key !== lifecycle.key)) return;
   try {
+    const wasUncertain = uncertain();
     lifecycle.refreshMarker();
+    if (!uncertain() || lifecycle.marker?.requestId !== verifiedAbsentRequestId) verifiedAbsentRequestId = null;
+    if (!uncertain()) pendingReason = '';
     $('#create-form button').disabled = uncertain() || mutationPending;
-    if (uncertain()) notice('Outra aba tem uma ação sem resultado confirmado. Atualize o histórico antes de enviar outra ação.', refreshAction);
+    if (uncertain()) notice('Outra aba tem uma ação sem resultado confirmado. Verifique no serviço antes de enviar outra ação.', verifyAction);
+    else if (wasUncertain) notice('O bloqueio pendente foi resolvido em outra aba. Os controles foram reativados.');
     renderedKey = undefined; render();
   } catch {
     signedOut(); notice('Não foi possível consultar o marcador de segurança. Entre novamente antes de continuar.');
