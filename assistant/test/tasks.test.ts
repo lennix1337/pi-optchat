@@ -158,3 +158,115 @@ test('list, listActive, and listOpen use sargable index plans and filter statuse
     } finally { upgraded.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('searchPage uses sargable cursor seeks and events_task_creation index across filters, numeric IDs, pagination, and profiles', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-search-')); const path = join(dir, 'db');
+  try {
+    const store = new TaskStore(path, 'p');
+    const other = new TaskStore(path, 'q');
+    try {
+      const seed = (target: TaskStore, profileId: string, entries: Array<{ id: string; title: string; status: 'queued' | 'suggested'; channelId: string; transitionTo?: 'working' }>) => {
+        let seq = 1;
+        for (const item of entries) {
+          const sourceEventId = `${profileId}-src-${item.id}-create`;
+          target.create(
+            { ...task, profileId, taskId: item.id, title: item.title, status: item.status, sourceEventId },
+            { ...event(seq), eventId: `${profileId}-ev-${seq}`, profileId, channelId: item.channelId, taskId: item.id, source: { actorId: 'actor', sourceKind: 'model', sourceEventId } },
+          );
+          seq += 1;
+          if (item.transitionTo) {
+            const trSource = `${profileId}-src-${item.id}-tr`;
+            target.transition(
+              item.id,
+              1,
+              item.transitionTo,
+              { ...event(seq), eventId: `${profileId}-ev-${seq}`, profileId, channelId: 'other-transition-channel', taskId: item.id, source: { actorId: 'actor', sourceKind: 'model', sourceEventId: trSource } },
+            );
+            seq += 1;
+          }
+        }
+      };
+
+      seed(store, 'p', [
+        { id: '007', title: 'Alpha Briefing', status: 'queued', channelId: 'slack-ops' },
+        { id: '123', title: 'Beta Report', status: 'queued', channelId: 'telegram-vip', transitionTo: 'working' },
+        { id: 'task-a', title: 'Invoice Audit', status: 'suggested', channelId: 'slack-ops' },
+        { id: 'task-b', title: 'Quarterly Review', status: 'queued', channelId: 'web-panel' },
+        { id: 'task-c', title: 'Invoice Followup', status: 'queued', channelId: 'web-panel' },
+      ]);
+      seed(other, 'q', [
+        { id: '007', title: 'Other Profile Secret', status: 'queued', channelId: 'slack-ops' },
+        { id: 'task-q', title: 'Invoice Foreign', status: 'queued', channelId: 'telegram-vip' },
+      ]);
+
+      const raw = new DatabaseSync(path, { readOnly: true });
+      try {
+        const explainCaptured = (call: () => void): string => {
+          const internalDb = (store as unknown as { db: DatabaseSync }).db;
+          const originalPrepare = internalDb.prepare.bind(internalDb);
+          let captured: { sql: string; args: unknown[] } | undefined;
+          internalDb.prepare = ((sql: string) => {
+            const stmt = originalPrepare(sql);
+            const originalAll = stmt.all.bind(stmt);
+            stmt.all = ((...args: unknown[]) => {
+              captured = { sql, args };
+              return originalAll(...args);
+            }) as typeof stmt.all;
+            return stmt;
+          }) as typeof internalDb.prepare;
+          try { call(); } finally { internalDb.prepare = originalPrepare; }
+          assert.ok(captured, 'expected store call to execute a prepared query');
+          return raw.prepare(`EXPLAIN QUERY PLAN ${captured.sql}`).all(...captured.args as never[]).map(row => String(row.detail)).join(' | ');
+        };
+
+        const firstQueryPlan = explainCaptured(() => store.list(null, 5, { q: 'slack' }));
+        assert.match(firstQueryPlan, /SEARCH t USING INDEX sqlite_autoindex_tasks_1 \(profile=\?\)/, firstQueryPlan);
+        assert.match(firstQueryPlan, /SEARCH e USING INDEX events_task_creation \(profile=\? AND <expr>=\?\)/, firstQueryPlan);
+
+        const pagedQueryPlan = explainCaptured(() => store.list('007', 5, { q: 'slack' }));
+        assert.match(pagedQueryPlan, /SEARCH t USING INDEX sqlite_autoindex_tasks_1 \(profile=\? AND id>\?\)/, pagedQueryPlan);
+        assert.match(pagedQueryPlan, /SEARCH e USING INDEX events_task_creation \(profile=\? AND <expr>=\?\)/, pagedQueryPlan);
+
+        const pagedCombinedPlan = explainCaptured(() => store.list('007', 5, { status: ['queued', 'working'], q: 'telegram' }));
+        assert.match(pagedCombinedPlan, /SEARCH t USING INDEX sqlite_autoindex_tasks_1 \(profile=\? AND id>\?\)/, pagedCombinedPlan);
+        assert.match(pagedCombinedPlan, /SEARCH e USING INDEX events_task_creation \(profile=\? AND <expr>=\?\)/, pagedCombinedPlan);
+
+        const pagedStatusPlan = explainCaptured(() => store.list('007', 5, { status: 'queued' }));
+        assert.match(pagedStatusPlan, /SEARCH t USING INDEX sqlite_autoindex_tasks_1 \(profile=\? AND id>\?\)/, pagedStatusPlan);
+      } finally { raw.close(); }
+
+      assert.deepEqual(store.list(null, 10, { q: '007' }).tasks.map(t => t.taskId), ['007']);
+      assert.deepEqual(store.list(null, 10, { q: '123' }).tasks.map(t => t.taskId), ['123']);
+
+      assert.deepEqual(store.list(null, 10, { q: 'TELEGRAM-VIP' }).tasks.map(t => t.taskId), ['123']);
+      assert.deepEqual(store.list(null, 10, { q: 'SLACK-OPS' }).tasks.map(t => t.taskId), ['007', 'task-a']);
+      assert.deepEqual(store.list(null, 10, { q: 'other-transition-channel' }).tasks.map(t => t.taskId), []);
+
+      const invoicePage1 = store.list(null, 1, { q: 'invoice' });
+      assert.deepEqual(invoicePage1.tasks.map(t => t.taskId), ['task-a']);
+      assert.equal(invoicePage1.nextCursor, 'task-a');
+      const invoicePage2 = store.list(invoicePage1.nextCursor, 1, { q: 'invoice' });
+      assert.deepEqual(invoicePage2.tasks.map(t => t.taskId), ['task-c']);
+      assert.equal(invoicePage2.nextCursor, null);
+
+      assert.deepEqual(store.list(null, 10, { q: 'invoice', status: 'queued' }).tasks.map(t => t.taskId), ['task-c']);
+      assert.deepEqual(store.list(null, 10, { q: 'slack-ops', status: 'queued' }).tasks.map(t => t.taskId), ['007']);
+
+      const queuedIds: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = store.list(cursor, 1, { status: 'queued' });
+        queuedIds.push(...page.tasks.map(t => t.taskId));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+      assert.deepEqual(queuedIds, ['007', 'task-b', 'task-c']);
+
+      assert.deepEqual(other.list(null, 10, { q: 'slack-ops' }).tasks.map(t => t.taskId), ['007']);
+      assert.deepEqual(other.list(null, 10, { q: 'telegram-vip' }).tasks.map(t => t.taskId), ['task-q']);
+      assert.deepEqual(store.list(null, 10, { q: 'foreign' }).tasks.map(t => t.taskId), []);
+
+      assert.throws(() => store.list('', 10, { q: '007' }), TypeError);
+      assert.throws(() => store.list(null, 10, { q: '   ' }), TypeError);
+    } finally { other.close(); store.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
