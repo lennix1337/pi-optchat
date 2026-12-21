@@ -1,6 +1,7 @@
 import { VoiceDraft, voiceMessages } from './voice.js';
 import { browserMedia, localVoiceProvider } from './media.js';
 import { focusOnTransition } from '../focus.js';
+import { formatVoiceError } from '../format.js';
 
 const $ = selector => document.querySelector(selector);
 const stateMessages = {
@@ -76,7 +77,7 @@ function render() {
 async function act(operation) {
   if (!draft) return;
   try { const pending = operation(draft); render(); await pending; }
-  catch (error) { $('#voice-status').textContent = `Ação de voz recusada (${error.message}). Nada foi enviado.`; return; }
+  catch (error) { $('#voice-status').textContent = formatVoiceError(error); return; }
   render();
 }
 $('#voice-record').addEventListener('click', event => act(d => d.start(event)));

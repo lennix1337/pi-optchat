@@ -1,4 +1,5 @@
 import { focusOnTransition } from '../focus.js';
+import { createTechnicalDetails, formatArtifactOrigin } from '../format.js';
 
 const $ = selector => document.querySelector(selector);
 export const typeLabels = { document: 'Documento', slides: 'Apresentação', page: 'Página', dashboard: 'Painel de dados', design: 'Design', design_system: 'Design system' };
@@ -44,11 +45,13 @@ function card(artifact) {
   const article = el('article', undefined, 'artifact-card'); article.dataset.artifactId = artifact.artifactId;
   const meta = el('p', undefined, 'task-meta');
   meta.append(el('span', typeLabels[artifact.type] ?? artifact.type, 'task-status'), el('span', `versão ${artifact.artifactVersion}`), el('span', reviewLabels[artifact.review]));
-  const facts = el('dl');
-  for (const [term, value] of [['Produzido por', artifact.producerId], ['Origem', artifact.provenance], ['SHA-256', artifact.hash]]) {
-    facts.append(el('dt', term), el('dd', value));
-  }
-  article.append(meta, el('h3', artifact.fileName), facts, actions(artifact, true));
+  const origin = el('p', formatArtifactOrigin(artifact.producerId), 'artifact-origin');
+  const technical = createTechnicalDetails([
+    { label: 'Produzido por', value: artifact.producerId, code: true },
+    { label: 'Origem', value: artifact.provenance, code: true },
+    { label: 'SHA-256', value: artifact.hash, code: true },
+  ]);
+  article.append(meta, el('h3', artifact.fileName), origin, technical, actions(artifact, true));
   const versions = el('details', undefined, 'artifact-versions');
   versions.dataset.versionsState = 'idle';
   const versionsBody = el('div', undefined, 'artifact-versions-body');

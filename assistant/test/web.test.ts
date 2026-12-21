@@ -36,7 +36,7 @@ function event(store: TaskStore, taskId: string): Event {
 }
 
 test('web assets have restrictive headers, no credentials, path traversal or inline scripts', async () => fixture(async f => {
-  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/live-region.js', '/app/state.js', '/app/app.css']) {
+  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/format.js', '/app/live-region.js', '/app/state.js', '/app/app.css']) {
     const res = await f.request(path); assert.equal(res.status, 200, path);
     const body = await res.text(); assert.doesNotMatch(body, /disposable-web-test-token/);
     assert.match(res.headers.get('content-security-policy')!, /frame-ancestors 'none'/);

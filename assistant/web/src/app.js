@@ -4,6 +4,7 @@ import { startVoice, stopVoice } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
 import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
+import { createTechnicalDetails, formatActor, formatCapability, formatRevision, formatSourceKind } from './format.js';
 import { announceStatus } from './live-region.js';
 
 const $ = selector => document.querySelector(selector);
@@ -281,7 +282,7 @@ function card(task, last) {
   meta.append(el('span', labels[task.status], 'task-status'), subject);
   const project = state.projects.get(task.taskId);
   if (project) meta.append(el('span', PROJECT_NAMES[project] ?? project, `task-project project-${project}`));
-  meta.append(el('span', `rev. ${task.revision}`));
+  meta.append(el('span', formatRevision(task.revision)));
   if (last) meta.append(el('span', `atualizado ${new Date(last.observedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`));
   const heading = el('h3'); const link = el('a', task.title); link.href = taskLink(task.taskId); link.dataset.focusKey = 'title'; heading.append(link);
   article.tabIndex = -1;
@@ -463,8 +464,18 @@ function renderEvidence() {
   const nodes = entries.map(entry => {
     const li = el('li'); const event = entry.event;
     const time = el('time', new Date(event.observedAt).toLocaleString('pt-BR')); time.dateTime = event.observedAt;
-    li.append(el('p', `${labels[entry.task.status]} · evento ${event.sequence}`), time,
-      el('p', `${event.source.actorId} · ${event.source.sourceKind}`), el('p', event.channelId), el('code', event.evidence.reference));
+    li.append(
+      el('p', `${labels[entry.task.status]} · evento ${event.sequence}`),
+      time,
+      el('p', `${formatActor(event.source.actorId)} · ${formatSourceKind(event.source.sourceKind)}`),
+      el('p', subjectLabel(event.channelId)),
+      createTechnicalDetails([
+        { label: 'Ator', value: event.source.actorId, code: true },
+        { label: 'Tipo de origem', value: event.source.sourceKind, code: true },
+        { label: 'Canal', value: event.channelId, code: true },
+        { label: 'Referência', value: event.evidence.reference, code: true },
+      ]),
+    );
     const access = originalAccess(event.evidence.reference);
     if (access.kind === 'chat') {
       const copy = el('button', 'Copiar comando do original');
@@ -547,7 +558,7 @@ async function showSetup() {
     }
     return li;
   }));
-  $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${cap.capability}: ${cap.reason}`)));
+  $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${formatCapability(cap.capability)}: ${cap.reason}`)));
   const ready = body.items.filter(item => item.status === 'ready').length;
   $('#setup-status').textContent = body.items.length
     ? `Verifica\u00e7\u00e3o conclu\u00edda: ${ready} de ${body.items.length} prontos.`
