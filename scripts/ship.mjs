@@ -27,7 +27,7 @@ const FORBIDDEN_HINT = {
   '--no-verify': 'ship não pula hooks', '--admin': 'merge com --admin é decisão do operador',
   '--delete-branch': 'ship não apaga branches',
 };
-const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
+const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--expected-head', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
 const PROTECTED_FLAGS = [...Object.keys(FORBIDDEN_HINT), '--allow-rules', '--skip-review', '--direct-main'];
 const flagLetters = flag => flag.replace(/-/g, '');
 const editDistance = (a, b) => {
@@ -56,7 +56,7 @@ const unknownFlagHint = arg => {
   const close = closestFlag(arg);
   return `flag desconhecida: ${arg}${close ? ` (quis dizer ${close}?)` : ''} (veja --help)`;
 };
-const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run] | --sync
+const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--expected-head SHA] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run] | --sync
   -m, --message TEXTO  assunto do commit (obrigatório com caminhos ou --all)
   --title TEXTO        título da PR (padrão: o assunto do commit revisado)
   -b, --body TEXTO     descrição da PR e corpo do commit: o problema, a mudança, o que falta e a evidência
@@ -68,6 +68,7 @@ const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --b
   --skip-review MOTIVO pula só o revisor de modelo e registra o motivo na PR
   --allow-rules        permite mudanças em arquivos de regras, mas nunca em segredos
   --subscriber RUN     a PR é de um worker: o CI vermelho volta a ele (o gitwatch roteia pelo id)
+  --expected-head SHA  exige este HEAD inicial (SHA completo) e envia só esse commit já pronto
   --metric NOME        registra a mudança no manifesto local com a métrica-alvo (fora do controle de versão)
   --before NUM         valor anterior da métrica-alvo (usado com --metric)
   --metrics-file ARQ   lê o valor anterior da métrica-alvo de um JSON (usado com --metric)
@@ -513,8 +514,8 @@ async function syncAfterMerge(opts, ctx) {
 async function recordShippedManifest(opts, ctx, details) {
   if (!opts.metric) return;
   try {
-    const subject = (opts.title ?? opts.message ?? (await git(['log', '-1', '--format=%s'])).out.trim()) || details.branch;
-    const commit = ctx.commit ?? ((await git(['rev-parse', '--short', 'HEAD'])).out.trim() || undefined);
+    const subject = (opts.title ?? opts.message ?? (await git(['log', '-1', '--format=%s', opts.expectedHead ?? 'HEAD'])).out.trim()) || details.branch;
+    const commit = opts.expectedHead ?? ctx.commit ?? ((await git(['rev-parse', '--short', 'HEAD'])).out.trim() || undefined);
     const targetPath = opts.manifest ?? defaultManifestPath();
     const recorded = recordChange(targetPath, {
       change: subject,
@@ -585,7 +586,8 @@ async function previewTree(opts, head) {
 
 async function reviewSnapshot(opts, ctx, { base, head, existing, metadata, localCheck, commitMessage }) {
   const mergeBase = (await reviewGit(['merge-base', `refs/remotes/origin/${base}`, head])).trim();
-  const tree = await previewTree(opts, head);
+  const headTree = (await reviewGit(['rev-parse', `${head}^{tree}`])).trim();
+  const tree = opts.expectedHead ? headTree : await previewTree(opts, head);
   const range = `${mergeBase}..${head}`;
   const status = ['--no-renames', '--no-relative', '--name-status', '-z'];
   const [diff, pending, history, names, stagedNames, pastNames, messages] = await Promise.all([
@@ -609,7 +611,7 @@ async function reviewSnapshot(opts, ctx, { base, head, existing, metadata, local
   const commitMessages = [];
   const parts = messages.split('\0');
   for (let i = 0; i + 1 < parts.length; i += 2) commitMessages.push({ sha: parts[i], message: parts[i + 1] });
-  const result = await review(opts, ctx, { diff, history: [pending, history].join('\n'), paths, ...metadata, localCheck, head: tree === (await reviewGit(['rev-parse', `${head}^{tree}`])).trim() ? head : undefined, checksHead: existing?.headRefOid, checks: existing?.statusCheckRollup, commitMessage, commitMessages, tree }, existing);
+  const result = await review(opts, ctx, { diff, history: [pending, history].join('\n'), paths, ...metadata, localCheck, head: tree === headTree ? head : undefined, checksHead: existing?.headRefOid, checks: existing?.statusCheckRollup, commitMessage, commitMessages, tree }, existing);
   return { tree, result };
 }
 
@@ -622,6 +624,11 @@ async function shipBranch(opts, ctx) {
   ]);
   if (branchR.code === 128) throw refuse('not_a_git_repo', 'rode dentro de um repositório git');
   if (branchR.code !== 0) throw refuse('detached_head', 'HEAD solto: crie uma branch (git switch -c NOME)');
+  const head = headR.out.trim();
+  if (headR.code || !head) throw refuse('review_head_unknown', 'não consegui identificar o commit local para revisão');
+  if (opts.expectedHead && opts.expectedHead !== head) {
+    throw refuse('expected_head_mismatch', `HEAD é ${head}, não o commit revisado ${opts.expectedHead}; revise novamente. Nada foi enviado.`);
+  }
   let branch = branchR.out.trim();
   const base = opts.base ?? (originR.code === 0 ? originR.out.trim().replace(/^origin\//, '') : 'main');
   const staged = stagedR.out.trim();
@@ -645,7 +652,7 @@ async function shipBranch(opts, ctx) {
   if (!selecting && staged && opts.message === undefined) throw refuse('message_required', 'há mudanças staged: passe -m "assunto"');
 
 
-  const aheadP = git(['rev-list', '--count', `origin/${base}..HEAD`]);
+  const aheadP = git(['rev-list', '--count', `origin/${base}..${head}`]);
   const existingP = opts.directMain || opts.reviewModel ? Promise.resolve(undefined) : viewPr(branch);
   if (!opts.directMain && opts.body === undefined) {
     const existing = await existingP;
@@ -661,8 +668,6 @@ async function shipBranch(opts, ctx) {
   if (existingOpen && existingOpen.baseRefName !== base) {
     throw refuse('review_base_mismatch', 'a base da PR não confere com a do diff; indique a base da PR com --base. Nada foi enviado.');
   }
-  const head = headR.out.trim();
-  if (!head) throw refuse('review_head_unknown', 'não consegui identificar o commit local para revisão');
   const commitMessage = await reviewedCommitMessage(opts);
   const metadata = { title: existingOpen?.title, body: opts.body === undefined ? existingOpen?.body : keepReview(opts.body, existingOpen?.body) };
   if (!opts.directMain && !existingOpen) {
@@ -731,7 +736,7 @@ async function shipBranch(opts, ctx) {
       : 'nada para commitar, nada à frente da base e nenhuma PR aberta para esta branch');
   }
 
-  const reviewedHead = (await reviewGit(['rev-parse', '--verify', 'HEAD'])).trim();
+  const reviewedHead = opts.expectedHead ?? (await reviewGit(['rev-parse', '--verify', 'HEAD'])).trim();
   const [actualTree, parents] = (await reviewGit(['show', '-s', '--format=%T %P', reviewedHead])).trim().split(/ (?=[0-9a-f])/);
   if (actualTree !== tree || (commitNeeded ? parents !== head : reviewedHead !== head)) {
     throw refuse('review_snapshot_changed', 'o commit mudou após a revisão (por exemplo, um hook): nada foi enviado; revise novamente');
@@ -820,6 +825,10 @@ function parseArgs(argv) {
       try { opts.body = readFileSync(path, 'utf8'); } catch { throw refuse('body_file_unreadable', `não consegui ler ${path}`); }
     }
     else if (arg === '--title') { opts.title = valueOf(arg, i); i++; }
+    else if (arg === '--expected-head') {
+      opts.expectedHead = valueOf(arg, i++).toLowerCase();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(opts.expectedHead)) throw refuse('invalid_value', `${arg} exige o SHA completo do commit`);
+    }
     else if (arg === '--all') opts.all = true;
     else if (arg === '--pr') { opts.pr = digits(valueOf(arg, i), arg); i++; }
     else if (arg === '--no-auto') opts.noAuto = true;
@@ -862,6 +871,9 @@ function parseArgs(argv) {
     else opts.paths.push(arg);
   }
   if (opts.help) return opts;
+  if (opts.expectedHead && (opts.message !== undefined || opts.all || opts.paths.length || opts.branch !== undefined || opts.pr !== undefined || opts.sync)) {
+    throw refuse('conflicting_args', '--expected-head só envia um commit pronto na branch atual: não combina com -m, caminhos, --all, --branch, --pr ou --sync');
+  }
   if (opts.reviewModel && (!opts.dryRun || opts.pr !== undefined || opts.sync || opts.skipReview)) {
     throw refuse('conflicting_args', '--review-model exige --dry-run local, sem --pr, --sync ou --skip-review; para revisar uma PR, rode no worktree da branch dela com --dry-run --review-model -m "assunto" -b "descrição" (sem --pr)');
   }

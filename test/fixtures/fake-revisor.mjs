@@ -1,8 +1,13 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, appendFileSync } from 'node:fs';
 
 if (process.argv[1]?.endsWith('fake-revisor.mjs')) {
   const prompt = readFileSync(0, 'utf8');
   if (process.env.FAKE_REVISOR_LOG) appendFileSync(process.env.FAKE_REVISOR_LOG, prompt);
+  if (process.env.FAKE_REVISOR_MOVE_HEAD) {
+    const [cwd, head] = JSON.parse(process.env.FAKE_REVISOR_MOVE_HEAD);
+    execFileSync('git', ['reset', '--hard', head], { cwd });
+  }
   const args = process.argv.slice(2);
   if (process.env.FAKE_REVISOR_ARGS) appendFileSync(process.env.FAKE_REVISOR_ARGS, JSON.stringify(args) + '\n');
   const model = args.includes('--model') ? args[args.indexOf('--model') + 1] : '';

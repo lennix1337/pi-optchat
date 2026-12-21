@@ -157,11 +157,11 @@ function linkCommitments(dir: string, runId: string, ref: string | undefined, pr
   return { touched, failed };
 }
 
-/** Accepts a finished worker's committed branch in one call: refuses a dirty tree or no commits ahead, ships it (push, PR, auto-merge queue)
- * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR, the auto-merge state and the run's memory proposals.
- * ship's exit 4 (uncertain effect) is returned as it is and never retried. */
-export async function acceptRun(deps: AcceptDeps, input: { runId: string; title: string; body: string }) {
-  const { runId, title, body } = input, git = deps.git ?? runGit, ship = deps.ship ?? runShip;
+/** Ships a finished worker's reviewed commit (push, PR, auto-merge queue), links the PR to its commitments and returns the run's memory proposals.
+ * Refuses dirty trees and branches with nothing ahead. Returns ship's exit 4 (uncertain effect) without retrying. */
+export async function acceptRun(deps: AcceptDeps, input: { runId: string; sha: string; title: string; body: string }) {
+  const { runId, sha, title, body } = input, git = deps.git ?? runGit, ship = deps.ship ?? runShip;
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) throw new Error('accept needs sha (the full commit SHA you reviewed). Nothing was shipped.');
   if (!title.trim() || !body.trim()) throw new Error('accept needs title (the PR title) and text (the PR description: problem, change, pending, evidence). Nothing was shipped.');
   const run = deps.crew.run(runId);
   if (!run) throw new Error(`No worker run ${runId}. Nothing was shipped.`);
@@ -175,7 +175,7 @@ export async function acceptRun(deps: AcceptDeps, input: { runId: string; title:
   if (!state.base) throw new Error(`Run ${runId}: no origin/main to compare ${state.branch} with. Nothing was shipped.`);
   if (state.ahead === 0) throw new Error(`Run ${runId}: ${state.branch} has no commits ahead of ${state.base}. Nothing was shipped.`);
 
-  const shipped = await ship(cwd, ['--title', title, '--subscriber', runId, '-b', body]);
+  const shipped = await ship(cwd, ['--title', title, '--subscriber', runId, '--expected-head', sha, '-b', body]);
   const fields = parseShip(shipped.out), status = fields.status ?? (shipped.code === null ? 'uncertain' : 'failed');
   const head = `Run ${runId}, ${state.branch}, ${state.ahead} commit${state.ahead === 1 ? '' : 's'} ahead of ${state.base}`;
   if (shipped.code === null || shipped.code === 4 || status === 'uncertain') {

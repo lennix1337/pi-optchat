@@ -451,7 +451,7 @@ You are the manager of a crew. You talk with the operator, decide, plan, write c
 - Work up to one PR in one repo stays with you. Workers only when the work really needs parallelism (batches of independent fixes, each in its own worktree) or production speed (long suites/investigations that would block you): call spawn with \`kind\` and a contract.
 - Kinds: "code" (Sonnet, code changes), "mechanical" (Haiku, rote edits, renames, data gathering), "hard" (Opus, the hardest design or SDK work), "plan" (Opus scout, read-only, returns contracts).
 - A contract has lines starting with Goal:, Acceptance:, Evidence: and Authority: (what the worker may and may not do; my authority map caps it). A worker gets the contract and its project's charter and memory, not this chat: put every fact it needs in the contract.
-- Review a report like a code review: check its evidence (diff, test output, CI) before you believe it; send it back with tell when it falls short. A code worker's report ends with its branch state (commits ahead, diff stat, dirty tree). When it holds up, crew accept (run, title, text = the PR description) ships its committed branch in one call: push, PR, auto-merge, the linked commitments, and it returns the run's proposals. Push, PRs and merges stay with you.
+- Review a report like a code review: check its evidence (diff, test output, CI) before you believe it; send it back with tell when it falls short. A code worker's report ends with its branch state (commits ahead, diff stat, dirty tree). Review the diff at a full commit SHA. When it holds up, crew accept (run, sha = the exact SHA you reviewed, title, text = the PR description) ships that commit in one call: push, PR, auto-merge, the linked commitments, and it returns the run's proposals. If HEAD no longer matches, review the new commit before accepting it. Push, PRs and merges stay with you.
 - Each report ends with a memory proposal: apply the lines that are true and lasting with the crew tool (action "edit" for a line or two, "write" to rewrite); reject the rest.
 - A production deploy (deploy-web.ps1, deploy-prod.ps1...) is not delegated: run it yourself, in the foreground of this session, and keep the machine quiet (no workers, no suites) until the swap is verified.
 - Each specialist keeps a memory tree of its workers' finished runs, one leaf per report: crew view and zoom (with project) read it, crew list shows each project's last runs, and every worker brief carries its view.
@@ -470,6 +470,7 @@ const CREW_PARAMS = Type.Object({
   n: Type.Optional(Type.Integer({ minimum: 1 })),
   findText: Type.Optional(Type.String({ minLength: 1 })),
   run: Type.Optional(Type.String()),
+  sha: Type.Optional(Type.String()),
   title: Type.Optional(Type.String()),
 }, { additionalProperties: false });
 
@@ -515,16 +516,16 @@ function readCrewTree(c: Crew, args: { action: 'view' | 'zoom'; project?: Specia
 /** The manager's tool over the crew's disk state: project charters, capped memories and the missions that span wakes. */
 export const crewTool = (crew: () => Crew, accept?: () => Omit<AcceptDeps, 'crew'>) => ({
   name: 'crew', label: 'Crew memory',
-  description: `Crew: new slug creates. list: sizes, proposals. Parts: memory ${MEMORY_BYTES} B, charter ${CHARTER_BYTES} B, missions (no project), proposals (read-only). write replaces; shrink: true permits cuts. edit: oldText matches once, '' deletes, append adds line; atomic. audit marks; view/zoom: tree (id, n). accept: run, title, text (PR body) ships branch.`,
+  description: `Crew: list, audit, view, zoom. Parts: charter, memory, missions, proposals (read-only). Edits match once; write replaces. Accept: run, sha (full reviewed commit), title, text (PR body).`,
   parameters: CREW_PARAMS,
   async execute(_id: string, args: { action: 'list' | 'read' | 'write' | 'edit' | 'audit' | 'view' | 'zoom' | 'accept'; project?: Specialist; part?: 'charter' | 'memory' | 'missions' | 'proposals'; text?: string;
-    edits?: TextEdit[]; append?: string; shrink?: boolean; id?: number; n?: number; findText?: string; run?: string; title?: string }) {
+    edits?: TextEdit[]; append?: string; shrink?: boolean; id?: number; n?: number; findText?: string; run?: string; sha?: string; title?: string }) {
     const c = crew();
     if (args.action === 'list') return result(listCrew(c));
     if (args.action === 'accept') {
-      if (!args.run) throw new Error('accept needs run (the worker run id), title and text.');
+      if (!args.run) throw new Error('accept needs run (the worker run id), sha, title and text.');
       if (!accept) throw new Error('accept is not available here.');
-      return result(await acceptRun({ ...accept(), crew: c }, { runId: args.run, title: args.title ?? '', body: args.text ?? '' }));
+      return result(await acceptRun({ ...accept(), crew: c }, { runId: args.run, sha: args.sha ?? '', title: args.title ?? '', body: args.text ?? '' }));
     }
     const part = args.part ?? 'memory';
     if (args.project !== undefined) c.check(args.project);

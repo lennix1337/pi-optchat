@@ -82,6 +82,53 @@ const commitFile = (fx: Fixture, name: string, text = `${name}\n`) => { writeFil
 const remoteSha = (fx: Fixture, branch: string) => git(fx.work, ['ls-remote', 'origin', `refs/heads/${branch}`]).split(/\s/)[0];
 const localSha = (fx: Fixture) => git(fx.work, ['rev-parse', 'HEAD']);
 
+test('expected head mismatch refuses before the reviewer, PR commands or push', t => {
+  const fx = fixture(); t.after(fx.close);
+  const expected = localSha(fx);
+  commitFile(fx, 'new-head.txt');
+  git(fx.work, ['add', '-A']); git(fx.work, ['commit', '-qm', 'new head']);
+  const log = join(fx.dir, 'review.log');
+  const r = ship(fx, [...BODY, '--expected-head', expected], { FAKE_REVISOR_LOG: log });
+  assert.equal(r.code, 2, r.raw + r.err);
+  assert.equal(r.out.error, 'expected_head_mismatch', r.raw);
+  assert.equal(existsSync(log), false, 'reviewer did not run');
+  assert.deepEqual(fx.ghCalls(), []);
+  assert.equal(remoteSha(fx, 'feat/x'), '');
+});
+
+test('expected head must be a full SHA and cannot be bypassed by commit, PR or sync modes', t => {
+  const fx = fixture(); t.after(fx.close);
+  const head = localSha(fx);
+  const invalid = ship(fx, [...BODY, '--expected-head', 'HEAD']);
+  assert.equal(invalid.out.error, 'invalid_value', invalid.raw);
+  for (const mode of [['-m', 'new commit'], ['--all'], ['file.txt'], ['--branch', 'feat/other'], ['--pr', '1'], ['--sync']]) {
+    const r = ship(fx, ['--expected-head', head, ...mode]);
+    assert.equal(r.code, 2, r.raw + r.err);
+    assert.equal(r.out.error, 'conflicting_args', r.raw);
+  }
+  assert.deepEqual(fx.ghCalls(), []);
+});
+
+test('matching expected head is reviewed and pushed even if HEAD moves during review', t => {
+  const fx = fixture(); t.after(fx.close);
+  commitFile(fx, 'manager-reviewed.txt');
+  git(fx.work, ['add', '-A']); git(fx.work, ['commit', '-qm', 'manager reviewed']);
+  const expected = localSha(fx);
+  commitFile(fx, 'not-reviewed.txt');
+  git(fx.work, ['add', '-A']); git(fx.work, ['commit', '-qm', 'not reviewed']);
+  const later = localSha(fx);
+  git(fx.work, ['reset', '--hard', expected]);
+  const log = join(fx.dir, 'review.log');
+  const r = ship(fx, [...BODY, '--expected-head', expected, '--wait', '0'], { FAKE_REVISOR_MOVE_HEAD: JSON.stringify([fx.work, later]), FAKE_REVISOR_LOG: log });
+  assert.equal(r.code, 0, r.raw + r.err);
+  assert.equal(r.out.status, 'queued', r.raw);
+  assert.equal(localSha(fx), later, 'the fake reviewer moved local HEAD');
+  const prompt = readFileSync(log, 'utf8');
+  assert.match(prompt, /manager-reviewed\.txt/);
+  assert.doesNotMatch(prompt, /not-reviewed\.txt/);
+  assert.equal(remoteSha(fx, 'feat/x'), expected);
+});
+
 for (const name of ['.env', 'local/.pi-vault/secrets.json', 'keys/id_ed25519', 'tokens.txt']) {
   test(`Revisor blocks secret path ${name} even with both overrides`, t => {
     const fx = fixture(); t.after(fx.close);

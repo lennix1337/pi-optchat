@@ -7,7 +7,7 @@ import { tempDir } from './support.ts';
 
 
 /** The `crew` call that accepts the worker run, as the manager makes it. */
-export const ACCEPT_CALL = { action: 'accept', run: 'run-1', title: 'feat: x', text: 'Problema, mudança, evidência.' } as const;
+export const ACCEPT_CALL = { action: 'accept', run: 'run-1', sha: 'b2'.repeat(20), title: 'feat: x', text: 'Problema, mudança, evidência.' } as const;
 /** What scripts/ship.mjs prints when it opens PR #7 and queues its auto-merge. */
 export const SHIPPED = { code: 0, out: 'status: queued\nbranch: feat/x\npr: 7\nurl: "https://github.com/acme/app/pull/7"\nauto_merge: queued\nrc: 0\n' };
 /** ship refused before any effect: accept throws. */

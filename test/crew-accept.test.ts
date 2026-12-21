@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acceptRun, parseShip, reportAppendix, runShip, workCheckout, worktreeOf, type GitRunner, type ShipRunner } from '../src/crew-accept.ts';
+import { EffectApprovals } from '../src/authorization.ts';
 import { addCommitment, readCommitments, updateCommitment } from '../src/commitments.ts';
 import { Crew, crewTool } from '../src/crew.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -15,6 +16,8 @@ function git(cwd: string, args: string[]) {
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
+
+const acceptInput = (cwd: string) => ({ runId: 'run-1', sha: git(cwd, ['rev-parse', 'HEAD']), title: 't', body: 'b' });
 
 function repo(commits: number) {
   const { dir, close } = tempDir('accept-');
@@ -91,10 +94,21 @@ test('accept ships the clean branch once, links the PR to the commitments of the
   const done = addCommitment(fx.commitments, { text: 'Feito', source: 's', links: { runs: ['run-1'] } });
   updateCommitment(fx.commitments, { id: done.id, status: 'done', evidence: 'https://github.com/o/r/pull/1' });
   fx.crew.propose('harness', 'run-1', '- LINHA_DA_MEMORIA');
-  const text = (await crewTool(() => fx.crew, () => ({ commitmentsDir: fx.commitments, ship: fx.deps.ship })).execute('id', { action: 'accept', run: 'run-1', title: 'feat: dois commits', text: 'Problema, mudança, evidência.' })).content[0].text;
+  const sha = git(fx.work, ['rev-parse', 'HEAD']);
+  const tool = crewTool(() => fx.crew, () => ({ commitmentsDir: fx.commitments, ship: fx.deps.ship }));
+  const args = { action: 'accept', run: 'run-1', sha, title: 'feat: dois commits', text: 'Problema, mudança, evidência.' } as const;
+  const approvals = new EffectApprovals();
+  const call = { session: 'manager', cwd: fx.work, tool: tool.name, input: args };
+  const pending = approvals.admit(call);
+  assert.ok(pending?.token);
+  assert.equal(approvals.approve(call.session, 'interactive', `approve-effect ${pending.token}`), 'approved');
+  const different = { ...call, input: { ...args, sha: git(fx.work, ['rev-parse', 'HEAD^']) } };
+  assert.equal(approvals.admit(different)?.block, true, 'changing the SHA does not inherit approval');
+  assert.equal(approvals.admit(call), undefined, 'the original approval admits the one call');
+  const text = (await tool.execute('id', args)).content[0].text;
   assert.equal(fx.calls.length, 1, 'ship ran once');
   assert.equal(fx.calls[0]!.cwd, fx.work);
-  assert.deepEqual(fx.calls[0]!.args, ['--title', 'feat: dois commits', '--subscriber', 'run-1', '-b', 'Problema, mudança, evidência.']);
+  assert.deepEqual(fx.calls[0]!.args, ['--title', 'feat: dois commits', '--subscriber', 'run-1', '--expected-head', sha, '-b', 'Problema, mudança, evidência.']);
   assert.match(text, /PR: https:\/\/github\.com\/acme\/app\/pull\/7/);
   assert.match(text, /auto-merge: queued/);
   assert.match(text, new RegExp(`commitments: ${linked.id} got acme/app#7`));
@@ -108,41 +122,53 @@ test('accept ships the clean branch once, links the PR to the commitments of the
   assert.equal(items.find(c => c.id === linked.id)!.status, 'open', 'never closes it');
 });
 
+test('crew accept requires a full reviewed commit SHA and never infers it from HEAD', async t => {
+  const fx = acceptFixture(); t.after(fx.close);
+  const tool = crewTool(() => fx.crew, () => ({ commitmentsDir: fx.commitments, ship: fx.deps.ship }));
+  const args = { action: 'accept', run: 'run-1', title: 't', text: 'b' } as const;
+  for (const sha of [undefined, 'HEAD', git(fx.work, ['rev-parse', '--short', 'HEAD'])]) {
+    await assert.rejects(tool.execute('id', { ...args, sha }), /full commit SHA/);
+  }
+  assert.equal(fx.calls.length, 0);
+});
+
 test('accept refuses, with nothing shipped, a dirty tree, no commits ahead, a plan scout, an unfinished run and a missing title', async t => {
   const dirty = acceptFixture(); t.after(dirty.close);
   writeFileSync(join(dirty.work, 'loose.txt'), 'x\n');
-  await assert.rejects(acceptRun(dirty.deps, { runId: 'run-1', title: 't', body: 'b' }), /dirty tree.*loose\.txt.*Nothing was shipped/);
+  await assert.rejects(acceptRun(dirty.deps, acceptInput(dirty.work)), /dirty tree.*loose\.txt.*Nothing was shipped/);
   const none = acceptFixture({ commits: 0 }); t.after(none.close);
-  await assert.rejects(acceptRun(none.deps, { runId: 'run-1', title: 't', body: 'b' }), /no commits ahead of origin\/main/);
+  await assert.rejects(acceptRun(none.deps, acceptInput(none.work)), /no commits ahead of origin\/main/);
   const plan = acceptFixture({ kind: 'plan' }); t.after(plan.close);
-  await assert.rejects(acceptRun(plan.deps, { runId: 'run-1', title: 't', body: 'b' }), /not a code worker/);
+  await assert.rejects(acceptRun(plan.deps, acceptInput(plan.work)), /not a code worker/);
   const running = acceptFixture({ state: 'running' }); t.after(running.close);
-  await assert.rejects(acceptRun(running.deps, { runId: 'run-1', title: 't', body: 'b' }), /is running/);
-  await assert.rejects(acceptRun(running.deps, { runId: 'nope', title: 't', body: 'b' }), /No worker run nope/);
+  await assert.rejects(acceptRun(running.deps, acceptInput(running.work)), /is running/);
+  await assert.rejects(acceptRun(running.deps, { ...acceptInput(running.work), runId: 'nope' }), /No worker run nope/);
   const ok = acceptFixture(); t.after(ok.close);
-  await assert.rejects(acceptRun(ok.deps, { runId: 'run-1', title: '', body: 'b' }), /needs title/);
-  await assert.rejects(acceptRun(ok.deps, { runId: 'run-1', title: 't', body: ' ' }), /needs title/);
+  const input = acceptInput(ok.work);
+  await assert.rejects(acceptRun(ok.deps, { ...input, title: '' }), /needs title/);
+  await assert.rejects(acceptRun(ok.deps, { ...input, body: ' ' }), /needs title/);
   for (const fx of [dirty, none, plan, running, ok]) assert.equal(fx.calls.length, 0, 'ship never ran');
 });
 
 test('accept hands exit 4 back as uncertain: no retry, no commitment touched', async t => {
   const fx = acceptFixture({ ship: async () => ({ code: 4, out: 'status: uncertain\nstage: push\nnext: git ls-remote origin refs/heads/feat/x para reconciliar\nrc: 4\n', err: '' }) }); t.after(fx.close);
   const item = addCommitment(fx.commitments, { text: 'Entregar', source: 's', links: { runs: ['run-1'] } });
-  const text = await acceptRun(fx.deps, { runId: 'run-1', title: 't', body: 'b' });
+  const input = acceptInput(fx.work);
+  const text = await acceptRun(fx.deps, input);
   assert.match(text, /UNCERTAIN \(push\)\. Do not repeat accept\./);
   assert.match(text, /ls-remote/);
   assert.equal(fx.calls.length, 1, 'ship ran once and was not retried');
   assert.equal(readCommitments(fx.commitments).find(c => c.id === item.id)!.links?.prs, undefined);
   const killed = acceptFixture({ ship: async () => ({ code: null, out: '', err: 'timeout' }) }); t.after(killed.close);
-  assert.match(await acceptRun(killed.deps, { runId: 'run-1', title: 't', body: 'b' }), /UNCERTAIN/);
+  assert.match(await acceptRun(killed.deps, acceptInput(killed.work)), /UNCERTAIN/);
 });
 
 test('accept reports a refused or failed ship as an error and a not_queued PR as opened without auto-merge', async t => {
   const refused = acceptFixture({ ship: async () => ({ code: 2, out: 'status: refused\nerror: unsafe_argument\nrc: 2\n', err: '' }) }); t.after(refused.close);
-  await assert.rejects(acceptRun(refused.deps, { runId: 'run-1', title: 't', body: 'b' }), /ship refused \(exit 2\): unsafe_argument/);
+  await assert.rejects(acceptRun(refused.deps, acceptInput(refused.work)), /ship refused \(exit 2\): unsafe_argument/);
   const manual = acceptFixture({ ship: async () => ({ code: 3, out: 'status: not_queued\npr: 9\nurl: "https://github.com/acme/app/pull/9"\nreason: sem check obrigatório\nnext: gh pr merge 9 --squash\nrc: 3\n', err: '' }) }); t.after(manual.close);
   const item = addCommitment(manual.commitments, { text: 'Entregar', source: 's', links: { runs: ['run-1'] } });
-  const text = await acceptRun(manual.deps, { runId: 'run-1', title: 't', body: 'b' });
+  const text = await acceptRun(manual.deps, acceptInput(manual.work));
   assert.match(text, /auto-merge: not_queued \(sem check obrigatório\)/);
   assert.match(text, /next: gh pr merge 9/);
   assert.equal(readCommitments(manual.commitments).find(c => c.id === item.id)!.notes.at(-1)?.text, 'PR #9 aberto, sem auto-merge (sem check obrigatório)');
@@ -184,7 +210,7 @@ function worktreeFixture(commits = 2, worktrees?: (fx: { main: string; work: str
 
 test('accept ships the worktree the run worked in, not its project checkout on main', async t => {
   const fx = worktreeFixture(); t.after(fx.close);
-  const text = await acceptRun(fx.deps, { runId: 'run-1', title: 't', body: 'b' });
+  const text = await acceptRun(fx.deps, acceptInput(fx.work));
   assert.equal(fx.calls.length, 1);
   assert.equal(fx.calls[0]!.cwd, fx.work, 'ship ran inside the run\'s worktree');
   assert.match(text, /^Run run-1, fix\/job, 2 commits ahead of origin\/main: queued/);
@@ -194,18 +220,19 @@ test('untracked or dirty files in the project checkout do not block a run that w
   const fx = worktreeFixture(); t.after(fx.close);
   mkdirSync(join(fx.main, '.scratch')); writeFileSync(join(fx.main, '.scratch', 'note.txt'), 'x\n');
   writeFileSync(join(fx.main, 'README.md'), 'edited by someone else\n');
-  assert.match(await acceptRun(fx.deps, { runId: 'run-1', title: 't', body: 'b' }), /: queued/);
+  const input = acceptInput(fx.work);
+  assert.match(await acceptRun(fx.deps, input), /: queued/);
   writeFileSync(join(fx.work, 'loose.txt'), 'x\n');
-  await assert.rejects(acceptRun(fx.deps, { runId: 'run-1', title: 't', body: 'b' }), /dirty tree in .*job.*loose\.txt.*Nothing was shipped/);
+  await assert.rejects(acceptRun(fx.deps, input), /dirty tree in .*job.*loose\.txt.*Nothing was shipped/);
   assert.equal(fx.calls.length, 1, 'the dirty worktree shipped nothing');
 });
 
 test('a run whose recorded worktree holds nothing falls back to its own directory, and a worktree of another repository is ignored', async t => {
   const empty = worktreeFixture(0); t.after(empty.close);
-  await assert.rejects(acceptRun(empty.deps, { runId: 'run-1', title: 't', body: 'b' }), /main has no commits ahead of origin\/main/);
+  await assert.rejects(acceptRun(empty.deps, acceptInput(empty.work)), /main has no commits ahead of origin\/main/);
   const other = repo(2); t.after(other.close);
   const foreign = worktreeFixture(0, () => [other.work]); t.after(foreign.close);
-  await assert.rejects(acceptRun(foreign.deps, { runId: 'run-1', title: 't', body: 'b' }), /main has no commits ahead/, 'an unrelated repository is never shipped for this run');
+  await assert.rejects(acceptRun(foreign.deps, acceptInput(other.work)), /main has no commits ahead/, 'an unrelated repository is never shipped for this run');
   assert.equal(foreign.calls.length, 0);
 });
 
