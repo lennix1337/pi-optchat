@@ -1102,30 +1102,199 @@ function openDeepLink() {
 }
 window.addEventListener('hashchange', openDeepLink);
 const optional = new Set(['model', 'isolation', 'google', 'notifications']);
-async function showSetup() {
-  if (!state) return;
-  const current = ++setupGeneration;
-  $('#setup-status').textContent = 'Verificando localmente\u2026';
-  $('#setup-list').replaceChildren();
-  $('#capability-list').replaceChildren();
-  void showFleet(current);
-  let body;
-  try { body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`); }
-  catch (error) {
-    if (current !== setupGeneration) return;
-    if (error.status === 401) { signedOut(); notice('Sess\u00e3o encerrada. Entre novamente.'); return; }
-    $('#setup-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e a configura\u00e7\u00e3o.' : 'N\u00e3o foi poss\u00edvel verificar agora. Nada foi marcado como pronto.'; return;
-  }
-  if (current !== setupGeneration) return;
-  $('#setup-list').replaceChildren(...body.items.map(item => {
-    const li = el('li', undefined, `setup-item setup-${item.status}`);
-    li.append(el('strong', item.label), el('span', setupLabels[item.status], 'setup-status'), el('p', item.detail));
-    if (item.status !== 'ready') li.append(el('p', `Como resolver: ${item.fix}`, 'hint'));
-    if (optional.has(item.id) && item.status !== 'ready') {
-      const skip = el('button', declined.has(item.id) ? 'Desfazer "Agora não"' : 'Agora não'); skip.type = 'button';
-      skip.addEventListener('click', () => { if (declined.has(item.id)) declined.delete(item.id); else declined.add(item.id); void showSetup(); });
-      li.append(skip);
+const defaultTerminalCommands = {
+  keys: 'node assistant/scripts/init.mjs --backup',
+  isolation: 'docker pull node:22.23.4-alpine3.23',
+  model: 'node assistant/scripts/init.mjs --backup',
+  google: 'node assistant/scripts/google.mjs client --config <caminho-config> --client-file <client.json>',
+};
+const googleConsentErrorText = {
+  google_client_missing: 'Cliente Desktop do Google ainda não foi importado no cofre. Execute o comando de terminal abaixo primeiro.',
+  google_connect_busy: 'Já existe uma conexão Google aguardando consentimento no navegador.',
+  setup_action_unavailable: 'Este serviço não habilitou a conexão Google pelo painel.',
+};
+function copyCommandBlock(command, label = 'Comando no terminal') {
+  const box = el('div', undefined, 'setup-command');
+  box.append(el('span', label, 'setup-command-label'));
+  const row = el('div', undefined, 'setup-command-row');
+  row.append(el('code', command, 'setup-command-code'));
+  const copyBtn = el('button', 'Copiar comando', 'setup-copy');
+  copyBtn.type = 'button';
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      copyBtn.textContent = 'Copiado!';
+      announceStatus('Comando copiado para a área de transferência.', { politeness: 'polite' });
+      setTimeout(() => { copyBtn.textContent = 'Copiar comando'; }, 2000);
+    } catch {
+      copyBtn.textContent = 'Selecione e copie';
+      setTimeout(() => { copyBtn.textContent = 'Copiar comando'; }, 2500);
     }
+  });
+  row.append(copyBtn);
+  box.append(row);
+  return box;
+}
+function renderSetupResponse(body, current) {
+  if (current !== setupGeneration) return;
+  const actionsMap = body.actions ?? {};
+  $('#setup-list').replaceChildren(...body.items.map(item => {
+    const info = actionsMap[item.id] ?? {};
+    const li = el('li', undefined, `setup-item setup-${item.status}`);
+    li.dataset.setupId = item.id;
+    const header = el('div', undefined, 'setup-item-header');
+    header.append(el('strong', item.label), el('span', setupLabels[item.status], 'setup-status'));
+    li.append(header, el('p', item.detail));
+    if (item.status !== 'ready') li.append(el('p', `Como resolver: ${item.fix}`, 'hint'));
+
+    const controls = el('div', undefined, 'setup-actions');
+    const feedback = el('div', undefined, 'setup-feedback');
+
+    if (item.id === 'google' && item.status !== 'ready') {
+      if (info.canConnect) {
+        const connectBtn = el('button', 'Conectar Google', 'primary');
+        connectBtn.type = 'button';
+        connectBtn.dataset.setupAction = 'google-connect';
+        const form = el('form', undefined, 'setup-inline-form');
+        form.hidden = true;
+        const nameId = 'setup-google-name';
+        const emailId = 'setup-google-email';
+        const nameLabel = el('label', 'Nome da conexão (ex.: pessoal, trabalho)');
+        nameLabel.htmlFor = nameId;
+        const nameInput = el('input');
+        nameInput.id = nameId;
+        nameInput.name = 'name';
+        nameInput.value = 'pessoal';
+        nameInput.required = true;
+        nameInput.pattern = '^[a-z0-9][a-z0-9_-]{0,63}$';
+        const emailLabel = el('label', 'E-mail da conta Google');
+        emailLabel.htmlFor = emailId;
+        const emailInput = el('input');
+        emailInput.id = emailId;
+        emailInput.name = 'email';
+        emailInput.type = 'email';
+        emailInput.placeholder = 'voce@exemplo.com';
+        emailInput.required = true;
+        const submitBtn = el('button', 'Iniciar consentimento somente leitura', 'primary');
+        submitBtn.type = 'submit';
+        form.append(nameLabel, nameInput, emailLabel, emailInput, submitBtn);
+
+        connectBtn.addEventListener('click', () => {
+          form.hidden = !form.hidden;
+          if (!form.hidden) emailInput.focus();
+        });
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          submitBtn.disabled = true;
+          feedback.replaceChildren(el('p', 'Iniciando sessão OAuth somente leitura…', 'hint'));
+          try {
+            const consent = await request('/web/api/setup/google/connect', {
+              name: nameInput.value.trim(),
+              email: emailInput.value.trim(),
+            });
+            const consentBox = el('div', undefined, 'setup-consent-box');
+            consentBox.append(el('p', `Abra o link abaixo para autorizar acesso somente leitura para ${consent.email} (${consent.connectionName}).`));
+            const consentActions = el('div', undefined, 'setup-actions');
+            if (typeof consent.consentUrl === 'string' && (consent.consentUrl.startsWith('https://') || consent.consentUrl.startsWith('http://127.0.0.1:'))) {
+              const link = el('a', 'Abrir consentimento Google', 'button-link');
+              link.href = consent.consentUrl;
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              consentActions.append(link);
+            }
+            const copyUrl = el('button', 'Copiar link');
+            copyUrl.type = 'button';
+            copyUrl.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(consent.consentUrl);
+                copyUrl.textContent = 'Link copiado!';
+                setTimeout(() => { copyUrl.textContent = 'Copiar link'; }, 2000);
+              } catch {
+                copyUrl.textContent = 'Falha ao copiar';
+              }
+            });
+            const recheckBtn = el('button', 'Verificar novamente');
+            recheckBtn.type = 'button';
+            recheckBtn.addEventListener('click', () => void showSetup({ recheck: true }));
+            consentActions.append(copyUrl, recheckBtn);
+            consentBox.append(consentActions);
+            feedback.replaceChildren(consentBox);
+          } catch (error) {
+            const code = error?.body?.error;
+            feedback.replaceChildren(el('p', googleConsentErrorText[code] ?? 'Não foi possível iniciar o consentimento Google agora.', 'hint'));
+            if (code === 'google_client_missing') {
+              feedback.append(copyCommandBlock(info.terminalCommand ?? defaultTerminalCommands.google, 'Importar cliente Google no terminal'));
+            }
+          } finally {
+            submitBtn.disabled = false;
+          }
+        });
+        controls.append(connectBtn);
+        feedback.append(form);
+      } else {
+        const cmd = info.terminalCommand ?? defaultTerminalCommands.google;
+        feedback.append(copyCommandBlock(cmd, 'Importar cliente Google no terminal'));
+      }
+    }
+
+    if (item.id === 'notifications') {
+      if (info.canToggleLocal) {
+        const enabled = info.local === true;
+        const toggleBtn = el('button', enabled ? 'Desativar notificações locais' : 'Ativar notificações locais', enabled ? undefined : 'primary');
+        toggleBtn.type = 'button';
+        toggleBtn.dataset.setupAction = 'notifications-local';
+        toggleBtn.addEventListener('click', async () => {
+          toggleBtn.disabled = true;
+          try {
+            const updated = await request('/web/api/setup/notifications', { local: !enabled, declined: [...declined.names] });
+            renderSetupResponse(updated, current);
+            announceStatus(!enabled ? 'Notificações locais autorizadas.' : 'Notificações locais desativadas.', { politeness: 'polite' });
+          } catch {
+            feedback.replaceChildren(el('p', 'Não foi possível atualizar a permissão de notificações locais.', 'hint'));
+            toggleBtn.disabled = false;
+          }
+        });
+        controls.append(toggleBtn);
+      }
+      if (typeof window.Notification === 'function') {
+        const perm = window.Notification.permission;
+        if (perm === 'granted') {
+          controls.append(el('span', 'Notificações do navegador: permitidas', 'hint'));
+        } else if (perm === 'denied') {
+          controls.append(el('span', 'Notificações do navegador: bloqueadas nas configurações do navegador', 'hint'));
+        } else {
+          const browserBtn = el('button', 'Ativar no navegador');
+          browserBtn.type = 'button';
+          browserBtn.dataset.setupAction = 'notifications-browser';
+          browserBtn.addEventListener('click', async () => {
+            browserBtn.disabled = true;
+            try {
+              const result = await window.Notification.requestPermission();
+              const updated = await request('/web/api/setup/notifications', { browser: result === 'granted', declined: [...declined.names] });
+              renderSetupResponse(updated, current);
+            } catch {
+              browserBtn.disabled = false;
+            }
+          });
+          controls.append(browserBtn);
+        }
+      }
+    }
+
+    if (item.status !== 'ready' && item.id !== 'google') {
+      const cmd = info.terminalCommand ?? defaultTerminalCommands[item.id];
+      if (cmd) feedback.append(copyCommandBlock(cmd, 'Comando no terminal (requer autoridade local)'));
+    }
+
+    if (optional.has(item.id) && item.status !== 'ready') {
+      const skip = el('button', declined.has(item.id) ? 'Desfazer "Agora não"' : 'Agora não');
+      skip.type = 'button';
+      skip.addEventListener('click', () => { if (declined.has(item.id)) declined.delete(item.id); else declined.add(item.id); void showSetup(); });
+      controls.append(skip);
+    }
+
+    if (controls.childElementCount) li.append(controls);
+    if (feedback.childElementCount) li.append(feedback);
     return li;
   }));
   $('#capability-list').replaceChildren(...body.capabilities.map(cap => el('li', `${cap.available ? '\u2713' : '\u2014'} ${formatCapability(cap.capability)}: ${cap.reason}`)));
@@ -1133,6 +1302,33 @@ async function showSetup() {
   $('#setup-status').textContent = body.items.length
     ? `Verifica\u00e7\u00e3o conclu\u00edda: ${ready} de ${body.items.length} prontos.`
     : 'Nenhum item de configura\u00e7\u00e3o encontrado.';
+}
+async function showSetup({ recheck = false } = {}) {
+  if (!state) return;
+  const current = ++setupGeneration;
+  $('#setup-status').textContent = 'Verificando localmente\u2026';
+  $('#setup-list').replaceChildren();
+  $('#capability-list').replaceChildren();
+  void showFleet(current);
+  let body;
+  try {
+    if (recheck) {
+      try {
+        body = await request('/web/api/setup/probe', { declined: [...declined.names] });
+      } catch (error) {
+        if (error?.status === 404) body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`);
+        else throw error;
+      }
+    } else {
+      body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`);
+    }
+  }
+  catch (error) {
+    if (current !== setupGeneration) return;
+    if (error.status === 401) { signedOut(); notice('Sess\u00e3o encerrada. Entre novamente.'); return; }
+    $('#setup-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e a configura\u00e7\u00e3o.' : 'N\u00e3o foi poss\u00edvel verificar agora. Nada foi marcado como pronto.'; return;
+  }
+  renderSetupResponse(body, current);
 }
 async function showFleet(current = setupGeneration) {
   if (!state) return;
@@ -1168,7 +1364,7 @@ $('#workspace-nav').addEventListener('keydown', event => {
   if (next >= 0) { event.preventDefault(); buttons[next].focus(); }
 });
 narrowQuery?.addEventListener?.('change', syncFilterDrawer);
-$('#setup-refresh').addEventListener('click', () => void showSetup());
+$('#setup-refresh').addEventListener('click', () => void showSetup({ recheck: true }));
 $('#archive-channel').addEventListener('click', () => {
   const name = $('#channel').value; if (!name) return;
   if (archive.has(name)) { archive.restore(name); notice(`Assunto ${name} restaurado na lista.`); }

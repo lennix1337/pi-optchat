@@ -5,7 +5,7 @@ import { assistantConfig, assistantRequest } from './assistant-client.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import type { RunInfo } from './runs.ts';
 import type { ShellJob } from './shells.ts';
-import { PROJECTS, projectOf, projectOfRun, type Project } from './projects.ts';
+import { knownProjects, projectOf, projectOfRun, type Project } from './projects.ts';
 import { FROM_SLACK, kindOf } from './message-kind.ts';
 import { BUDGET_NOTE } from './slack-policy.ts';
 import { textContent } from './transcript.ts';
@@ -81,7 +81,7 @@ export class WorkTracker {
     }
     const open = this.open(channel); this.run = open;
     const slack = FROM_SLACK.exec(text)?.[1];
-    if (slack && (PROJECTS as readonly string[]).includes(slack)) open.project = slack as Project;
+    if (slack && knownProjects().includes(slack)) open.project = slack as Project;
     this.enqueue(o => this.create(o, open, title, 'Em andamento'));
   }
 

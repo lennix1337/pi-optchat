@@ -154,7 +154,7 @@ export function defaultComponents(options: DefaultSetup): SetupComponent[] {
     { id: 'keys', label: 'Cofre de segredos', fix: 'Use Windows (DPAPI); outros sistemas ainda n\ão t\êm prote\ç\ão de chave suportada.', capabilities: ['secrets'], probe: vaultProbe(options.protector) },
     { id: 'isolation', label: 'Computador isolado', fix: 'Inicie o Docker com seccomp; baixar a imagem exige seu consentimento.', capabilities: ['computer'],
       probe: dockerProbe(options.dockerImage ?? 'node:22.23.4-alpine3.23', options.docker) },
-    { id: 'google', label: 'Google (e-mail e agenda)', fix: 'Conecte a conta com consentimento; pessoal e DentAI s\ão conex\ões separadas.', capabilities: ['email-briefing', 'calendar'], probe: connectionProbe(options.google ?? disconnected) },
+    { id: 'google', label: 'Google (e-mail e agenda)', fix: 'Conecte a conta com consentimento; contas pessoais e de trabalho s\ão conex\ões separadas.', capabilities: ['email-briefing', 'calendar'], probe: connectionProbe(options.google ?? disconnected) },
     { id: 'notifications', label: 'Notifica\ç\ões', fix: 'Autorize as notifica\ç\ões locais; sem isso os avisos ficam s\ó na caixa.', capabilities: ['alerts'],
       probe: options.notifications ?? (async () => ({ kind: 'missing', detail: 'Notifica\ç\ões n\ão autorizadas.' })) },
   ];

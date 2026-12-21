@@ -226,7 +226,17 @@ async function main(): Promise<void> {
   const extras = await startExtras(config, store, web);
   if (!extras) { store.close(); process.exitCode = 1; return; }
   const briefings = extras.server.briefings;
-  const setup = () => serviceSetup(config, osKeyProtector(), { executor: () => store.latestResult('draft-executor'), ...(briefings ? { briefing: () => briefings.latest() } : {}) });
+  let localNotificationsEnabled = config.notifications?.local ?? false;
+  const setup = () => serviceSetup(
+    { ...config, ...(localNotificationsEnabled ? { notifications: { local: true } } : { notifications: undefined }) },
+    osKeyProtector(),
+    { executor: () => store.latestResult('draft-executor'), ...(briefings ? { briefing: () => briefings.latest() } : {}) },
+  );
+  const setupActions = web ? createSetupActions(args[1], config, () => localNotificationsEnabled, async enabled => {
+    localNotificationsEnabled = enabled;
+    extras.setNotificationsConsent?.(enabled);
+    return { local: localNotificationsEnabled };
+  }) : undefined;
   let artifacts: ReturnType<typeof openArtifactService> | undefined;
   let workers: Workers | undefined;
   let learning: DisplayLearning | undefined;
@@ -239,7 +249,7 @@ async function main(): Promise<void> {
     }
     workers = await openWorkers(config, store);
     if (web) artifacts = openArtifactService({ databasePath: config.databasePath, profileId: config.profileId });
-    server = createAssistantServer({ store, token: config.token, profileId: config.profileId, web, inspection: () => ({ learning: learning ? { current: learning.current(), proposals: learning.list() } : null, notices: extras.notices?.() ?? null, restored: store.restoreHolds() }), ...(web ? { setup, artifacts, ...(config.webOrigins ? { webOrigins: config.webOrigins } : {}) } : {}), ...(config.voice ? { voice: piVoiceProvider(config.voice) } : {}), ...workers.server, ...extras.server });
+    server = createAssistantServer({ store, token: config.token, profileId: config.profileId, web, inspection: () => ({ learning: learning ? { current: learning.current(), proposals: learning.list() } : null, notices: extras.notices?.() ?? null, restored: store.restoreHolds() }), ...(web ? { setup, setupActions, artifacts, ...(config.webOrigins ? { webOrigins: config.webOrigins } : {}) } : {}), ...(config.voice ? { voice: piVoiceProvider(config.voice) } : {}), ...workers.server, ...extras.server });
   }
   catch (error) { await workers?.close(); artifacts?.close(); learning?.close(); extras.stop(); store.close(); console.error(`Server could not be initialized: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; return; }
   const running = workers;
@@ -289,12 +299,82 @@ type Notices = {
   stop(): void; announce(id: string, ref: string, category?: import('./notifications/center.ts').NotificationCategory): void;
   notify(input: import('./notifications/center.ts').NotificationInput): void;
   list(): import('./notifications/center.ts').NotificationRecord[];
+  setConsent(enabled: boolean): void;
 };
 type Journal = { stop(): void; api: import('./http/server.ts').JournalApi };
 type Briefings = { stop(): void; provider: import('./http/server.ts').BriefingProvider };
 
+function createSetupActions(
+  configPath: string,
+  config: Config,
+  getNotificationsLocal: () => boolean,
+  setNotificationsLocal: (enabled: boolean) => Promise<{ local: boolean }>,
+): import('./channels/web.ts').SetupActions {
+  let googleConnectInFlight = false;
+  const clientFile = join(dirname(config.databasePath), 'google-client.json');
+  return {
+    async startGoogleConsent({ name, email }) {
+      if (!existsSync(clientFile)) throw new Error('google_client_missing');
+      if (googleConnectInFlight) throw new Error('google_connect_busy');
+      googleConnectInFlight = true;
+      const { GoogleLocal } = await import('./connectors/google-local.ts');
+      const { osKeyProtector } = await import('./secrets/protector.ts');
+      const dir = dirname(config.databasePath);
+      for (const dbName of ['vault.sqlite', 'google.sqlite', 'google-gateway.sqlite']) prepareDatabase(join(dir, dbName));
+      let local: Awaited<ReturnType<typeof GoogleLocal.open>>;
+      try {
+        local = await GoogleLocal.open({ databasePath: config.databasePath, profileId: config.profileId, protector: osKeyProtector() });
+      } catch (error) {
+        googleConnectInFlight = false;
+        throw error;
+      }
+      return new Promise((resolveUrl, rejectUrl) => {
+        let settled = false;
+        const connectPromise = local.connect({
+          name,
+          email,
+          onUrl: (consentUrl: string) => {
+            if (settled) return;
+            settled = true;
+            resolveUrl({ connectionName: name, email, consentUrl, status: 'pending' });
+          },
+        });
+        void connectPromise.then(
+          () => {},
+          (error: unknown) => {
+            if (!settled) {
+              settled = true;
+              rejectUrl(error);
+            }
+          },
+        ).finally(() => {
+          googleConnectInFlight = false;
+          local.close();
+        });
+      });
+    },
+    setNotifications: setNotificationsLocal,
+    describe() {
+      const hasGoogleClient = existsSync(clientFile);
+      return {
+        storage: { terminalCommand: `node assistant/scripts/start.mjs --config "${configPath}" --web` },
+        keys: { terminalCommand: `node assistant/scripts/init.mjs --config "${configPath}" --backup` },
+        isolation: { terminalCommand: 'docker pull node:22.23.4-alpine3.23' },
+        model: { terminalCommand: `node assistant/scripts/init.mjs --config "${configPath}" --backup` },
+        google: {
+          canConnect: hasGoogleClient,
+          ...(!hasGoogleClient ? { terminalCommand: `node assistant/scripts/google.mjs client --config "${configPath}" --client-file <client.json>` } : {}),
+        },
+        notifications: {
+          canToggleLocal: true,
+          local: getNotificationsLocal(),
+        },
+      };
+    },
+  };
+}
 
-async function startExtras(config: Config, store: import('./store/db.ts').TaskStore, web = false): Promise<{ stop(): void; notices?: () => import('./notifications/center.ts').NotificationRecord[]; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; journal?: import('./http/server.ts').JournalApi } } | null> {
+async function startExtras(config: Config, store: import('./store/db.ts').TaskStore, web = false): Promise<{ stop(): void; notices?: () => import('./notifications/center.ts').NotificationRecord[]; setNotificationsConsent?: (enabled: boolean) => void; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; journal?: import('./http/server.ts').JournalApi } } | null> {
   let slack: Awaited<ReturnType<typeof startSlack>> | undefined;
   if (config.slack) {
     try { slack = await startSlack(config, config.slack, store); }
@@ -325,7 +405,7 @@ async function startExtras(config: Config, store: import('./store/db.ts').TaskSt
   }
   return {
     stop() { piWatch?.stop(); journal?.stop(); google?.stop(); notices?.stop(); slack?.stop(); },
-    ...(notices ? { notices: () => notices!.list() } : {}),
+    ...(notices ? { notices: () => notices!.list(), setNotificationsConsent: (enabled: boolean) => notices!.setConsent(enabled) } : {}),
     server: { ...(google ? { briefings: google.provider } : {}), ...(slack?.bridge ? { slack: slack.bridge } : {}), ...(journal ? { journal: journal.api } : {}) },
   };
 }
@@ -391,6 +471,7 @@ async function startNotifications(config: Config, settings: NotificationsConfig,
     stop() { notifier.stop(); center.close(); },
     list() { return center.list(50); },
     notify(input) { center.notify(input); },
+    setConsent(enabled) { center.setConsent('local', enabled, authority); },
 
     announce(id, ref, category = 'briefing_ready') { try { center.notify({ id, channel: 'local', category, ref }); } catch { console.error('Notification could not be recorded.'); } },
   };

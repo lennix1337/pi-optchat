@@ -89,17 +89,44 @@ function serveAsset(res: ServerResponse, asset: { file: string; type: string }, 
   res.end(body);
 }
 
+/** Result of starting a read-only Google OAuth loopback consent session from the setup panel. */
+export type GoogleConsentSession = {
+  connectionName: string;
+  email: string;
+  consentUrl: string;
+  status: 'pending';
+};
+
+/** Safe metadata describing which inline actions and copyable terminal commands are available for setup components. */
+export type SetupComponentActionInfo = {
+  canConnect?: boolean;
+  canToggleLocal?: boolean;
+  local?: boolean;
+  browser?: boolean;
+  terminalCommand?: string;
+};
+
+/** Optional setup actions exposed over authenticated, CSRF-protected browser endpoints. */
+export type SetupActions = {
+  startGoogleConsent?: (input: { name: string; email: string }) => Promise<GoogleConsentSession>;
+  setNotifications?: (enabled: boolean) => Promise<{ local: boolean }>;
+  describe?: () => Record<string, SetupComponentActionInfo>;
+};
+
 type Session = { csrf: string; label: string; created: number; seen: number };
 /** The draft executor's current question for a waiting task, shown in the panel with its quick answers. */
 export type PromptSource = (task: Task) => TaskPrompt | null;
 type Options = {
   store: TaskStore; token: string; profileId: string;
   artifacts?: ArtifactRegistry | undefined; voice?: VoiceProvider | undefined; now?: (() => number) | undefined;
-  setup?: (() => SetupComponent[]) | undefined; origins?: readonly string[] | undefined;
+  setup?: (() => SetupComponent[]) | undefined; setupActions?: SetupActions | undefined; origins?: readonly string[] | undefined;
   prompt?: PromptSource | undefined; briefings?: StoredBriefings | undefined; inspection?: InspectionSource | undefined;
   fleet?: (() => unknown) | undefined;
 };
 const componentId = /^[a-z][a-z0-9-]{0,39}$/;
+const googleConnectionName = (value: unknown) => typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value);
+const emailAddress = (value: unknown) => typeof value === 'string' && value.length <= 254 && /^[^\s<>@,;"]+@[^\s<>@,;"]+$/.test(value);
+const declinedList = (value: unknown) => Array.isArray(value) && value.length <= 20 && value.every(item => typeof item === 'string' && componentId.test(item));
 
 /** Browser access is authenticated, but is never trusted-local-human approval authority. */
 export class WebChannel {
@@ -110,15 +137,17 @@ export class WebChannel {
   private readonly profileId: string;
   private readonly now: () => number;
   private readonly setup: (() => SetupComponent[]) | undefined;
+  private readonly setupActions: SetupActions | undefined;
+  private browserNotifications = false;
   private readonly artifacts: ArtifactRoutes | null;
   private readonly origins: Map<string, string>;
   private readonly voice: VoiceProvider | undefined;
   private readonly prompt: PromptSource | undefined;
   private readonly storedPanel: StoredPanel;
   private readonly fleet: (() => unknown) | undefined;
-  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, fleet }: Options) {
+  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, setupActions, origins = [], prompt, briefings, inspection, fleet }: Options) {
     this.fleet = fleet; this.voice = voice; this.prompt = prompt; this.storedPanel = new StoredPanel(profileId, briefings, inspection);
-    this.store = store; this.token = token; this.profileId = profileId; this.now = now; this.setup = setup;
+    this.store = store; this.token = token; this.profileId = profileId; this.now = now; this.setup = setup; this.setupActions = setupActions;
     this.origins = remoteOrigins(origins);
     this.artifacts = artifacts ? new ArtifactRoutes(artifacts, now) : null;
   }
@@ -254,6 +283,9 @@ export class WebChannel {
       send(res, 200, entry ? { committed: true, entry, body: this.store.bodyMatch(id, hash) } : { committed: false, entry: null, ...(this.store.isRequestCancelled(id) ? { cancelled: true } : {}) }, securityHeaders); return;
     }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
+    if (req.method === 'POST' && this.setup && (url.pathname === '/web/api/setup/probe' || url.pathname === '/web/api/setup/google/connect' || url.pathname === '/web/api/setup/notifications')) {
+      await this.setupAction(req, res, url, sessionId, session); return;
+    }
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
     if (req.method === 'GET' && asking) { this.currentPrompt(res, url, taskIdParam(asking[1])); return; }
@@ -350,14 +382,76 @@ export class WebChannel {
     if (!task) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
     send(res, 200, { taskId: task.taskId, revision: task.revision, inputRevision: task.inputRevision, prompt: this.prompt?.(task) ?? null }, securityHeaders);
   }
+  private async setupPayload(declined: readonly string[]): Promise<{ items: Awaited<ReturnType<typeof checkSetup>>; capabilities: ReturnType<typeof capabilities>; actions: Record<string, SetupComponentActionInfo> }> {
+    const components = this.setup!();
+    const items = await checkSetup(components, { now: this.now });
+    const described = this.setupActions?.describe?.() ?? {};
+    const actions: Record<string, SetupComponentActionInfo> = {
+      ...described,
+      google: {
+        canConnect: Boolean(this.setupActions?.startGoogleConsent),
+        ...described.google,
+      },
+      notifications: {
+        canToggleLocal: Boolean(this.setupActions?.setNotifications),
+        browser: this.browserNotifications,
+        ...described.notifications,
+      },
+    };
+    return { items, capabilities: capabilities(items, components, new Set(declined)), actions };
+  }
   /** Read-only: probes are local and unpaid; declining a source ("Agora não") only changes labels. */
   private async setupStatus(res: ServerResponse, url: URL): Promise<void> {
     query(url, ['declined']);
     const declined = (url.searchParams.get('declined') ?? '').split(',').filter(Boolean);
     if (declined.length > 20 || !declined.every(id => componentId.test(id))) throw new BadRequest();
-    const components = this.setup!();
-    const items = await checkSetup(components, { now: this.now });
-    send(res, 200, { items, capabilities: capabilities(items, components, new Set(declined)) }, securityHeaders);
+    send(res, 200, await this.setupPayload(declined), securityHeaders);
+  }
+  private async setupAction(req: IncomingMessage, res: ServerResponse, url: URL, sessionId: string, session: Session): Promise<void> {
+    query(url, []);
+    const body = await readBody(req);
+    const [currentId, currentSession] = this.current(req);
+    if (currentId !== sessionId || currentSession !== session || req.headers['x-assistant-csrf'] !== session.csrf) {
+      send(res, 401, { error: 'Unauthorized' }, securityHeaders); return;
+    }
+    if (url.pathname === '/web/api/setup/probe') {
+      shape(body, optionalFields(body, { declined: declinedList }));
+      const declined = (body as { declined?: string[] }).declined ?? [];
+      send(res, 200, await this.setupPayload(declined), securityHeaders);
+      return;
+    }
+    if (url.pathname === '/web/api/setup/google/connect') {
+      shape(body, { name: googleConnectionName, email: emailAddress });
+      if (!this.setupActions?.startGoogleConsent) {
+        send(res, 503, { error: 'setup_action_unavailable' }, securityHeaders); return;
+      }
+      const input = body as { name: string; email: string };
+      try {
+        const consent = await this.setupActions.startGoogleConsent(input);
+        send(res, 200, consent, securityHeaders);
+      } catch (error) {
+        const code = error instanceof Error && /^[a-z][a-z0-9_]{1,63}$/.test(error.message) ? error.message : 'google_connect_failed';
+        send(res, code === 'google_connect_busy' ? 409 : 503, { error: code }, securityHeaders);
+      }
+      return;
+    }
+    shape(body, optionalFields(body, { local: (v: unknown) => typeof v === 'boolean', browser: (v: unknown) => typeof v === 'boolean', declined: declinedList }));
+    const input = body as { local?: boolean; browser?: boolean; declined?: string[] };
+    if (input.local === undefined && input.browser === undefined) throw new BadRequest();
+    let localState: boolean | undefined;
+    if (input.local !== undefined) {
+      if (!this.setupActions?.setNotifications) {
+        send(res, 503, { error: 'setup_action_unavailable' }, securityHeaders); return;
+      }
+      const updated = await this.setupActions.setNotifications(input.local);
+      localState = updated.local;
+    }
+    if (input.browser !== undefined) this.browserNotifications = input.browser;
+    const payload = await this.setupPayload(input.declined ?? []);
+    send(res, 200, {
+      notifications: { ...(localState !== undefined ? { local: localState } : {}), browser: this.browserNotifications },
+      ...payload,
+    }, securityHeaders);
   }
   /** Stale decisions return the current card so the client replaces it rather than guessing. */
   private conflictWithTask(res: ServerResponse, id: string, operation: () => Task): Task | null {

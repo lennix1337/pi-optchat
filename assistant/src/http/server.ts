@@ -12,7 +12,7 @@ import { TaskStore } from '../store/db.ts';
 import type { ArtifactRegistry } from '../artifacts/registry.ts';
 import type { VoiceProvider } from '../voice.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
-import { securityHeaders, WebChannel, type PromptSource } from '../channels/web.ts';
+import { securityHeaders, WebChannel, type PromptSource, type SetupActions } from '../channels/web.ts';
 import type { SetupComponent } from '../setup.ts';
 import type { InspectionSource } from '../channels/inspection.ts';
 import { authenticate } from './auth.ts';
@@ -260,12 +260,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
 /** Optional surfaces are fields here, so adding one does not change the server's signature. */
 export type AssistantServerOptions = OptionalRoutes & {
   store: TaskStore; token: string; profileId: string; web?: boolean; webOrigins?: readonly string[];
-  setup?: () => SetupComponent[]; artifacts?: ArtifactRegistry; voice?: VoiceProvider; prompt?: PromptSource; inspection?: InspectionSource; journal?: JournalApi; onError?: ErrorObserver;
+  setup?: () => SetupComponent[]; setupActions?: SetupActions; artifacts?: ArtifactRegistry; voice?: VoiceProvider; prompt?: PromptSource; inspection?: InspectionSource; journal?: JournalApi; onError?: ErrorObserver;
 };
 
-export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
+export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, setupActions, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
   if (!text(token) || !text(profileId) || !store.matchesProfile(profileId) || (artifacts && !artifacts.matchesProfile(profileId))) throw new TypeError('Invalid server binding');
-  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack) }) : null;
+  const channel = web ? new WebChannel({ store, token, profileId, setup, setupActions, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack) }) : null;
   const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, channel, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
   server.requestTimeout = 15_000;
   server.headersTimeout = 15_000;

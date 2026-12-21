@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { tallySession } from '../src/machine-turn-share.ts';
-import { projectOf, projectOfRun } from '../src/projects.ts';
+import { projectOf, projectOfRun, setProjectRegistry, type ProjectRegistryConfig } from '../src/projects.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
 
@@ -13,16 +13,29 @@ const temp = () => mkdtempSync(join(tmpdir(), 'slack-reports-'));
 type Posted = { text: string; channel: string | null; topic?: string };
 const recorder = () => { const posts: Posted[] = []; return { posts, post: async (text: string, channel: string | null, topic?: string) => { posts.push({ text, channel, topic }); return { parts: 1, ts: '1793.1' }; } }; };
 
-test('projects come from projetos/<repo> paths, most mentioned first', () => {
-  assert.equal(projectOf('cd C:/projetos/dentai-mono && pnpm test'), 'dentai');
-  assert.equal(projectOf('C:\\projetos\\Genexus18MCP'), 'genexus18mcp');
-  assert.equal(projectOf('cd C:/projetos/pi-optchat; cat C:/projetos/dotfiles/x; C:/projetos/dentai-mono'), 'harness');
-  assert.equal(projectOf('C:/projetos/other-thing'), undefined);
-  const run = [{ role: 'assistant', content: [
-    { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/a.ts' } },
-    { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },
-    { type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }] as unknown as AgentMessage[];
-  assert.equal(projectOfRun(run), 'harness', 'where it delivered wins over where it read');
+const TEST_REGISTRY: ProjectRegistryConfig = {
+  version: 1,
+  workspaceRoots: ['projetos'],
+  projects: [
+    { project: 'dentai', repos: ['^dentai'] },
+    { project: 'genexus18mcp', repos: ['^genexus18mcp'] },
+    { project: 'harness', repos: ['^(?:pi-|dotfiles$|ripwire$)'] },
+  ],
+};
+
+test('projects come from configured workspace roots, most mentioned first', () => {
+  setProjectRegistry(TEST_REGISTRY);
+  try {
+    assert.equal(projectOf('cd C:/projetos/dentai-mono && pnpm test'), 'dentai');
+    assert.equal(projectOf('C:\\projetos\\Genexus18MCP'), 'genexus18mcp');
+    assert.equal(projectOf('cd C:/projetos/pi-optchat; cat C:/projetos/dotfiles/x; C:/projetos/dentai-mono'), 'harness');
+    assert.equal(projectOf('C:/projetos/other-thing'), undefined);
+    const run = [{ role: 'assistant', content: [
+      { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/a.ts' } },
+      { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },
+      { type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }] as unknown as AgentMessage[];
+    assert.equal(projectOfRun(run), 'harness', 'where it delivered wins over where it read');
+  } finally { setProjectRegistry(null); }
 });
 
 test('PR changes: CI green/red, merged, closed, and only freshly opened PRs announce themselves', () => {
@@ -50,6 +63,7 @@ test('a profile without the assistant never asks GitHub: nothing could be posted
 test('the PR watch records silently on its first pass, then posts changes in each PR thread', async () => {
   const dir = temp();
   writeFileSync(join(dir, 'assistant.json'), '{}');
+  setProjectRegistry(TEST_REGISTRY);
   try {
     const node = (state: string, ci: string, repo = 'pi-optchat') => ({ number: 13, title: 'Inbox', url: `https://github.com/lennix1337/${repo}/pull/13`, state, isDraft: false, createdAt: '2020-01-01T00:00:00Z',
       repository: { name: repo, nameWithOwner: `lennix1337/${repo}` }, commits: { nodes: [{ commit: { statusCheckRollup: { state: ci } } }] } });
@@ -68,12 +82,13 @@ test('the PR watch records silently on its first pass, then posts changes in eac
     assert.equal(await watch.poll(), 1);
     assert.match(r.posts[1]!.text, /^🟣 Mergeado/);
     assert.deepEqual(watch.open(dir), []);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { setProjectRegistry(null); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('an open PR merged out of sight leaves the open list, and GitHub activity is kept for the stall check', async () => {
   const dir = temp();
   writeFileSync(join(dir, 'assistant.json'), '{}');
+  setProjectRegistry(TEST_REGISTRY);
   try {
     const node = (n: number, updatedAt: string) => ({ number: n, title: `T${n}`, url: `https://github.com/lennix1337/pi-optchat/pull/${n}`, state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z', updatedAt,
       repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } });
@@ -84,7 +99,7 @@ test('an open PR merged out of sight leaves the open list, and GitHub activity i
     nodes = [node(1, '2026-10-29T11:00:00Z')];
     await watch.poll();
     assert.deepEqual(watch.open(dir).map(p => p.title), ['T1']);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { setProjectRegistry(null); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the morning summary posts once a day between 07:00 and noon, with work done, what waits and the agenda', async () => {
@@ -216,6 +231,7 @@ test('an empty day still says so', () => {
 test('the two PR searches of a pass run at the same time, not one after the other', async () => {
   const dir = temp();
   writeFileSync(join(dir, 'assistant.json'), '{}');
+  setProjectRegistry(TEST_REGISTRY);
   try {
     const node = (number: number) => ({ number, title: 'Inbox', url: `https://github.com/lennix1337/pi-optchat/pull/${number}`, state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z',
       repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'PENDING' } } }] } });
@@ -230,7 +246,7 @@ test('the two PR searches of a pass run at the same time, not one after the othe
     assert.equal(await watch.poll(), 0);
     assert.equal(peak, 2, 'both GitHub searches were in flight together');
     assert.deepEqual(watch.open(dir).map(p => p.url).sort(), [1, 2].map(n => `https://github.com/lennix1337/pi-optchat/pull/${n}`));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { setProjectRegistry(null); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a failing background report reaches the agent once, hidden, and never prints over the terminal UI', async () => {

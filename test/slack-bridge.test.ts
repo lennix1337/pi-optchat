@@ -7,6 +7,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { setProjectRegistry } from '../src/projects.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
@@ -670,9 +671,20 @@ const calling = (calls: [string, unknown][], answer: string) => [
 const WAKE = wakeText('fix the flaky test', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar');
 const SCHEDULED = wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, { path: '/p/q.md', item: '- [ ] x' });
 
+const TEST_PROJECT_REGISTRY = {
+  version: 1 as const,
+  workspaceRoots: ['projetos'],
+  projects: [
+    { project: 'dentai', repos: ['^dentai'] },
+    { project: 'genexus18mcp', repos: ['^genexus18mcp'] },
+    { project: 'harness', repos: ['^(?:pi-|dotfiles$|ripwire$)'] },
+  ],
+};
+
 test('a wake that delivered something reports it in the channel of the repo it changed; an empty wake posts nothing', async () => {
   const f = fixture();
   const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body);
+  setProjectRegistry(TEST_PROJECT_REGISTRY);
   try {
     f.bridge.sawUserMessage(WAKE);
     await f.bridge.runEnded(calling([['read', { path: 'C:/projetos/dentai-mono/a.ts' }], ['bash', { command: 'git status' }]], 'Nada a fazer.'));
@@ -690,7 +702,7 @@ test('a wake that delivered something reports it in the channel of the repo it c
     f.bridge.sawUserMessage('typed at the terminal');
     await f.bridge.runEnded(calling([['edit', { path: 'C:/projetos/pi-optchat/x.ts' }]], 'ok'));
     assert.equal(sends().length, 2, 'only wakes report themselves');
-  } finally { f.close(); }
+  } finally { setProjectRegistry(null); f.close(); }
 });
 
 test('a wake delivered the way OptChat really sends it, as a report custom message, still reports through the session hooks', async () => {
@@ -700,13 +712,14 @@ test('a wake delivered the way OptChat really sends it, as a report custom messa
   registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { request: async (_o, path, body) => {
     if (path === '/v1/slack/send' && (body as { channel?: string }).channel === 'wakes') throw new HttpError(400);
     if (path === '/v1/slack/send') bodies.push(body); return { parts: 1, ts: '1.0' }; } });
+  setProjectRegistry(TEST_PROJECT_REGISTRY);
   try {
 
     fire('message_end', { message: { role: 'custom', customType: REPORT_TYPE, content: WAKE, display: true } });
     fire('agent_start');
     await fire('agent_end', { messages: calling([['bash', { command: 'cd C:/projetos/pi-optchat && git commit -qm x && git push' }]], 'Corrigi.') });
     assert.deepEqual(bodies, [{ text: '*Wake* \u00b7 Corrigi.', threadTs: null, channel: 'harness' }]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { setProjectRegistry(null); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a wake that self-reloaded and ends in the resumed run is still logged in #wakes', async () => {
@@ -858,18 +871,39 @@ test('wakeEffects ignores commands quoted in scripts, searches, heredocs and mes
 });
 
 test('wakeChannel: most-touched repo wins, unmapped work goes to the DM, a wake that already used slack_send is not repeated', () => {
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/pi-goal-x/a.ts' }], ['write', { path: 'C:/projetos/pi-optchat/b.ts' }], ['edit', { path: 'C:/projetos/dentai-mono/c.ts' }]], 'x')), 'harness');
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/Users/me/.optchat/profiles/p/AGENTS.md' }]], 'x')), null);
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/dentai-mono/c.ts' }], ['slack_send', { text: 'pronto', channel: 'dentai' }]], 'x')), undefined);
-  assert.equal(wakeChannel(calling([['bash', { command: 'cd C:/projetos/dotfiles && gh pr create --fill' }]], 'x')), 'harness');
+  setProjectRegistry({
+    version: 1,
+    workspaceRoots: ['projetos'],
+    projects: [
+      { project: 'dentai', repos: ['^dentai'] },
+      { project: 'genexus18mcp', repos: ['^genexus18mcp'] },
+      { project: 'harness', repos: ['^(?:pi-|dotfiles$|ripwire$)'] },
+    ],
+  });
+  try {
+    assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/pi-goal-x/a.ts' }], ['write', { path: 'C:/projetos/pi-optchat/b.ts' }], ['edit', { path: 'C:/projetos/dentai-mono/c.ts' }]], 'x')), 'harness');
+    assert.equal(wakeChannel(calling([['edit', { path: 'C:/Users/me/.optchat/profiles/p/AGENTS.md' }]], 'x')), null);
+    assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/dentai-mono/c.ts' }], ['slack_send', { text: 'pronto', channel: 'dentai' }]], 'x')), undefined);
+    assert.equal(wakeChannel(calling([['bash', { command: 'cd C:/projetos/dotfiles && gh pr create --fill' }]], 'x')), 'harness');
+  } finally { setProjectRegistry(null); }
 });
 
 test('wakeChannel: an issue comment delivers to its repo, and an evidence draft in local-validation belongs to no project', () => {
-
-  const draft: [string, unknown] = ['write', { path: 'C:/projetos/local-validation/runs/gx-746/comment.md', content: 'x' }];
-  const comment: [string, unknown] = ['bash', { command: 'cd C:/projetos/Genexus18MCP && gh issue comment 746 --body-file C:/projetos/local-validation/runs/gx-746/comment.md' }];
-  assert.equal(wakeChannel(calling([draft, comment], 'x')), 'genexus18mcp');
-  assert.equal(wakeChannel(calling([draft], 'x')), null, 'evidence alone is not harness work');
+  setProjectRegistry({
+    version: 1,
+    workspaceRoots: ['projetos'],
+    projects: [
+      { project: 'dentai', repos: ['^dentai'] },
+      { project: 'genexus18mcp', repos: ['^genexus18mcp'] },
+      { project: 'harness', repos: ['^(?:pi-|dotfiles$|ripwire$)'] },
+    ],
+  });
+  try {
+    const draft: [string, unknown] = ['write', { path: 'C:/projetos/local-validation/runs/gx-746/comment.md', content: 'x' }];
+    const comment: [string, unknown] = ['bash', { command: 'cd C:/projetos/Genexus18MCP && gh issue comment 746 --body-file C:/projetos/local-validation/runs/gx-746/comment.md' }];
+    assert.equal(wakeChannel(calling([draft, comment], 'x')), 'genexus18mcp');
+    assert.equal(wakeChannel(calling([draft], 'x')), null, 'evidence alone is not harness work');
+  } finally { setProjectRegistry(null); }
 });
 
 test('without a Slack chat in the service (404) the bridge backs off instead of polling every tick', async () => {
@@ -1120,6 +1154,7 @@ test('a refused file reports that the message itself was sent', async () => {
 
 test('slack_send without a channel goes to the channel of the work: its topic, else the repos the run touched; dm keeps the DM', async () => {
   const f = fixture();
+  setProjectRegistry(TEST_PROJECT_REGISTRY);
   try {
     f.bridge.runStarted();
     assert.deepEqual(await f.bridge.report('Link da Alex: https://x', undefined, 'dentai-tunnel-alex'), { channel: 'dentai' });
@@ -1130,7 +1165,7 @@ test('slack_send without a channel goes to the channel of the work: its topic, e
     assert.deepEqual(await f.bridge.report('Em #dentai', 'dentai'), { channel: 'dentai' });
     f.bridge.runStarted();
     assert.deepEqual(await f.bridge.report('Sem projeto'), { channel: null }, 'a new run forgets the repos of the last one');
-  } finally { f.close(); }
+  } finally { setProjectRegistry(null); f.close(); }
 });
 
 test('slack_send without a channel during a run started by his DM answers in that DM, whatever the repos', async () => {
