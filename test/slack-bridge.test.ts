@@ -638,6 +638,8 @@ test('only a fresh restart marker for this very process counts as a restart', ()
     utimesSync(marker, new Date(now - 5_000), new Date(now - 5_000));
     assert.equal(selfRestartPending(dir, 4242, now), true);
     assert.equal(selfRestartPending(dir, 4243, now), false, 'another process');
+    utimesSync(marker, (now + 0.5) / 1000, (now + 0.5) / 1000);
+    assert.equal(selfRestartPending(dir, 4242, now), true, 'a marker written earlier in the same millisecond');
     utimesSync(marker, new Date(now - 10 * 60_000), new Date(now - 10 * 60_000));
     assert.equal(selfRestartPending(dir, 4242, now), false, 'a stale marker from a reused pid');
     utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));

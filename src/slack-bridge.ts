@@ -241,7 +241,7 @@ const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua 
 
 export function selfRestartPending(agentDir: string, pid: number, now: number): boolean {
   try {
-    const age = now - statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs;
+    const age = now - Math.floor(statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs);
     return age >= 0 && age < SELF_RESTART_FRESH_MS;
   } catch {
     return false;
