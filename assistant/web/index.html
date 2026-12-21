@@ -15,6 +15,7 @@
     <div class="header-actions"><label class="theme-label">Tema <select id="theme"><option value="auto">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label><button id="logout" hidden>Sair</button></div>
   </header>
   <main id="main" tabindex="-1">
+    <div id="notice" role="status" aria-live="polite" tabindex="-1"></div>
     <section id="login" class="login" aria-labelledby="login-heading">
       <h1 id="login-heading" tabindex="-1">Seu trabalho,<br>sem perder o fio.</h1>
       <p>Entre na caixa local deste perfil para responder pendências e revisar resultados com suas fontes.</p>
@@ -91,7 +92,6 @@
         </form>
       </section>
     </section>
-    <p id="notice" role="status" aria-live="polite" tabindex="-1"></p>
   </main>
   <footer>Estado observado, com origem. O chat continua sendo a fonte canônica.</footer>
 </body>

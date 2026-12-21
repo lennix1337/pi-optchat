@@ -82,6 +82,9 @@ main { padding: 2.5rem 3vw 4rem; }
 .task-actions button { font-size: .875rem; }
 .quick-replies { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .quick-replies button { font-size: .875rem; min-height: 2.75rem; overflow-wrap: anywhere; }
+.prompt-error { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-top: .5rem; padding: .5rem .75rem; border: 1px solid var(--line); border-left: 3px solid var(--danger); border-radius: 4px; background: var(--surface); }
+.prompt-error p { margin: 0; color: var(--danger); }
+.prompt-error button { font-size: .8125rem; }
 .response-form { margin-top: 1.25rem; }
 .response-form button { justify-self: start; }
 .task details { margin-top: .75rem; font-size: .8125rem; color: var(--muted); }
@@ -97,8 +100,10 @@ main { padding: 2.5rem 3vw 4rem; }
 .empty h2 { font: 1.6rem/1.3 var(--serif); margin-bottom: .5rem; }
 .empty p { max-width: 45ch; color: var(--muted); }
 #more, #more-events { margin: 1rem 0; }
-#notice { margin-top: 1.5rem; color: var(--danger); max-width: 75ch; }
-#notice:empty { margin: 0; }
+#notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1.25rem; padding: .75rem 1rem; border: 1px solid var(--danger); border-left-width: 4px; border-radius: 4px; background: var(--surface); color: var(--danger); }
+#notice .notice-message { margin: 0; max-width: 75ch; }
+#notice .notice-action { flex-shrink: 0; font-size: .875rem; }
+#notice:empty { margin: 0; padding: 0; border: 0; min-height: 0; }
 .login { max-width: 540px; margin: 3rem auto 5rem; }
 .login h1 { font-size: clamp(2.75rem, 6vw, 4rem); }
 .login > p { margin-top: 1.5rem; max-width: 55ch; }
@@ -121,6 +126,9 @@ footer { border-top: 1px solid var(--line); padding: 1rem 3vw; font-size: .8125r
 .artifact-card dd { margin: 0; }
 .artifact-versions { margin-top: .75rem; font-size: .875rem; }
 .artifact-versions ol { padding-left: 1.25rem; }
+.artifact-versions-error { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-top: .4rem; }
+.artifact-versions-error p { margin: 0; color: var(--danger); }
+.artifact-versions-error button { font-size: .8125rem; }
 .button-link { display: inline-flex; align-items: center; min-height: 44px; padding: .55rem .75rem; border: 1px solid var(--control-border); border-radius: 4px; background: var(--surface); font-size: .875rem; text-decoration: none; }
 .button-link:hover { background: var(--wash); border-color: var(--accent); }
 .artifact-preview { margin-top: 1.5rem; }

@@ -34,7 +34,22 @@ function el(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-function notice(message) { $('#notice').textContent = message; }
+const refreshAction = { label: 'Atualizar', onClick: () => { void sync(true); } };
+function notice(message, action) {
+  const box = $('#notice');
+  if (!message) {
+    box.replaceChildren();
+    return;
+  }
+  const nodes = [el('p', message, 'notice-message')];
+  if (action?.label && typeof action.onClick === 'function') {
+    const button = el('button', action.label, 'notice-action');
+    button.type = 'button';
+    button.addEventListener('click', action.onClick);
+    nodes.push(button);
+  }
+  box.replaceChildren(...nodes);
+}
 class RequestError extends Error {
   constructor(status, body) { super(`request_${status}`); this.status = status; this.body = body; }
 }
@@ -52,7 +67,7 @@ async function request(path, body, { signal } = {}) {
   return value;
 }
 function signedOut() {
-  clearTimeout(timer); state = undefined; csrf = undefined;
+  clearTimeout(timer); state = undefined; csrf = undefined; prompts.clear();
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
@@ -76,7 +91,7 @@ async function start(session) {
     if (uncertain() || mutationPending) throw new Error('panel busy');
     await mutate('/web/api/tasks', { title: text, channelId: 'Voz' });
   });
-  if (uncertain()) notice('Resultado não confirmado. Atualize o histórico antes de repetir a ação.');
+  if (uncertain()) notice('Resultado não confirmado. Atualize o histórico antes de repetir a ação.', refreshAction);
   await sync(true);
   if (!openDeepLink()) focusOnTransition({ target: $('#page-heading') });
 }
@@ -104,7 +119,7 @@ async function sync(manual = false) {
       const previousConnection = connectionState;
       connectionState = 'offline';
       $('#connection').textContent = 'Sem conexão · estado pode estar desatualizado';
-      notice('Não foi possível atualizar. Nenhuma ação será reenviada automaticamente.');
+      notice('Não foi possível atualizar. Nenhuma ação será reenviada automaticamente.', refreshAction);
       if (previousConnection !== 'offline' || manual) announceStatus('Sem conexão · estado pode estar desatualizado', { politeness: 'assertive' });
     }
   } finally {
@@ -144,7 +159,10 @@ function cardSignature(task, last) {
   const channel = state.channels.get(task.taskId) ?? '';
   const project = state.projects.get(task.taskId) ?? '';
   const promptKey = `${task.taskId}:${task.revision}`;
-  const promptOptions = task.status === 'needs_input' ? (prompts.get(promptKey)?.options ?? null) : null;
+  const promptEntry = task.status === 'needs_input' ? (prompts.get(promptKey) ?? null) : null;
+  const promptSignature = promptEntry
+    ? [promptEntry.status, promptEntry.status === 'ready' ? (promptEntry.prompt?.options ?? null) : null]
+    : null;
   const draft = task.status === 'needs_input' ? lifecycle.draft(task) : null;
   const queued = task.status === 'needs_input'
     ? queue.pending().filter(item => item.taskId === task.taskId).map(item => item.id)
@@ -164,7 +182,7 @@ function cardSignature(task, last) {
     last?.evidence?.reference ?? '',
     uncertain(),
     mutationPending,
-    promptOptions,
+    promptSignature,
     draft ? [draft.revision, draft.inputRevision] : null,
     queued,
   ]);
@@ -293,9 +311,30 @@ function card(task, last) {
 
 function quickReplies(task) {
   const key = `${task.taskId}:${task.revision}`;
-  if (!prompts.has(key)) { prompts.set(key, null); void loadPrompt(task, key); return []; }
-  const prompt = prompts.get(key);
-  if (!prompt?.options.length) return [];
+  if (!prompts.has(key)) {
+    prompts.set(key, { status: 'loading' });
+    void loadPrompt(task, key);
+    return [];
+  }
+  const entry = prompts.get(key);
+  if (entry.status === 'loading') return [];
+  if (entry.status === 'error') {
+    const fallback = el('div', undefined, 'prompt-error');
+    fallback.setAttribute('role', 'status');
+    const retry = el('button', 'Tentar novamente');
+    retry.type = 'button';
+    retry.dataset.focusKey = 'prompt-retry';
+    retry.addEventListener('click', () => {
+      prompts.set(key, { status: 'loading' });
+      renderedKey = undefined;
+      render();
+      void loadPrompt(task, key);
+    });
+    fallback.append(el('p', 'Não foi possível carregar as respostas rápidas. Você ainda pode responder abaixo.', 'hint'), retry);
+    return [fallback];
+  }
+  const prompt = entry.prompt;
+  if (!prompt?.options?.length) return [];
   const group = el('div', undefined, 'quick-replies');
   group.setAttribute('role', 'group'); group.setAttribute('aria-label', `Respostas r\u00e1pidas ao pedido ${task.inputRevision}`);
   for (const [index, option] of prompt.options.entries()) {
@@ -306,12 +345,20 @@ function quickReplies(task) {
   return [group];
 }
 async function loadPrompt(task, key) {
+  const currentState = state;
   try {
     const value = await request(`/web/api/tasks/${encodeURIComponent(task.taskId)}/prompt`);
-
-    prompts.set(key, value.revision === task.revision && value.inputRevision === task.inputRevision ? value.prompt : null);
-    renderedKey = undefined; render();
-  } catch { prompts.delete(key); }
+    if (state !== currentState) return;
+    prompts.set(key, {
+      status: 'ready',
+      prompt: value.revision === task.revision && value.inputRevision === task.inputRevision ? value.prompt : null,
+    });
+  } catch {
+    if (state !== currentState) return;
+    prompts.set(key, { status: 'error' });
+  }
+  renderedKey = undefined;
+  render();
 }
 function responseForm(task) {
   const form = el('form', undefined, 'response-form');
@@ -382,7 +429,8 @@ async function mutate(path, input) {
     const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, channelId, ...input }), events);
     state.upsert(result.task);
     if (marker.action === 'respond') lifecycle.clearDraft(marker.taskId);
-    notice(result.historyError ? 'Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.' : 'Estado salvo. Nenhum efeito externo foi autorizado.');
+    if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', refreshAction);
+    else notice('Estado salvo. Nenhum efeito externo foi autorizado.');
     if (path === '/web/api/tasks') { $('#title').value = ''; filter = 'active'; updateFilters(); }
     confirmed = true;
   } catch (error) {
@@ -394,7 +442,8 @@ async function mutate(path, input) {
     else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Use Edge ou Chromium neste computador; nada foi enviado.');
     else {
-      notice(uncertain() ? 'Resultado não confirmado. Não repita o clique: use Atualizar para procurar a ação no histórico. As ações ficam bloqueadas até a confirmação.' : 'Não foi possível guardar o marcador de segurança. Nenhuma ação foi enviada.');
+      if (uncertain()) notice('Resultado não confirmado. Não repita o clique: use Atualizar para procurar a ação no histórico. As ações ficam bloqueadas até a confirmação.', refreshAction);
+      else notice('Não foi possível guardar o marcador de segurança. Nenhuma ação foi enviada.');
     }
   } finally {
     mutationPending = false;
@@ -451,7 +500,7 @@ window.addEventListener('storage', event => {
   try {
     lifecycle.refreshMarker();
     $('#create-form button').disabled = uncertain() || mutationPending;
-    if (uncertain()) notice('Outra aba tem uma ação sem resultado confirmado. Atualize o histórico antes de enviar outra ação.');
+    if (uncertain()) notice('Outra aba tem uma ação sem resultado confirmado. Atualize o histórico antes de enviar outra ação.', refreshAction);
     renderedKey = undefined; render();
   } catch {
     signedOut(); notice('Não foi possível consultar o marcador de segurança. Entre novamente antes de continuar.');
@@ -535,9 +584,9 @@ $('#more').addEventListener('click', async () => {
   try {
     const page = await request(`/web/api/tasks?limit=100&cursor=${encodeURIComponent(lifecycle.cursor)}`);
     page.tasks.forEach(task => state.upsert(task)); state.seedChannels(page.channels); lifecycle.nextPage(page.nextCursor); render();
-  } catch { notice('Não foi possível carregar a próxima página. Use Atualizar.'); }
+  } catch { notice('Não foi possível carregar a próxima página. Use Atualizar.', refreshAction); }
 });
-$('#more-events').addEventListener('click', async () => { try { await events(); render(); } catch { notice('Histórico indisponível. O cursor não avançou. Use Atualizar.'); } });
+$('#more-events').addEventListener('click', async () => { try { await events(); render(); } catch { notice('Histórico indisponível. O cursor não avançou. Use Atualizar.', refreshAction); } });
 $('#create-form').addEventListener('submit', event => {
   event.preventDefault(); const title = $('#title').value.trim(); const channel = $('#new-channel').value.trim();
   if (title && channel) void mutate('/web/api/tasks', { title, channelId: channel });
