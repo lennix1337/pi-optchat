@@ -33,20 +33,24 @@ export function nextCardIndex(currentIndex, count, direction) {
 export function resolveKeyAction(event, context = {}) {
   if (!event || event.defaultPrevented || event.isComposing) return null;
   const key = event.key;
+  const inTasksView = !context.activeView || context.activeView === 'tasks';
   if (key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
     return context.inResponseForm ? { type: 'submit_response' } : null;
   }
   if (key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (context.shortcutsOpen) return { type: 'close_shortcuts' };
     if (context.previewOpen) return { type: 'close_preview' };
-    if (context.setupOpen) return { type: 'close_setup' };
-    if (context.searchActive || context.inSearchInput) return { type: 'clear_search' };
-    if (context.hasSelection) return { type: 'clear_selection' };
+    if (context.inSearchInput) return { type: 'clear_search' };
+    if (isEditableTarget(event.target)) return null;
+    if (inTasksView && context.searchActive) return { type: 'clear_search' };
+    if (inTasksView && context.hasSelection) return { type: 'clear_selection' };
     return null;
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (isEditableTarget(event.target)) return null;
+  if (key === '?') return { type: 'toggle_shortcuts' };
   if (key === '/') return { type: 'focus_search' };
-  if (context.setupOpen) return null;
+  if (!inTasksView || context.shortcutsOpen) return null;
   if (key === 'j') return { type: 'navigate', direction: 'next' };
   if (key === 'k') return { type: 'navigate', direction: 'prev' };
   if (key === 'g') return { type: 'navigate', direction: 'first' };

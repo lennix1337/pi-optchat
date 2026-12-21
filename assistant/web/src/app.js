@@ -38,6 +38,7 @@ let searchController;
 let searchLoading = false;
 let lastVisibleEligible = [];
 let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
+let shortcutsTrigger = null;
 
 const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
@@ -164,7 +165,33 @@ function applyView(view) {
     panel.hidden = panel.dataset.viewPanel !== activeView;
   });
 }
+function openShortcuts() {
+  const popover = $('#shortcuts-popover');
+  const toggle = $('#shortcuts-toggle');
+  if (!popover || !popover.hidden) return;
+  shortcutsTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : toggle;
+  popover.hidden = false;
+  toggle?.setAttribute('aria-expanded', 'true');
+  focusOnTransition({ target: $('#shortcuts-heading'), fallback: $('#shortcuts-close') });
+}
+function closeShortcuts({ restoreFocus = true } = {}) {
+  const popover = $('#shortcuts-popover');
+  const toggle = $('#shortcuts-toggle');
+  if (!popover || popover.hidden) return;
+  popover.hidden = true;
+  toggle?.setAttribute('aria-expanded', 'false');
+  const target = shortcutsTrigger;
+  shortcutsTrigger = null;
+  if (restoreFocus) focusOnTransition({ target, fallback: toggle });
+}
+function toggleShortcuts() {
+  const popover = $('#shortcuts-popover');
+  if (!popover) return;
+  if (popover.hidden) openShortcuts();
+  else closeShortcuts({ restoreFocus: true });
+}
 function activateView(view, { focus = true } = {}) {
+  closeShortcuts({ restoreFocus: false });
   if (activeView === 'voice' && view !== 'voice') cancelVoiceCapture();
   applyView(view);
   if (state && activeView === 'setup') {
@@ -192,6 +219,7 @@ function signedOut() {
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
+  closeShortcuts({ restoreFocus: false });
   applyView('tasks'); updateFilters();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
@@ -216,6 +244,7 @@ async function start(session) {
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
+  closeShortcuts({ restoreFocus: false });
   applyView('tasks'); updateFilters(); syncFilterDrawer(); updateFilterSummary('0');
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
@@ -1177,6 +1206,14 @@ $('#archive-channel').addEventListener('click', () => {
 });
 $('#channel').addEventListener('change', () => { renderedKey = undefined; render(); });
 $('#project').addEventListener('change', () => { renderedKey = undefined; render(); });
+$('#shortcuts-toggle').addEventListener('click', () => toggleShortcuts());
+$('#shortcuts-close').addEventListener('click', () => closeShortcuts({ restoreFocus: true }));
+document.addEventListener('click', event => {
+  const popover = $('#shortcuts-popover');
+  if (!popover || popover.hidden) return;
+  if (popover.contains(event.target) || $('#shortcuts-toggle')?.contains(event.target)) return;
+  closeShortcuts({ restoreFocus: true });
+});
 $('#refresh').addEventListener('click', () => sync(true));
 $('#more').addEventListener('click', async () => {
   if (searchQuery && searchResults?.nextCursor) {
@@ -1224,9 +1261,10 @@ document.addEventListener('keydown', event => {
   if (!state || $('#workspace').hidden) return;
   const responseFormNode = event.target?.closest?.('.response-form') ?? null;
   const action = resolveKeyAction(event, {
+    activeView,
     inResponseForm: Boolean(responseFormNode),
+    shortcutsOpen: !$('#shortcuts-popover').hidden,
     previewOpen: !$('#artifact-preview').hidden,
-    setupOpen: activeView !== 'tasks',
     searchActive: Boolean(searchQuery),
     inSearchInput: document.activeElement === $('#search'),
     hasSelection: selectedIds.size > 0,
@@ -1236,10 +1274,12 @@ document.addEventListener('keydown', event => {
   if (action.type === 'submit_response') {
     if (typeof responseFormNode?.requestSubmit === 'function') responseFormNode.requestSubmit();
     else responseFormNode?.dispatchEvent(new Event('submit', { cancelable: true }));
+  } else if (action.type === 'close_shortcuts') {
+    closeShortcuts({ restoreFocus: true });
+  } else if (action.type === 'toggle_shortcuts') {
+    toggleShortcuts();
   } else if (action.type === 'close_preview') {
     $('#preview-close').click();
-  } else if (action.type === 'close_setup') {
-    activateView('tasks');
   } else if (action.type === 'clear_search') {
     clearSearch(true);
   } else if (action.type === 'clear_selection') {
@@ -1248,6 +1288,7 @@ document.addEventListener('keydown', event => {
     render();
     announceStatus('Seleção limpa.', { politeness: 'polite' });
   } else if (action.type === 'focus_search') {
+    closeShortcuts({ restoreFocus: false });
     if (activeView !== 'tasks') activateView('tasks', { focus: false });
     const input = $('#search');
     focusOnTransition({ target: input });

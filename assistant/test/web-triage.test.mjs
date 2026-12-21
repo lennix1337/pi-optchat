@@ -20,32 +20,48 @@ test('isEditableTarget detects input, textarea, select, and contenteditable cont
   assert.equal(isEditableTarget(null), false);
 });
 
-test('resolveKeyAction handles /, j, k, g, G, e, Ctrl/Cmd+Enter, and Esc without hijacking form controls', () => {
+test('resolveKeyAction handles /, ?, j, k, g, G, e, Ctrl/Cmd+Enter, and Esc without hijacking form controls or non-task views', () => {
   const card = { tagName: 'ARTICLE', closest: () => null };
   const input = { tagName: 'INPUT' };
   const textarea = { tagName: 'TEXTAREA' };
+  const select = { tagName: 'SELECT' };
 
-  assert.deepEqual(resolveKeyAction({ key: '/', target: card }), { type: 'focus_search' });
-  assert.deepEqual(resolveKeyAction({ key: 'j', target: card }), { type: 'navigate', direction: 'next' });
-  assert.deepEqual(resolveKeyAction({ key: 'k', target: card }), { type: 'navigate', direction: 'prev' });
-  assert.deepEqual(resolveKeyAction({ key: 'g', target: card }), { type: 'navigate', direction: 'first' });
-  assert.deepEqual(resolveKeyAction({ key: 'G', shiftKey: true, target: card }), { type: 'navigate', direction: 'last' });
-  assert.deepEqual(resolveKeyAction({ key: 'e', target: card }), { type: 'open_evidence' });
+  assert.deepEqual(resolveKeyAction({ key: '/', target: card }, { activeView: 'tasks' }), { type: 'focus_search' });
+  assert.deepEqual(resolveKeyAction({ key: '?', shiftKey: true, target: card }, { activeView: 'tasks' }), { type: 'toggle_shortcuts' });
+  assert.deepEqual(resolveKeyAction({ key: 'j', target: card }, { activeView: 'tasks' }), { type: 'navigate', direction: 'next' });
+  assert.deepEqual(resolveKeyAction({ key: 'k', target: card }, { activeView: 'tasks' }), { type: 'navigate', direction: 'prev' });
+  assert.deepEqual(resolveKeyAction({ key: 'g', target: card }, { activeView: 'tasks' }), { type: 'navigate', direction: 'first' });
+  assert.deepEqual(resolveKeyAction({ key: 'G', shiftKey: true, target: card }, { activeView: 'tasks' }), { type: 'navigate', direction: 'last' });
+  assert.deepEqual(resolveKeyAction({ key: 'e', target: card }, { activeView: 'tasks' }), { type: 'open_evidence' });
 
-  for (const key of ['/', 'j', 'k', 'g', 'G', 'e']) {
-    assert.equal(resolveKeyAction({ key, target: input }), null, `ignores ${key} in input`);
-    assert.equal(resolveKeyAction({ key, target: textarea }), null, `ignores ${key} in textarea`);
+  for (const key of ['/', '?', 'j', 'k', 'g', 'G', 'e']) {
+    assert.equal(resolveKeyAction({ key, target: input }, { activeView: 'tasks' }), null, `ignores ${key} in input`);
+    assert.equal(resolveKeyAction({ key, target: textarea }, { activeView: 'tasks' }), null, `ignores ${key} in textarea`);
+    assert.equal(resolveKeyAction({ key, target: select }, { activeView: 'tasks' }), null, `ignores ${key} in select`);
+  }
+
+  for (const view of ['briefing', 'artifacts', 'voice', 'setup']) {
+    assert.deepEqual(resolveKeyAction({ key: '?', target: card }, { activeView: view }), { type: 'toggle_shortcuts' }, `? works in ${view}`);
+    assert.deepEqual(resolveKeyAction({ key: '/', target: card }, { activeView: view }), { type: 'focus_search' }, `/ works in ${view}`);
+    for (const key of ['j', 'k', 'g', 'G', 'e']) {
+      assert.equal(resolveKeyAction({ key, target: card }, { activeView: view }), null, `ignores ${key} in ${view}`);
+    }
+    assert.equal(resolveKeyAction({ key: 'Escape', target: card }, { activeView: view, searchActive: true, hasSelection: true }), null, `Escape does not leave ${view}`);
   }
 
   assert.deepEqual(resolveKeyAction({ key: 'Enter', ctrlKey: true, target: textarea }, { inResponseForm: true }), { type: 'submit_response' });
   assert.deepEqual(resolveKeyAction({ key: 'Enter', metaKey: true, target: textarea }, { inResponseForm: true }), { type: 'submit_response' });
   assert.equal(resolveKeyAction({ key: 'Enter', ctrlKey: true, target: textarea }, { inResponseForm: false }), null);
 
-  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: textarea }, { previewOpen: true, setupOpen: true, searchActive: true }), { type: 'close_preview' });
-  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: card }, { setupOpen: true, searchActive: true }), { type: 'close_setup' });
-  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: input }, { inSearchInput: true }), { type: 'clear_search' });
-  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: card }, { hasSelection: true }), { type: 'clear_selection' });
-  assert.equal(resolveKeyAction({ key: 'j', target: card }, { setupOpen: true }), null);
+  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: textarea }, { activeView: 'artifacts', shortcutsOpen: true, previewOpen: true, searchActive: true }), { type: 'close_shortcuts' });
+  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: textarea }, { activeView: 'artifacts', shortcutsOpen: false, previewOpen: true, searchActive: true }), { type: 'close_preview' });
+  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: input }, { activeView: 'tasks', inSearchInput: true }), { type: 'clear_search' });
+  assert.equal(resolveKeyAction({ key: 'Escape', target: textarea }, { activeView: 'voice', searchActive: true, hasSelection: true }), null);
+  assert.equal(resolveKeyAction({ key: 'Escape', target: select }, { activeView: 'artifacts', searchActive: true, hasSelection: true }), null);
+  assert.equal(resolveKeyAction({ key: 'Escape', target: textarea }, { activeView: 'tasks', searchActive: true, hasSelection: true }), null);
+  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: card }, { activeView: 'tasks', searchActive: true, hasSelection: true }), { type: 'clear_search' });
+  assert.deepEqual(resolveKeyAction({ key: 'Escape', target: card }, { activeView: 'tasks', hasSelection: true }), { type: 'clear_selection' });
+  assert.equal(resolveKeyAction({ key: 'j', target: card }, { activeView: 'tasks', shortcutsOpen: true }), null);
 });
 
 test('nextCardIndex clamps bounds and selects first/last cleanly', () => {
