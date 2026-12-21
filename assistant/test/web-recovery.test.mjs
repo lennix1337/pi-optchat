@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { mutationHash } from '../web/src/state.js';
 
 const webRoot = fileURLToPath(new URL('../web', import.meta.url));
 
@@ -73,6 +74,17 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let syncFetches = 0;
   const seenRespondRequestIds = [];
   const seenCancelRequestIds = [];
+  const recordedHashes = new Map();
+  const verdictFor = (requestId, hash) => (!hash ? 'unknown' : recordedHashes.get(requestId) === hash ? 'match' : 'mismatch');
+  const seenLookupHashes = [];
+  const completeMarker = (requestId, text = 'Sim, continuar') => ({
+    requestId,
+    action: 'respond',
+    taskId: 'task-1',
+    path: '/web/api/tasks/task-1/respond',
+    payload: { revision: 2, inputRevision: 1, text, channelId: 'Operação' },
+  });
+  const recordServiceBody = async (requestId, text) => { recordedHashes.set(requestId, await mutationHash(completeMarker(requestId, text))); };
 
   const task = {
     version: 1,
@@ -165,27 +177,36 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     }
     if (url.pathname.startsWith('/web/api/requests/')) {
       const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length)).replace(/\/cancel$/, '');
-      if (lookupMismatch) return json(200, { committed: true, body: 'mismatch', entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'other-task', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, taskId: 'other-task' } } });
-      if (lookupCommitted || (cancelCommitted && url.pathname.endsWith('/cancel'))) {
-        return json(200, {
-          committed: true,
-          body: 'match',
-          entry: {
-            operation: 'respond',
-            event: {
-              sequence: 2,
-              profileId: 'recovery-test',
-              taskId: 'task-1',
-              channelId: 'Operação',
-              observedAt: '2026-12-20T12:01:00.000Z',
-              source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId },
-              evidence: { kind: 'observed', reference: 'web-panel' },
+      const answer = hash => {
+        seenLookupHashes.push({ method: req.method, requestId: reqId, hash });
+        const body = verdictFor(reqId, hash);
+        if (lookupMismatch) return json(200, { committed: true, body, entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'task-1', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, revision: 3, status: 'working' } } });
+        if (lookupCommitted || (cancelCommitted && url.pathname.endsWith('/cancel'))) {
+          return json(200, {
+            committed: true,
+            body,
+            entry: {
+              operation: 'respond',
+              event: {
+                sequence: 2,
+                profileId: 'recovery-test',
+                taskId: 'task-1',
+                channelId: 'Operação',
+                observedAt: '2026-12-20T12:01:00.000Z',
+                source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId },
+                evidence: { kind: 'observed', reference: 'web-panel' },
+              },
+              task: { ...task, revision: 3, status: 'working' },
             },
-            task: { ...task, revision: 3, status: 'working' },
-          },
-        });
-      }
-      return json(200, lookupCancelled ? { committed: false, entry: null, cancelled: true } : { committed: false, entry: null });
+          });
+        }
+        return json(200, lookupCancelled ? { committed: false, entry: null, cancelled: true } : { committed: false, entry: null });
+      };
+      if (req.method !== 'POST') return answer(url.searchParams.get('hash'));
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => answer(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}').bodyHash ?? null));
+      return;
     }
     if (url.pathname === '/web/api/artifacts') {
       return json(200, { artifacts: [artifact], more: false });
@@ -426,8 +447,9 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(afterConflict.stored, null);
     assert.match(afterConflict.noticeText, /atualizado/i);
 
+    await recordServiceBody('11111111-1111-4111-8111-111111111111');
     await evalJson(`(() => {
-      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '11111111-1111-4111-8111-111111111111', action: 'respond', taskId: 'task-1' }));
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('11111111-1111-4111-8111-111111111111')))});
       window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
     })()`);
     await waitFor('document.querySelector("#create-form button").disabled === true');
@@ -440,6 +462,21 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     })`);
     assert.equal(afterCommittedVerify.stored, null);
     assert.match(afterCommittedVerify.noticeText, /confirmada/i);
+    const verifyLookup = seenLookupHashes.find(entry => entry.requestId === '11111111-1111-4111-8111-111111111111' && entry.method === 'GET');
+    assert.equal(verifyLookup?.hash, recordedHashes.get('11111111-1111-4111-8111-111111111111'), 'the client sends the hash of the complete pending mutation');
+
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '99999999-9999-4999-8999-999999999999', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('/antes da atualização/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.notEqual(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), null, 'a marker without a payload cannot be confirmed');
+    assert.equal(seenLookupHashes.find(entry => entry.requestId === '99999999-9999-4999-8999-999999999999')?.hash, null, 'no payload, no hash');
+    await evalJson('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    assert.equal(await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`), null);
 
     await evalJson(`(() => {
       localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '22222222-2222-4222-8222-222222222222', action: 'create' }));
@@ -487,8 +524,9 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.match(afterCancelledReplay.noticeText, /cancelad.*Nada foi aplicado/i, 'a refused replay of a cancelled request must not claim the action was saved');
 
     cancelCommitted = true;
+    await recordServiceBody('66666666-6666-4666-8666-666666666666');
     await evalJson(`(() => {
-      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '66666666-6666-4666-8666-666666666666', action: 'respond', taskId: 'task-1' }));
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('66666666-6666-4666-8666-666666666666')))});
       window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
     })()`);
     await waitFor('document.querySelector("#create-form button").disabled === true');
@@ -502,11 +540,13 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     })`);
     assert.equal(afterCommittedDiscard.stored, null);
     assert.match(afterCommittedDiscard.noticeText, /confirmada/i);
+    assert.equal(seenLookupHashes.find(entry => entry.requestId === '66666666-6666-4666-8666-666666666666' && entry.method === 'POST')?.hash, recordedHashes.get('66666666-6666-4666-8666-666666666666'), 'the cancel call carries the body hash');
 
     cancelCommitted = false;
     lookupMismatch = true;
+    await recordServiceBody('88888888-8888-4888-8888-888888888888', 'Texto diferente gravado');
     await evalJson(`(() => {
-      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '88888888-8888-4888-8888-888888888888', action: 'respond', taskId: 'task-1' }));
+      localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(JSON.stringify(completeMarker('88888888-8888-4888-8888-888888888888')))});
       window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
     })()`);
     await waitFor('document.querySelector("#create-form button").disabled === true');
