@@ -245,6 +245,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(promptRecovered.textareaValue, 'Resposta manual de teste');
     assert.equal(promptFetches, 2);
 
+    await evalJson('document.querySelector("#workspace-nav [data-view=artifacts]").click()');
     await waitFor('Boolean(document.querySelector(".artifact-versions summary"))');
     await evalJson('document.querySelector(".artifact-versions summary").click()');
     await waitFor('Boolean(document.querySelector(".artifact-versions-error button"))');
@@ -273,6 +274,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(versionRecovered.items, 1);
     assert.equal(versionRecovered.errorGone, true);
 
+    await evalJson('document.querySelector("#workspace-nav [data-view=tasks]").click()');
     failSync = true;
     await evalJson('window.scrollTo(0, 0); document.getElementById("refresh").click();');
     await waitFor('Boolean(document.querySelector("#notice .notice-action"))');

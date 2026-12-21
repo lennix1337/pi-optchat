@@ -192,7 +192,7 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   const htmlRes = await f.request('/');
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
-  assert.match(html, /<section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas<\/h2><div id="task-list"><\/div><button id="more" hidden>Carregar mais tarefas<\/button><\/section>/);
+  assert.match(html, /<section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas<\/h2><div id="task-list"><\/div><button id="more" type="button" hidden>Carregar mais tarefas<\/button><\/section>/);
   assert.doesNotMatch(html, /<div id="task-list"[^>]*aria-label=/);
 
   const briefingRes = await f.request('/app/briefing.js');
@@ -204,6 +204,6 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   const appRes = await f.request('/app/app.js');
   assert.equal(appRes.status, 200);
   const appJs = await appRes.text();
-  assert.match(appJs, /\$\('#tasks-section'\)\.hidden = true;/);
-  assert.match(appJs, /\$\('#tasks-section'\)\.hidden = false;/);
+  assert.match(appJs, /panel\.hidden = panel\.dataset\.viewPanel !== activeView;/);
+  assert.match(html, /<section id="view-tasks"[^>]*data-view-panel="tasks"/);
 }));
