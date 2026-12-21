@@ -276,7 +276,7 @@ export default function optchat(host: ExtensionAPI) {
     catch { return undefined;   }
   };
   const approvals = registerEffectApprovals(pi, { contractDir: () => active?.dir, productionHosts: () => active?.config.productionHosts,
-    unattendedWake: () => !!heartbeat?.waking, runContext: () => runContext, agentAllows, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
+    unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', runContext: () => runContext, agentAllows, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
   onPending: (pending, session, gate) => {
     const request = { token: pending.token, summary: pending.summary, detail: pending.detail, label: pending.kind ?? pending.tool, expires: pending.expires };
     void slack.askApproval({ ...request, ...(pending.reason ? { reason: pending.reason } : {}), ...(pending.targets ? { targets: pending.targets } : {}),
@@ -832,7 +832,7 @@ export default function optchat(host: ExtensionAPI) {
         warn: text => ctx.ui.notify(text, 'warning'), note: text => ctx.ui.notify(text, 'info') }));
       const children = spanned('open:children', () => new Children(memory, ctx.modelRegistry, () => modelFor(config, 'subagent', main), () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}\n\n${renderOperationalContext(readOperationalState(join(dir, 'operational-state.json')))}`,
         deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, operations, recoveryEvent, recoveryIncident: sessionId => recoveryIncidents.get(sessionId), shells, events: pi.events,
-          unattendedWake: () => !!heartbeat?.waking, operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
+          unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
           route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run),
@@ -1190,8 +1190,7 @@ export default function optchat(host: ExtensionAPI) {
     const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
-      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()),
-        resumes: event.messageType === 'custom' && event.message.customType === RELOAD_RESUME };
+      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) };
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;

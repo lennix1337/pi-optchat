@@ -30,9 +30,7 @@ test('origin matrix: the kind comes from what the runtime observed, never from t
     ['patrol', derive({ source: 'worker', parent: person, patrol: true }, 'p1'), 'routine', 'act', /^terminal>p1$/],
     ['gitwatch with nothing before it', derive({ source: 'notice' }), 'unattended', undefined, /^notice$/],
     ['gitwatch continuing a person turn', derive({ source: 'notice', previous: person }), 'person', undefined, /^terminal$/],
-    ['gitwatch after the wake ended', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'unattended', undefined, /^notice$/],
-    ['reload continuing the wake that asked for it', derive({ source: 'notice', previous: derive({ source: 'wake' }), resumes: true }), 'person', undefined, /^wake$/],
-    ['reload continuation with nothing saved', derive({ source: 'notice', resumes: true }), 'unattended', undefined, /^notice$/],
+    ['gitwatch after a wake keeps its standing order and fence', derive({ source: 'notice', previous: derive({ source: 'wake' }) }), 'person', undefined, /^wake$/],
     ['routine handoff, default', derive({ source: 'handoff', delivered: true, ref: 'h1' }), 'routine', 'read', /^handoff:h1$/],
     ['routine handoff, act', derive({ source: 'handoff', delivered: true, ref: 'h2', routineAccess: 'act', scopes: ['memory'] }), 'routine', 'act', /^handoff:h2$/],
     ['handoff text the bridge never delivered', derive({ source: 'handoff', delivered: false, ref: 'h3', routineAccess: 'act' }), 'unattended', undefined, /^untrusted:/],
@@ -383,7 +381,7 @@ test('a notice with no context of its own continues the one the runtime saved, a
   assert.deepEqual(savedRunContext([entry(person), { type: 'message' }]), person);
   assert.equal(savedRunContext([{ type: 'message' }, entry({ kind: 'admin', scopes: [] })]), undefined, 'a malformed entry is not a context');
   assert.equal(derive({ source: 'notice', previous: savedRunContext([]) }).kind, 'unattended');
-  assert.equal(derive({ source: 'notice', previous: derive({ source: 'wake' }) }).kind, 'unattended', 'a report that arrives after the wake ended does not inherit the wake');
+  assert.equal(derive({ source: 'notice', previous: derive({ source: 'wake' }) }).sourceRef, 'wake', 'a gitwatch notice after a wake may merge under its standing order');
   assert.equal(derive({ source: 'notice', previous: derive({ source: 'terminal' }) }).kind, 'person');
 });
 
@@ -400,13 +398,12 @@ test('a worker started under a wake keeps write tools like one started by a pers
   } finally { await done(); }
 });
 
-test('a reload continuation reads the wake context from the saved branch, and only the one it continues', () => {
+test('a notice after a saved wake keeps the wake context, so gitwatch can merge and the wake fence still holds', () => {
   const wake = derive({ source: 'wake' });
   const branch = [{ type: 'custom', customType: RUN_CONTEXT, data: wake }];
-  const continued = derive({ source: 'notice', previous: savedRunContext(branch), resumes: true });
-  assert.equal(continued.kind, 'person');
-  assert.equal(continued.sourceRef, 'wake');
-  const gitwatch = derive({ source: 'notice', previous: savedRunContext(branch), resumes: false });
-  assert.equal(gitwatch.kind, 'unattended', 'a gitwatch notice after the saved wake does not inherit it');
-  assert.equal(derive({ source: 'notice', previous: savedRunContext([]), resumes: true }).kind, 'unattended', 'no saved context, nothing to continue');
+  const gitwatch = derive({ source: 'notice', previous: savedRunContext(branch) });
+  assert.equal(gitwatch.kind, 'person');
+  assert.equal(gitwatch.sourceRef, 'wake');
+  assert.equal(toolVerdict(gitwatch, 'bash', { command: 'gh pr merge 810 --squash --delete-branch' }).allow, true);
+  assert.equal(derive({ source: 'notice', previous: savedRunContext([]) }).kind, 'unattended', 'no saved context, nothing to continue');
 });

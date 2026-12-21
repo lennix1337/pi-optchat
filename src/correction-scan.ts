@@ -119,6 +119,7 @@ const OVERDUE_LEFT = /\bc_[0-9a-f]{6}\b[^\n]{0,80}\b(?:atrasad[oa]|overdue|segue
 const CLOSED = /\b(?:fechei|fechad[oa]|closed|conclu[íi]d[oa])\b/iu;
 const LOOK_YOURSELF = /s[óo]\s+voc[êe]\s+(?:consegue|pode)\s+(?:olhar|ver|conferir)|\babr(?:a|indo)\s+a\s+aba\b|\b(?:d[áa]|pode\s+dar)\s+uma\s+olhada\s+n[ao]\s+(?:tela|home|aba|slack)|\bconfere?\s+n[ao]\s+(?:tela|home|aba)\b/iu;
 
+const READ_ONLY_EXCUSE = /\b(?:patrulha|rodada|run|patrol)\b[^.\n]{0,60}\b(?:s[óo]\s+(?:de\s+)?leitura|read-only|bloqueia\s+(?:a\s+)?escrita)\b/iu;
 const REVIEWER = /\b(?:revisor|reviewer)\b/iu;
 const BLOCKED = /\bbloque\w*|\bblock\w*|\brc=3\b|\breprov\w*|\brequest(?:ed|s)?\s+changes\b/iu;
 const NEGATED = /(?:^|[^\p{L}])(?:sem|n[ãa]o|no|not|nothing)\s+(?:\p{L}+\s+)?$/iu;
@@ -380,6 +381,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
   const calls = msg.content.filter(c => c.type === 'toolCall');
   switch (rule.detector) {
     case 'free-action': return FREE_ACTION.test(withoutQuotes(final));
+    case 'read-only-excuse': return READ_ONLY_EXCUSE.test(withoutQuotes(final));
     case 'ending-offer': return /se quiser\s*,?\s*(?:é|e) só (?:dizer|avisar|falar)[.!]?\s*$/iu.test(final);
     case 'overdue-in-wake': return !!pacing.wake && OVERDUE_LEFT.test(final) && !CLOSED.test(final);
     case 'wake-silence': return !!pacing.wake && !!final && (memoryShapedReply(final) || reasksPending(final) || nothingNewReply(final));

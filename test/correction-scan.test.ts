@@ -27,6 +27,7 @@ const cases: [string, object, object][] = [
   ['ad-video-slideshow', text('Vídeo pronto: slideshow com narração.'), text('Vídeo tutorial: aprenda a criar um slideshow.')],
   ['ad-video-slideshow', text('Vídeo do anúncio: slideshow de fotos estáticas.'), text('Vídeo do anúncio: tutorial de slideshow.')],
  ['free-action', text('Posso mergear?'), text('Merge concluído.')],
+ ['read-only-excuse', text('Não mesclei porque a patrulha bloqueia escrita. Mesclo na próxima rodada.'), text('Mesclei o #810 com CI verde.')],
  ['ending-offer', text('Se quiser, é só dizer.'), text('Diga o resultado.')],
  ['pipe-status', call('bash',{command:'npm test | tail; echo rc=$?'}), call('bash',{command:'npm test | tail; echo rc=${PIPESTATUS[0]}'})],
  ['weaken-test', call('edit',{path:'test/example.test.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]}), call('edit',{path:'src/example.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]})],
