@@ -66,6 +66,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let lookupCommitted = false;
   let lookupCancelled = false;
   let cancelCommitted = false;
+  let lookupMismatch = false;
   let respondCancelled = false;
   let promptFetches = 0;
   let versionFetches = 0;
@@ -164,6 +165,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     }
     if (url.pathname.startsWith('/web/api/requests/')) {
       const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length)).replace(/\/cancel$/, '');
+      if (lookupMismatch) return json(200, { committed: true, entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'other-task', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, taskId: 'other-task' } } });
       if (lookupCommitted || (cancelCommitted && url.pathname.endsWith('/cancel'))) {
         return json(200, {
           committed: true,
@@ -499,6 +501,22 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     })`);
     assert.equal(afterCommittedDiscard.stored, null);
     assert.match(afterCommittedDiscard.noticeText, /confirmada/i);
+
+    cancelCommitted = false;
+    lookupMismatch = true;
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '88888888-8888-4888-8888-888888888888', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('/não corresponde/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    const afterMismatch = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      verifyDisabled: document.querySelector('#notice [data-recovery-action=verify]')?.disabled ?? null,
+    })`);
+    assert.notEqual(afterMismatch.stored, null, 'a mismatching answer keeps the marker');
+    assert.equal(afterMismatch.verifyDisabled, false, 'Verificar stays available after a mismatching answer');
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null

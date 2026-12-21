@@ -630,6 +630,8 @@ async function verifyPending({ manual = false } = {}) {
       renderedKey = undefined; render();
       return !uncertain();
     }
+    if (result.status === 'mismatch') notice('A resposta do serviço não corresponde à ação pendente. O marcador foi mantido. Verifique de novo.', verifyAction);
+    else if (manual) notice('Não foi possível confirmar no serviço. O marcador foi mantido. Verifique de novo.', verifyAction);
     return false;
   } catch (error) {
     if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
