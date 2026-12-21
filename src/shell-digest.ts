@@ -1,4 +1,4 @@
-const HEAD = /^\[shell [^\]]+\]\s*(.*)$/;
+import { SHELL_HEAD } from './message-kind.ts';
 const TAIL_LINES = 6, TAIL_CHARS = 600, TITLE_CHARS = 90;
 
 const slackSafe = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -8,7 +8,7 @@ const cut = (text: string, max: number) => [...text].length > max ? `${[...text]
 /** A shell end or alert notice, rewritten for a person on a phone: outcome, what it was, time, and the last few output lines. */
 export function shellDigest(text: string): string {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const head = HEAD.exec(lines[0] ?? '')?.[1] ?? '';
+  const head = SHELL_HEAD.exec(lines[0] ?? '')?.[1] ?? '';
   const alert = head.startsWith('alert:');
   const outputAt = lines.findIndex(line => /^Last output.*:$/.test(line));
   const meta = outputAt < 0 ? lines : lines.slice(0, outputAt);
