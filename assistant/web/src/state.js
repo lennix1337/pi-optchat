@@ -61,6 +61,13 @@ export class PanelState {
     this.after = after;
   }
 }
+/** The saved task must show the effect the pending mutation asked for, not just carry its request ID. */
+function sameContent(marker, task) {
+  const payload = marker.payload ?? {};
+  if (marker.action === 'transition' && payload.nextStatus !== undefined) return task?.status === payload.nextStatus;
+  if (marker.action === 'create' && typeof payload.title === 'string') return task?.title === payload.title.trim();
+  return true;
+}
 export class PanelLifecycle {
   constructor(profileId, storage) {
     this.profileId = profileId;
@@ -107,7 +114,7 @@ export class PanelLifecycle {
     }
     if (lookup?.committed === true) {
       const event = lookup.entry?.event;
-      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action) {
+      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action || !sameContent(current, lookup.entry.task)) {
         return { status: 'mismatch', marker: current };
       }
       this.clearMarker(current);

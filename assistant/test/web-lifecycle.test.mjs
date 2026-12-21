@@ -255,6 +255,25 @@ test('a committed entry of another operation or task is a mismatch and keeps the
   assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond') }).status, 'committed');
 });
 
+test('a committed entry with other content than the pending mutation is a mismatch and keeps the marker', async () => {
+  const stored = (operation, task) => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-c' } }, task: { taskId: 't-1', revision: 3, status: 'working', title: 'Enviar', ...task } });
+  const pending = async marker => {
+    const life = new PanelLifecycle('p', storage());
+    await assert.rejects(life.write({ requestId: 'req-c', ...marker }, async () => { throw Error('offline'); }, async () => {}));
+    return life;
+  };
+  const transition = await pending({ action: 'transition', taskId: 't-1', payload: { expectedRevision: 2, nextStatus: 'succeeded' } });
+  assert.equal(transition.reconcileLookup(transition.marker, { committed: true, entry: stored('transition', { status: 'failed' }) }).status, 'mismatch', 'another destination under the same ID is not this transition');
+  assert.equal(transition.marker?.requestId, 'req-c');
+  assert.equal(transition.reconcileLookup(transition.marker, { committed: true, entry: stored('transition', { status: 'succeeded' }) }).status, 'committed');
+  assert.equal(transition.marker, null);
+
+  const create = await pending({ action: 'create', payload: { title: '  Enviar  ', channelId: 'Pessoal' } });
+  const created = (title) => ({ ...stored('create', { title }), event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-c' } } });
+  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: created('Outro título') }).status, 'mismatch');
+  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: created('Enviar') }).status, 'committed');
+});
+
 test('a mismatch hands back the marker so the panel can dismiss the notice, and dismissing clears only that marker', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const life = new PanelLifecycle('p', storage());
