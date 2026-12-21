@@ -165,10 +165,11 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     }
     if (url.pathname.startsWith('/web/api/requests/')) {
       const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length)).replace(/\/cancel$/, '');
-      if (lookupMismatch) return json(200, { committed: true, entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'other-task', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, taskId: 'other-task' } } });
+      if (lookupMismatch) return json(200, { committed: true, body: 'mismatch', entry: { operation: 'respond', event: { sequence: 2, profileId: 'recovery-test', taskId: 'other-task', channelId: 'Operação', observedAt: '2026-12-20T12:01:00.000Z', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId }, evidence: { kind: 'observed', reference: 'web-panel' } }, task: { ...task, taskId: 'other-task' } } });
       if (lookupCommitted || (cancelCommitted && url.pathname.endsWith('/cancel'))) {
         return json(200, {
           committed: true,
+          body: 'match',
           entry: {
             operation: 'respond',
             event: {

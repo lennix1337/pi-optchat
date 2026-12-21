@@ -61,12 +61,12 @@ export class PanelState {
     this.after = after;
   }
 }
-function sameContent(marker, { event, task }) {
-  const payload = marker.payload ?? {};
-  if (payload.channelId !== undefined && event.channelId !== payload.channelId) return false;
-  if (marker.action === 'transition' && payload.nextStatus !== undefined) return task?.status === payload.nextStatus;
-  if (marker.action === 'create' && typeof payload.title === 'string') return task?.title === payload.title.trim();
-  return true;
+export async function mutationHash(marker) {
+  const body = marker.payload ?? {};
+  const keys = Object.keys(body).filter(key => key !== 'requestId').sort();
+  const canonical = JSON.stringify([marker.action, marker.taskId ?? null, keys.map(key => [key, body[key]])]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 export class PanelLifecycle {
   constructor(profileId, storage) {
@@ -100,12 +100,6 @@ export class PanelLifecycle {
     if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) return false;
     this.storage.removeItem(this.key); this.marker = null; return true;
   }
-  reconcile(entries) {
-    this.refreshMarker();
-    if (!this.marker) return false;
-    const found = entries.some(({ event }) => event.profileId === this.profileId && event.source?.sourceEventId === this.marker.requestId && (!this.marker.taskId || event.taskId === this.marker.taskId));
-    return found && this.clearMarker();
-  }
   reconcileLookup(expected, lookup) {
     this.refreshMarker();
     const current = this.marker;
@@ -114,11 +108,12 @@ export class PanelLifecycle {
     }
     if (lookup?.committed === true) {
       const event = lookup.entry?.event;
-      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action || !sameContent(current, lookup.entry)) {
-        return { status: 'mismatch', marker: current };
+      const ours = event?.profileId === this.profileId && event.source?.sourceEventId === current.requestId;
+      if (lookup.body === 'match' && ours) {
+        this.clearMarker(current);
+        return { status: 'committed', entry: lookup.entry };
       }
-      this.clearMarker(current);
-      return { status: 'committed', entry: lookup.entry };
+      return { status: lookup.body === 'mismatch' || !ours ? 'mismatch' : 'unknown', marker: current };
     }
     if (lookup?.committed === false && lookup.cancelled === true) return { status: 'cancelled', marker: current };
     if (lookup?.committed === false) return { status: 'absent', marker: current };
@@ -184,10 +179,6 @@ export async function coordinatedWrite(lifecycle, locks, marker, send, history) 
     if (!lock) throw new Error('panel busy');
     return lifecycle.write(marker, send, history);
   });
-}
-export async function coordinatedReconcile(lifecycle, locks, entries) {
-  if (!locks?.request) return false;
-  return locks.request(lifecycle.key, { ifAvailable: true }, lock => lock ? lifecycle.reconcile(entries) : false);
 }
 export async function coordinatedVerify(lifecycle, locks, lookup) {
   if (!locks?.request) throw new Error('coordination unavailable');

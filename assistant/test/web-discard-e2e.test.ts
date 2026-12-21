@@ -105,6 +105,32 @@ test('real browser against the real service: Descartar cancels the original requ
     assert.equal(late.status, 409);
     assert.deepEqual(late.body, { error: 'Cancelled', cancelled: true });
     assert.equal(store.eventBySourceId(requestId), null, 'the late original POST created no task');
+
+    const pendingKey = 'assistant-panel-pending:discard-e2e';
+    const lost = await evaluate('window.__lost');
+    const savedRequest = (id: string, title: string) => evaluate(`(async () => {
+      const response = await fetch(${JSON.stringify(lost.url)}, { ...${JSON.stringify(lost.init)}, body: JSON.stringify({ requestId: ${JSON.stringify(id)}, title: ${JSON.stringify(title)}, channelId: 'Pessoal' }) });
+      return response.status;
+    })()`);
+    const reloadWithMarker = async (id: string, title: string) => {
+      await evaluate(`localStorage.setItem(${JSON.stringify(pendingKey)}, ${JSON.stringify(JSON.stringify({ requestId: id, action: 'create', path: '/web/api/tasks', payload: { channelId: 'Pessoal', title } }))})`);
+      await send('Page.reload');
+      await waitFor('!document.querySelector("#workspace").hidden');
+    };
+    const mismatchId = crypto.randomUUID();
+    assert.equal(await savedRequest(mismatchId, 'Título gravado'), 200);
+    await reloadWithMarker(mismatchId, 'Outro título');
+    await waitFor('/para outra operação/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.notEqual(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'a body mismatch keeps the marker');
+    await evaluate('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('/NÃO foi aplicada/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.equal(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'Descartar aviso clears the marker');
+
+    const matchId = crypto.randomUUID();
+    assert.equal(await savedRequest(matchId, 'Título igual'), 200);
+    await reloadWithMarker(matchId, 'Título igual');
+    await waitFor('/confirmada no serviço/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.equal(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'a matching body confirms and clears the marker');
   } finally {
     socket?.close();
     if (chrome.exitCode === null) { chrome.kill(); await once(chrome, 'exit'); }

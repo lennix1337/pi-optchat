@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Event } from '../contracts/events.ts';
 import type { Task, TaskStatus } from '../contracts/tasks.ts';
-import { boundedText, oneOf, positive, text } from '../contracts/validation.ts';
+import { boundedText, oneOf, optionalFields, positive, text } from '../contracts/validation.ts';
 import { RequestCancelled, type TaskStore } from '../store/db.ts';
 import type { TaskPrompt } from '../runtime/task-executor.ts';
 import type { StoredBriefings } from '../briefing/view.ts';
@@ -32,6 +32,11 @@ export const operatorTransitions: Readonly<Record<TaskStatus, readonly TaskStatu
 const statuses = oneOf('suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled', 'resolved');
 const requestId = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const channel = boundedText(80);
+const bodyHash = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+function mutationHash(operation: string, taskId: string | null, body: Record<string, unknown>): string {
+  const keys = Object.keys(body).filter(key => key !== 'requestId').sort();
+  return createHash('sha256').update(JSON.stringify([operation, taskId, keys.map(key => [key, body[key]])])).digest('hex');
+}
 const cookieName = 'assistant_session';
 const idleMs = 2 * 60 * 60 * 1000;
 const absoluteMs = 12 * 60 * 60 * 1000;
@@ -223,12 +228,14 @@ export class WebChannel {
     }
     const requestLookup = /^\/web\/api\/requests\/([^/]+)$/.exec(url.pathname);
     if (req.method === 'GET' && requestLookup) {
-      query(url, []);
+      query(url, ['hash']);
+      const hash = url.searchParams.get('hash');
+      if (hash !== null && !bodyHash(hash)) throw new BadRequest();
       let id: string;
       try { id = decodeURIComponent(requestLookup[1]); } catch (error) { if (error instanceof URIError) throw new BadRequest(); throw error; }
       if (!requestId(id)) throw new BadRequest();
       const entry = this.store.eventBySourceId(id);
-      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null, ...(this.store.isRequestCancelled(id) ? { cancelled: true } : {}) }, securityHeaders); return;
+      send(res, 200, entry ? { committed: true, entry, body: this.store.bodyMatch(id, hash) } : { committed: false, entry: null, ...(this.store.isRequestCancelled(id) ? { cancelled: true } : {}) }, securityHeaders); return;
     }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
@@ -243,19 +250,19 @@ export class WebChannel {
       send(res, 401, { error: 'Unauthorized' }, securityHeaders); return;
     }
     if (cancelling) {
-      shape(body, {});
+      shape(body, optionalFields(body, { bodyHash }));
       let cancelId: string;
       try { cancelId = decodeURIComponent(cancelling[1]); } catch (error) { if (error instanceof URIError) throw new BadRequest(); throw error; }
       if (!requestId(cancelId)) throw new BadRequest();
       const entry = this.store.cancelRequest(cancelId);
-      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null, cancelled: true }, securityHeaders); return;
+      send(res, 200, entry ? { committed: true, entry, body: this.store.bodyMatch(cancelId, (body as { bodyHash?: string }).bodyHash ?? null) } : { committed: false, entry: null, cancelled: true }, securityHeaders); return;
     }
     if (url.pathname === '/web/api/tasks') {
       shape(body, { requestId, title: boundedText(200), channelId: channel });
       const input = body as { requestId: string; title: string; channelId: string };
       const task: Task = { version: 1, profileId: this.profileId, taskId: randomUUID(), title: input.title.trim(), status: 'queued', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: input.requestId };
       try {
-        send(res, 200, mutation(() => this.store.create(task, this.event(task.taskId, input, session))), securityHeaders);
+        send(res, 200, mutation(() => this.store.create(task, this.event(task.taskId, input, session), mutationHash('create', null, input))), securityHeaders);
       } catch (error) {
         if (error instanceof Conflict) {
           const existing = this.store.eventBySourceId(input.requestId)?.task ?? null;
@@ -277,14 +284,14 @@ export class WebChannel {
         if (current.revision !== input.expectedRevision) { send(res, 409, { error: 'Conflict', task: current }, securityHeaders); return; }
         throw new BadRequest();
       }
-      const result = this.conflictWithTask(res, id, () => this.store.transition(id, input.expectedRevision, input.nextStatus, this.event(id, input, session)));
+      const result = this.conflictWithTask(res, id, () => this.store.transition(id, input.expectedRevision, input.nextStatus, this.event(id, input, session), mutationHash('transition', id, input)));
       if (result) send(res, 200, result, securityHeaders);
       return;
     }
     shape(body, { requestId, revision: positive, inputRevision: positive, text: boundedText(4000), channelId: channel });
     const input = body as { requestId: string; revision: number; inputRevision: number; text: string; channelId: string };
     const response = { version: 1 as const, profileId: this.profileId, taskId: id, revision: input.revision, inputRevision: input.inputRevision, text: input.text };
-    const result = this.conflictWithTask(res, id, () => this.store.respond(response, this.event(id, input, session)));
+    const result = this.conflictWithTask(res, id, () => this.store.respond(response, this.event(id, input, session), mutationHash('respond', id, input)));
     if (result) send(res, 200, result, securityHeaders);
   }
   /** The question bound to the task's current revision and input request; a click answers only that one. */

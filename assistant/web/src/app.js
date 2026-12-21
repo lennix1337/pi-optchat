@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, coordinatedVerify, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -217,9 +217,9 @@ async function sync(manual = false) {
     for (const task of page.tasks) state.upsert(task);
     state.seedChannels(page.channels);
     lifecycle.pollPage(page.nextCursor);
-    const reconciled = await events();
-    const verified = !reconciled && uncertain() ? await verifyPending({ manual: false }) : false;
-    if (manual && !uncertain() && !reconciled && !verified) notice('');
+    await events();
+    const verified = uncertain() ? await verifyPending({ manual: false }) : false;
+    if (manual && !uncertain() && !verified) notice('');
     $('#create-form button').disabled = uncertain() || mutationPending;
     $('#connection').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR')} · evento ${state.after}`;
     const previousConnection = connectionState;
@@ -247,15 +247,8 @@ async function sync(manual = false) {
 async function events() {
   const entries = await request(`/web/api/events?after=${state.after}&limit=100`);
   state.apply(entries);
-  const reconciled = await coordinatedReconcile(lifecycle, navigator.locks, state.events);
-  if (reconciled) {
-    verifiedAbsentRequestId = null; pendingReason = '';
-    notice('A ação anterior foi encontrada no histórico. Confira o resultado antes de continuar.');
-    $('#create-form button').disabled = mutationPending;
-  }
   $('#more-events').hidden = entries.length < 100;
   renderEvidence();
-  return reconciled;
 }
 function projectOptions() {
   const field = $('#project-field');
@@ -594,12 +587,15 @@ async function mutate(path, input) {
   }
   return confirmed;
 }
+async function lookupRequest(marker) {
+  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}?hash=${await mutationHash(marker)}`);
+}
 async function verifyPending({ manual = false } = {}) {
   if (!state || !lifecycle || verifying || mutationPending || !uncertain()) return false;
   verifying = true;
   if (manual) document.querySelectorAll('#notice .notice-action').forEach(button => { button.disabled = true; });
   try {
-    const result = await coordinatedVerify(lifecycle, navigator.locks, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}`));
+    const result = await coordinatedVerify(lifecycle, navigator.locks, lookupRequest);
     if (result.status === 'committed') {
       verifiedAbsentRequestId = null; pendingReason = '';
       if (result.entry?.task) state.upsert(result.entry.task);
@@ -673,7 +669,7 @@ async function replayPending(shown) {
   mutationPending = true;
   document.querySelectorAll('.task-actions button, .response-form button, #create-form button, #notice .notice-action').forEach(button => { button.disabled = true; });
   try {
-    const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}`));
+    const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events, lookupRequest);
     verifiedAbsentRequestId = null; pendingReason = '';
     state.upsert(result.task);
     if (expected.action === 'respond' && expected.taskId) lifecycle.clearDraft(expected.taskId);
@@ -745,7 +741,7 @@ async function discardPending(shown) {
     return false;
   }
   try {
-    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, {}));
+    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, async marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, { bodyHash: await mutationHash(marker) }));
     if (result.status === 'discarded') {
       verifiedAbsentRequestId = null; pendingReason = '';
       notice('Ação pendente descartada. O serviço recusará o envio original se ele chegar depois. O painel foi destravado.');

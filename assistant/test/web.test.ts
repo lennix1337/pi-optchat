@@ -6,6 +6,7 @@ import { TaskStore } from '../src/store/db.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import type { Event } from '../src/contracts/events.ts';
 import type { PromptSource } from '../src/channels/web.ts';
+import { mutationHash } from '../web/src/state.js';
 
 const token = 'disposable-web-test-token';
 async function fixture(fn: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>, prompt?: PromptSource) {
@@ -243,6 +244,54 @@ test('POST /web/api/requests/:requestId/cancel records the request as cancelled,
   assert.equal(body.committed, true, 'a request that already committed cannot be cancelled');
   assert.equal(body.cancelled, undefined);
   assert.equal(body.entry.task.taskId, task.taskId);
+}));
+
+test('a request lookup answers match, mismatch or unknown for the full mutation body and never returns its text', async () => fixture(async f => {
+  const session = await f.login();
+  const authHeaders = { cookie: session.cookie };
+  const postHeaders = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
+  const create = { channelId: 'Pessoal', title: 'Verificar envio' };
+  const createId = randomUUID();
+  const created = await f.request('/web/api/tasks', { method: 'POST', headers: postHeaders, body: JSON.stringify({ requestId: createId, ...create }) });
+  const task = await created.json() as { taskId: string };
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const reply = { channelId: 'Pessoal', revision: 3, inputRevision: 2, text: 'PRIVATE-HASH-CANARY' };
+  const respondId = randomUUID();
+  const responded = await f.request(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, { method: 'POST', headers: postHeaders, body: JSON.stringify({ requestId: respondId, ...reply }) });
+  assert.equal(responded.status, 200);
+
+  type Marker = { action: string; taskId?: string; payload: Record<string, unknown> };
+  const lookup = async (id: string, marker: Marker | null) => {
+    const hash = marker ? `?hash=${await mutationHash(marker)}` : '';
+    const res = await f.request(`/web/api/requests/${id}${hash}`, { headers: authHeaders });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.doesNotMatch(text, /PRIVATE-HASH-CANARY/);
+    return (JSON.parse(text) as { body?: string }).body;
+  };
+  const answer: Marker = { action: 'respond', taskId: task.taskId, payload: reply };
+  assert.equal(await lookup(respondId, answer), 'match');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, text: 'another reply' } }), 'mismatch', 'same ID, task and channel, different text');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, channelId: 'Operação' } }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, payload: { ...reply, inputRevision: 1 } }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, taskId: 'other-task' }), 'mismatch');
+  assert.equal(await lookup(respondId, { ...answer, action: 'transition' }), 'mismatch');
+  assert.equal(await lookup(respondId, null), 'unknown', 'without a client hash the service cannot confirm');
+  assert.equal(await lookup(createId, { action: 'create', payload: create }), 'match');
+  assert.equal(await lookup(createId, { action: 'create', payload: { ...create, title: 'Outro título' } }), 'mismatch');
+  assert.equal(await lookup(createId, { action: 'create', payload: { ...create, channelId: 'Operação' } }), 'mismatch');
+  assert.equal((await f.request(`/web/api/requests/${respondId}?hash=not-a-hash`, { headers: authHeaders })).status, 400);
+
+  const cancel = async (marker: Marker) => {
+    const res = await f.request(`/web/api/requests/${respondId}/cancel`, { method: 'POST', headers: postHeaders, body: JSON.stringify({ bodyHash: await mutationHash(marker) }) });
+    assert.equal(res.status, 200);
+    return await res.json() as { committed: boolean; body?: string };
+  };
+  const wrong = await cancel({ ...answer, payload: { ...reply, text: 'another reply' } });
+  assert.equal(wrong.committed, true, 'a committed request cannot be cancelled');
+  assert.equal(wrong.body, 'mismatch');
+  assert.equal((await cancel(answer)).body, 'match');
 }));
 
 function contrastRatio(hexA: string, hexB: string): number {

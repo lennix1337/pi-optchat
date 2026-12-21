@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coordinatedDiscard, coordinatedDiscardIfAbsent, coordinatedReconcile, coordinatedReplay, coordinatedVerify, coordinatedWrite, PanelLifecycle } from '../web/src/state.js';
+import { coordinatedDiscard, coordinatedDiscardIfAbsent, coordinatedReplay, coordinatedVerify, coordinatedWrite, mutationHash, PanelLifecycle } from '../web/src/state.js';
 
 function storage() {
   const data = new Map();
@@ -13,14 +13,18 @@ test('confirmed write stays confirmed when history fails', async () => {
   assert.equal(result.task.taskId, 't'); assert.ok(result.historyError); assert.equal(life.marker, null);
 });
 
-test('uncertain marker is persisted before dispatch and only matching journal clears it after reload', async () => {
+test('uncertain marker is persisted before dispatch and only a matching body confirms it after reload', async () => {
   const store = storage(); const life = new PanelLifecycle('p', store);
   await assert.rejects(life.write({ requestId: 'r', taskId: 't', action: 'respond' }, async () => {
     assert.match([...store.data.values()][0], /"requestId":"r"/); throw Error('timeout');
   }, async () => {}));
   const restored = new PanelLifecycle('p', store);
-  assert.equal(restored.reconcile([{ event: { profileId: 'p', taskId: 'other', source: { sourceEventId: 'r' } } }]), false);
-  assert.equal(restored.reconcile([{ event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'r' } } }]), true);
+  const entry = { operation: 'respond', event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'r' } }, task: { taskId: 't' } };
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'mismatch' }).status, 'mismatch');
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'unknown' }).status, 'unknown');
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry }).status, 'unknown', 'a service that sends no verdict confirms nothing');
+  assert.equal(store.data.size, 1);
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'match' }).status, 'committed');
   assert.equal(store.data.size, 0);
 });
 
@@ -33,7 +37,7 @@ test('storage failure prevents dispatch and pending writes cannot be replayed; s
   await assert.rejects(life.write({ requestId: 'r', action: 'create' }, async () => { throw Error('timeout'); }, async () => {}));
   await assert.rejects(life.write({ requestId: 's', action: 'create' }, async () => { sent++; }, async () => {}), /pending/);
   assert.equal(sent, 0);
-  life.reconcile([{ event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'r' } } }]);
+  life.clearMarker();
   await assert.rejects(life.write({ requestId: 's', action: 'respond', taskId: 't' }, async () => { throw Object.assign(Error('stale'), { status: 409 }); }, async () => {}), /stale/);
   assert.equal(life.marker, null);
 });
@@ -52,13 +56,12 @@ test('a stale tab never removes a newer marker and observes another tab’s reco
   const lost = async () => { throw Error('lost'); };
   await assert.rejects(first.write({ requestId: 'A', action: 'create' }, lost, async () => {}));
   const stale = new PanelLifecycle('p', store);
-  const entryA = { event: { profileId: 'p', taskId: 'ta', source: { sourceEventId: 'A' } } };
-  assert.equal(first.reconcile([entryA]), true);
+  assert.equal(first.clearMarker(), true);
   await assert.rejects(first.write({ requestId: 'B', action: 'create' }, lost, async () => {}));
-  assert.equal(stale.reconcile([entryA]), false);
+  assert.equal(stale.clearMarker(), false);
   assert.equal(JSON.parse(store.getItem(first.key)).requestId, 'B');
-  first.reconcile([{ event: { profileId: 'p', taskId: 'tb', source: { sourceEventId: 'B' } } }]);
-  stale.reconcile([]); assert.equal(stale.marker, null);
+  first.clearMarker();
+  stale.refreshMarker(); assert.equal(stale.marker, null);
 });
 
 test('proven pre-mutation HTTP refusals clear a marker, but 500 and transport failures do not', async () => {
@@ -83,19 +86,12 @@ test('cross-tab lock admission rejects unavailable or held locks before dispatch
   assert.equal(result.task.taskId, 't'); assert.equal(sent, 1);
 });
 
-test('reconciliation uses the same profile lock and cannot remove a replacement identity', async () => {
+test('clearing a marker cannot remove a replacement identity', async () => {
   const store = storage(); const life = new PanelLifecycle('p', store);
   await assert.rejects(life.write({ requestId: 'A', action: 'create' }, async () => { throw Error('lost'); }, async () => {}));
-  const entry = { event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'A' } } };
-  const busy = { request: async (name, options, callback) => { assert.equal(name, life.key); assert.equal(options.ifAvailable, true); return callback(null); } };
-  assert.equal(await coordinatedReconcile(life, busy, [entry]), false);
-  assert.equal(JSON.parse(store.getItem(life.key)).requestId, 'A');
   const expected = life.marker;
   store.setItem(life.key, JSON.stringify({ requestId: 'B', action: 'create' }));
   assert.equal(life.clearMarker(expected), false);
-  assert.equal(JSON.parse(store.getItem(life.key)).requestId, 'B');
-  const free = { request: async (name, options, callback) => callback({ name }) };
-  assert.equal(await coordinatedReconcile(life, free, [entry]), false);
   assert.equal(JSON.parse(store.getItem(life.key)).requestId, 'B');
 });
 
@@ -137,6 +133,7 @@ test('pending action details persist across reloads and coordinatedVerify resolv
 
   const mismatched = await coordinatedVerify(reloaded, free, async () => ({
     committed: true,
+    body: 'match',
     entry: { event: { profileId: 'other', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1' } },
   }));
   assert.equal(mismatched.status, 'mismatch');
@@ -144,6 +141,7 @@ test('pending action details persist across reloads and coordinatedVerify resolv
 
   const committed = await coordinatedVerify(reloaded, free, async () => ({
     committed: true,
+    body: 'match',
     entry: { operation: 'respond', event: { profileId: 'p', taskId: 't-1', channelId: 'panel', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1', revision: 3, status: 'working' } },
   }));
   assert.equal(committed.status, 'committed');
@@ -198,7 +196,7 @@ test('a 409 on replay clears the marker only after a lookup shows no other opera
   const entry = (operation, taskId = 't-1') => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-9' } }, task: { taskId, revision: 3, status: 'working' } });
 
   const other = await pending();
-  await assert.rejects(coordinatedReplay(other, free, other.marker, conflict, async () => {}, async () => ({ committed: true, entry: entry('transition') })), /unverified/);
+  await assert.rejects(coordinatedReplay(other, free, other.marker, conflict, async () => {}, async () => ({ committed: true, body: 'mismatch', entry: entry('transition') })), /unverified/);
   assert.equal(other.marker?.requestId, 'req-9', 'a different operation under the same ID keeps the marker');
 
   const offline = await pending();
@@ -206,7 +204,7 @@ test('a 409 on replay clears the marker only after a lookup shows no other opera
   assert.equal(offline.marker?.requestId, 'req-9');
 
   const same = await pending();
-  assert.equal((await coordinatedReplay(same, free, same.marker, conflict, async () => {}, async () => ({ committed: true, entry: entry('respond') }))).task.taskId, 't-1');
+  assert.equal((await coordinatedReplay(same, free, same.marker, conflict, async () => {}, async () => ({ committed: true, body: 'match', entry: entry('respond') }))).task.taskId, 't-1');
   assert.equal(same.marker, null, 'the same operation already saved confirms the work');
 
   const refused = await pending();
@@ -245,44 +243,43 @@ test('a lookup that reports the request as cancelled is its own status, never ab
   assert.equal(life.reconcileLookup(life.marker, { committed: false, entry: null }).status, 'absent');
 });
 
-test('a committed entry of another operation or task is a mismatch and keeps the marker', async () => {
-  const life = new PanelLifecycle('p', storage());
-  await assert.rejects(life.write({ requestId: 'req-1', action: 'respond', taskId: 't-1' }, async () => { throw Error('offline'); }, async () => {}));
-  const entry = (operation, taskId = 't-1') => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId, revision: 3, status: 'working' } });
-  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('transition') }).status, 'mismatch');
-  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond', 't-2') }).status, 'mismatch');
-  assert.ok(life.marker, 'the marker survives both mismatches');
-  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond') }).status, 'committed');
-});
-
-test('a committed entry with other content than the pending mutation is a mismatch and keeps the marker', async () => {
-  const stored = (operation, task) => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-c' } }, task: { taskId: 't-1', revision: 3, status: 'working', title: 'Enviar', ...task } });
-  const pending = async marker => {
+test('the service compares the full mutation body: same ID, task and channel with different reply text is a mismatch that keeps the marker and the draft', async () => {
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const task = { taskId: 't-1', revision: 3, inputRevision: 2 };
+  const sent = { requestId: 'req-t', action: 'respond', taskId: 't-1', path: '/web/api/tasks/t-1/respond', payload: { channelId: 'panel', revision: 3, inputRevision: 2, text: 'texto pendente' } };
+  const recorded = async text => mutationHash({ ...sent, payload: { ...sent.payload, text } });
+  const service = recordedText => async marker => ({
+    committed: true,
+    body: await mutationHash(marker) === await recorded(recordedText) ? 'match' : 'mismatch',
+    entry: { operation: 'respond', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-t' } }, task: { taskId: 't-1', revision: 4, status: 'working' } },
+  });
+  const pending = async () => {
     const life = new PanelLifecycle('p', storage());
-    await assert.rejects(life.write({ requestId: 'req-c', ...marker }, async () => { throw Error('offline'); }, async () => {}));
+    life.saveDraft(task, 'texto pendente');
+    await assert.rejects(life.write(sent, async () => { throw Error('offline'); }, async () => {}));
     return life;
   };
-  const transition = await pending({ action: 'transition', taskId: 't-1', payload: { expectedRevision: 2, nextStatus: 'succeeded' } });
-  assert.equal(transition.reconcileLookup(transition.marker, { committed: true, entry: stored('transition', { status: 'failed' }) }).status, 'mismatch', 'another destination under the same ID is not this transition');
-  assert.equal(transition.marker?.requestId, 'req-c');
-  assert.equal(transition.reconcileLookup(transition.marker, { committed: true, entry: stored('transition', { status: 'succeeded' }) }).status, 'committed');
-  assert.equal(transition.marker, null);
 
-  const create = await pending({ action: 'create', payload: { title: '  Enviar  ', channelId: 'Pessoal' } });
-  const created = (title) => ({ ...stored('create', { title }), event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-c' } } });
-  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: created('Outro título') }).status, 'mismatch');
-  const otherChannel = { ...created('Enviar'), event: { ...created('Enviar').event, channelId: 'Operação' } };
-  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: otherChannel }).status, 'mismatch', 'the same title in another channel is not this creation');
-  assert.equal(create.marker?.requestId, 'req-c');
-  const samePlace = { ...created('Enviar'), event: { ...created('Enviar').event, channelId: 'Pessoal' } };
-  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: samePlace }).status, 'committed');
+  const other = await pending();
+  const verdict = await coordinatedVerify(other, free, service('outro texto'));
+  assert.equal(verdict.status, 'mismatch');
+  assert.equal(other.marker?.requestId, 'req-t', 'the marker stays');
+  assert.equal(other.draft(task).text, 'texto pendente', 'the draft stays');
+
+  const same = await pending();
+  assert.equal((await coordinatedVerify(same, free, service('texto pendente'))).status, 'committed');
+  assert.equal(same.marker, null);
+
+  const noVerdict = await pending();
+  assert.equal((await coordinatedVerify(noVerdict, free, async () => ({ committed: true, body: 'unknown', entry: { operation: 'respond', event: { profileId: 'p', source: { sourceEventId: 'req-t' } }, task } }))).status, 'unknown');
+  assert.equal(noVerdict.marker?.requestId, 'req-t');
 });
 
 test('a mismatch hands back the marker so the panel can dismiss the notice, and dismissing clears only that marker', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const life = new PanelLifecycle('p', storage());
   await assert.rejects(life.write({ requestId: 'req-m', action: 'respond', taskId: 't-1' }, async () => { throw Error('offline'); }, async () => {}));
-  const taken = { committed: true, entry: { operation: 'transition', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-m' } }, task: { taskId: 't-1', revision: 3, status: 'working' } } };
+  const taken = { committed: true, body: 'mismatch', entry: { operation: 'transition', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-m' } }, task: { taskId: 't-1', revision: 3, status: 'working' } } };
   const verified = await coordinatedVerify(life, free, async () => taken);
   assert.equal(verified.status, 'mismatch');
   assert.equal(verified.marker?.requestId, 'req-m', 'a mismatch carries the marker it refers to');
@@ -311,7 +308,7 @@ test('discard asks the service to cancel the request under the lock and keeps th
 
   const committed = await pending();
   const entry = { operation: 'create', event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'req-d' } }, task: { taskId: 't' } };
-  assert.equal((await coordinatedDiscardIfAbsent(committed, free, committed.marker, async () => ({ committed: true, entry }))).status, 'committed');
+  assert.equal((await coordinatedDiscardIfAbsent(committed, free, committed.marker, async () => ({ committed: true, body: 'match', entry }))).status, 'committed');
   assert.equal(committed.marker, null);
 
   const unknown = await pending();
