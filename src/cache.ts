@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { COLD_LONG_MS, COLD_MS, isView } from './memory.ts';
 import { STATUS_NOTE } from './prompts.ts';
+import { record } from './record.ts';
 
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+export { record };
 /** A list of strings (digests, patterns, argv) read back from JSON. */
 export const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 

@@ -4,6 +4,7 @@ import { freemem, totalmem, uptime } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { MachineNow } from './machine-sense.ts';
 import type { Facts, Load, QuotaAccount, Reboot, Sources } from './situation.ts';
+import { asRecord } from './record.ts';
 
 
 
@@ -59,15 +60,14 @@ const encoded = (script: string) => Buffer.from(script, 'utf16le').toString('bas
 
 
 const windowLabel = (seconds: unknown) => typeof seconds !== 'number' || !(seconds > 0) ? '?' : seconds % 86_400 === 0 ? `${seconds / 86_400}d` : `${Math.round(seconds / 3_600)}h`;
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** The windows pi-multi-account measured per provider (primary: hours, secondary: days) and any cooldown it set. A key-billed plan has no window. */
 export function parseQuota(state: unknown, now: number): QuotaAccount[] {
-  const data = record(state), usage = record(data.usageByProvider), cooldowns = record(data.exhaustedUntilByProvider);
+  const data = asRecord(state), usage = asRecord(data.usageByProvider), cooldowns = asRecord(data.exhaustedUntilByProvider);
   return Object.entries(usage).flatMap(([id, value]) => {
-    const entry = record(value);
+    const entry = asRecord(value);
     const windows = (['primary', 'secondary'] as const).flatMap(name => {
-      const w = record(entry[name]);
+      const w = asRecord(entry[name]);
       return typeof w.usedPercent === 'number' ? [{ label: windowLabel(w.windowSeconds), used: w.usedPercent, ...typeof w.resetAt === 'number' ? { resetAt: w.resetAt } : {} }] : [];
     });
     const until = cooldowns[id];
@@ -81,7 +81,7 @@ export function parseQuota(state: unknown, now: number): QuotaAccount[] {
 /** pi-gitwatch's own failure counter: GitHub is out when at least half of the watched repos failed its notice threshold in a row. */
 export const GITWATCH_FAILURES = 3;
 export function parseGitwatch(state: unknown): NonNullable<Facts['github']> | undefined {
-  const repos = Object.values(record(record(state).repos)).map(record);
+  const repos = Object.values(asRecord(asRecord(state).repos)).map(asRecord);
   if (!repos.length) return undefined;
   const failing = repos.filter(r => typeof r.failures === 'number' && r.failures >= GITWATCH_FAILURES);
   const polls = repos.map(r => r.lastPoll).filter((t): t is number => typeof t === 'number');

@@ -6,6 +6,7 @@ import type { Economy } from './quota-economy.ts';
 import { paceText, type PaceForecast } from './quota-pace.ts';
 import { safeIdentifier } from './diagnostic-metadata.ts';
 import { isCodexAccount, type CodexLogin, type CodexLogins } from './codex-home-login.ts';
+import { asRecord } from './record.ts';
 
 /**
  * Commands the operator sends from a remote channel (Slack today, any other channel later) and that the extension
@@ -46,14 +47,13 @@ export interface CommandState {
 export type CommandResult = { text: string; choices?: readonly string[]; confirm?: { summary: string; apply: () => Promise<string> } };
 export interface RemoteCommand { name: string; aliases: readonly string[]; summary: string; run(state: CommandState, arg: string): CommandResult | Promise<CommandResult> }
 
-const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const refName = (m: ModelRef) => `${m.provider}/${m.id}`;
 
-const quotaLines = (state: CommandState): string[] => accountLines(record(state.failover()), state.now(), state.economy?.());
+const quotaLines = (state: CommandState): string[] => accountLines(asRecord(state.failover()), state.now(), state.economy?.());
 
 function lastSwitch(state: CommandState): string | undefined {
-  const list = record(state.failover()).lastSwitches;
-  const last = Array.isArray(list) ? record(list[0]) : {};
+  const list = asRecord(state.failover()).lastSwitches;
+  const last = Array.isArray(list) ? asRecord(list[0]) : {};
   if (typeof last.to !== 'string' || typeof last.at !== 'number') return undefined;
   return `última troca: ${last.to} (${brasiliaDayTime(last.at)})`;
 }
@@ -128,7 +128,7 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
       const by = new Map<string, string[]>();
       for (const m of all) by.set(m.provider, [...by.get(m.provider) ?? [], m.id]);
       const failover = state.failover();
-      const recordedAuth = record(record(failover).authTypeByProvider);
+      const recordedAuth = asRecord(asRecord(failover).authTypeByProvider);
       const lines = [...by].map(([provider, ids]) => {
         const raw = recordedAuth[provider];
         const tag = raw === 'oauth' || raw === 'api_key' ? authTag(raw) : '';
@@ -197,7 +197,7 @@ function loginText(login: CodexLogin | undefined, now: number, rejected: boolean
 function knownCodexAccounts(state: CommandState, failover: Record<string, unknown>, logins?: CodexLogins): Set<string> {
   if (!logins) return new Set();
   const ids = [...logins.keys(), ...state.models().map(m => m.provider), state.model()?.split('/')[0] ?? ''];
-  for (const key of ['usageByProvider', 'exhaustedUntilByProvider', 'authTypeByProvider', 'invalidatedByProvider']) ids.push(...Object.keys(record(failover[key])));
+  for (const key of ['usageByProvider', 'exhaustedUntilByProvider', 'authTypeByProvider', 'invalidatedByProvider']) ids.push(...Object.keys(asRecord(failover[key])));
   return new Set(ids.filter(id => safeIdentifier(id) && isCodexAccount(id)));
 }
 
@@ -208,13 +208,13 @@ function codexQuotaLine(id: string, login: CodexLogin | undefined, now: number, 
 }
 
 function homeQuota(state: CommandState, logins?: CodexLogins): string[] {
-  const failover = record(state.failover()), usage = record(failover.usageByProvider), now = state.now();
-  const recordedAuth = record(failover.authTypeByProvider);
+  const failover = asRecord(state.failover()), usage = asRecord(failover.usageByProvider), now = state.now();
+  const recordedAuth = asRecord(failover.authTypeByProvider);
   const tagOf = (id: string) => {
     const raw = recordedAuth[id];
     return raw === 'oauth' || raw === 'api_key' ? authTag(raw) : '';
   };
-  const invalidated = record(failover.invalidatedByProvider);
+  const invalidated = asRecord(failover.invalidatedByProvider);
   const invalid = new Set(Object.keys(invalidated).filter(id => safeIdentifier(id) && invalidated[id] && typeof invalidated[id] === 'object'));
   const metered = accounts(failover, now);
   const economy = metered.length ? state.economy?.() : undefined;
@@ -249,7 +249,7 @@ const STALE_READING_MS = 3_600_000;
 
 
 function homeWindows(usage: unknown, now: number, pace?: PaceForecast): string {
-  const { w5h, w7d } = quotaWindows(usage), fetchedAt = record(usage).fetchedAt;
+  const { w5h, w7d } = quotaWindows(usage), fetchedAt = asRecord(usage).fetchedAt;
   const live = (w?: QuotaWindowRow) => w && w.resetAt > now ? w : undefined;
   const text = (name: string, w?: QuotaWindowRow) => w ? live(w) ? `${name} ${Math.round(w.used)}% (renova ${resetText(w.resetAt, now, name === '7d')}${name === '7d' && pace ? ` \u00b7 ${paceText(pace)}` : ''})` : `${name} 0% (renovou)` : undefined;
   const fullest = Math.max(live(w5h)?.used ?? 0, live(w7d)?.used ?? 0);

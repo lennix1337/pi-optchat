@@ -1,3 +1,5 @@
+import { record } from './record.ts';
+
 /** Added and removed lines of one change, as `git diff --numstat` counts them. */
 export interface LineDelta { added: number; removed: number }
 
@@ -12,8 +14,6 @@ export function lineDelta(before: string, after: string): LineDelta {
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   return { added: b.length - head - tail, removed: a.length - head - tail };
 }
-
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * The line change a file `edit` or `write` call makes, read from its arguments: an edit sums its `oldText`/`newText`

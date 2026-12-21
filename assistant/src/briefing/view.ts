@@ -1,6 +1,6 @@
 import type { Briefing, BriefingStep } from './compose.ts';
 import { MAX_LEARNED_RULES } from './triage.ts';
-const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+import { record } from '../../../src/record.ts';
 
 /** The panel consumes stored data only, never a source refresh or instruction from mail. */
 export type StoredBriefings = { latest(): Promise<unknown | null> };

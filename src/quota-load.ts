@@ -4,8 +4,7 @@ import { analyzeQuota, type Economy } from './quota-economy.ts';
 import { paceForecasts } from './quota-pace.ts';
 import { aggregateCalls, readUsageAggregate, updateUsageAggregate, type UsageAggregate } from './usage-aggregate.ts';
 import { readJsonOr } from './store.ts';
-
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+import { asRecord } from './record.ts';
 
 export interface EconomyFiles {
   dir: string; now?: number; weeks?: number; cacheFile?: string;
@@ -17,7 +16,7 @@ export interface EconomyFiles {
  * sampler keeps up to date. It never opens usage.jsonl, so it is cheap enough for a command handler. Read-only.
  */
 export function loadEconomy({ dir, now = Date.now(), weeks = 2, cacheFile = QUOTA_FILE, aggregate = readUsageAggregate(dir) }: EconomyFiles): Economy {
-  const cached = Object.keys(record(record(readJsonOr<unknown>(cacheFile, {})).usageByProvider));
+  const cached = Object.keys(asRecord(asRecord(readJsonOr<unknown>(cacheFile, {})).usageByProvider));
 
   const all = readQuotaHistory(dir, QUOTA_HISTORY_FILE);
   const history = all.filter(row => !aggregate || row.fetchedAt >= aggregate.from);

@@ -5,6 +5,7 @@ import { callDelta, deltaText } from './diff-stat.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
 import { databaseDestructive, externalEffectsOf, productionWriteHost, scriptCommands, runsDeploy, segments, planSpawn, paidDelegationCode } from './effect-classifier.ts';
 import { browserConsentEffect } from './external-effects.ts';
+import { record } from './record.ts';
 
 interface Invocation { session: string; cwd: string; tool: string; input: unknown }
 interface Refusal { block: true; reason: string; token?: string }
@@ -24,7 +25,6 @@ interface Options { now?: () => number; ttlMs?: number; maxPending?: number; mod
 
 const reads = new Set(['read', 'read_many', 'output_read', 'get_search_content', 'zoom', 'date', 'grep', 'find', 'ls', 'search', 'project_evidence', 'get_goal', 'shell_status', 'catchup_report']);
 const navigation = new Set(['map', 'task', 'search', 'symbol', 'callers', 'callees', 'impact', 'exemplar', 'edit_check', 'quality', 'test_gate']);
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 function jsonDescriptors(value: object) {
   if (Object.getOwnPropertySymbols(value).length) throw new Error('Symbol arguments cannot be approved');
