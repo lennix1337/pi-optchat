@@ -214,7 +214,6 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       throw new Error(`Timed out waiting for: ${predicateExpr}`);
     };
 
-    // 1. Prompt load fails -> inline error with Retry button, manual textarea remains usable
     await waitFor('Boolean(document.querySelector(".prompt-error button"))');
     const promptErrorState = await evalJson(`(() => {
       const box = document.querySelector('.prompt-error');
@@ -233,7 +232,6 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(promptErrorState.textareaDisabled, false);
     assert.equal(promptErrorState.textareaValue, 'Resposta manual de teste');
 
-    // Retry prompt load -> succeeds and renders quick-reply buttons while keeping manual textarea
     failPrompt = false;
     await evalJson('document.querySelector(".prompt-error button").click()');
     await waitFor('document.querySelectorAll(".quick-replies button").length === 2');
@@ -247,7 +245,6 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(promptRecovered.textareaValue, 'Resposta manual de teste');
     assert.equal(promptFetches, 2);
 
-    // 2. Artifact versions fail -> displays error + Retry; reopen retries; clicking Retry recovers
     await waitFor('Boolean(document.querySelector(".artifact-versions summary"))');
     await evalJson('document.querySelector(".artifact-versions summary").click()');
     await waitFor('Boolean(document.querySelector(".artifact-versions-error button"))');
@@ -261,13 +258,11 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(versionErr1.retry, 'Tentar novamente');
     assert.equal(versionFetches, 1);
 
-    // Close and reopen while still failing -> re-fetches instead of being blocked by childElementCount
     await evalJson('document.querySelector(".artifact-versions summary").click()');
     await evalJson('document.querySelector(".artifact-versions summary").click()');
     await waitFor('document.querySelector(".artifact-versions").dataset.versionsState === "error"');
     assert.ok(versionFetches >= 2, `Expected reopen to retry version fetch, got ${versionFetches}`);
 
-    // Now allow versions to succeed and click Retry
     failVersions = false;
     await evalJson('document.querySelector(".artifact-versions-error button").click()');
     await waitFor('document.querySelector(".artifact-versions").dataset.versionsState === "loaded"');
@@ -278,7 +273,6 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(versionRecovered.items, 1);
     assert.equal(versionRecovered.errorGone, true);
 
-    // 3. Sync failure -> top-of-main #notice visible in viewport with inline Atualizar button
     failSync = true;
     await evalJson('window.scrollTo(0, 0); document.getElementById("refresh").click();');
     await waitFor('Boolean(document.querySelector("#notice .notice-action"))');
@@ -297,14 +291,12 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.equal(syncBanner.inViewport, true);
     assert.equal(syncBanner.isFirstChildOfMain, true);
 
-    // Click inline Atualizar in #notice -> triggers sync(true) and clears notice
     failSync = false;
     const syncsBefore = syncFetches;
     await evalJson('document.querySelector("#notice .notice-action").click()');
     await waitFor('document.getElementById("notice").childElementCount === 0');
     assert.ok(syncFetches > syncsBefore, 'Inline Atualizar button should trigger sync(true)');
 
-    // 4. Uncertain mutation lock -> top #notice visible with inline Atualizar button
     failRespond = true;
     await evalJson('document.querySelector(".response-form button[type=submit]").click()');
     await waitFor('Boolean(document.querySelector("#notice .notice-action"))');
