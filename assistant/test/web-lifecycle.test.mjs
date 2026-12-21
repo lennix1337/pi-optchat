@@ -210,6 +210,16 @@ test('a lookup that reports the request as cancelled is its own status, never ab
   assert.equal(life.reconcileLookup(life.marker, { committed: false, entry: null }).status, 'absent');
 });
 
+test('a committed entry of another operation or task is a mismatch and keeps the marker', async () => {
+  const life = new PanelLifecycle('p', storage());
+  await assert.rejects(life.write({ requestId: 'req-1', action: 'respond', taskId: 't-1' }, async () => { throw Error('offline'); }, async () => {}));
+  const entry = (operation, taskId = 't-1') => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId, revision: 3, status: 'working' } });
+  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('transition') }).status, 'mismatch');
+  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond', 't-2') }).status, 'mismatch');
+  assert.ok(life.marker, 'the marker survives both mismatches');
+  assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond') }).status, 'committed');
+});
+
 test('discard asks the service to cancel the request under the lock and keeps the work when it committed first', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const pending = async () => {
@@ -226,7 +236,7 @@ test('discard asks the service to cancel the request under the lock and keeps th
   assert.equal(unconfirmed.marker?.requestId, 'req-d');
 
   const committed = await pending();
-  const entry = { event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'req-d' } }, task: { taskId: 't' } };
+  const entry = { operation: 'create', event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'req-d' } }, task: { taskId: 't' } };
   assert.equal((await coordinatedDiscardIfAbsent(committed, free, committed.marker, async () => ({ committed: true, entry }))).status, 'committed');
   assert.equal(committed.marker, null);
 
