@@ -739,6 +739,7 @@ async function dismissMismatch(shown, unverifiable = false) {
   renderedKey = undefined; render();
   return true;
 }
+const unknownDiscardNotice = 'Resultado desconhecido: o serviço pode ter registrado o cancelamento. Use Verificar para saber o que aconteceu.';
 async function discardPending(shown) {
   if (!state || !lifecycle || mutationPending || verifying) return false;
   lifecycle.refreshMarker();
@@ -765,7 +766,7 @@ async function discardPending(shown) {
     } else if (result.status === 'mismatch' || result.status === 'unverifiable') {
       showMismatchNotice(result.marker, result.status === 'unverifiable');
     } else if (result.status === 'absent' || result.status === 'unknown') {
-      notice('Não foi possível confirmar no serviço. Nada foi descartado.', verifyAction);
+      notice(unknownDiscardNotice, verifyAction);
     } else {
       notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
     }
@@ -776,7 +777,7 @@ async function discardPending(shown) {
     if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
     else if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
-    else notice('Não foi possível consultar o serviço agora. Nada foi descartado.', verifyAction);
+    else notice(unknownDiscardNotice, verifyAction);
     return false;
   }
 }
