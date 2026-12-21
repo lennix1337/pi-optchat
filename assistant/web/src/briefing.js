@@ -60,10 +60,10 @@ async function load() {
     $('#briefing-status').textContent = error.status === 404 ? 'Nenhum resumo guardado ou Google não configurado neste serviço.' : error.status === 401 ? 'Sessão encerrada. Entre novamente para ler.' : 'Não foi possível ler o resumo. Tente novamente; nada foi iniciado.';
   } finally { if (current === generation) button.disabled = false; }
 }
-export function startBriefing(transport) { stopBriefing(); request = transport; }
+export function startBriefing(transport) { stopBriefing(); request = transport; void load(); }
 export function stopBriefing() {
   generation++; request = undefined;
   $('#briefing-content').replaceChildren(); $('#briefing-status').textContent = '';
-  $('#briefing-load').disabled = false; $('#briefing').open = false;
+  $('#briefing-load').disabled = false;
 }
 $('#briefing-load').addEventListener('click', () => void load());

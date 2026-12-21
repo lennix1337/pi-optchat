@@ -49,6 +49,6 @@ export function startInspection(request) { stopInspection(); transport = request
 export function stopInspection() {
   generation++; transport = undefined;
   $('#workspace-note').textContent = ''; $('#learning-content').replaceChildren(); $('#delivery-content').replaceChildren(); $('#restored-content').replaceChildren();
-  $('#inspection-status').textContent = ''; $('#inspection-load').disabled = false; $('#inspection').open = false;
+  $('#inspection-status').textContent = ''; $('#inspection-load').disabled = false;
 }
 $('#inspection-load').addEventListener('click', () => void load());
