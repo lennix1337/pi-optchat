@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, clipWords, selfRestartPending, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, clipWords, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
@@ -524,6 +524,23 @@ test('a final answer shaped like a memory line is not relayed to the DM', async 
     await f.bridge.runEnded(replies(leaked));
     const reply = f.requests.find(r => r.path === '/v1/slack/send');
     assert.match(String((reply?.body as { text: string }).text), /sem resposta em texto/);
+  } finally { f.close(); }
+});
+
+test('a memory-line reply is flagged for a rewrite, and a job end answered that way posts no empty-run notice', async () => {
+  const leaked = '27/12 255812-255814 (OptChat, no user order): shell 4e32e389 ended rc=2, review_blocked; nothing pushed.';
+  assert.equal(memoryShapedFinal(replies(leaked)), true);
+  assert.equal(memoryShapedFinal(replies('O PR #602 foi mesclado.')), false);
+  assert.equal(memoryShapedFinal(replies('')), false);
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'manda o PR' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('Enviei, aviso quando voltar.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    await f.bridge.runEnded(replies(leaked));
+    assert.ok(!posts(f).some(p => /sem resposta em texto/.test(String((p as { text: string }).text))), JSON.stringify(posts(f)));
   } finally { f.close(); }
 });
 
@@ -2435,7 +2452,7 @@ test('with mirrorJobs on, every worker report and shell end shows in the DM once
     const texts = posts(f).map(p => (p as { text: string }).text);
     assert.equal(texts.length, 3);
     assert.match(texts[0]!, /\[3b809131\] A feito/);
-    assert.match(texts[1]!, /\[shell fe3ca5df/);
+    assert.match(texts[1]!, /^✅ \*Shell terminou\* em 12\.3s$/);
     assert.ok(texts[2]!.length < 4000 && /cortado/.test(texts[2]!));
     assert.ok(posts(f).every(p => (p as { channel?: string | null }).channel == null && (p as { threadTs?: string | null }).threadTs == null));
   } finally { f.close(); }
