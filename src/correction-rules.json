@@ -309,5 +309,13 @@
     "scope": "assistant final text or slack_send/whatsapp_send call",
     "detector": "ad-video-slideshow",
     "precision": "Presenting an ad video or UGC creative built from still images (FLUX, Pollinations, Workers AI scenes) or carrying an unasked 'Encenação'/'imagens de IA' tag. An ad video is real motion (Veo in Flow); a carousel of images is fine when images were asked."
+  },
+  {
+    "id": "read-only-excuse",
+    "quote": "[Slack] 28/12: 'era pra vc ter escrita nessa rodada agora oq aconteceu? corrige e ja confere agora'",
+    "date": "28/12",
+    "scope": "assistant final text",
+    "detector": "read-only-excuse",
+    "precision": "A reply that leaves a standing-order write (merge, PR, push) undone because the run or patrol was read-only. Fix the run policy instead; reporting a real deploy/production gate is not flagged."
   }
 ]

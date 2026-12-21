@@ -45,8 +45,8 @@ export type Observed =
   | { source: 'slack'; delivered: boolean; channel: string | null; ref: string; botChannels?: readonly string[] }
   | { source: 'handoff'; delivered: boolean; ref: string; routineAccess?: 'read' | 'act'; scopes?: readonly string[] }
   | { source: 'wake' }
-  /** A notice or report that started or continued a turn (gitwatch, a worker's end): it keeps a person's context, and is unattended after a wake ended. */
-  | { source: 'notice'; previous?: RunContext; resumes?: boolean }
+  /** A notice or report that started or continued a turn (gitwatch, a worker's end, a reload): it keeps the context before it, a wake's included (the wake fence still applies), and is unattended with none. */
+  | { source: 'notice'; previous?: RunContext }
   | { source: 'worker'; parent: RunContext; scopes?: readonly string[]; patrol?: boolean; unattended?: boolean };
 
 const NO_BUDGET: BudgetLimits = { runs: 0 };
@@ -69,8 +69,8 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
       return { ...identity, scopes: [...(seen.scopes ?? [])], budget: NO_BUDGET, kind: 'routine', routineAccess: seen.routineAccess ?? 'read', sourceRef: `handoff:${seen.ref}` };
     /** The wake turn itself is the owner's standing order, so it holds a person's context, and so do the workers it starts; the wake fence (authorization-hooks.ts) still blocks deploy, spending and messages without a grant. */
     case 'wake': return { ...identity, scopes: [ANY], kind: 'person', sourceRef: 'wake' };
-    /** The runtime's own reload continuation belongs to the run that asked for the reload, so a wake keeps working through it. */
-    case 'notice': return seen.previous && (seen.resumes || seen.previous.sourceRef !== 'wake') ? seen.previous : unattended(identity, 'notice');
+    /** A gitwatch notice or reload continuation after a wake carries the wake's standing order (merge on green, fix red CI), so it keeps the wake context and its fence. */
+    case 'notice': return seen.previous ?? unattended(identity, 'notice');
     case 'worker': {
       const { parent } = seen, sourceRef = `${parent.sourceRef}>${identity.agentId}`;
       const own = { teamId: parent.teamId, agentId: identity.agentId, accountableOwner: parent.accountableOwner, sourceRef };
