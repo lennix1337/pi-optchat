@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coordinatedDiscard, coordinatedReconcile, coordinatedReplay, coordinatedVerify, coordinatedWrite, PanelLifecycle } from '../web/src/state.js';
+import { coordinatedDiscard, coordinatedDiscardIfAbsent, coordinatedReconcile, coordinatedReplay, coordinatedVerify, coordinatedWrite, PanelLifecycle } from '../web/src/state.js';
 
 function storage() {
   const data = new Map();
@@ -193,6 +193,35 @@ test('a 401 on replay keeps the marker so the original request is looked up afte
   await assert.rejects(life.write({ requestId: 'req-401', action: 'create' }, async () => { throw Object.assign(Error('500'), { status: 500 }); }, async () => {}));
   await assert.rejects(coordinatedReplay(life, free, life.marker, async () => { throw Object.assign(Error('signed out'), { status: 401 }); }, async () => {}), /signed out/);
   assert.equal(life.marker?.requestId, 'req-401');
+});
+
+test('a 403 on replay keeps the marker: it does not prove what happened to the original request', async () => {
+  const life = new PanelLifecycle('p', storage());
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  await assert.rejects(life.write({ requestId: 'req-403', action: 'create' }, async () => { throw Object.assign(Error('500'), { status: 500 }); }, async () => {}));
+  await assert.rejects(coordinatedReplay(life, free, life.marker, async () => { throw Object.assign(Error('csrf'), { status: 403 }); }, async () => {}), /csrf/);
+  assert.equal(life.marker?.requestId, 'req-403');
+});
+
+test('discard looks the request up under the lock and keeps the work when the original request committed meanwhile', async () => {
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const pending = async () => {
+    const life = new PanelLifecycle('p', storage());
+    await assert.rejects(life.write({ requestId: 'req-d', action: 'create' }, async () => { throw Error('offline'); }, async () => {}));
+    return life;
+  };
+  const absent = await pending();
+  assert.equal((await coordinatedDiscardIfAbsent(absent, free, absent.marker, async () => ({ committed: false }))).status, 'discarded');
+  assert.equal(absent.marker, null);
+
+  const committed = await pending();
+  const entry = { event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'req-d' } }, task: { taskId: 't' } };
+  assert.equal((await coordinatedDiscardIfAbsent(committed, free, committed.marker, async () => ({ committed: true, entry }))).status, 'committed');
+  assert.equal(committed.marker, null);
+
+  const unknown = await pending();
+  assert.equal((await coordinatedDiscardIfAbsent(unknown, free, unknown.marker, async () => ({}))).status, 'unknown');
+  assert.equal(unknown.marker?.requestId, 'req-d');
 });
 
 test('coordinatedDiscard acquires the profile lock and never clears a replacement marker from another tab', async () => {

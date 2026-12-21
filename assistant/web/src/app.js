@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, coordinatedVerify, coordinatedReplay, coordinatedDiscard, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, coordinatedVerify, coordinatedReplay, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -620,19 +620,28 @@ async function discardPending(shown) {
     return false;
   }
   try {
-    const cleared = await coordinatedDiscard(lifecycle, navigator.locks, expected);
-    if (cleared) {
+    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}`));
+    if (result.status === 'discarded') {
       verifiedAbsentRequestId = null; pendingReason = '';
       notice('Ação pendente descartada. O painel foi destravado.');
+    } else if (result.status === 'committed') {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      if (result.entry?.task) state.upsert(result.entry.task);
+      try { await events(); } catch {}
+      notice('A ação anterior foi confirmada no serviço. Nada foi descartado.');
+    } else if (result.status === 'absent' || result.status === 'unknown' || result.status === 'mismatch') {
+      notice('Não foi possível confirmar no serviço. Nada foi descartado.', verifyAction);
     } else {
       notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
     }
     $('#create-form button').disabled = uncertain() || mutationPending;
     renderedKey = undefined; render();
-    return cleared;
+    return result.status === 'discarded';
   } catch (error) {
-    if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
+    if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
+    else if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
+    else notice('Não foi possível consultar o serviço agora. Nada foi descartado.', verifyAction);
     return false;
   }
 }

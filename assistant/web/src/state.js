@@ -144,7 +144,7 @@ export class PanelLifecycle {
     let task;
     try { task = await send(current); }
     catch (error) {
-      if ([400, 403, 404, 409].includes(error.status)) this.clearMarker(current);
+      if ([400, 404, 409].includes(error.status)) this.clearMarker(current);
       throw error;
     }
     this.clearMarker(current);
@@ -179,6 +179,19 @@ export async function coordinatedReplay(lifecycle, locks, expected, send, histor
   return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
     if (!lock) throw new Error('panel busy');
     return lifecycle.replay(expected, send, history);
+  });
+}
+/** Discards the marker only when a lookup under the same lock still finds the request absent. */
+export async function coordinatedDiscardIfAbsent(lifecycle, locks, expected, lookup) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('panel busy');
+    lifecycle.refreshMarker();
+    const current = lifecycle.marker;
+    if (!expected || !current || current.requestId !== expected.requestId) return { status: 'stale' };
+    const result = lifecycle.reconcileLookup(current, await lookup(current));
+    if (result.status !== 'absent') return result;
+    return lifecycle.clearMarker(current) ? { status: 'discarded' } : { status: 'stale' };
   });
 }
 export async function coordinatedDiscard(lifecycle, locks, expected = lifecycle.marker) {
