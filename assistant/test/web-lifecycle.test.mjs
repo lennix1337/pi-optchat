@@ -203,6 +203,13 @@ test('a 403 on replay keeps the marker: it does not prove what happened to the o
   assert.equal(life.marker?.requestId, 'req-403');
 });
 
+test('a lookup that reports the request as cancelled is its own status, never absent', async () => {
+  const life = new PanelLifecycle('p', storage());
+  await assert.rejects(life.write({ requestId: 'req-c', action: 'create' }, async () => { throw Error('offline'); }, async () => {}));
+  assert.equal(life.reconcileLookup(life.marker, { committed: false, entry: null, cancelled: true }).status, 'cancelled');
+  assert.equal(life.reconcileLookup(life.marker, { committed: false, entry: null }).status, 'absent');
+});
+
 test('discard asks the service to cancel the request under the lock and keeps the work when it committed first', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const pending = async () => {

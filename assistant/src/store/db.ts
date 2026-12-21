@@ -90,7 +90,7 @@ export class TaskStore {
     const event = parseEvent(eventInput);
     if (event.profileId !== this.profileId || event.taskId !== task.taskId) throw new TypeError('Event identity mismatch');
     if (event.sequence !== this.nextSequence()) throw new TypeError('Invalid event sequence');
-    if (this.db.prepare('SELECT 1 FROM cancelled_requests WHERE profile = ? AND request_id = ?').get(this.profileId, event.source.sourceEventId)) throw new RequestCancelled();
+    if (this.isRequestCancelled(event.source.sourceEventId)) throw new RequestCancelled();
     const payload: StoredEvent = { event, operation, task };
     this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(this.profileId, event.sequence, event.eventId, event.source.sourceEventId, JSON.stringify(payload));
   }
@@ -146,6 +146,11 @@ export class TaskStore {
       if (!written) this.db.prepare('INSERT OR IGNORE INTO cancelled_requests VALUES (?, ?)').run(this.profileId, requestId);
       return written;
     });
+  }
+  /** Whether `cancelRequest` recorded this request before any write used it. */
+  isRequestCancelled(requestId: string): boolean {
+    if (typeof requestId !== 'string' || !requestId.length) throw new TypeError('Invalid request ID');
+    return Boolean(this.db.prepare('SELECT 1 FROM cancelled_requests WHERE profile = ? AND request_id = ?').get(this.profileId, requestId));
   }
   private checkLimit(limit: number): void { if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid page limit'); }
   private update(task: Task, event: Event, operation: StoredEvent['operation']): Task {

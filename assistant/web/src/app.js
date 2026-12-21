@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, coordinatedVerify, coordinatedReplay, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedReconcile, coordinatedVerify, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -92,7 +92,7 @@ function showAbsentRecoveryNotice(marker) {
   recoveryActions.push({ label: 'Descartar', recovery: 'discard', onClick: () => { void discardPending(marker); } });
   notice(
     canReplay
-      ? 'A ação ainda não foi salva no serviço. Tentar novamente reutiliza a mesma identificação e não duplica a ação. Descartar só é seguro se o envio original já terminou.'
+      ? 'A ação ainda não foi salva no serviço. Tentar novamente reutiliza a mesma identificação e não duplica a ação. Descartar pede ao serviço que cancele o envio original: o painel só libera os controles depois que o serviço confirmar o cancelamento ou informar que a ação já foi aplicada.'
       : 'A ação ainda não foi salva no serviço, mas o envio original pode terminar depois. Verifique de novo antes de descartar e refazer a ação, para não duplicá-la.',
     recoveryActions,
   );
@@ -606,6 +606,14 @@ async function verifyPending({ manual = false } = {}) {
       if (!draining) void drainQueue();
       return true;
     }
+    if (result.status === 'cancelled') {
+      await coordinatedDiscard(lifecycle, navigator.locks, result.marker);
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('O serviço registrou o cancelamento desta ação. Nada foi aplicado.');
+      $('#create-form button').disabled = uncertain() || mutationPending;
+      renderedKey = undefined; render();
+      return !uncertain();
+    }
     if (result.status === 'absent') {
       if (manual || verifiedAbsentRequestId === result.marker.requestId) {
         verifiedAbsentRequestId = result.marker.requestId;
@@ -666,7 +674,10 @@ async function replayPending(shown) {
     if (expected.path === '/web/api/tasks') { $('#title').value = ''; filter = 'active'; updateFilters(); }
     confirmed = true;
   } catch (error) {
-    if (error.status === 409) {
+    if (error.status === 409 && error.body?.cancelled === true) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('Esta ação foi cancelada antes de chegar ao serviço. Nada foi aplicado.');
+    } else if (error.status === 409) {
       verifiedAbsentRequestId = null; pendingReason = '';
       if (error.body?.task) state.upsert(error.body.task);
       try { await events(); } catch {}

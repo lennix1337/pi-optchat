@@ -218,6 +218,9 @@ test('POST /web/api/requests/:requestId/cancel records the request as cancelled,
   assert.deepEqual(await cancelled.json(), { committed: false, entry: null, cancelled: true });
   assert.equal((await requests(cancelPath(lateId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 200, 'cancelling twice is harmless');
 
+  const lookedUp = await f.request(`/web/api/requests/${lateId}`, { headers: { cookie: session.cookie } });
+  assert.deepEqual(await lookedUp.json(), { committed: false, entry: null, cancelled: true }, 'a lookup after a lost cancel reply still sees the cancellation');
+
   const late = await post('/web/api/tasks', { requestId: lateId, title: 'Chegou tarde' });
   assert.equal(late.status, 409);
   assert.deepEqual(await late.json(), { error: 'Cancelled', cancelled: true });

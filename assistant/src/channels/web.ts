@@ -228,7 +228,7 @@ export class WebChannel {
       try { id = decodeURIComponent(requestLookup[1]); } catch (error) { if (error instanceof URIError) throw new BadRequest(); throw error; }
       if (!requestId(id)) throw new BadRequest();
       const entry = this.store.eventBySourceId(id);
-      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null }, securityHeaders); return;
+      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null, ...(this.store.isRequestCancelled(id) ? { cancelled: true } : {}) }, securityHeaders); return;
     }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }

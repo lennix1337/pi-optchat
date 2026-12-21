@@ -64,6 +64,8 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let failRespond = false;
   let respondConflict = false;
   let lookupCommitted = false;
+  let lookupCancelled = false;
+  let respondCancelled = false;
   let promptFetches = 0;
   let versionFetches = 0;
   let syncFetches = 0;
@@ -149,6 +151,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         seenRespondRequestIds.push(body.requestId);
         if (failRespond) return json(500, { error: 'uncertain' });
+        if (respondCancelled) return json(409, { error: 'Cancelled', cancelled: true });
         if (respondConflict) return json(409, { error: 'Conflict', task: { ...task, revision: 3, status: 'working' } });
         return json(200, { ...task, revision: 3, status: 'working' });
       });
@@ -178,7 +181,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
           },
         });
       }
-      return json(200, { committed: false, entry: null });
+      return json(200, lookupCancelled ? { committed: false, entry: null, cancelled: true } : { committed: false, entry: null });
     }
     if (url.pathname === '/web/api/artifacts') {
       return json(200, { artifacts: [artifact], more: false });
@@ -444,6 +447,40 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
     })()`);
     await waitFor('document.querySelector("#create-form button").disabled === false');
+
+    lookupCommitted = false;
+    lookupCancelled = true;
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '44444444-4444-4444-8444-444444444444', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCancelledVerify = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCancelledVerify.stored, null);
+    assert.match(afterCancelledVerify.noticeText, /cancelamento.*Nada foi aplicado/i);
+
+    lookupCancelled = false;
+    respondCancelled = true;
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '55555555-5555-4555-8555-555555555555', action: 'respond', taskId: 'task-1', path: '/web/api/tasks/task-1/respond', payload: { revision: 2, inputRevision: 1, text: 'Sim, continuar', channelId: 'Operação' } }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+    await evalJson('document.querySelector("#notice [data-recovery-action=retry]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCancelledReplay = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCancelledReplay.stored, null);
+    assert.match(afterCancelledReplay.noticeText, /cancelad.*Nada foi aplicado/i, 'a refused replay of a cancelled request must not claim the action was saved');
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null
