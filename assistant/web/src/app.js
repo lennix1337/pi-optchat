@@ -58,10 +58,10 @@ function el(tag, text, className) {
 }
 const refreshAction = { label: 'Atualizar', onClick: () => { void sync(true); } };
 const verifyAction = { label: 'Verificar', recovery: 'verify', onClick: () => { void verifyPending({ manual: true }); } };
-function showMismatchNotice(marker, unverifiable = false) {
-  const message = unverifiable
+function showMismatchNotice(marker, unverifiable = false, prefix = '') {
+  const message = prefix + (unverifiable
     ? 'O serviço gravou uma ação com este identificador antes da atualização e não guarda como conferi-la. Não sei dizer se foi esta ação pendente. Confira a caixa e descarte o aviso.'
-    : 'O serviço usou o identificador desta ação pendente para outra operação. A ação pendente NÃO foi aplicada. Verifique de novo ou descarte o aviso.';
+    : 'O serviço usou o identificador desta ação pendente para outra operação. A ação pendente NÃO foi aplicada. Verifique de novo ou descarte o aviso.');
   notice(message, [
     verifyAction,
     { label: 'Descartar aviso', recovery: 'dismiss', onClick: () => { void dismissMismatch(marker, unverifiable); } },
@@ -731,7 +731,7 @@ async function dismissMismatch(shown, unverifiable = false) {
       ? 'Aviso descartado. O painel não sabe se a ação foi aplicada: confira a caixa antes de repetir. O painel foi destravado.'
       : 'Aviso descartado. A ação pendente NÃO foi aplicada: o serviço usou o identificador dela para outra operação. O painel foi destravado.');
   } catch (error) {
-    if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
+    if (error.message === 'panel busy') showMismatchNotice(shown, unverifiable, 'Outra aba está usando o marcador pendente. Tente novamente em instantes. ');
     else notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
     return false;
   }

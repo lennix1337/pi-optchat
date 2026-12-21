@@ -91,6 +91,22 @@ test('a marker without a payload, written by an older tab, has no body hash to c
   assert.match(await mutationHash({ requestId: 'r', action: 'create', payload: { title: 'x' } }), /^[0-9a-f]{64}$/);
 });
 
+test('verification does not look up while another tab holds the lock and never clears a replacement marker', async () => {
+  const store = storage(); const life = new PanelLifecycle('p', store);
+  await assert.rejects(life.write({ requestId: 'A', action: 'create', payload: { title: 'x' } }, async () => { throw Error('lost'); }, async () => {}));
+  const busy = { request: async (name, options, callback) => { assert.equal(name, life.key); assert.equal(options.ifAvailable, true); return callback(null); } };
+  let lookups = 0;
+  const entry = { operation: 'create', event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'A' } }, task: { taskId: 't' } };
+  await assert.rejects(coordinatedVerify(life, busy, async () => { lookups++; return { committed: true, body: 'match', entry }; }), /panel busy/);
+  assert.equal(lookups, 0);
+  assert.equal(JSON.parse(store.getItem(life.key)).requestId, 'A');
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const replaced = { requestId: 'B', action: 'create', payload: { title: 'y' } };
+  const verdict = await coordinatedVerify(life, free, async () => { store.setItem(life.key, JSON.stringify(replaced)); return { committed: true, body: 'match', entry }; });
+  assert.equal(verdict.status, 'stale');
+  assert.equal(JSON.parse(store.getItem(life.key)).requestId, 'B', 'the replacement marker survives');
+});
+
 test('clearing a marker cannot remove a replacement identity', async () => {
   const store = storage(); const life = new PanelLifecycle('p', store);
   await assert.rejects(life.write({ requestId: 'A', action: 'create' }, async () => { throw Error('lost'); }, async () => {}));
