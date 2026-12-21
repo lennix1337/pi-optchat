@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { tallySession } from '../src/machine-turn-share.ts';
 import { projectOf, projectOfRun } from '../src/projects.ts';
-import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay } from '../src/slack-reports.ts';
+import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
+import { wakeYield } from '../src/wake-yield.ts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'slack-reports-'));
 type Posted = { text: string; channel: string | null; topic?: string };
@@ -102,7 +104,7 @@ test('the morning summary posts once a day between 07:00 and noon, with work don
       return { tasks: [{ status: 'needs_input', title: 'Qual conta usar?' }, { status: 'working', title: 'x' }] };
     };
     const prs = new PrWatch(() => ({ dir, name: 'p' }), r.post, async () => '{}');
-    const daily = new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 1, { now: () => now, request, interventionScoreboard: async () => 'Intervenções: fixture', gh: async () => { throw new Error('gh: not logged in'); } });
+    const daily = new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 1, { now: () => now, canPost: () => true, request, interventionScoreboard: async () => 'Intervenções: fixture', gh: async () => { throw new Error('gh: not logged in'); } });
     assert.equal(await daily.maybePost(), false, 'before 07:00');
     writeFileSync(join(dir, 'pr-watch.json'), JSON.stringify({ 'o/pi-optchat#9': { sig: 'OPEN:FAILURE', seen: now, since: now - 5 * 3_600_000, title: 'Quebrado', url: 'https://github.com/o/pi-optchat/pull/9', channel: 'harness' } }));
     writeFileSync(join(dir, 'pc-health.json'), JSON.stringify({ 'PC: disco C:': { failures: 0, down: false, since: now, ms: 0, detail: '122 GB livres de 1023 GB' } }));
@@ -139,20 +141,24 @@ test('morning DM reports the 24h Opus machine share only when complete session d
       event('message', { role: 'assistant', model: 'claude-opus-4' }, now + 1),
     ];
     const file = join(sessionsDir, 'project', 'session.jsonl');
-    writeFileSync(file, lines.map(e => JSON.stringify(e)).join('\n'));
+    const writeWithMtime = (path: string, content: string) => {
+      writeFileSync(path, content);
+      utimesSync(path, new Date(now), new Date(now));
+    };
+    writeWithMtime(file, lines.map(e => JSON.stringify(e)).join('\n'));
     const post = async () => {
       rmSync(join(dir, 'slack-daily.json'), { force: true });
       const r = recorder(), prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
-      const options = { now: () => now, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } };
+      const options = { now: () => now, canPost: () => true, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } };
       await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, options).maybePost();
       return r.posts[0]!.text;
     };
     const message = await post();
     assert.match(message, /Intervenções: fixture/);
     assert.match(message, /Opus em avisos de máquina: 1\/2 \(50%\) — meta: perto de 0 depois do #447/);
-    writeFileSync(file, '');
+    writeWithMtime(file, '');
     assert.doesNotMatch(await post(), /Opus em avisos de máquina/);
-    writeFileSync(file, '{invalid');
+    writeWithMtime(file, '{invalid');
     assert.doesNotMatch(await post(), /Opus em avisos de máquina/);
     rmSync(sessionsDir, { recursive: true });
     assert.doesNotMatch(await post(), /Opus em avisos de máquina/);
@@ -165,21 +171,25 @@ test('morning DM reports wakes without delivery across sessions only for a compl
   const heartbeat = { type: 'custom_message', timestamp: new Date(now - 1000).toISOString(), content: '[OptChat heartbeat] check' };
   const delivery = { type: 'message', timestamp: new Date(now - 500).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', name: 'spawn', arguments: {} }] } };
   const jsonl = (...events: object[]) => events.map(e => JSON.stringify(e)).join('\n');
+  const writeWithMtime = (path: string, content: string) => {
+    writeFileSync(path, content);
+    utimesSync(path, new Date(now), new Date(now));
+  };
   try {
     mkdirSync(join(sessionsDir, 'project'), { recursive: true });
     const a = join(sessionsDir, 'project', 'a.jsonl'), b = join(sessionsDir, 'project', 'b.jsonl');
-    writeFileSync(a, jsonl(heartbeat, delivery, heartbeat));
-    writeFileSync(b, jsonl(heartbeat, delivery));
+    writeWithMtime(a, jsonl(heartbeat, delivery, heartbeat));
+    writeWithMtime(b, jsonl(heartbeat, delivery));
     const post = async () => {
       rmSync(join(dir, 'slack-daily.json'), { force: true });
       const r = recorder(), prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
-      await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, { now: () => now, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } }).maybePost();
+      await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, { now: () => now, canPost: () => true, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } }).maybePost();
       return r.posts[0]!.text;
     };
     assert.match(await post(), /Wakes sem entrega: 1\/3 \(33%\) — um wake sem PR\/commit\/spawn conta como vazio/);
-    writeFileSync(b, '{invalid');
+    writeWithMtime(b, '{invalid');
     assert.doesNotMatch(await post(), /Wakes sem entrega/);
-    writeFileSync(a, ''); writeFileSync(b, '');
+    writeWithMtime(a, ''); writeWithMtime(b, '');
     assert.doesNotMatch(await post(), /Wakes sem entrega/);
     rmSync(sessionsDir, { recursive: true });
     assert.doesNotMatch(await post(), /Wakes sem entrega/);
@@ -255,5 +265,172 @@ test('a dropped GitHub connection is retried once by the PR watch instead of sur
     assert.equal(calls, 3, 'one failed read retried, plus the second search');
     const hard = new PrWatch(() => ({ dir, name: 'p' }), recorder().post, async () => { throw Object.assign(new Error('Command failed'), { stderr: 'HTTP 401: Bad credentials' }); });
     await assert.rejects(hard.poll(), /Command failed/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sessionShares skips files with mtime older than 24h without opening them', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const aged = join(sessionsDir, 'project', 'aged.jsonl');
+    writeFileSync(aged, '{invalid json that would abort scan if read');
+    const oldTime = new Date(now - 86_400_000 - 10_000);
+    utimesSync(aged, oldTime, oldTime);
+
+    const recent = join(sessionsDir, 'project', 'recent.jsonl');
+    const lines = [
+      { type: 'custom_message', customType: 'gitwatch', content: 'update' },
+      { type: 'message', timestamp: new Date(now - 1000).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+      { type: 'custom_message', timestamp: new Date(now - 900).toISOString(), content: '[OptChat heartbeat] check' },
+    ];
+    writeFileSync(recent, lines.map(e => JSON.stringify(e)).join('\n'));
+    utimesSync(recent, new Date(now - 500), new Date(now - 500));
+
+    const result = await sessionShares(sessionsDir, now);
+    assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
+    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit/spawn conta como vazio');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sessionShares streams asynchronously so a 10ms timer fires during a large scan', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const payload = 'x'.repeat(2048);
+    const line = JSON.stringify({ type: 'message', timestamp: new Date(now - 1000).toISOString(), message: { role: 'user', content: payload } });
+    const chunk = Array.from({ length: 5000 }, () => line).join('\n') + '\n';
+    for (let i = 0; i < 3; i++) {
+      const file = join(sessionsDir, 'project', `big-${i}.jsonl`);
+      writeFileSync(file, chunk);
+      utimesSync(file, new Date(now - 500), new Date(now - 500));
+    }
+
+    let timerFiredDuringScan = false;
+    let scanDone = false;
+    const timer = setTimeout(() => {
+      if (!scanDone) timerFiredDuringScan = true;
+    }, 10);
+    await sessionShares(sessionsDir, now);
+    scanDone = true;
+    clearTimeout(timer);
+    assert.equal(timerFiredDuringScan, true, '10ms setTimeout should fire while sessionShares streams large files');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DailySummary.maybePost skips scanning and posting when assistant.json is absent', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const calls: string[] = [];
+    const r = recorder();
+    const prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
+    const daily = new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, {
+      now: () => now,
+      sessionsDir,
+      request: async () => { calls.push('request'); return {}; },
+      gh: async () => { calls.push('gh'); return ''; },
+      interventionScoreboard: async () => { calls.push('scoreboard'); return 'Intervenções: fixture'; },
+    });
+    assert.equal(await daily.maybePost(), false);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(r.posts, []);
+    assert.equal(existsSync(join(dir, 'slack-daily.json')), false, 'must not write slack-daily.json when posting is unconfigured');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DailySummary.maybePost ignores overlapping ticks while a scan is in flight', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  writeFileSync(join(dir, 'assistant.json'), '{}');
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    let release!: () => void;
+    let scoreboardCalls = 0;
+    const r = recorder();
+    const prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
+    const daily = new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, {
+      now: () => now,
+      sessionsDir,
+      request: async () => { throw new Error('offline'); },
+      gh: async () => { throw new Error('offline'); },
+      interventionScoreboard: async () => {
+        scoreboardCalls++;
+        await new Promise<void>(resolve => { release = resolve; });
+        return 'Intervenções: fixture';
+      },
+    });
+    const first = daily.maybePost();
+    await new Promise(resolve => setImmediate(resolve));
+    rmSync(join(dir, 'slack-daily.json'), { force: true });
+    const second = await daily.maybePost();
+    assert.equal(second, false, 'overlapping call must return false while scan is in flight');
+    release();
+    assert.equal(await first, true);
+    assert.equal(scoreboardCalls, 1);
+    assert.equal(r.posts.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sessionShares parses each non-empty line once and matches tallySession + wakeYield', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  const start = now - 86_400_000;
+  const sessionA = [
+    { type: 'message', timestamp: new Date(now - 5000).toISOString(), message: { role: 'user', content: 'oi' } },
+    { type: 'message', timestamp: new Date(now - 4900).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+    { type: 'custom_message', timestamp: new Date(now - 4000).toISOString(), customType: 'gitwatch', content: 'pr' },
+    { type: 'message', timestamp: new Date(now - 3900).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+    { type: 'custom_message', timestamp: new Date(now - 3000).toISOString(), content: '[OptChat heartbeat] check' },
+    { type: 'message', timestamp: new Date(now - 2900).toISOString(), message: { role: 'assistant', model: 'claude-opus-4', content: [{ type: 'toolCall', name: 'spawn', arguments: {} }] } },
+    { type: 'custom_message', timestamp: new Date(now - 2000).toISOString(), content: '[OptChat heartbeat] check' },
+    { type: 'message', timestamp: new Date(now - 1900).toISOString(), message: { role: 'assistant', model: 'claude-sonnet-4' } },
+  ].map(e => JSON.stringify(e)).join('\n');
+  const sessionB = [
+    { type: 'custom_message', timestamp: new Date(now - 1500).toISOString(), customType: 'optchat-report', content: 'notice' },
+    { type: 'message', timestamp: new Date(now - 1400).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+    { type: 'custom_message', timestamp: new Date(now - 1000).toISOString(), content: '[OptChat heartbeat] check' },
+    { type: 'message', timestamp: new Date(now - 900).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
+  const expectedNonEmptyLines = sessionA.split('\n').length + sessionB.split('\n').length;
+  let expectedTotal = 0, expectedMachine = 0, expectedWakes = 0, expectedWithout = 0;
+  for (const jsonl of [sessionA, sessionB]) {
+    const { models } = tallySession(jsonl, start, undefined, now);
+    const { summary } = wakeYield(jsonl, start, now);
+    expectedWakes += summary.wakes;
+    expectedWithout += summary.without;
+    for (const [model, counts] of models) if (model.startsWith('claude-opus')) {
+      expectedMachine += counts.machine;
+      expectedTotal += counts.human + counts.machine + counts.heartbeat + counts.unknown + counts.worker;
+    }
+  }
+
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    for (const [name, content] of [['a.jsonl', sessionA + '\n\n'], ['b.jsonl', sessionB]]) {
+      const path = join(sessionsDir, 'project', name);
+      writeFileSync(path, content);
+      utimesSync(path, new Date(now - 500), new Date(now - 500));
+    }
+
+    const originalParse = JSON.parse;
+    let parseCalls = 0;
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++;
+      return originalParse(...args);
+    }) as typeof JSON.parse;
+    let actual: Awaited<ReturnType<typeof sessionShares>>;
+    try {
+      actual = await sessionShares(sessionsDir, now);
+    } finally {
+      JSON.parse = originalParse;
+    }
+
+    assert.equal(parseCalls, expectedNonEmptyLines, 'JSON.parse must be called once per non-empty line');
+    assert.equal(actual.opusMachineShare, `Opus em avisos de máquina: ${expectedMachine}/${expectedTotal} (${Number((100 * expectedMachine / expectedTotal).toFixed(1))}%) — meta: perto de 0 depois do #447`);
+    assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit/spawn conta como vazio`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,9 +1,11 @@
 import { donePredictions, readStaged } from './predictions.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { assistantConfig, assistantRequest } from './assistant-client.ts';
@@ -19,8 +21,8 @@ import { activityLines, githubActivity, harnessCost, type Activity } from './bri
 import { logBackgroundFailure } from './exec-log.ts';
 import { loadEconomy } from './quota-load.ts';
 import { accountLines, weeklyLines } from './quota-format.ts';
-import { tallySession } from './machine-turn-share.ts';
-import { wakeYield } from './wake-yield.ts';
+import { createSessionTally } from './machine-turn-share.ts';
+import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import { nightShiftDigest, readNightShiftLog, type NightShiftConfig } from './night-shift.ts';
 import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSummary } from './ideas.ts';
 
@@ -271,8 +273,9 @@ function scanInterventions(): Promise<string> {
 }
 
 export class DailySummary {
+  private scanning = false;
   constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly prs: PrWatch,
-    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; ideas?: () => IdeasConfig | undefined } = {}) {}
+    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; ideas?: () => IdeasConfig | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
 
   /** Posts once a day, the first check after `at` (07:00, or nightShift.digestAt when enabled) and before `until` (noon): a late start skips the day. */
   async maybePost(): Promise<boolean> {
@@ -283,43 +286,66 @@ export class DailySummary {
     const [hh, mm] = at.split(':').map(Number);
     const local = new Date(now);
     const minutes = local.getHours() * 60 + local.getMinutes();
-    if (!owner || minutes < hh! * 60 + mm! || local.getHours() >= (this.options.until ?? 12)) return false;
+    const canPost = this.options.canPost ?? ((o: ReportOwner) => existsSync(join(o.dir, 'assistant.json')));
+    if (!owner || !canPost(owner) || minutes < hh! * 60 + mm! || local.getHours() >= (this.options.until ?? 12)) return false;
+    if (this.scanning) return false;
     const today = localDate(now), file = join(owner.dir, DAILY);
     try { if ((JSON.parse(readFileSync(file, 'utf8')) as { date?: string }).date === today) return false; } catch {   }
-    atomicWrite(file, JSON.stringify({ date: today }));
-    const remote = await assistantInputs(owner, today, this.options.request ?? defaultRequest);
-    const github = await githubInputs(this.options.gh ?? defaultGh, now);
-    const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
-    const sent = await this.post(composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
-      approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now), ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) }), null);
+    this.scanning = true;
+    try {
+      atomicWrite(file, JSON.stringify({ date: today }));
+      const remote = await assistantInputs(owner, today, this.options.request ?? defaultRequest);
+      const github = await githubInputs(this.options.gh ?? defaultGh, now);
+      const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
+      const shares = await sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now);
+      const sent = await this.post(composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
+        approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) }), null);
 
-    const ts = (sent as { ts?: unknown } | undefined)?.ts;
-    atomicWrite(file, JSON.stringify({ date: today, sentAt: (this.options.now ?? Date.now)(), ...(typeof ts === 'string' ? { ts } : {}) }));
-    return true;
+      const ts = (sent as { ts?: unknown } | undefined)?.ts;
+      atomicWrite(file, JSON.stringify({ date: today, sentAt: (this.options.now ?? Date.now)(), ...(typeof ts === 'string' ? { ts } : {}) }));
+      return true;
+    } finally { this.scanning = false; }
   }
 }
 
 /** A failed or incomplete session scan cannot support a trustworthy share. */
-export function sessionShares(root: string, now: number): Pick<SummaryInputs, 'opusMachineShare' | 'wakeWithoutDelivery'> {
+export async function sessionShares(root: string, now: number): Promise<Pick<SummaryInputs, 'opusMachineShare' | 'wakeWithoutDelivery'>> {
   let total = 0, machine = 0, wakes = 0, without = 0;
-  const scan = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) scan(path);
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        const jsonl = readFileSync(path, 'utf8');
-        const { models } = tallySession(jsonl, now - 86_400_000, undefined, now);
-        const yieldSummary = wakeYield(jsonl, now - 86_400_000, now).summary;
-        wakes += yieldSummary.wakes;
-        without += yieldSummary.without;
-        for (const [model, counts] of models) if (model.startsWith('claude-opus')) {
-          machine += counts.machine;
-          total += counts.human + counts.machine + counts.heartbeat + counts.unknown + counts.worker;
-        }
+  const start = now - 86_400_000;
+  const scanFile = async (path: string): Promise<void> => {
+    const info = await stat(path);
+    if (info.mtimeMs < start) return;
+    const tally = createSessionTally(start, undefined, now);
+    const yields = createWakeYield(start, now);
+    const stream = createReadStream(path, { encoding: 'utf8' });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as WakeEvent;
+        tally.push(event);
+        yields.push(event);
       }
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+    const yieldSummary = yields.finish().summary;
+    wakes += yieldSummary.wakes;
+    without += yieldSummary.without;
+    for (const [model, counts] of tally.result.models) if (model.startsWith('claude-opus')) {
+      machine += counts.machine;
+      total += counts.human + counts.machine + counts.heartbeat + counts.unknown + counts.worker;
     }
   };
-  try { scan(root); } catch { return {}; }
+  const scan = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await scan(path);
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) await scanFile(path);
+    }
+  };
+  try { await scan(root); } catch { return {}; }
   return {
     opusMachineShare: total ? `Opus em avisos de máquina: ${machine}/${total} (${Number((100 * machine / total).toFixed(1))}%) — meta: perto de 0 depois do #447` : undefined,
     wakeWithoutDelivery: wakes ? `Wakes sem entrega: ${without}/${wakes} (${Math.round(100 * without / wakes)}%) — um wake sem PR/commit/spawn conta como vazio` : undefined,
