@@ -362,7 +362,6 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     assert.deepEqual(absentBanner.buttons, ['Tentar novamente', 'Descartar']);
     assert.equal(absentBanner.createDisabled, true);
 
-    // Another tab replaced the marker before this tab received the storage event: the buttons act only on the marker shown.
     const shownMarker = await evalJson(`localStorage.getItem('assistant-panel-pending:recovery-test')`);
     const otherMarker = JSON.stringify({ requestId: '33333333-3333-4333-8333-333333333333', action: 'respond', taskId: 'task-1' });
     await evalJson(`localStorage.setItem('assistant-panel-pending:recovery-test', ${JSON.stringify(otherMarker)})`);
