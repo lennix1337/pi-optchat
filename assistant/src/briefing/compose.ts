@@ -51,6 +51,7 @@ const URGENCY_ORDER: Record<Urgency, number> = { urgent: 0, normal: 1, low: 2 };
 const SECTION_ORDER: Record<Section, number> = { tasks: 0, bills: 1, agenda: 2, messages: 3, changes: 4 };
 const MAX_STORE_PAGES = 20;
 const MAX_THREAD_CHECKS = 25;
+const THREAD_CHECKS_AT_ONCE = 6;
 const MAX_WEEKLY_TRIES = 3;
 const MAX_UPGRADE_TRIES = 4;
 const WEEK_LOOKBACK_DAYS = 7;
@@ -342,25 +343,40 @@ export class BriefingComposer {
             const seen = latest.get(message.threadId);
             if (!seen || Date.parse(message.receivedAt) > Date.parse(seen.receivedAt)) latest.set(message.threadId, message);
           }
-          let checks = 0, uncertain = false, blocked = false;
+          const candidates: { message: MailMessage; result: Triage }[] = [];
           for (const message of [...latest.values()].sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))) {
             if (message.labels.includes('SENT') || message.labels.includes('DRAFT')) continue;
             const result = triage(message, this.options.rules);
             if (result.urgency === 'low') { found.distractions++; continue; }
-            let uncertainty = result.uncertainty, unverified = false;
-            if (!blocked && checks < MAX_THREAD_CHECKS) {
-              checks++;
-              try {
-                const answeredAt = await this.options.google.lastSentAt(connectionId, message.threadId);
-                if (answeredAt !== null && answeredAt >= Date.parse(message.receivedAt)) continue;
-              } catch (error) {
-                blocked = BLOCKED_THREAD_READS.has(errorCode(error));
-                unverified = true;
-              }
-            } else unverified = true;
-            if (unverified) { uncertainty = 'high'; uncertain = true; }
+            candidates.push({ message, result });
+          }
+          let uncertain = false, blocked = false, checked = 0;
+          const pushWaiting = (message: MailMessage, result: Triage, unverified: boolean) => {
+            if (unverified) uncertain = true;
             const who = senderAddress(message.from) || bounded(message.from);
-            found.waiting.push({ section: 'messages', title: result.private ? PRIVATE_TITLE : bounded(`${who}: ${message.subject || '(no subject)'}`), sourceRef: `gmail:${connectionId}:${message.ref.id}`, reason: unverified ? 'awaiting_reply_unverified' : 'awaiting_reply', urgency: result.urgency, uncertainty, untrusted: true, startable: false });
+            found.waiting.push({ section: 'messages', title: result.private ? PRIVATE_TITLE : bounded(`${who}: ${message.subject || '(no subject)'}`), sourceRef: `gmail:${connectionId}:${message.ref.id}`, reason: unverified ? 'awaiting_reply_unverified' : 'awaiting_reply', urgency: result.urgency, uncertainty: unverified ? 'high' : result.uncertainty, untrusted: true, startable: false });
+          };
+          const handleOutcome = ({ message, result }: { message: MailMessage; result: Triage }, outcome: PromiseSettledResult<number | null>) => {
+            if (outcome.status === 'fulfilled') {
+              if (outcome.value !== null && outcome.value >= Date.parse(message.receivedAt)) return;
+              pushWaiting(message, result, false);
+              return;
+            }
+            if (BLOCKED_THREAD_READS.has(errorCode(outcome.reason))) blocked = true;
+            pushWaiting(message, result, true);
+          };
+          if (candidates.length > 0) {
+            const [probe] = await Promise.allSettled([this.options.google.lastSentAt(connectionId, candidates[0].message.threadId)]);
+            handleOutcome(candidates[0], probe);
+            checked = 1;
+            const limit = Math.min(candidates.length, MAX_THREAD_CHECKS);
+            for (let start = 1; !blocked && start < limit; start += THREAD_CHECKS_AT_ONCE) {
+              const batch = candidates.slice(start, Math.min(start + THREAD_CHECKS_AT_ONCE, limit));
+              const outcomes = await Promise.allSettled(batch.map(({ message }) => this.options.google.lastSentAt(connectionId, message.threadId)));
+              for (let i = 0; i < batch.length; i++) handleOutcome(batch[i], outcomes[i]);
+              checked = start + batch.length;
+            }
+            for (let i = checked; i < candidates.length; i++) pushWaiting(candidates[i].message, candidates[i].result, true);
           }
           return page.truncated || uncertain;
         }),
