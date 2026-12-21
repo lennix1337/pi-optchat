@@ -70,12 +70,12 @@ function failureReason(error) {
 function showAbsentRecoveryNotice(marker) {
   const canReplay = Boolean(marker?.path && marker?.payload);
   const recoveryActions = [];
-  if (canReplay) recoveryActions.push({ label: 'Tentar novamente', primary: true, recovery: 'retry', onClick: () => { void replayPending(); } });
-  recoveryActions.push({ label: 'Descartar', recovery: 'discard', onClick: () => { void discardPending(); } });
+  if (canReplay) recoveryActions.push({ label: 'Tentar novamente', primary: true, recovery: 'retry', onClick: () => { void replayPending(marker); } });
+  recoveryActions.push({ label: 'Descartar', recovery: 'discard', onClick: () => { void discardPending(marker); } });
   notice(
     canReplay
-      ? 'A ação não foi salva no serviço. Você pode tentar novamente com a mesma identificação ou descartar para destravar o painel.'
-      : 'A ação não foi salva no serviço. Descarte o marcador para destravar o painel e refaça a ação se necessário.',
+      ? 'A ação ainda não foi salva no serviço. Tentar novamente reutiliza a mesma identificação e não duplica a ação. Descartar só é seguro se o envio original já terminou.'
+      : 'A ação ainda não foi salva no serviço, mas o envio original pode terminar depois. Verifique de novo antes de descartar e refazer a ação, para não duplicá-la.',
     recoveryActions,
   );
 }
@@ -548,10 +548,19 @@ async function verifyPending({ manual = false } = {}) {
     verifying = false;
   }
 }
-async function replayPending() {
+function markerChanged(shown, expected) {
+  if (!shown || expected?.requestId === shown.requestId) return false;
+  verifiedAbsentRequestId = null; pendingReason = '';
+  notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
+  $('#create-form button').disabled = uncertain() || mutationPending;
+  renderedKey = undefined; render();
+  return true;
+}
+async function replayPending(shown) {
   if (!state || !lifecycle || mutationPending || verifying) return false;
   lifecycle.refreshMarker();
   const expected = lifecycle.marker;
+  if (markerChanged(shown, expected)) return false;
   if (!expected?.path || !expected?.payload) {
     $('#create-form button').disabled = uncertain() || mutationPending;
     renderedKey = undefined; render();
@@ -599,10 +608,11 @@ async function replayPending() {
   }
   return confirmed;
 }
-async function discardPending() {
+async function discardPending(shown) {
   if (!state || !lifecycle || mutationPending || verifying) return false;
   lifecycle.refreshMarker();
   const expected = lifecycle.marker;
+  if (markerChanged(shown, expected)) return false;
   if (!expected) {
     verifiedAbsentRequestId = null; pendingReason = '';
     $('#create-form button').disabled = uncertain() || mutationPending;
