@@ -383,6 +383,12 @@ test('a red check whose Actions job never ran a step (GitHub refused to start it
   assert.equal(await mergeRefusal('gh pr merge 5 --squash', 'C:/', gh(noChecks, {})), undefined, 'no CI, but the head passed local verification');
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(neverRan, { ...zero, 'repos/lennix1337/dotfiles/actions/jobs/12': '4' })))!, /failing checks/, 'a job that ran steps failed for real');
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(neverRan, {})))!, /failing checks/, 'steps that cannot be read are not proof');
+  const cancelled = { ...neverRan, statusCheckRollup: [{ name: 'check (macos-latest)', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/lennix1337/dotfiles/actions/runs/1/job/11' }, { name: 'check (ubuntu)', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  assert.equal(await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(cancelled, zero)), undefined, 'a job GitHub cancelled before any step (billing) tested nothing either');
+  assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(cancelled, { 'repos/lennix1337/dotfiles/actions/jobs/11': '3' })))!, /failing checks/, 'a cancelled job that ran steps still blocks');
+  const startup = { ...neverRan, statusCheckRollup: [{ name: 'check (macos-latest)', status: 'COMPLETED', conclusion: 'STARTUP_FAILURE', detailsUrl: 'https://github.com/lennix1337/dotfiles/actions/runs/1/job/11' }, { name: 'check (ubuntu)', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  assert.equal(await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(startup, zero)), undefined, 'a job that failed at startup (no step) tested nothing');
+  assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(startup, { 'repos/lennix1337/dotfiles/actions/jobs/11': '2' })))!, /failing checks/, 'a startup-failure job that ran steps still blocks');
   const legacy = { ...neverRan, statusCheckRollup: [{ context: 'ci/legacy', state: 'FAILURE' }] };
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(legacy, zero)))!, /failing checks: ci\/legacy/, 'a status without an Actions job is not covered');
   const inFlight = { ...neverRan, statusCheckRollup: [...neverRan.statusCheckRollup, { name: 'windows', status: 'IN_PROGRESS', conclusion: '' }] };

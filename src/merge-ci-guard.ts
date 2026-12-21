@@ -12,7 +12,7 @@ import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
  * it is held to the same rule. Failing, pending or unreadable checks refuse the merge with the reason (the operator
  * once saw merges land over red CI). `--admin`, which skips the checks, is an effect the approval gate reserves for him.
  *
- * One exception: a failing check whose Actions job never ran a step (GitHub refused to start it: billing or spending
+ * One exception: a failing or cancelled check whose Actions job never ran a step (GitHub refused to start it: billing or spending
  * limit) tested nothing, so it does not block once the repository's own verification passed on that exact head:
  * `scripts/local-verify.mjs` leaves a receipt named after the commit in the local-verify folder.
  */
@@ -40,6 +40,7 @@ export function directMerges(command: string, cwd: string) {
 type Check = { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string };
 type Rollup = { statusCheckRollup?: Check[]; mergeStateStatus?: string; headRefOid?: string; headRepository?: { name?: string }; body?: string };
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+const NEVER_RAN_CONCLUSIONS = new Set(['FAILURE', 'CANCELLED', 'STARTUP_FAILURE']);
 
 /** Why the PR's checks do not allow the merge now, or undefined when every check passed (or GitHub will wait, for --auto). */
 export function ciProblem(view: Rollup, auto = false): string | undefined {
@@ -80,7 +81,7 @@ async function neverStarted(view: Rollup, exec: Exec, cwd: string): Promise<bool
   const open = (view.statusCheckRollup ?? []).filter(c => !(c.conclusion && PASSED.has(c.conclusion)));
   if (!open.length) return false;
   for (const check of open) {
-    const job = check.conclusion === 'FAILURE' ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(check.detailsUrl ?? '') : null;
+    const job = check.conclusion && NEVER_RAN_CONCLUSIONS.has(check.conclusion) ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(check.detailsUrl ?? '') : null;
     if (!job) return false;
     const out = await exec('gh', ['api', `repos/${job[1]}/actions/jobs/${job[2]}`, '--jq', '.steps | length'], { cwd, timeout: 20_000 }).catch(() => undefined);
     if (!out || out.code !== 0 || out.killed || out.stdout.trim() !== '0') return false;
