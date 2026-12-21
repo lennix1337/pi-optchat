@@ -37,6 +37,7 @@ export type RoutineEvent = { source: string; deliveryId: string; type: string | 
 export const EVENT_BODY_MAX = 2500;
 export type RunStatus = 'claimed' | 'enqueued' | 'done' | 'failed' | 'skipped_overlap' | 'skipped_missed' | 'queue_full' | 'clock_skew';
 export type RunRecord = { routineId: string; slot: string; at: number; status: RunStatus; jobId: string | null; missed: number; detail: string | null };
+export type TriggerResult = { slot: string; jobId: string; enqueued: boolean; duplicate: boolean };
 export type RoutineOptions = {
   databasePath: string; runtime: WorkerRuntime; now?: () => number;
   /** Test seam: called after each durable boundary so a test process can die exactly there. */
@@ -256,6 +257,24 @@ export class RoutineManager {
       if (recorded) { result.created++; this.boundary('claimed', jobId); } else result.duplicate++;
     }
     return result;
+  }
+  /** Records and enqueues one manual run keyed by `manual:{requestId}`; duplicate replays are ignored. */
+  triggerNow(id: string, requestId: string): TriggerResult {
+    const slot = `manual:${identifier(requestId)}`;
+    const now = this.now();
+    const claimed = this.transaction(() => {
+      const row = this.row(id);
+      const jobId = `routine:${row.id}:${slot}`;
+      const input = encode({ routineId: row.id, profileId: row.profile_id, slot, scheduledAt: now, missed: 0, capabilities: JSON.parse(row.capabilities),
+        authorization: row.authorization, input: JSON.parse(row.input) });
+      const recorded = this.record({ routineId: row.id, slot, at: now, status: 'claimed', jobId, missed: 0, input });
+      return { recorded, jobId, row: recorded ? this.db.prepare('SELECT * FROM routine_runs WHERE routine_id = ? AND slot = ?').get(row.id, slot) as RunRow : null };
+    });
+    if (!claimed.recorded) return { slot, jobId: claimed.jobId, enqueued: false, duplicate: true };
+    this.boundary('claimed', claimed.jobId);
+    const enqueued = this.enqueue(claimed.row!);
+    if (enqueued) this.boundary('enqueued', claimed.jobId);
+    return { slot, jobId: claimed.jobId, enqueued, duplicate: false };
   }
   /** Inserts a run record once per (routine, slot); returns false when the slot was already recorded. */
   private record(run: { routineId: string; slot: string; at: number; status: RunStatus; jobId?: string; missed?: number; detail?: string | null; input?: string }): boolean {

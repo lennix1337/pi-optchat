@@ -2,6 +2,7 @@ import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSour
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
+import { startRoutines, stopRoutines } from './routines.js';
 import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
 import { createTechnicalDetails, formatActor, formatCapability, formatRevision, formatSourceKind } from './format.js';
@@ -46,6 +47,7 @@ const channelId = `panel-${crypto.randomUUID()}`;
 const EVIDENCE_INTRO = 'Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.';
 const VIEW_HEADINGS = {
   tasks: '#page-heading',
+  routines: '#routines-heading',
   briefing: '#briefing-heading',
   artifacts: '#artifacts-heading',
   voice: '#voice-heading',
@@ -173,6 +175,7 @@ function activateView(view, { focus = true } = {}) {
   } else if (state && activeView !== 'tasks' && !initializedViews.has(activeView)) {
     initializedViews.add(activeView);
     if (activeView === 'briefing') startBriefing(request);
+    else if (activeView === 'routines') startRoutines(request, { onUnauthorized: () => { signedOut(); notice('Sessão encerrada. Entre novamente.'); } });
     else if (activeView === 'artifacts') startArtifacts(request);
     else if (activeView === 'voice') {
       void startVoice(request, async ({ text }) => {
@@ -191,7 +194,7 @@ function signedOut() {
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
-  stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
+  stopArtifacts(); stopVoice(); stopBriefing(); stopRoutines(); stopInspection();
   applyView('tasks'); updateFilters();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
@@ -1222,6 +1225,7 @@ $('#bulk-clear').addEventListener('click', () => {
 });
 document.addEventListener('keydown', event => {
   if (!state || $('#workspace').hidden) return;
+  if ($('#routine-confirm-dialog')?.open) return;
   const responseFormNode = event.target?.closest?.('.response-form') ?? null;
   const action = resolveKeyAction(event, {
     inResponseForm: Boolean(responseFormNode),

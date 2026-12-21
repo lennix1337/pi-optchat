@@ -15,6 +15,9 @@ import { ArtifactRoutes } from '../artifacts/preview.ts';
 import { authenticate } from '../http/auth.ts';
 import { remoteOrigins } from './origins.ts';
 import { unavailableVoice, voiceBodyLimit, type VoiceProvider } from '../voice.ts';
+import type { Routine, RunRecord } from '../routines/manager.ts';
+import { validateSchedule } from '../routines/schedule.ts';
+import { parseRoutineTask, TASK_KIND, type RoutineService } from '../routines/service.ts';
 import { BadRequest, Conflict, mutation, numberParam, query, readBody, send, shape, taskIdParam } from '../http/io.ts';
 
 /** Transitions a human may take from the panel; workers own working/needs_input/ready_for_review. */
@@ -64,6 +67,7 @@ const assets: Record<string, { file: string; type: string }> = {
   '/app/state.js': { file: 'src/state.js', type: 'text/javascript; charset=utf-8' },
   '/app/triage.js': { file: 'src/triage.js', type: 'text/javascript; charset=utf-8' },
   '/app/briefing.js': { file: 'src/briefing.js', type: 'text/javascript; charset=utf-8' },
+  '/app/routines.js': { file: 'src/routines.js', type: 'text/javascript; charset=utf-8' },
   '/app/time.js': { file: 'src/time.js', type: 'text/javascript; charset=utf-8' },
   '/app/inspection.js': { file: 'src/inspection.js', type: 'text/javascript; charset=utf-8' },
   '/app/app.css': { file: 'src/app.css', type: 'text/css; charset=utf-8' },
@@ -97,6 +101,7 @@ type Options = {
   artifacts?: ArtifactRegistry | undefined; voice?: VoiceProvider | undefined; now?: (() => number) | undefined;
   setup?: (() => SetupComponent[]) | undefined; origins?: readonly string[] | undefined;
   prompt?: PromptSource | undefined; briefings?: StoredBriefings | undefined; inspection?: InspectionSource | undefined;
+  routines?: RoutineService | undefined; executorChannels?: readonly string[] | undefined;
   fleet?: (() => unknown) | undefined;
 };
 const componentId = /^[a-z][a-z0-9-]{0,39}$/;
@@ -115,9 +120,12 @@ export class WebChannel {
   private readonly voice: VoiceProvider | undefined;
   private readonly prompt: PromptSource | undefined;
   private readonly storedPanel: StoredPanel;
+  private readonly routines: RoutineService | undefined;
+  private readonly executorChannels: Set<string>;
   private readonly fleet: (() => unknown) | undefined;
-  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, fleet }: Options) {
+  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, routines, executorChannels = [], fleet }: Options) {
     this.fleet = fleet; this.voice = voice; this.prompt = prompt; this.storedPanel = new StoredPanel(profileId, briefings, inspection);
+    this.routines = routines; this.executorChannels = new Set(executorChannels);
     this.store = store; this.token = token; this.profileId = profileId; this.now = now; this.setup = setup;
     this.origins = remoteOrigins(origins);
     this.artifacts = artifacts ? new ArtifactRoutes(artifacts, now) : null;
@@ -149,6 +157,7 @@ export class WebChannel {
       await this.artifacts.handle(req, res, url, { sessionId: id!, origin: this.originOf(host), headers: securityHeaders, stillCurrent: () => this.stillCurrent(req, id!, session) }); return;
     }
     if (req.method === 'GET' && await this.storedPanel.handle(req, res, url, securityHeaders, () => this.stillCurrent(req, id!, session))) return;
+    if (url.pathname === '/web/api/routines' || url.pathname.startsWith('/web/api/routines/')) { await this.routinesRoute(req, res, url, id!, session); return; }
     if (url.pathname.startsWith('/web/api/voice/')) { await this.voiceRoute(req, res, url, id!, session); return; }
     try { await this.api(req, res, url, id!, session); } catch (error) {
       if (!(error instanceof RequestCancelled)) throw error;
@@ -175,6 +184,95 @@ export class WebChannel {
       const code = error instanceof Error && /^voice_[a-z_]+$/.test(error.message) ? error.message : 'transcription_failed';
       send(res, code === 'voice_busy' ? 409 : 422, { error: code }, headers);
     } finally { res.off('close', abortVoiceOnClose); }
+  }
+
+  private async routinesRoute(req: IncomingMessage, res: ServerResponse, url: URL, sessionId: string, session: Session): Promise<void> {
+    if (req.method === 'GET' && url.pathname === '/web/api/routines') {
+      query(url, []);
+      if (!this.routines) { send(res, 200, { enabled: false, routines: [] }, securityHeaders); return; }
+      const routines = this.routines.routines.list(this.profileId).map(item => this.enrichRoutine(item));
+      send(res, 200, { enabled: true, routines }, securityHeaders); return;
+    }
+    const historyMatch = /^\/web\/api\/routines\/([^/]+)\/history$/.exec(url.pathname);
+    if (req.method === 'GET' && historyMatch) {
+      if (!this.routines) { send(res, 503, { error: 'Routines not configured' }, securityHeaders); return; }
+      query(url, ['limit']);
+      const limit = numberParam(url, 'limit', 50, 1, 100);
+      const id = taskIdParam(historyMatch[1]);
+      if (!this.ownedRoutine(id)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
+      send(res, 200, { routineId: id, runs: this.routines.routines.history(id, limit) }, securityHeaders); return;
+    }
+    const actionMatch = /^\/web\/api\/routines\/([^/]+)\/(pause|resume|delete|run)$/.exec(url.pathname);
+    if (req.method !== 'POST' || (url.pathname !== '/web/api/routines' && !actionMatch)) {
+      send(res, 404, { error: 'Not found' }, securityHeaders); return;
+    }
+    query(url, []);
+    const body = await readBody(req);
+    if (!this.stillCurrent(req, sessionId, session) || req.headers['x-assistant-csrf'] !== session.csrf) {
+      send(res, 401, { error: 'Unauthorized' }, securityHeaders); return;
+    }
+    if (!this.routines) { send(res, 503, { error: 'Routines not configured' }, securityHeaders); return; }
+    if (url.pathname === '/web/api/routines') {
+      shape(body, {
+        id: text, title: text, channelId: text,
+        schedule: (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value),
+        ...optionalFields(body, { missed: oneOf('once', 'skip') }),
+      });
+      const input = body as { id: string; title: string; channelId: string; schedule: unknown; missed?: 'once' | 'skip' };
+      try {
+        const taskInput = parseRoutineTask({ title: input.title.trim(), channelId: input.channelId.trim() });
+        const schedule = validateSchedule(input.schedule);
+        const created = this.routines.routines.create({
+          id: input.id.trim(), profileId: this.profileId, kind: TASK_KIND, input: taskInput, schedule,
+          ...(input.missed ? { missed: input.missed } : {}),
+        });
+        send(res, 200, { routine: this.enrichRoutine(created) }, securityHeaders); return;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : '';
+        if (code === 'routine_exists') { send(res, 409, { error: code }, securityHeaders); return; }
+        if (['invalid_id', 'invalid_schedule', 'invalid_routine_task', 'invalid_options', 'invalid_input'].includes(code)) {
+          send(res, 400, { error: code }, securityHeaders); return;
+        }
+        throw error;
+      }
+    }
+    const id = taskIdParam(actionMatch![1]);
+    const action = actionMatch![2];
+    if (action === 'run') shape(body, { requestId });
+    else shape(body, {});
+    if (!this.ownedRoutine(id)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
+    if (action === 'pause') {
+      send(res, 200, { routine: this.enrichRoutine(this.routines.routines.pause(id, 'operator')) }, securityHeaders); return;
+    }
+    if (action === 'resume') {
+      send(res, 200, { routine: this.enrichRoutine(this.routines.routines.resume(id, 'web-operator')) }, securityHeaders); return;
+    }
+    if (action === 'delete') {
+      this.routines.routines.delete(id);
+      send(res, 200, { ok: true, id }, securityHeaders); return;
+    }
+    const result = await this.routines.triggerNow(id, (body as { requestId: string }).requestId);
+    if (!this.stillCurrent(req, sessionId, session)) { send(res, 401, { error: 'Unauthorized' }, securityHeaders); return; }
+    send(res, 200, { ...result, routine: this.enrichRoutine(this.routines.routines.get(id)) }, securityHeaders);
+  }
+
+  private ownedRoutine(id: string): Routine | null {
+    if (!this.routines) return null;
+    try {
+      const routine = this.routines.routines.get(id);
+      return routine.profileId === this.profileId ? routine : null;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'unknown_routine') return null;
+      throw error;
+    }
+  }
+
+  private enrichRoutine(routine: Routine): Routine & { latestRun: RunRecord | null; executorChannel: boolean } {
+    const channelId = routine.input && typeof routine.input === 'object' && !Array.isArray(routine.input)
+      ? (routine.input as Record<string, unknown>).channelId
+      : undefined;
+    const latestRun = this.routines ? (this.routines.routines.history(routine.id, 1)[0] ?? null) : null;
+    return { ...routine, latestRun, executorChannel: typeof channelId === 'string' && this.executorChannels.has(channelId) };
   }
 
   private allowedHost(req: IncomingMessage): string | null {

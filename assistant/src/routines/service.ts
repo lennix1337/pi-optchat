@@ -5,7 +5,7 @@ import { boundedText } from '../contracts/validation.ts';
 import { WorkerRuntime } from '../runtime/worker.ts';
 import type { TaskStore } from '../store/db.ts';
 import { prepareDatabase } from '../store/privacy.ts';
-import { createRoutines, type RoutineEvent, type RoutineManager } from './manager.ts';
+import { createRoutines, type RoutineEvent, type RoutineManager, type TriggerResult } from './manager.ts';
 
 /** The only routine kind the service runs: each due slot becomes one queued task in a channel. */
 export const TASK_KIND = 'task';
@@ -70,7 +70,9 @@ export class RoutineService {
     const slotId = `routine:${run.routineId}:${run.slot}`;
     const taskId = `routine-${createHash('sha256').update(slotId).digest('hex').slice(0, 32)}`;
     if (store.get(taskId)) return { taskId };
-    const note = run.event ? eventNote(run.routineId, run.event) : `Rotina ${run.routineId}, horário ${run.slot}${run.missed > 0 ? `; ${run.missed} horário(s) perdido(s) consolidado(s) nesta execução` : ''}.`;
+    const note = run.event ? eventNote(run.routineId, run.event)
+      : run.slot.startsWith('manual:') ? `Rotina ${run.routineId}, execução manual (${run.slot}).`
+      : `Rotina ${run.routineId}, horário ${run.slot}${run.missed > 0 ? `; ${run.missed} horário(s) perdido(s) consolidado(s) nesta execução` : ''}.`;
     const event: Event = { version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId, taskId, sessionId: 'routines', channelId: spec.channelId, runId: slotId,
       source: { actorId: `routine:${run.routineId}`, sourceKind: 'worker', sourceEventId: slotId }, observedAt: new Date().toISOString(),
       sequence: store.nextSequence(), evidence: { kind: 'observed', reference: note } };
@@ -80,6 +82,17 @@ export class RoutineService {
 
   /** Records an inbound event for the active routines of its source; the next tick turns each into one task. */
   acceptEvent(event: RoutineEvent): { created: number; duplicate: number } { return this.routines.fireEvent(event); }
+
+  /** Records and enqueues one idempotent manual run for a profile-owned routine. */
+  async triggerNow(id: string, requestId: string): Promise<TriggerResult> {
+    if (this.routines.get(id).profileId !== this.options.profileId) throw new Error('unknown_routine');
+    const result = this.routines.triggerNow(id, requestId);
+    if (!result.duplicate && !this.stopped) {
+      await this.tick();
+      if (this.runtime.job(result.jobId)?.state === 'queued') await this.tick();
+    }
+    return result;
+  }
 
   /** True only for a task this service created from a routine slot: its source names a job this runtime recorded. */
   created(event: Event): boolean {

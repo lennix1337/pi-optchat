@@ -247,7 +247,7 @@ async function main(): Promise<void> {
   serve(server, { async close() { await running.close(); artifacts?.close(); learning?.close(); extras.stop(); store.close(); } }, config);
 }
 
-type Workers = { server: { executor?: () => import('./runtime/task-executor.ts').ExecutorStatus; prompt?: import('./channels/web.ts').PromptSource; events?: import('./http/hooks.ts').EventIntake }; start(): void; close(): Promise<void> };
+type Workers = { server: { executor?: () => import('./runtime/task-executor.ts').ExecutorStatus; executorChannels?: readonly string[]; prompt?: import('./channels/web.ts').PromptSource; routines?: import('./routines/service.ts').RoutineService; events?: import('./http/hooks.ts').EventIntake }; start(): void; close(): Promise<void> };
 
 
 async function openWorkers(config: Config, store: import('./store/db.ts').TaskStore): Promise<Workers> {
@@ -273,7 +273,8 @@ async function openWorkers(config: Config, store: import('./store/db.ts').TaskSt
   const drafts = executor;
   return {
     server: {
-      ...(drafts ? { executor: () => drafts.status(), prompt: (task: import('./contracts/tasks.ts').Task) => drafts.prompt(task) } : {}),
+      ...(drafts ? { executor: () => drafts.status(), executorChannels: config.executor!.channels, prompt: (task: import('./contracts/tasks.ts').Task) => drafts.prompt(task) } : {}),
+      ...(routines ? { routines } : {}),
       ...(routines && config.events ? { events: { sources: config.events.sources, accept: (event: import('./routines/manager.ts').RoutineEvent) => routines!.acceptEvent(event) } } : {}),
     },
 
