@@ -1,10 +1,10 @@
 import { slackMemoryKey, type UndoCommand } from './memory-undo.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, jobIdsOf, kindOf, type MessageKind } from './message-kind.ts';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
 import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
@@ -234,8 +234,22 @@ export function finalText(messages: readonly AgentMessage[]): string {
 }
 
 
-function failure(messages: readonly AgentMessage[]): string {
+/** external: ~/.pi/agent/bin/pi-restart.js touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
+export const SELF_RESTART_DIR = 'self-restart';
+const SELF_RESTART_FRESH_MS = 2 * 60_000;
+const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua daqui.';
+
+export function selfRestartPending(agentDir: string, pid: number, now: number): boolean {
+  try {
+    return now - statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs < SELF_RESTART_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+function failure(messages: readonly AgentMessage[], restarting = false): string {
   const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
+  if (last?.stopReason === 'aborted' && restarting) return RESTARTING;
   return last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `⚠️ A execução parou sem resposta (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
 }
 
@@ -324,6 +338,8 @@ export class SlackBridge {
     taskThreadAfterMs?: () => number | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
+    /** True while pi-restart.js is stopping this Pi: the abort it causes is that restart. */
+    restarting?: () => boolean;
     /** When the heartbeat next checks for a wake, if armed. */
     nextWake: () => number | undefined;
     /** Notifies listeners when an inbound operator message is recorded, so timers can adjust without polling. */
@@ -1033,11 +1049,11 @@ export class SlackBridge {
           reply = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      await this.answer(answering, reply || failure(messages) || EMPTY_RUN, true);
+      await this.answer(answering, reply || failure(messages, this.options.restarting?.()) || EMPTY_RUN, true);
       return;
     }
     if (!waking) {
-      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages) : last || failure(messages);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages, this.options.restarting?.()) : last || failure(messages, this.options.restarting?.());
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1283,6 +1299,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   });
   const bridge = new SlackBridge(pi, owner, {
     warn: text => warn(text), sent, model: () => model, abort: () => abort(),
+    restarting: () => selfRestartPending(getAgentDir(), process.pid, Date.now()),
     thinking: () => selected ? { level: pi.getThinkingLevel(), levels: getSupportedThinkingLevels(selected) } : undefined,
 
     setThinking: level => { pi.setThinkingLevel(level as never); return pi.getThinkingLevel(); },
