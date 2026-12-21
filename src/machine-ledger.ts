@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { localDate } from './local-date.ts';
 
 /** What one owner cost the machine in one minute. Nothing here is a secret: owners are names and command heads, never arguments in full. */
 export interface LedgerRow {
@@ -23,7 +24,6 @@ export interface LedgerRow {
 }
 
 const RETENTION_DAYS = 14;
-const dayOf = (t: number) => new Date(t).toLocaleDateString('sv-SE');
 const FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 export class MachineLedger {
@@ -34,7 +34,7 @@ export class MachineLedger {
     if (!rows.length) return;
     mkdirSync(this.dir, { recursive: true });
     const byDay = new Map<string, string[]>();
-    for (const row of rows) { const day = dayOf(row.t); byDay.set(day, [...byDay.get(day) ?? [], JSON.stringify(row)]); }
+    for (const row of rows) { const day = localDate(row.t); byDay.set(day, [...byDay.get(day) ?? [], JSON.stringify(row)]); }
     for (const [day, lines] of byDay) {
       const path = join(this.dir, `${day}.jsonl`);
       appendFileSync(path, `${lines.join('\n')}\n`);
@@ -45,7 +45,7 @@ export class MachineLedger {
   read(since: number, until = Number.POSITIVE_INFINITY): LedgerRow[] {
     let files: string[];
     try { files = readdirSync(this.dir).filter(f => FILE.test(f)).sort(); } catch { return []; }
-    const first = dayOf(since - 2 * 3_600_000), last = until === Number.POSITIVE_INFINITY ? '9999-99-99' : dayOf(until + 2 * 3_600_000), rows: LedgerRow[] = [];
+    const first = localDate(since - 2 * 3_600_000), last = until === Number.POSITIVE_INFINITY ? '9999-99-99' : localDate(until + 2 * 3_600_000), rows: LedgerRow[] = [];
     for (const file of files) {
       const day = file.slice(0, 10);
       if (day < first || day > last) continue;
@@ -76,7 +76,7 @@ export class MachineLedger {
   }
   /** Removes day files older than the retention window. Returns the names removed. */
   prune(now: number, days = RETENTION_DAYS): string[] {
-    const oldest = dayOf(now - days * 24 * 3_600_000), removed: string[] = [];
+    const oldest = localDate(now - days * 24 * 3_600_000), removed: string[] = [];
     let files: string[];
     try { files = readdirSync(this.dir); } catch { return removed; }
     for (const file of files) {

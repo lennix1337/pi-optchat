@@ -18,6 +18,7 @@ import {
 import { accounts, QUOTA_NEAR_PERCENT, routeBlock, staleReadings } from './quota-health.ts';
 import { knownProviders } from './wake-route.ts';
 import { asRecord } from './record.ts';
+import { localDate } from './local-date.ts';
 
 /** Default daily cap for speculative shadow staging. */
 export const SHADOW_MAX_PER_DAY = 1;
@@ -49,7 +50,6 @@ export interface StageShadowResult {
   reason?: 'disabled' | 'daily-cap' | 'quota' | 'no-candidate';
 }
 
-const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 const nextLocalDate = (at: number) => { const d = new Date(at); d.setDate(d.getDate() + 1); return localDate(d.getTime()); };
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const normPath = (path: string) => resolve(path).replace(/\\/g, '/').toLowerCase();

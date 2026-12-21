@@ -21,6 +21,7 @@ import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
 import { logSent, registerSlackReports } from './slack-reports.ts';
+import { localDate } from './local-date.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { cachedEconomy } from './quota-load.ts';
 import { readQuotaHistory } from './quota-history.ts';
@@ -710,7 +711,7 @@ export default function optchat(host: ExtensionAPI) {
       const tasks = Array.from(profile.children.history.records.values(), ({ id, task, state, ended, patrol }) => ({ id, title: goalOf(task), state, ended, patrol }));
       const forge = prepareRetroForge(profile.dir, { toolDir: toolDir.path, displayToolDir: toolDir.display, now, tasks },
         error => ctx.ui.notify(`Daily retro could not save skill proposals: ${errorText(error)}`, 'warning'));
-      void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder))).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
+      void deliverReport(retroPrompt(localDate(now), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder))).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
     }, 60_000);
     retroTimer.unref?.();
   };

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Attributor, LOWERABLE, commandHead, type McpSignature, type Owner } from './machine-attribution.ts';
 import { MachineAlerts, type Frame, type GroupFrame, type Limits } from './machine-alerts.ts';
 import { MachineLedger, type LedgerRow } from './machine-ledger.ts';
+import { localDate } from './local-date.ts';
 import type { ProcRow, Sample } from './machine-sample.ts';
 
 // external: Windows priority classes are not numerically ordered by priority.
@@ -182,7 +183,7 @@ export class MachineSense {
     this.saveOwners();
     const pending = this.pending; this.pending = undefined;
     if (!pending || pending.wallS <= 0) return undefined;
-    const day = new Date(pending.minute).toLocaleDateString('sv-SE');
+    const day = localDate(pending.minute);
     if (day !== this.prunedDay) { this.prunedDay = day; this.ledger.prune(pending.minute); }
     try { this.ledger.append(this.rows(pending)); return undefined; } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
   }

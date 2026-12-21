@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from './store.ts';
+import { localDate } from './local-date.ts';
 import { saveSkillProposals } from './skill-stocktake.ts';
 import { analyzeToolForge, formatForgeRetroLines, type AnalyzeForgeOptions, type ForgeRetroInput, type SkillProposal } from './tool-forge.ts';
 
@@ -24,8 +25,6 @@ function skillProposalLines(proposals: readonly SkillProposal[]): string[] {
 /** Operator 03/11: at the end of every day a retro runs over the day's work and applies what improves speed and quality. */
 export const RETRO_FILE = 'retro-daily.json';
 export const DEFAULT_RETRO_AT = '22:00';
-
-const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 
 /** Whether today's retro is due at `now`: after `at` local time and not yet started today. */
 export function retroDue(dir: string, now: number, at = DEFAULT_RETRO_AT): boolean {

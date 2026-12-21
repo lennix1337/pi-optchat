@@ -24,6 +24,7 @@ import { createSessionTally } from './machine-turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import { nightShiftDigest, readNightShiftLog, type NightShiftConfig } from './night-shift.ts';
 import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSummary } from './ideas.ts';
+import { localDate } from './local-date.ts';
 
 /**
  * What the operator hears on Slack without asking, each in its project's channel: his PRs changing (CI green or red,
@@ -193,7 +194,7 @@ type Briefing = { localDate: string; items: { section: string; title: string; ur
 type Request = (owner: ReportOwner, path: string, body?: unknown, timeoutMs?: number) => Promise<unknown>;
 const defaultRequest: Request = (owner, path, body, timeoutMs = 20_000) => assistantRequest(assistantConfig(owner), path, body, timeoutMs);
 const DAILY = 'slack-daily.json';
-export const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
+export { localDate };
 
 export type SummaryInputs = { predictions?: { text: string; link: string }[]; staged?: { text: string; repo: string; branch: string; status: 'staged' | 'accepted' | 'dropped' }[]; nightShift?: string[]; ideas?: IdeasSummary; day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
 /**

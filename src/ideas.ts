@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import { record } from './cache.ts';
+import { localDate } from './local-date.ts';
 import { result } from './tools.ts';
 
 /** Effort bucket for an ideas-board item. */
@@ -58,7 +59,6 @@ const PROPOSE_END_HOUR = 22;
 const HOUR_MS = 3_600_000;
 
 const file = (dir: string) => join(dir, 'ideas.jsonl');
-const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 const previousLocalDate = (at: number) => {
   const d = new Date(at);
   return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, 12).getTime());

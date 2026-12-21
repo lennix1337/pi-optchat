@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
+import { localDate } from './local-date.ts';
 import { result } from './tools.ts';
 
 /** Status of a recorded prediction lifecycle entry. */
@@ -23,7 +24,6 @@ const STAGED_STATUSES = new Set<string>(['staged', 'accepted', 'dropped']);
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
 const file = (dir: string) => join(dir, 'predictions.jsonl');
 const key = (p: { day: string; text: string }) => JSON.stringify([p.day, p.text]);
-const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 
 /** Stable identifier for a prediction keyed by its day and text. */
 export function predictionId(day: string, text: string): string {
