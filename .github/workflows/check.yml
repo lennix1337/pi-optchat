@@ -57,7 +57,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: node --test test/verify-runner.test.mjs
+      - run: npm run test:mjs
       - run: npm test
       - run: npm run test:pi-compat
       - run: npm pack --dry-run
@@ -67,7 +67,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,6 +97,7 @@ jobs:
       - if: matrix.shard == 1
         run: npm run check
       - run: powershell -NoProfile -File scripts/bench-verify.ps1 -SelfTest
+      # Only the Windows-aware ESM suite: test:mjs also runs local-verify and the container smoke, which fail on the Windows runner (their mocked account paths) and run on Linux.
       - run: node --test test/verify-runner.test.mjs
       # npm test's file list, split by node's own --test-shard (node expands the quoted glob itself on Windows).
       # On Node 22 --test-timeout also bounds each whole file, over its tests' own timeouts (Node 24 does not):
