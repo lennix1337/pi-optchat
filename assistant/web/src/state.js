@@ -61,7 +61,6 @@ export class PanelState {
     this.after = after;
   }
 }
-/** The saved task must show the effect the pending mutation asked for, not just carry its request ID. */
 function sameContent(marker, task) {
   const payload = marker.payload ?? {};
   if (marker.action === 'transition' && payload.nextStatus !== undefined) return task?.status === payload.nextStatus;
