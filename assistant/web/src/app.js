@@ -551,7 +551,7 @@ async function verifyPending({ manual = false } = {}) {
 function markerChanged(shown, expected) {
   if (!shown || expected?.requestId === shown.requestId) return false;
   verifiedAbsentRequestId = null; pendingReason = '';
-  notice('O marcador pendente mudou em outra aba. Confira o estado atual.');
+  notice('O marcador pendente mudou em outra aba. Confira o estado atual.', uncertain() ? verifyAction : undefined);
   $('#create-form button').disabled = uncertain() || mutationPending;
   renderedKey = undefined; render();
   return true;

@@ -144,7 +144,7 @@ export class PanelLifecycle {
     let task;
     try { task = await send(current); }
     catch (error) {
-      if ([400, 401, 403, 404, 409].includes(error.status)) this.clearMarker(current);
+      if ([400, 403, 404, 409].includes(error.status)) this.clearMarker(current);
       throw error;
     }
     this.clearMarker(current);

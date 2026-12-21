@@ -187,6 +187,14 @@ test('coordinatedReplay reuses the original requestId, reconciles 409 conflicts,
   assert.equal(life.marker, null);
 });
 
+test('a 401 on replay keeps the marker so the original request is looked up after signing in again', async () => {
+  const life = new PanelLifecycle('p', storage());
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  await assert.rejects(life.write({ requestId: 'req-401', action: 'create' }, async () => { throw Object.assign(Error('500'), { status: 500 }); }, async () => {}));
+  await assert.rejects(coordinatedReplay(life, free, life.marker, async () => { throw Object.assign(Error('signed out'), { status: 401 }); }, async () => {}), /signed out/);
+  assert.equal(life.marker?.requestId, 'req-401');
+});
+
 test('coordinatedDiscard acquires the profile lock and never clears a replacement marker from another tab', async () => {
   const store = storage();
   const tabA = new PanelLifecycle('p', store);
