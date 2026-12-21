@@ -55,6 +55,7 @@ const RETRYABLE_SLACK_ERRORS = new Set(['ratelimited', 'internal_error', 'servic
 export type RetireRequest = { channel: string; ts: string; text: string; blocks?: unknown[] };
 
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
+const SLACK_RELAY_PROFILE_SEQ = 'CREATE INDEX IF NOT EXISTS slack_relay_profile_seq ON slack_relay(profile, seq)';
 
 function ensureSeen(db: DatabaseSync, now: number, rebuilt: boolean): void {
   const fresh = rebuilt || !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_seen'").get();
@@ -65,6 +66,13 @@ function ensureSeen(db: DatabaseSync, now: number, rebuilt: boolean): void {
 }
 
 const SEEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+function pruneRelay(db: DatabaseSync, now: number): void {
+  const cutoff = new Date(now - SEEN_RETENTION_MS).toISOString();
+  const acked = db.prepare('SELECT profile, seq FROM slack_acked').all() as { profile: string; seq: number }[];
+  const remove = db.prepare('DELETE FROM slack_relay WHERE profile = ? AND seq <= ? AND julianday(received_at) < julianday(?)');
+  for (const row of acked) remove.run(row.profile, row.seq, cutoff);
+}
 
 const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts';
 
@@ -91,7 +99,7 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
   const keys = count('SELECT COUNT(*) AS n FROM (SELECT 1 FROM slack_relay GROUP BY profile, channel, delivery)');
   const dropped = new Set(uniques.filter(index => looser(index.columns)).map(index => index.name));
   const kept = (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL").all() as { name: string; sql: string }[])
-    .filter(index => index.name !== 'slack_relay_delivery' && !dropped.has(index.name));
+    .filter(index => index.name !== 'slack_relay_delivery' && index.name !== 'slack_relay_profile_seq' && !dropped.has(index.name));
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
     CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
@@ -104,6 +112,7 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
     try { db.exec(sql.replace(/^CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/i, 'CREATE $1INDEX IF NOT EXISTS ')); } catch { lost.push(name); }
   }
   db.exec('CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel)');
+  db.exec(SLACK_RELAY_PROFILE_SEQ);
   const restored = counter ? db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'slack_relay'").run(counter.seq).changes : 0;
   if (counter && !restored) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('slack_relay', ?)").run(counter.seq);
   return { dropped: total - distinct, renamed: distinct - keys, lost, rebuilt: true };
@@ -215,8 +224,11 @@ export class SlackRelay {
       const migrated = immediate(this.db, () => {
         addRelayColumns(this.db);
         const result = rebuildRelayWithChannelKey(this.db);
-        ensureSeen(this.db, this.now(), result.rebuilt);
+        const now = this.now();
+        ensureSeen(this.db, now, result.rebuilt);
         this.db.exec(SLACK_ACKED);
+        this.db.exec(SLACK_RELAY_PROFILE_SEQ);
+        pruneRelay(this.db, now);
         return result;
       });
       const notice = migrationWarning(migrated);

@@ -68,7 +68,7 @@ const threadTs = (value: unknown) => value === null || typeof value === 'string'
 
 const sendChoices = (v: unknown) => Array.isArray(v) && v.length >= CHOICE_MIN && v.length <= CHOICE_MAX && v.every(c => boundedText(CHOICE_LABEL_MAX)(c)) && new Set(v).size === v.length;
 
-async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, bot?: string, coordinator?: SlackBridge['relay']): Promise<void> {
+async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, profileId: string, bot?: string, coordinator?: SlackBridge['relay']): Promise<void> {
   if (req.method === 'POST' && url.pathname === '/v1/slack/handoff' && slack.bots) {
     query(url, []);
     const body = await readBody(req);
@@ -82,7 +82,8 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const names = new Map(Object.entries(slack.channels ?? {}).map(([name, id]) => [id, name]));
 
     const after = numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
-    if (bot !== undefined) { slack.relay.acknowledge(bot, after); slack.bots?.seen(bot, url.searchParams.get('busy') === '1'); }
+    slack.relay.acknowledge(bot ?? profileId, after);
+    if (bot !== undefined) slack.bots?.seen(bot, url.searchParams.get('busy') === '1');
     const messages = await slack.relay.waitAfter(after, numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: slack.poster?.nameOf(m.channel) ?? names.get(m.channel) ?? null })) }); return;
   }
@@ -172,7 +173,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const route = typeof bot === 'string' ? fleet?.byId.get(bot) : undefined;
       if (!route || typeof bot !== 'string' || !authenticate(req.headers.authorization, route.token)) { send(res, 401, { error: 'Unauthorized' }); return; }
       if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
-      await slackRoute(req, res, url, { ...route, bots: fleet }, bot, slack!.relay); return;
+      await slackRoute(req, res, url, { ...route, bots: fleet }, profileId, bot, slack!.relay); return;
     }
     if (!authenticate(req.headers.authorization, token)) { send(res, 401, { error: 'Unauthorized' }); return; }
     if (url.pathname === '/v1/briefing' && briefings && (req.method === 'GET' || req.method === 'POST')) {
@@ -183,7 +184,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const latest = kind === 'weekly' ? await briefings.latestWeekly!() : await briefings.latest();
       send(res, latest ? 200 : 404, latest ?? { error: 'Not found' }); return;
     }
-    if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack); return; }
+    if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack, profileId); return; }
     if (req.method === 'GET' && url.pathname === '/v1/fleet') { query(url, []); send(res, 200, fleetStatus(profileId, slack)); return; }
     if (req.method === 'GET' && url.pathname === '/v1/executor' && executor) { query(url, []); send(res, 200, executor()); return; }
     if (journal && url.pathname === '/v1/signals' && (req.method === 'GET' || req.method === 'POST')) {

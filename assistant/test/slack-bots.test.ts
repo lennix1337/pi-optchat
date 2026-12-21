@@ -1162,7 +1162,7 @@ test('a relay opening a legacy database keeps its other indexes and rebuilds in 
   relay.close();
   const db = new DatabaseSync(kept);
   const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slack_relay' AND sql IS NOT NULL ORDER BY name").all() as { name: string }[]).map(i => i.name);
-  assert.deepEqual(indexes, ['slack_relay_by_ts', 'slack_relay_delivery']);
+  assert.deepEqual(indexes, ['slack_relay_by_ts', 'slack_relay_delivery', 'slack_relay_profile_seq']);
   assert.equal((db.prepare("PRAGMA index_info('slack_relay_delivery')").all() as { name: string }[]).map(c => c.name).join(), 'delivery,channel');
   db.close();
 

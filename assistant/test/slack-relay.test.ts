@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { SlackChannel } from '../src/channels/slack.ts';
-import { fleetView, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
+import { fleetView, reconcileSlackInbox, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -577,5 +578,118 @@ test('HTTP: the Home splits a long text into sections, puts each item\'s answers
     assert.ok(captions.some(c => c?.includes('outra')));
     for (const bad of [{ text: 'x', choices: [{ label: 'a', options: [] }] }, { text: 'x', choices: [{ label: 'a', options: ['y'.repeat(41)] }] }, { text: 'x', choices: [{ label: 'a', options: ['b'], extra: 1 }] }, { text: 'x', fold: 'all' }])
       assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(bad) })).status, 400, JSON.stringify(bad));
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('slack_relay_profile_seq exists after fresh creation and legacy migration, and drives after/hasAfter/acknowledge plans without temp B-tree', () => {
+  const f = channelFixture();
+  try {
+    const freshPath = join(f.dir, 'fresh.sqlite');
+    const fresh = new SlackRelay({ databasePath: freshPath, profileId: PROFILE });
+    fresh.close();
+    const freshDb = new DatabaseSync(freshPath);
+    try {
+      assert.deepEqual(
+        (freshDb.prepare("PRAGMA index_info('slack_relay_profile_seq')").all() as { name: string }[]).map(c => c.name),
+        ['profile', 'seq'],
+      );
+      const plans = [
+        ['after_only', 'SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ? AND channel IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?', [PROFILE, 0, JSON.stringify(['C0DENTAI']), 20]],
+        ['after_except', 'SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ? AND channel NOT IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?', [PROFILE, 0, JSON.stringify(['C0DENTAI']), 20]],
+        ['hasAfter', 'SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ? LIMIT 1', [PROFILE, 0]],
+        ['acknowledge', 'INSERT INTO slack_acked (profile, seq) VALUES (?, MIN(?, COALESCE((SELECT MAX(seq) FROM slack_relay WHERE profile = ?), 0))) ON CONFLICT(profile) DO UPDATE SET seq = MAX(seq, excluded.seq)', [PROFILE, 0, PROFILE]],
+      ] as const;
+      for (const [label, sql, args] of plans) {
+        const details = (freshDb.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map(r => r.detail);
+        assert.ok(
+          details.some(d => /SEARCH slack_relay USING (?:COVERING )?INDEX slack_relay_profile_seq/.test(d)),
+          `${label} should use slack_relay_profile_seq: ${details.join(' | ')}`,
+        );
+        assert.ok(
+          details.every(d => !d.includes('USE TEMP B-TREE FOR ORDER BY')),
+          `${label} should not use temp B-tree: ${details.join(' | ')}`,
+        );
+      }
+    } finally { freshDb.close(); }
+
+    const legacyPath = join(f.dir, 'legacy.sqlite');
+    const oldDb = new DatabaseSync(legacyPath);
+    oldDb.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, delivery));
+      INSERT INTO slack_relay (profile, delivery, sender, channel, ts, text, received_at) VALUES ('${PROFILE}', 'EvLegacy', 'U0OWNER', 'C0DENTAI', '1.1', 'old', '2026-01-01T00:00:00.000Z');`);
+    oldDb.close();
+    reconcileSlackInbox(legacyPath, PROFILE, new Map(), new Set(), () => 0);
+    const migratedDb = new DatabaseSync(legacyPath);
+    try {
+      assert.deepEqual(
+        (migratedDb.prepare("PRAGMA index_info('slack_relay_profile_seq')").all() as { name: string }[]).map(c => c.name),
+        ['profile', 'seq'],
+      );
+    } finally { migratedDb.close(); }
+  } finally { f.close(); }
+});
+
+test('startup pruning removes only acknowledged rows older than 30 days, keeping unread, recent, unacked profiles, and monotonic seq', () => {
+  const f = channelFixture();
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.UTC(2026, 0, 1, 0, 0, 0);
+  const databasePath = join(f.dir, 'prune.sqlite');
+  try {
+    const first = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    const unacked = new SlackRelay({ databasePath, profileId: 'unacked-bot', now: () => now });
+    try {
+      first.enqueue({ delivery: 'EvOldAcked', sender: 'U0OWNER', channel: 'D0OWNER', ts: '1.1', text: 'old acked' });
+      unacked.enqueue({ delivery: 'EvUnackedOld', sender: 'U0OWNER', channel: 'C0DENTAI', ts: '1.2', text: 'no watermark' });
+      now += 10 * day;
+      first.enqueue({ delivery: 'EvRecentAcked', sender: 'U0OWNER', channel: 'D0OWNER', ts: '2.1', text: 'recent acked' });
+      first.acknowledge(PROFILE, 3);
+      now -= 10 * day;
+      first.enqueue({ delivery: 'EvOldUnread', sender: 'U0OWNER', channel: 'D0OWNER', ts: '3.1', text: 'old unread' });
+    } finally {
+      first.close();
+      unacked.close();
+    }
+
+    now = Date.UTC(2026, 0, 1, 0, 0, 0) + 31 * day;
+    const reopened = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    try {
+      const db = new DatabaseSync(databasePath);
+      try {
+        const remaining = db.prepare('SELECT seq, profile, delivery FROM slack_relay ORDER BY seq').all() as { seq: number; profile: string; delivery: string }[];
+        assert.deepEqual(remaining.map(r => [r.seq, r.profile, r.delivery]), [
+          [2, 'unacked-bot', 'EvUnackedOld'],
+          [3, PROFILE, 'EvRecentAcked'],
+          [4, PROFILE, 'EvOldUnread'],
+        ]);
+      } finally { db.close(); }
+
+      assert.equal(reopened.enqueue({ delivery: 'EvRecentAcked', sender: 'U0OWNER', channel: 'D0OWNER', ts: '2.1', text: 'dup' }), 'duplicate');
+      assert.equal(reopened.enqueue({ delivery: 'EvAfterPrune', sender: 'U0OWNER', channel: 'D0OWNER', ts: '4.1', text: 'next' }), 'relayed');
+      const nextRows = reopened.after(4, 10);
+      assert.equal(nextRows.length, 1);
+      assert.equal(nextRows[0]!.seq, 5, 'sqlite_sequence stays monotonic after pruning');
+    } finally { reopened.close(); }
+  } finally { f.close(); }
+});
+
+test('HTTP: coordinator /v1/slack/inbox poll records its confirmed after cursor in slack_acked', async () => {
+  const slack = fakeSlack();
+  const r = relayFixture();
+  const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch });
+  r.channel.accept(slackEnvelope('EvCoord1', 'primeira'));
+  r.channel.accept(slackEnvelope('EvCoord2', 'segunda'));
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  try {
+    assert.equal((await fetch(`${base}/v1/slack/inbox?after=1`, { headers: auth })).status, 200);
+    const db = new DatabaseSync(join(r.f.dir, 'relay.sqlite'));
+    try {
+      const acked = db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(PROFILE) as { seq: number } | undefined;
+      assert.equal(acked?.seq, 1);
+      assert.equal((await fetch(`${base}/v1/slack/inbox?after=999`, { headers: auth })).status, 200);
+      const clamped = db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(PROFILE) as { seq: number } | undefined;
+      assert.equal(clamped?.seq, 2, 'coordinator ack is clamped to its newest row');
+    } finally { db.close(); }
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
