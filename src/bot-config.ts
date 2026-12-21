@@ -1,4 +1,4 @@
-const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+import { record } from './record.ts';
 
 export type BotTools = { allow?: string[]; deny?: string[] };
 export type BotConfig = { channels: string[]; name?: string; icon?: string; tools?: BotTools; mcp?: string[] | false; refreshTokens?: number; envAllow?: string[] };

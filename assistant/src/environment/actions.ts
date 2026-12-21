@@ -1,3 +1,5 @@
+import { record } from '../../../src/record.ts';
+
 /**
  * The environment port: everything the service does on this machine that is a process (Docker, the Windows toast, the
  * DPAPI key wrap). The service asks for a named action with typed fields; this table decides the one process that
@@ -61,7 +63,6 @@ const STREAM_ARGS: Record<OpenRequest['program'], (container: string) => string[
 };
 
 function refused(code: string): never { throw new EnvironmentRefused(code); }
-function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function noNul(value: string): boolean { return !value.includes('\0'); }
 
 function checkDockerArgs(value: unknown): string[] {
@@ -113,7 +114,7 @@ const STREAM_ACTIONS = new Map<string, (request: Record<string, unknown>) => Pla
 ]);
 
 function actionOf(value: unknown, table: Map<string, unknown>): Record<string, unknown> & { action: string } {
-  if (!isRecord(value) || typeof value.action !== 'string' || !table.has(value.action)) refused('unknown_action');
+  if (!record(value) || typeof value.action !== 'string' || !table.has(value.action)) refused('unknown_action');
   return value as Record<string, unknown> & { action: string };
 }
 

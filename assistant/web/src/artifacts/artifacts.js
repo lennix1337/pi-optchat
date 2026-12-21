@@ -1,4 +1,5 @@
 import { focusOnTransition } from '../focus.js';
+import { createTechnicalDetails, formatArtifactOrigin } from '../format.js';
 
 const $ = selector => document.querySelector(selector);
 export const typeLabels = { document: 'Documento', slides: 'Apresentação', page: 'Página', dashboard: 'Painel de dados', design: 'Design', design_system: 'Design system' };
@@ -44,14 +45,22 @@ function card(artifact) {
   const article = el('article', undefined, 'artifact-card'); article.dataset.artifactId = artifact.artifactId;
   const meta = el('p', undefined, 'task-meta');
   meta.append(el('span', typeLabels[artifact.type] ?? artifact.type, 'task-status'), el('span', `versão ${artifact.artifactVersion}`), el('span', reviewLabels[artifact.review]));
-  const facts = el('dl');
-  for (const [term, value] of [['Produzido por', artifact.producerId], ['Origem', artifact.provenance], ['SHA-256', artifact.hash]]) {
-    facts.append(el('dt', term), el('dd', value));
-  }
-  article.append(meta, el('h3', artifact.fileName), facts, actions(artifact, true));
+  const origin = el('p', formatArtifactOrigin(artifact.producerId), 'artifact-origin');
+  const technical = createTechnicalDetails([
+    { label: 'Produzido por', value: artifact.producerId, code: true },
+    { label: 'Origem', value: artifact.provenance, code: true },
+    { label: 'SHA-256', value: artifact.hash, code: true },
+  ]);
+  article.append(meta, el('h3', artifact.fileName), origin, technical, actions(artifact, true));
   const versions = el('details', undefined, 'artifact-versions');
-  versions.append(el('summary', 'Versões anteriores'));
-  versions.addEventListener('toggle', () => { if (versions.open && versions.childElementCount === 1) void loadVersions(artifact, versions); });
+  versions.dataset.versionsState = 'idle';
+  const versionsBody = el('div', undefined, 'artifact-versions-body');
+  versions.append(el('summary', 'Versões anteriores'), versionsBody);
+  versions.addEventListener('toggle', () => {
+    if (versions.open && (versions.dataset.versionsState === 'idle' || versions.dataset.versionsState === 'error')) {
+      void loadVersions(artifact, versions, versionsBody);
+    }
+  });
   if (artifact.artifactVersion > 1) article.append(versions);
   return article;
 }
@@ -71,17 +80,33 @@ function actions(artifact, withReview) {
   }
   return controls;
 }
-async function loadVersions(artifact, details) {
+async function loadVersions(artifact, details, body) {
+  if (!request || details.dataset.versionsState === 'loading') return;
+  const current = generation;
+  details.dataset.versionsState = 'loading';
+  body.replaceChildren(el('p', 'Carregando versões…', 'hint'));
   try {
     const { versions } = await request(`/web/api/artifacts/${encodeURIComponent(artifact.artifactId)}`);
+    if (current !== generation) return;
     const list = el('ol');
     for (const version of versions.filter(item => item.artifactVersion !== artifact.artifactVersion).reverse()) {
       const item = el('li');
       item.append(el('p', `Versão ${version.artifactVersion} · ${reviewLabels[version.review]} · ${new Date(version.createdAt).toLocaleString('pt-BR')}`), actions(version, false));
       list.append(item);
     }
-    details.append(list);
-  } catch { details.append(el('p', 'Não foi possível carregar as versões.', 'hint')); }
+    body.replaceChildren(list);
+    details.dataset.versionsState = 'loaded';
+  } catch {
+    if (current !== generation) return;
+    details.dataset.versionsState = 'error';
+    const errorBox = el('div', undefined, 'artifact-versions-error');
+    errorBox.setAttribute('role', 'status');
+    const retry = el('button', 'Tentar novamente');
+    retry.type = 'button';
+    retry.addEventListener('click', () => { void loadVersions(artifact, details, body); });
+    errorBox.append(el('p', 'Não foi possível carregar as versões.', 'hint'), retry);
+    body.replaceChildren(errorBox);
+  }
 }
 async function review(artifact, decision, controls) {
   controls.querySelectorAll('button').forEach(button => { button.disabled = true; });

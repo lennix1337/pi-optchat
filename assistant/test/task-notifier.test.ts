@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { TaskStore } from '../src/store/db.ts';
 import { createNotificationCenter, type DeliveredNotification } from '../src/notifications/center.ts';
 import { TaskNotifier, windowsToast } from '../src/notifications/task-notifier.ts';
@@ -96,3 +98,45 @@ test('the Windows toast asks the environment port for the toast action with only
   assert.deepEqual(requests, [{ action: 'toast', text: 'An assistant task finished.' }]);
   await assert.rejects(windowsToast(env(1))({ id: 'x:r1', text: 't', ref: 'x' }), /toast_failed/);
 });
+
+test('idle polls do not write notification_settings or grow WAL, while external notices and new events still deliver', () => withDir('notifier-idle-', async dir => {
+  let now = 1_000;
+  const dbPath = join(dir, 'notifications.sqlite');
+  const store = new TaskStore(join(dir, 'tasks.sqlite'), PROFILE);
+  const center = createNotificationCenter({ databasePath: dbPath, operatorAuthority: operator, now: () => now });
+  center.setConsent('local', true, operator);
+  const sent: DeliveredNotification[] = [];
+  const notifier = new TaskNotifier({ store, center, channel: 'local', transport: note => { sent.push(note); } });
+  const raw = new DatabaseSync(dbPath);
+  try {
+    await notifier.poll();
+    const initial = raw.prepare("SELECT value, changed FROM notification_settings WHERE name = 'cursor:tasks:local'").get() as { value: string; changed: number } | undefined;
+    assert.deepEqual(initial && { ...initial }, { value: '0', changed: 1_000 });
+    raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    const walPath = `${dbPath}-wal`;
+    const walBefore = statSync(walPath, { throwIfNoEntry: false })?.size ?? 0;
+    for (let i = 0; i < 10; i++) {
+      now += 2_000;
+      await notifier.poll();
+    }
+    const afterIdle = raw.prepare("SELECT value, changed FROM notification_settings WHERE name = 'cursor:tasks:local'").get() as { value: string; changed: number } | undefined;
+    assert.deepEqual(afterIdle && { ...afterIdle }, { value: '0', changed: 1_000 }, 'idle polls must not update notification_settings');
+    const walAfter = statSync(walPath, { throwIfNoEntry: false })?.size ?? 0;
+    assert.equal(walAfter - walBefore, 0, 'idle polls must not grow the WAL');
+
+    now += 2_000;
+    center.notify({ id: 'briefing-1', channel: 'local', category: 'briefing_ready', ref: 'briefing-1' });
+    await notifier.poll();
+    assert.deepEqual(sent.map(n => n.id), ['briefing-1']);
+    const afterExternal = raw.prepare("SELECT value, changed FROM notification_settings WHERE name = 'cursor:tasks:local'").get() as { value: string; changed: number } | undefined;
+    assert.deepEqual(afterExternal && { ...afterExternal }, { value: '0', changed: 1_000 }, 'delivering external notices with no task events must not rewrite the task cursor');
+
+    now += 2_000;
+    suggest(store, 'task-after-idle', 'After idle');
+    await notifier.poll();
+    assert.deepEqual(sent.map(n => n.id), ['briefing-1', 'task-after-idle:r1']);
+    const afterEvent = raw.prepare("SELECT value, changed FROM notification_settings WHERE name = 'cursor:tasks:local'").get() as { value: string; changed: number } | undefined;
+    assert.equal(afterEvent?.value, '1');
+    assert.equal(afterEvent?.changed, now);
+  } finally { raw.close(); center.close(); store.close(); }
+}));

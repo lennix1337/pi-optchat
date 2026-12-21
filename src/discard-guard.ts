@@ -2,10 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
 import { existsSync, lstatSync } from 'node:fs';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 
 const exec = promisify(execFile);
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 
 function gitCommand(command: string, cwd: string) {
   const words = commandWords(command).map(unquote);

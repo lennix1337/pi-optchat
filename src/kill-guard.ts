@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 const OWN_JOBS = /\$\(\s*jobs\s+-p[rs]?\s*\)/gu;
 const ownJob = (arg: string) => /^(?:%(?:\d+|[%+-])?|"?\$!"?)\)*$/u.test(arg);
 const refusal = 'Não executado: não foi possível comprovar que todos os processos foram iniciados por este Pi. Parar processo de outra pessoa é decisão do operador.';

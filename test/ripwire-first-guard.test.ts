@@ -23,6 +23,12 @@ test('reads, notes and scratch files never trigger it', () => {
     assert.equal(guard.check(call), undefined);
 });
 
+test('sed -i on notes and skills is not a source write, and a quoted "sed -i" is not a sed call', () => {
+  assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i '/^disable-model-invocation/d' ~/.agents/skills/retro/SKILL.md ~/.optchat/profiles/x/AGENTS.md" } }), undefined);
+  assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: 'grep -n "sed -i" test/a.test.ts | head' } }), undefined);
+  assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a/b/' NOTES.md src/a.ts" } }) ?? '', /^Não executado/);
+});
+
 test('sed -i on a scratch file under /tmp is not a source write; on a repo file it is', () => {
   assert.equal(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/| % {/| ForEach-Object {/' /tmp/dsz2.cmd && grep -c x /tmp/dsz2.cmd" } }), undefined);
   assert.match(ripwireFirstGuard().check({ name: 'bash', arguments: { command: "sed -i 's/a|b/c;d/' src/a.ts" } }) ?? '', /^Não executado/);

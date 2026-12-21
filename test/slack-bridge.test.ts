@@ -2377,3 +2377,28 @@ test('a final subagent report without metadata, or a group opening with a notice
     assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0' }, 'a notice-first group is routed by the producer metadata');
   } finally { f.close(); }
 });
+
+test('with mirrorJobs on, every worker report and shell end shows in the DM once, long ones cut; the operator and notices are not mirrored', async () => {
+  const f = fixture([], { mirrorJobs: () => true });
+  try {
+    f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
+    f.bridge.sawUserMessage('[gitwatch] lennix1337/x · 21:32\n#1 CLEAN');
+    f.bridge.sawUserMessage('faz o deploy');
+    f.bridge.sawReportNotice(envelope('4c91a242', 'x'.repeat(5000)));
+    await new Promise(resolve => setImmediate(resolve));
+    const texts = posts(f).map(p => (p as { text: string }).text);
+    assert.equal(texts.length, 3);
+    assert.match(texts[0]!, /\[3b809131\] A feito/);
+    assert.match(texts[1]!, /\[shell fe3ca5df/);
+    assert.ok(texts[2]!.length < 4000 && /cortado/.test(texts[2]!));
+    assert.ok(posts(f).every(p => (p as { channel?: string | null }).channel == null && (p as { threadTs?: string | null }).threadTs == null));
+  } finally { f.close(); }
+  const off = fixture();
+  try {
+    off.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(posts(off).length, 0);
+  } finally { off.close(); }
+});

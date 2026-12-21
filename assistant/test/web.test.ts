@@ -36,7 +36,7 @@ function event(store: TaskStore, taskId: string): Event {
 }
 
 test('web assets have restrictive headers, no credentials, path traversal or inline scripts', async () => fixture(async f => {
-  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/live-region.js', '/app/state.js', '/app/app.css']) {
+  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/format.js', '/app/live-region.js', '/app/state.js', '/app/app.css']) {
     const res = await f.request(path); assert.equal(res.status, 200, path);
     const body = await res.text(); assert.doesNotMatch(body, /disposable-web-test-token/);
     assert.match(res.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
@@ -186,4 +186,23 @@ test('assistant stylesheet separates --control-border from decorative --line wit
   assert.match(css, /\.inbox \{[^}]*border-inline: 1px solid var\(--line\)/);
   assert.match(css, /\.task \{[^}]*border-bottom: 1px solid var\(--line\)/);
   assert.match(css, /footer \{ border-top: 1px solid var\(--line\)/);
+}));
+
+test('assistant web markup uses labeled tasks section, sequential headings, and no prohibited aria-label on #task-list', async () => fixture(async f => {
+  const htmlRes = await f.request('/');
+  assert.equal(htmlRes.status, 200);
+  const html = await htmlRes.text();
+  assert.match(html, /<section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas<\/h2><div id="task-list"><\/div><button id="more" hidden>Carregar mais tarefas<\/button><\/section>/);
+  assert.doesNotMatch(html, /<div id="task-list"[^>]*aria-label=/);
+
+  const briefingRes = await f.request('/app/briefing.js');
+  assert.equal(briefingRes.status, 200);
+  const briefingJs = await briefingRes.text();
+  assert.match(briefingJs, /node\('h2', 'Preparo para reuniões · próximas 24 horas'\)/);
+  assert.doesNotMatch(briefingJs, /node\('h3', 'Preparo para reuniões · próximas 24 horas'\)/);
+
+  const appRes = await f.request('/app/app.js');
+  assert.equal(appRes.status, 200);
+  const appJs = await appRes.text();
+  assert.match(appJs, /panel\.hidden = panel\.dataset\.viewPanel !== activeView;/);
 }));

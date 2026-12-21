@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createRoutines } from '../src/routines/manager.ts';
 import type { WorkerRuntime } from '../src/runtime/worker.ts';
 import { daily, drain, rig, utc } from './routine-support.ts';
@@ -158,4 +160,40 @@ test('invalid routine specs are refused before anything is stored', () => withDi
     ]) assert.throws(() => r.routines.create(bad), /invalid_/u, bad.id);
     assert.deepEqual(r.routines.list(), []);
   } finally { await r.close(); }
+}));
+
+test('RoutineManager creates routine_runs_status_at on new and existing databases and uses it for polling queries', () => withDir('routines-index-', dir => {
+  const runtime = { enqueue() { return {}; }, job() { return undefined; } } as unknown as WorkerRuntime;
+  const freshPath = join(dir, 'fresh.db');
+  const existingPath = join(dir, 'existing.db');
+
+  const legacy = new DatabaseSync(existingPath);
+  legacy.exec(`CREATE TABLE routines (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, schedule TEXT NOT NULL,
+      capabilities TEXT NOT NULL, authorization TEXT, missed TEXT NOT NULL, grace_ms INTEGER NOT NULL, max_failures INTEGER NOT NULL, source TEXT NOT NULL,
+      state TEXT NOT NULL, paused_reason TEXT, activated_by TEXT, next_run INTEGER, failures INTEGER NOT NULL DEFAULT 0, last_tick INTEGER NOT NULL DEFAULT 0, current_job TEXT);
+    CREATE TABLE routine_runs (routine_id TEXT NOT NULL, slot TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
+      job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));`);
+  legacy.close();
+
+  for (const databasePath of [freshPath, existingPath]) {
+    const routines = createRoutines({ databasePath, runtime });
+    routines.close();
+    const db = new DatabaseSync(databasePath);
+    try {
+      const indexes = (db.prepare("PRAGMA index_list('routine_runs')").all() as { name: string }[]).map(row => row.name);
+      assert.ok(indexes.includes('routine_runs_status_at'), `missing routine_runs_status_at in ${databasePath}`);
+      const cols = (db.prepare("PRAGMA index_info('routine_runs_status_at')").all() as { name: string }[]).map(row => row.name);
+      assert.deepEqual(cols, ['status', 'at']);
+
+      for (const sql of [
+        "SELECT * FROM routine_runs WHERE status = 'enqueued'",
+        "SELECT * FROM routine_runs WHERE status = 'claimed' ORDER BY at",
+      ]) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(row => row.detail);
+        assert.ok(plan.some(line => /SEARCH routine_runs USING INDEX routine_runs_status_at/u.test(line)), `${sql} plan: ${plan.join('; ')}`);
+        assert.ok(!plan.some(line => /\bSCAN\b/u.test(line)), `${sql} must not SCAN: ${plan.join('; ')}`);
+        assert.ok(!plan.some(line => /USE TEMP B-TREE FOR ORDER BY/u.test(line)), `${sql} must not sort via temp B-tree: ${plan.join('; ')}`);
+      }
+    } finally { db.close(); }
+  }
 }));

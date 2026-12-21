@@ -6,6 +6,7 @@ import { parseTask, type Task } from '../assistant/src/contracts/tasks.ts';
 import { parseEvent } from '../assistant/src/contracts/events.ts';
 import { briefingView } from '../assistant/src/briefing/view.ts';
 import { renderLocalInbox, type LocalInboxPage } from './assistant-projection.ts';
+import { record } from './record.ts';
 
 export interface AssistantOwner {
   identity: object; name: string; dir: string; sessionId: string;
@@ -14,7 +15,6 @@ export interface AssistantOwner {
   localInbox?: (cursor?: string) => LocalInboxPage;
 }
 const safe = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 1000);
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const LIMIT = 50;
 
 

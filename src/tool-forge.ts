@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 import { readExecLog, type ExecEntry } from './exec-log.ts';
 import type { RunInfo } from './runs.ts';
 import { scrubSecrets } from './secret-scrub.ts';
@@ -324,8 +324,6 @@ export function listForgedScripts(toolDir: string): ForgedScript[] {
   }
   return scripts.sort((a, b) => a.name.localeCompare(b.name));
 }
-
-const unquote = (word: string) => word.replace(/^(['"])(.*)\1$/s, '$2');
 
 function normalizeFsPath(filePath: string, home: string): string {
   const cleanHome = home.replaceAll('\\', '/').replace(/\/+$/, '');

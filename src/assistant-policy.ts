@@ -24,7 +24,6 @@ export interface AssistantPolicyOptions {
 
 export interface AssistantReview { reviewId: string; metadata: Readonly<EffectMetadata>; payload: Uint8Array; reasons: readonly string[] }
 const MAX_REVIEWS = 32;
-export type AssistantPolicy = ReturnType<typeof createAssistantPolicy>;
 
 /** Explicit host-only factory. No service activation, model tool, bearer approval endpoint or shell sandbox. */
 export function createAssistantPolicy(options: AssistantPolicyOptions) {

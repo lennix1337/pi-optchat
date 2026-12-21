@@ -2,9 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, realpathSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 type Target = { path: string; repo: string };
 
 /** Literal destructive worktree targets; this is not a shell interpreter. */

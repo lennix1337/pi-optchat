@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { isActiveRun, isTerminalState, orderRuns, type RunInfo, type RunState } from './runs.ts';
 import { nonnegative } from './diagnostic-metadata.ts';
 import { atomicWrite } from './store.ts';
+import { record } from './record.ts';
 
 /** The subset of Pi's event bus OptChat needs; keeps this module testable without a Pi runtime. */
 export interface SubagentEvents {
@@ -29,7 +30,6 @@ export interface TempScopeOptions {
 
 const MAX_STATUS_BYTES = 16 * 1024 * 1024;
 const MAX_WARNINGS = 20;
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined;
 const count = (value: unknown): number | undefined => (nonnegative(value) ? value : undefined);
 
@@ -108,9 +108,9 @@ export function splitModelSuffix(model: string): { model: string; thinking?: str
  * agent, model, thinking level and state.
  */
 export function asyncStatusToRuns(value: unknown, fallbackId = 'run', asyncDir?: string): RunInfo[] {
-  if (!isRecord(value)) return [];
+  if (!record(value)) return [];
   const runId = text(value.runId) ?? fallbackId;
-  const steps = Array.isArray(value.steps) ? value.steps.filter(isRecord) : [];
+  const steps = Array.isArray(value.steps) ? value.steps.filter(record) : [];
   const runState = asyncStates[String(value.state)];
   const runStarted = count(value.startedAt) ?? count(value.lastUpdate);
   const runEnded = count(value.endedAt);
@@ -157,7 +157,7 @@ export function asyncStatusToRuns(value: unknown, fallbackId = 'run', asyncDir?:
 
 /** Converts one live foreground record into a panel row. */
 export function liveForegroundToRun(value: unknown): RunInfo | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!record(value)) return undefined;
   const runId = text(value.runId);
   if (!runId) return undefined;
   const started = count(value.startedAt) ?? count(value.updatedAt);
@@ -187,14 +187,14 @@ export function liveForegroundToRun(value: unknown): RunInfo | undefined {
 
 /** Converts pi-subagents' foreground-history.json into one panel row per saved child. */
 export function foregroundHistoryToRuns(value: unknown): RunInfo[] {
-  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.runs)) return [];
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.runs)) return [];
   const result: RunInfo[] = [];
   for (const raw of value.runs) {
-    if (!isRecord(raw)) continue;
+    if (!record(raw)) continue;
     const runId = text(raw.runId);
     if (!runId) continue;
     const cwd = text(raw.cwd) ?? process.cwd(), parentSession = text(raw.sessionId) ?? '', updatedAt = count(raw.updatedAt) ?? 0;
-    const children = Array.isArray(raw.children) ? raw.children.filter(isRecord) : [];
+    const children = Array.isArray(raw.children) ? raw.children.filter(record) : [];
     children.forEach((child, position) => {
       const state = foregroundStates[String(child.status)];
       if (!state) return;
@@ -233,7 +233,7 @@ export function parseSessionHeader(text: string): { model?: string; thinking?: s
     if (!line.trim()) continue;
     let value: unknown;
     try { value = JSON.parse(line); } catch { continue; }
-    if (!isRecord(value)) continue;
+    if (!record(value)) continue;
     if (value.type === 'model_change' && typeof value.provider === 'string' && typeof value.modelId === 'string') model = `${value.provider}/${value.modelId}`;
     if (value.type === 'thinking_level_change' && typeof value.thinkingLevel === 'string') thinking = value.thinkingLevel;
   }
@@ -306,7 +306,7 @@ function probeProcess(pid: number): boolean | undefined {
 interface RunnerEvidence { pid?: number; lastUpdate?: number; deadlineAt?: number }
 
 function runnerEvidence(value: unknown): RunnerEvidence {
-  if (!isRecord(value)) return {};
+  if (!record(value)) return {};
   return { pid: count(value.pid), lastUpdate: count(value.lastUpdate) ?? count(value.startedAt), deadlineAt: count(value.deadlineAt) };
 }
 
@@ -522,7 +522,7 @@ export class ExternalRuns {
           value = JSON.parse(raw);
         } catch { continue; }
         const parsed = liveForegroundToRun(value);
-        updatedAt = count(isRecord(value) ? value.updatedAt : undefined);
+        updatedAt = count(record(value) ? value.updatedAt : undefined);
         run = parsed ? this.withSessionMeta(parsed) : undefined;
         this.liveCache.set(file, { stamp, run, updatedAt });
       }
@@ -595,9 +595,9 @@ export class SubagentRpc {
       const cleanup = () => { settled = true; clearTimeout(timer); unsubscribe(); };
       const fail = (error: unknown) => { if (settled) return; cleanup(); reject(error instanceof Error ? error : new Error(String(error))); };
       const unsubscribe = events.on(replyChannel, raw => {
-        if (!isRecord(raw) || raw.requestId !== requestId) return;
+        if (!record(raw) || raw.requestId !== requestId) return;
         if (raw.success === true) { const data = raw.data; cleanup(); resolve(data as T); return; }
-        const error = isRecord(raw.error) ? raw.error : {}, message = text(error.message) ?? 'unknown error', code = text(error.code);
+        const error = record(raw.error) ? raw.error : {}, message = text(error.message) ?? 'unknown error', code = text(error.code);
         cleanup();
         reject(new Error(`pi-subagents ${method} failed: ${message}${code ? ` (${code})` : ''}`));
       });

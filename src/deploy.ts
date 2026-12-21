@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { commandWords, segments } from './effect-classifier.ts';
+import { commandWords, segments, unquote } from './effect-classifier.ts';
 
 
 
@@ -11,8 +11,6 @@ import { commandWords, segments } from './effect-classifier.ts';
 
 /** The deploy entry points: script names (`*` matches any characters); a pattern with a space matches the start of the command line (`fly deploy`). */
 export const DEPLOY_COMMANDS: readonly string[] = ['deploy-web.ps1', 'deploy-prod.ps1', 'deploy-all.ps1', 'deploy-changed.ps1', 'run-rollout*.ps1'];
-
-const unquote = (word: string) => word.replace(/^(['"])(.*)\1$/s, '$2');
 
 const globToRegExp = (pattern: string, whole: boolean) => new RegExp(`^${pattern.trim().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/\\\\\\s]*')}${whole ? '$' : ''}`, 'i');
 const INTERPRETER = /^(?:pwsh|powershell|bash|sh|zsh|cmd|node|tsx|bun|deno|python3?)(?:\.exe)?$/i;

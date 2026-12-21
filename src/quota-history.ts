@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSy
 import { join } from 'node:path';
 import { accounts, QUOTA_FILE, readQuotaState } from './quota-health.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
+import { asRecord } from './record.ts';
 
 /**
  * One row per account whenever pi-multi-account's cached reading of it changed (a new `fetchedAt`), so quota percentages can
@@ -25,14 +26,13 @@ export interface QuotaRow {
   blockedUntil?: number;
 }
 
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const HOUR_S = 3600;
 
 /** The two meters of a cached usage entry: `primary` is the short (5 h) window and `secondary` the 7-day one unless `windowSeconds`/`windowMinutes` say otherwise. */
 export function quotaWindows(usage: unknown): { w5h?: QuotaWindowRow; w7d?: QuotaWindowRow } {
-  const data = record(usage), out: { w5h?: QuotaWindowRow; w7d?: QuotaWindowRow } = {};
+  const data = asRecord(usage), out: { w5h?: QuotaWindowRow; w7d?: QuotaWindowRow } = {};
   for (const [key, fallback] of [['primary', 'w5h'], ['secondary', 'w7d']] as const) {
-    const w = record(data[key]);
+    const w = asRecord(data[key]);
     if (!nonnegative(w.usedPercent) || !nonnegative(w.resetAt)) continue;
     const seconds = nonnegative(w.windowSeconds) ? w.windowSeconds : nonnegative(w.windowMinutes) ? w.windowMinutes * 60 : undefined;
     const slot = seconds === undefined ? fallback : seconds <= 24 * HOUR_S ? 'w5h' : 'w7d';
@@ -70,7 +70,7 @@ export function readQuotaHistory(dir: string, file = QUOTA_HISTORY_FILE): QuotaR
  * file past the size bound. Returns the rows written. Best effort: a full disk must not stop the health round that calls it.
  */
 export function sampleQuota(dir: string, state: unknown, now: number, file = QUOTA_HISTORY_FILE, maxBytes = QUOTA_HISTORY_MAX_BYTES): QuotaRow[] {
-  const usage = record(record(state).usageByProvider), blocked = new Map(accounts(state, now).map(a => [a.id, a.blockedUntil]));
+  const usage = asRecord(asRecord(state).usageByProvider), blocked = new Map(accounts(state, now).map(a => [a.id, a.blockedUntil]));
   const key = join(dir, file), stamp = historyStamp(dir, file), cached = lastFetchedCache.get(key);
   let last: Map<string, number>;
   if (cached?.stamp === stamp) {
@@ -82,7 +82,7 @@ export function sampleQuota(dir: string, state: unknown, now: number, file = QUO
   }
   const rows: QuotaRow[] = [];
   for (const id of Object.keys(usage).sort()) {
-    const entry = record(usage[id]);
+    const entry = asRecord(usage[id]);
     if (!safeIdentifier(id) || !nonnegative(entry.fetchedAt) || last.get(id) === entry.fetchedAt) continue;
     const until = blocked.get(id);
     rows.push({ at: now, provider: id, ...typeof entry.plan === 'string' ? { plan: entry.plan } : {}, fetchedAt: entry.fetchedAt, ...quotaWindows(entry),

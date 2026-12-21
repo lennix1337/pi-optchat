@@ -1,4 +1,5 @@
 import { readAt } from './time.js';
+import { createTechnicalDetails, formatBriefingReason, formatSourceName, formatUrgency } from './format.js';
 
 const $ = selector => document.querySelector(selector);
 let generation = 0;
@@ -25,21 +26,47 @@ export function renderBriefing(root, value) {
   root.replaceChildren();
   root.append(node('p', `${value.kind === 'daily' ? 'Diário' : 'Sob demanda'} · ${value.localDate} · ${value.timeZone} · leitura em ${readAt(value.createdAt, value.timeZone)}`));
   const sources = node('ul', '');
-  for (const source of value.sources) sources.append(node('li', `${source.sourceId}: ${sourceState[source.state]}${source.error ? ` (${source.error})` : ''}`));
+  for (const source of value.sources) {
+    const li = node('li', '');
+    li.append(
+      node('p', `${formatSourceName(source.sourceId)}: ${sourceState[source.state] ?? source.state}`),
+      createTechnicalDetails([
+        { label: 'Fonte', value: source.sourceId, code: true },
+        ...(source.error ? [{ label: 'Erro', value: source.error, code: true }] : []),
+      ]),
+    );
+    sources.append(li);
+  }
   root.append(sources);
-  if (value.meetingPrep?.length) root.append(node('h3', 'Preparo para reuniões · próximas 24 horas'), renderMeetingPrep(value.meetingPrep));
+  if (value.meetingPrep?.length) root.append(node('h2', 'Preparo para reuniões · próximas 24 horas'), renderMeetingPrep(value.meetingPrep));
   const items = node('ol', '');
   for (const item of value.items) {
     const li = node('li', '');
-    li.append(node('strong', item.title), node('p', `${item.urgency} · ${item.reason} · incerteza ${uncertainty[item.uncertainty]}`), node('p', `Fonte: ${item.sourceRef}`));
-    if (item.step?.kind === 'reply_draft') li.append(node('p', `Rascunho local não enviado: ${item.step.subject} (${item.step.draftId})`));
+    li.append(
+      node('strong', item.title),
+      node('p', `${formatUrgency(item.urgency)} · ${formatBriefingReason(item.reason)} · incerteza ${uncertainty[item.uncertainty] ?? item.uncertainty}`),
+      node('p', `Origem: ${formatSourceName(item.sourceRef)}`),
+    );
+    if (item.step?.kind === 'reply_draft') li.append(node('p', `Rascunho local não enviado: ${item.step.subject}`));
     else if (item.step?.kind === 'next') li.append(node('p', `Próximo passo: ${item.step.text}`));
+    li.append(createTechnicalDetails([
+      { label: 'Referência da fonte', value: item.sourceRef, code: true },
+      { label: 'Motivo interno', value: item.reason, code: true },
+      ...(item.step?.kind === 'reply_draft' && item.step.draftId ? [{ label: 'Rascunho', value: item.step.draftId, code: true }] : []),
+    ]));
     items.append(li);
   }
   root.append(items, node('p', `${value.distractions} mensagens omitidas. Ler este resumo não inicia nenhuma ação.`));
   if (value.ruleEffects?.length) {
     const rules = node('ul', '');
-    for (const rule of value.ruleEffects) rules.append(node('li', `Regra ${rule.ruleId}: ocultou ${rule.hidden} · ${rule.reason}`));
+    for (const rule of value.ruleEffects) {
+      const li = node('li', '');
+      li.append(
+        node('p', `Regra de filtro ocultou ${rule.hidden} ${rule.hidden === 1 ? 'item' : 'itens'} · ${rule.reason}`),
+        createTechnicalDetails([{ label: 'Regra', value: rule.ruleId, code: true }]),
+      );
+      rules.append(li);
+    }
     root.append(rules);
   }
 }

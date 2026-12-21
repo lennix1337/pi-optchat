@@ -1,3 +1,5 @@
+import { createTechnicalDetails, formatNotificationCategory, formatNotificationReason, formatRevision } from './format.js';
+
 const $ = selector => document.querySelector(selector);
 let generation = 0;
 let transport;
@@ -10,26 +12,63 @@ function render(value) {
   $('#workspace-note').textContent = value.learning && value.learning.current.revision > 0 ? value.learning.current.text : '';
   if (!value.learning) learning.append(el('p', 'Aprendizado de apresentação não ativado neste serviço.'));
   else {
-    learning.append(el('p', `Texto atual: ${value.learning.current.text} · revisão ${value.learning.current.revision}`));
-    if (!value.learning.proposals.length) learning.append(el('p', 'Nenhuma proposta. A criação e as decisões são feitas pelo comando local display-learning.mjs, com revisão explícita.'));
+    learning.append(el('p', `Texto atual: ${value.learning.current.text} · ${formatRevision(value.learning.current.revision)}`));
+    if (!value.learning.proposals.length) {
+      learning.append(
+        el('p', 'Nenhuma proposta. A criação e as decisões são feitas no terminal local, com revisão explícita.'),
+        createTechnicalDetails([{ label: 'Comando local', value: 'display-learning.mjs', code: true }]),
+      );
+    }
     for (const proposal of value.learning.proposals) {
       const item = el('article', '');
-      item.append(el('strong', `${states[proposal.state]} · ${proposal.profileId} · v${proposal.version}`), el('p', proposal.candidate), el('p', `Proposta ${proposal.id} · hash ${proposal.candidateHash}`));
+      item.append(el('strong', `${states[proposal.state] ?? proposal.state} · versão ${proposal.version}`), el('p', proposal.candidate));
+      const technicalRows = [
+        { label: 'Perfil', value: proposal.profileId, code: true },
+        { label: 'Proposta', value: proposal.id, code: true },
+        { label: 'Hash da proposta', value: proposal.candidateHash, code: true },
+      ];
       if (proposal.measurement) {
         const m = proposal.measurement;
-        item.append(el('p', `Cobertura sintética: ${m.baseline.score}/${m.baseline.total} → ${m.candidate.score}/${m.candidate.total}. Não mede eficácia pessoal.`), el('p', `Conjunto: ${m.datasetId} · ${m.datasetHash}`));
+        item.append(el('p', `Cobertura sintética: ${m.baseline.score}/${m.baseline.total} → ${m.candidate.score}/${m.candidate.total}. Não mede eficácia pessoal.`));
+        technicalRows.push(
+          { label: 'Conjunto', value: m.datasetId, code: true },
+          { label: 'Hash do conjunto', value: m.datasetHash, code: true },
+        );
       }
+      item.append(createTechnicalDetails(technicalRows));
       learning.append(item);
     }
   }
   if (!value.restored.length) restored.append(el('p', 'Nenhuma tarefa retida por restauração.'));
   else {
-    restored.append(el('p', 'Restauradas do backup: o executor não gera nem repete nada para elas. O original pode ter agido depois do backup. Confira e encerre com executor.mjs restored/reconcile; depois recoloque na fila.'));
-    for (const hold of value.restored) restored.append(el('p', `${hold.status === 'queued' ? 'Na fila' : 'Em andamento'} · ${hold.title} · revisão ${hold.revision} · ${hold.taskId}`));
+    restored.append(
+      el('p', 'Restauradas do backup: o executor não gera nem repete nada para elas. O original pode ter agido depois do backup. Confira e concilie pelo terminal local antes de recolocar na fila.'),
+      createTechnicalDetails([{ label: 'Comando local', value: 'executor.mjs restored/reconcile', code: true }]),
+    );
+    for (const hold of value.restored) {
+      const item = el('article', '');
+      item.append(
+        el('p', `${hold.status === 'queued' ? 'Na fila' : 'Em andamento'} · ${hold.title} · ${formatRevision(hold.revision)}`),
+        createTechnicalDetails([{ label: 'Tarefa', value: hold.taskId, code: true }]),
+      );
+      restored.append(item);
+    }
   }
   if (!value.notices) notices.append(el('p', 'Notificações não ativadas neste serviço.'));
   else if (!value.notices.length) notices.append(el('p', 'Nenhum aviso registrado.'));
-  else for (const note of value.notices) notices.append(el('p', `${noteStates[note.state]} · ${note.category} · referência ${note.ref}${note.reason ? ` · ${note.reason}` : ''}`));
+  else for (const note of value.notices) {
+    const item = el('article', '');
+    const reasonText = note.reason ? formatNotificationReason(note.reason) : '';
+    item.append(
+      el('p', `${noteStates[note.state] ?? note.state} · ${formatNotificationCategory(note.category)}${reasonText ? ` · ${reasonText}` : ''}`),
+      createTechnicalDetails([
+        { label: 'Categoria', value: note.category, code: true },
+        { label: 'Referência', value: note.ref, code: true },
+        ...(note.reason ? [{ label: 'Motivo técnico', value: note.reason, code: true }] : []),
+      ]),
+    );
+    notices.append(item);
+  }
 }
 async function load() {
   if (!transport) return;

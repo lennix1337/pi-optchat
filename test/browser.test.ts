@@ -253,6 +253,12 @@ test('memory browser exports skip link, single main landmark, labeled timeline, 
     const shapeIndex = html.indexOf('id="shape"');
     assert.ok(skipIndex > -1 && headerIndex > skipIndex && shapeIndex > headerIndex);
     assert.match(html, /<section id="timeline" aria-label="Memory timeline"><div class="shape" id="shape"><\/div>/);
+    const mainStart = html.indexOf('<main id="content" tabindex="-1">');
+    const mainEnd = html.indexOf('</main>');
+    const tabsIndex = html.indexOf('<div class="tabs" role="tablist" aria-label="Memory views">');
+    const viewIndex = html.indexOf('<div id="view" role="tabpanel" aria-labelledby="tab-view">');
+    assert.ok(mainStart > -1 && mainEnd > mainStart);
+    assert.ok(tabsIndex > mainStart && tabsIndex < viewIndex && viewIndex < mainEnd, '.tabs must be inside <main> before #view');
     assert.match(html, /role="tablist"[^>]*aria-label="Memory views"/);
     assert.match(html, /<button type="button" id="tab-view" role="tab" aria-selected="true" aria-controls="view" tabindex="0"/);
     assert.match(html, /<button type="button" id="tab-search" role="tab" aria-selected="false" aria-controls="search" tabindex="-1"/);

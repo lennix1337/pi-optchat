@@ -36,7 +36,8 @@ export function sensitivePage(url: string | undefined) {
   });
 }
 
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
+/** Strip one pair of matching outer single or double quotes. */
+export const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 const HTTP_CLIENTS = /^(?:curl|wget|invoke-restmethod|irm|invoke-webrequest|iwr|http|https|xh)$/;
 const MAIL_COMMANDS = /^(?:send-mailmessage|sendmail|swaks|msmtp|mutt|mailx)$/;
 const READ_METHODS = /^(?:get|head|options)$/i;

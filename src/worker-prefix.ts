@@ -3,6 +3,8 @@
 
 
 
+import { record } from './record.ts';
+
 /** The brief's per-run part starts with this line label: the text before it is the same for every worker of the project. */
 export const RUN_LABEL = '[This run] ';
 export const RUN_MARK = `\n\n${RUN_LABEL}`;
@@ -11,7 +13,6 @@ const BRIEF = '[Worker brief]';
 const MARKS = 4;
 
 type Block = Record<string, unknown>;
-const record = (value: unknown): value is Block => typeof value === 'object' && value !== null && !Array.isArray(value);
 const blocks = (value: unknown) => Array.isArray(value) ? value.filter(record) : [];
 
 
