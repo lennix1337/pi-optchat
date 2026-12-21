@@ -40,6 +40,7 @@ export function directMerges(command: string, cwd: string) {
 type Check = { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string };
 type Rollup = { statusCheckRollup?: Check[]; mergeStateStatus?: string; headRefOid?: string; headRepository?: { name?: string }; body?: string };
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+const NEVER_RAN_CONCLUSIONS = new Set(['FAILURE', 'CANCELLED', 'STARTUP_FAILURE']);
 
 /** Why the PR's checks do not allow the merge now, or undefined when every check passed (or GitHub will wait, for --auto). */
 export function ciProblem(view: Rollup, auto = false): string | undefined {
@@ -80,7 +81,7 @@ async function neverStarted(view: Rollup, exec: Exec, cwd: string): Promise<bool
   const open = (view.statusCheckRollup ?? []).filter(c => !(c.conclusion && PASSED.has(c.conclusion)));
   if (!open.length) return false;
   for (const check of open) {
-    const job = check.conclusion === 'FAILURE' ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(check.detailsUrl ?? '') : null;
+    const job = check.conclusion && NEVER_RAN_CONCLUSIONS.has(check.conclusion) ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(check.detailsUrl ?? '') : null;
     if (!job) return false;
     const out = await exec('gh', ['api', `repos/${job[1]}/actions/jobs/${job[2]}`, '--jq', '.steps | length'], { cwd, timeout: 20_000 }).catch(() => undefined);
     if (!out || out.code !== 0 || out.killed || out.stdout.trim() !== '0') return false;
