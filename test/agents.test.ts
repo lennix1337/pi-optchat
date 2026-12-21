@@ -9,7 +9,6 @@ import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works
 import { Children, taskDirectory, type AgentTiming } from '../src/agents.ts';
 import { HANDOFF_MAX_BYTES, HandoffTooLarge } from '../src/handoff-envelope.ts';
 import { addCommitment, readCommitments, registerCommitments, updateCommitment } from '../src/commitments.ts';
-import { STEERABLE } from '../src/prompts.ts';
 import type { Settings } from '../src/settings.ts';
 import { Memory, PAGE } from '../src/memory.ts';
 import { RunHistory } from '../src/runs.ts';
@@ -499,7 +498,10 @@ test('children get the main agent\'s extensions, AGENTS.md files and skills, but
     assert.ok(!names.includes('optchat_copy'), 'OptChat must not load inside its own children');
     await until(() => !children.active);
     assert.ok(system.includes('demo-skill'), 'skills are listed like in the main agent');
-    assert.ok(system.includes(STEERABLE), 'children are told not to block steering with long commands');
+    assert.match(system, /Never block in a single command for more than about 60 seconds/);
+    assert.match(system, /shell_start.*notify: "end".*completion notice.*do other work or end your turn/i);
+    assert.match(system, /Do not poll or sleep/i);
+    assert.doesNotMatch(system, /sleep 30|poll in short/i);
     const order = ['GLOBAL_RULES', 'REPO_RULES', 'PROFILE_RULES'].map(rule => system.lastIndexOf(rule));
     assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), 'global, then repo AGENTS.md, then profile instructions last');
   } finally { removeDir(dir); rmSync(join(agentDir, 'settings.json'), { force: true }); rmSync(join(agentDir, 'AGENTS.md'), { force: true }); removeDir(join(agentDir, 'extensions')); removeDir(join(agentDir, 'skills')); }
