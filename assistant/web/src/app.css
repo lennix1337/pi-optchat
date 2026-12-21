@@ -133,7 +133,7 @@ kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fon
 .login > p { margin-top: 1.5rem; max-width: 55ch; }
 .login form { margin-top: 2.5rem; }
 .login .primary { justify-self: start; margin-top: .5rem; }
-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; border-top: 1px solid var(--line); padding: 1rem 3vw; font-size: .8125rem; }
+footer { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: 1rem 3vw; font-size: .8125rem; }
 .footer-shortcuts { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; }
 .skip { position: absolute; left: 1rem; top: -100px; background: var(--surface); padding: .75rem; z-index: 1; }
 .skip:focus { top: .5rem; }
