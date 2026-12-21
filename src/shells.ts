@@ -235,7 +235,7 @@ export function shellReport(job: ShellJob): string {
     : logged ? [loggedFailures.length ? `Inner exit codes: ${loggedFailures.join(', ')} (read from ${logged.path}; the shell itself exited ${job.exitCode ?? 'normally'})` : `Work's own exit: ${logged.lines.at(-1)} (read from ${logged.path})`]
     : reader ? [reader] : [];
   const alertLine = job.alert === undefined ? [] : [`Alert ${alertLabel(job.alert)}: ${job.matches ?? 0} ${job.matches === 1 ? 'match' : 'matches'} in total.`];
-  return [`[shell ${job.id}] ${outcome}`, `Command: ${shortCommand}`, ...innerLine, ...alertLine, output,
+  return [`[shell ${job.id}] ${outcome}`, ...job.label ? [`For: ${job.label.replace(/\s+/g, ' ').trim()}`] : [], `Command: ${shortCommand}`, ...innerLine, ...alertLine, output,
     `Full output: ${job.log ?? `not kept; shell_status shows the last ${outputLimit / 1000} KB`}`,
     `${closing} Do not poll it; use shell_status only to read more of its output.`].join('\n');
 }
