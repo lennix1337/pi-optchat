@@ -728,6 +728,8 @@ async function discardPending(shown) {
     } else if (result.status === 'committed') {
       verifiedAbsentRequestId = null; pendingReason = '';
       if (result.entry?.task) state.upsert(result.entry.task);
+      if (result.entry?.event?.channelId && result.entry?.task?.taskId) state.seedChannels({ [result.entry.task.taskId]: result.entry.event.channelId });
+      if (result.entry?.operation === 'respond' && result.entry?.task?.taskId) lifecycle.clearDraft(result.entry.task.taskId);
       try { await events(); } catch {}
       notice('A ação anterior foi confirmada no serviço. Nada foi descartado.');
     } else if (result.status === 'absent' || result.status === 'unknown' || result.status === 'mismatch') {
