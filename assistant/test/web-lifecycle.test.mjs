@@ -203,16 +203,20 @@ test('a 403 on replay keeps the marker: it does not prove what happened to the o
   assert.equal(life.marker?.requestId, 'req-403');
 });
 
-test('discard looks the request up under the lock and keeps the work when the original request committed meanwhile', async () => {
+test('discard asks the service to cancel the request under the lock and keeps the work when it committed first', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const pending = async () => {
     const life = new PanelLifecycle('p', storage());
     await assert.rejects(life.write({ requestId: 'req-d', action: 'create' }, async () => { throw Error('offline'); }, async () => {}));
     return life;
   };
-  const absent = await pending();
-  assert.equal((await coordinatedDiscardIfAbsent(absent, free, absent.marker, async () => ({ committed: false }))).status, 'discarded');
-  assert.equal(absent.marker, null);
+  const cancelled = await pending();
+  assert.equal((await coordinatedDiscardIfAbsent(cancelled, free, cancelled.marker, async () => ({ committed: false, entry: null, cancelled: true }))).status, 'discarded');
+  assert.equal(cancelled.marker, null);
+
+  const unconfirmed = await pending();
+  assert.equal((await coordinatedDiscardIfAbsent(unconfirmed, free, unconfirmed.marker, async () => ({ committed: false, entry: null }))).status, 'absent', 'a service that only reports absence has not stopped a late POST');
+  assert.equal(unconfirmed.marker?.requestId, 'req-d');
 
   const committed = await pending();
   const entry = { event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'req-d' } }, task: { taskId: 't' } };

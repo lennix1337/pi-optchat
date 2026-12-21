@@ -113,6 +113,7 @@ export class PanelLifecycle {
       this.clearMarker(current);
       return { status: 'committed', entry: lookup.entry };
     }
+    if (lookup?.committed === false && lookup.cancelled === true) return { status: 'cancelled', marker: current };
     if (lookup?.committed === false) return { status: 'absent', marker: current };
     return { status: 'unknown', marker: current };
   }
@@ -186,16 +187,16 @@ export async function coordinatedReplay(lifecycle, locks, expected, send, histor
     return lifecycle.replay(expected, send, history);
   });
 }
-/** Discards the marker only when a lookup under the same lock still finds the request absent. */
-export async function coordinatedDiscardIfAbsent(lifecycle, locks, expected, lookup) {
+/** Discards the marker only when the service, under the same lock, records the request as cancelled before any write used it. */
+export async function coordinatedDiscardIfAbsent(lifecycle, locks, expected, cancel) {
   if (!locks?.request) throw new Error('coordination unavailable');
   return locks.request(lifecycle.key, { ifAvailable: true }, async lock => {
     if (!lock) throw new Error('panel busy');
     lifecycle.refreshMarker();
     const current = lifecycle.marker;
     if (!expected || !current || current.requestId !== expected.requestId) return { status: 'stale' };
-    const result = lifecycle.reconcileLookup(current, await lookup(current));
-    if (result.status !== 'absent') return result;
+    const result = lifecycle.reconcileLookup(current, await cancel(current));
+    if (result.status !== 'cancelled') return result;
     return lifecycle.clearMarker(current) ? { status: 'discarded' } : { status: 'stale' };
   });
 }

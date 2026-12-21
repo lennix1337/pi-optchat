@@ -204,6 +204,44 @@ test('GET /web/api/requests/:requestId reports committed and absent requests wit
   assert.equal(respondBody.entry.task.status, 'working');
 }));
 
+test('POST /web/api/requests/:requestId/cancel records the request as cancelled, so a late original POST is refused and creates nothing', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const requests = (path: string, headers: Record<string, string> = {}) => f.request(path, { method: 'POST', headers: { origin: f.base, 'content-type': 'application/json', ...headers }, body: '{}' });
+  const lateId = randomUUID();
+  const cancelPath = (id: string) => `/web/api/requests/${id}/cancel`;
+
+  assert.equal((await requests(cancelPath(lateId), { cookie: session.cookie })).status, 403, 'cancel needs the CSRF token');
+  assert.equal((await requests(cancelPath('not-a-uuid'), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 400);
+  const cancelled = await requests(cancelPath(lateId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await cancelled.json(), { committed: false, entry: null, cancelled: true });
+  assert.equal((await requests(cancelPath(lateId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 200, 'cancelling twice is harmless');
+
+  const late = await post('/web/api/tasks', { requestId: lateId, title: 'Chegou tarde' });
+  assert.equal(late.status, 409);
+  assert.deepEqual(await late.json(), { error: 'Cancelled', cancelled: true });
+  assert.deepEqual(f.store.list().tasks, [], 'the late POST must not create a task');
+  assert.deepEqual(f.store.events(), []);
+
+  const created = await post('/web/api/tasks', { title: 'Criada antes' });
+  assert.equal(created.status, 200);
+  const task = await created.json() as { taskId: string; revision: number };
+  const lateTransition = randomUUID();
+  assert.equal((await requests(cancelPath(lateTransition), { cookie: session.cookie, 'x-assistant-csrf': session.csrf })).status, 200);
+  const refused = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { requestId: lateTransition, expectedRevision: task.revision, nextStatus: 'cancelled' });
+  assert.equal(refused.status, 409);
+  assert.equal(f.store.get(task.taskId)!.status, 'queued', 'a late transition with a cancelled request ID must not apply');
+
+  const committedId = f.store.events()[0].event.source.sourceEventId;
+  const committed = await requests(cancelPath(committedId), { cookie: session.cookie, 'x-assistant-csrf': session.csrf });
+  assert.equal(committed.status, 200);
+  const body = await committed.json() as { committed: boolean; entry: { task: { taskId: string } }; cancelled?: boolean };
+  assert.equal(body.committed, true, 'a request that already committed cannot be cancelled');
+  assert.equal(body.cancelled, undefined);
+  assert.equal(body.entry.task.taskId, task.taskId);
+}));
+
 function contrastRatio(hexA: string, hexB: string): number {
   const lum = (hex: string) => {
     const clean = hex.replace('#', '');

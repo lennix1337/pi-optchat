@@ -710,10 +710,10 @@ async function discardPending(shown) {
     return false;
   }
   try {
-    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}`));
+    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, {}));
     if (result.status === 'discarded') {
       verifiedAbsentRequestId = null; pendingReason = '';
-      notice('Ação pendente descartada. O painel foi destravado.');
+      notice('Ação pendente descartada. O serviço recusará o envio original se ele chegar depois. O painel foi destravado.');
     } else if (result.status === 'committed') {
       verifiedAbsentRequestId = null; pendingReason = '';
       if (result.entry?.task) state.upsert(result.entry.task);

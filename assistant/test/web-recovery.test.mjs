@@ -68,6 +68,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let versionFetches = 0;
   let syncFetches = 0;
   const seenRespondRequestIds = [];
+  const seenCancelRequestIds = [];
 
   const task = {
     version: 1,
@@ -152,6 +153,10 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
         return json(200, { ...task, revision: 3, status: 'working' });
       });
       return;
+    }
+    if (req.method === 'POST' && /^\/web\/api\/requests\/[^/]+\/cancel$/.test(url.pathname)) {
+      seenCancelRequestIds.push(decodeURIComponent(url.pathname.split('/')[4]));
+      return json(200, { committed: false, entry: null, cancelled: true });
     }
     if (url.pathname.startsWith('/web/api/requests/')) {
       const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length));
@@ -388,6 +393,7 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
     })`);
     assert.equal(afterDiscard.stored, null);
+    assert.deepEqual(seenCancelRequestIds, [JSON.parse(shownMarker).requestId], 'discard asks the service to cancel exactly the displayed request');
     assert.equal(afterDiscard.createDisabled, false);
     assert.equal(afterDiscard.submitDisabled, false);
     assert.equal(afterDiscard.quickReplyDisabled, false);

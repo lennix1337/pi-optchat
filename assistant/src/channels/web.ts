@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { Event } from '../contracts/events.ts';
 import type { Task, TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, positive, text } from '../contracts/validation.ts';
-import type { TaskStore } from '../store/db.ts';
+import { RequestCancelled, type TaskStore } from '../store/db.ts';
 import type { TaskPrompt } from '../runtime/task-executor.ts';
 import type { StoredBriefings } from '../briefing/view.ts';
 import { StoredPanel } from './stored-panel.ts';
@@ -132,7 +132,10 @@ export class WebChannel {
     }
     if (req.method === 'GET' && await this.storedPanel.handle(req, res, url, securityHeaders, () => this.stillCurrent(req, id!, session))) return;
     if (url.pathname.startsWith('/web/api/voice/')) { await this.voiceRoute(req, res, url, id!, session); return; }
-    await this.api(req, res, url, id!, session);
+    try { await this.api(req, res, url, id!, session); } catch (error) {
+      if (!(error instanceof RequestCancelled)) throw error;
+      send(res, 409, { error: 'Cancelled', cancelled: true }, securityHeaders);
+    }
   }
 
   private async voiceRoute(req: IncomingMessage, res: ServerResponse, url: URL, id: string, session: Session): Promise<void> {
@@ -231,12 +234,21 @@ export class WebChannel {
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
     if (req.method === 'GET' && asking) { this.currentPrompt(res, url, taskIdParam(asking[1])); return; }
-    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || match)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
+    const cancelling = /^\/web\/api\/requests\/([^/]+)\/cancel$/.exec(url.pathname);
+    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || match || cancelling)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
     query(url, []);
     const body = await readBody(req);
     const [currentId, currentSession] = this.current(req);
     if (currentId !== sessionId || currentSession !== session || req.headers['x-assistant-csrf'] !== session.csrf) {
       send(res, 401, { error: 'Unauthorized' }, securityHeaders); return;
+    }
+    if (cancelling) {
+      shape(body, {});
+      let cancelId: string;
+      try { cancelId = decodeURIComponent(cancelling[1]); } catch (error) { if (error instanceof URIError) throw new BadRequest(); throw error; }
+      if (!requestId(cancelId)) throw new BadRequest();
+      const entry = this.store.cancelRequest(cancelId);
+      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null, cancelled: true }, securityHeaders); return;
     }
     if (url.pathname === '/web/api/tasks') {
       shape(body, { requestId, title: boundedText(200), channelId: channel });

@@ -15,6 +15,13 @@ export type RestoreHold = { taskId: string; revision: number; title: string; sta
  */
 export const RESTORE_HOLDS_TABLE = 'CREATE TABLE IF NOT EXISTS restore_holds (profile TEXT NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(profile,task_id))';
 /**
+ * Request IDs the operator cancelled before any write used them. `append` refuses them in the same transaction that
+ * records them, so an original request that reaches the service late cannot create or change anything.
+ */
+export const CANCELLED_REQUESTS_TABLE = 'CREATE TABLE IF NOT EXISTS cancelled_requests (profile TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(profile,request_id))';
+/** A write used a request ID that was cancelled first. */
+export class RequestCancelled extends Error {}
+/**
  * Finds the event that created a task. The executor asks this for every active task on every pass, so it goes through
  * TASK_CREATION_INDEX (same expressions, same `create` filter) instead of parsing the JSON of every stored event.
  */
@@ -49,6 +56,7 @@ export class TaskStore {
         this.db.exec('CREATE TABLE IF NOT EXISTS task_store_identity (id TEXT PRIMARY KEY)');
         if (!this.db.prepare('SELECT id FROM task_store_identity LIMIT 1').get()) this.db.prepare('INSERT INTO task_store_identity VALUES (?)').run(randomUUID());
         this.db.exec(RESTORE_HOLDS_TABLE);
+        this.db.exec(CANCELLED_REQUESTS_TABLE);
         this.db.exec(TASK_CREATION_INDEX);
         this.db.exec(TASK_ACTIVE_INDEX);
         this.db.exec(TASK_OPEN_INDEX);
@@ -82,6 +90,7 @@ export class TaskStore {
     const event = parseEvent(eventInput);
     if (event.profileId !== this.profileId || event.taskId !== task.taskId) throw new TypeError('Event identity mismatch');
     if (event.sequence !== this.nextSequence()) throw new TypeError('Invalid event sequence');
+    if (this.db.prepare('SELECT 1 FROM cancelled_requests WHERE profile = ? AND request_id = ?').get(this.profileId, event.source.sourceEventId)) throw new RequestCancelled();
     const payload: StoredEvent = { event, operation, task };
     this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?)').run(this.profileId, event.sequence, event.eventId, event.source.sourceEventId, JSON.stringify(payload));
   }
@@ -125,6 +134,18 @@ export class TaskStore {
     if (typeof sourceId !== 'string' || !sourceId.length) throw new TypeError('Invalid source event ID');
     const row = this.db.prepare('SELECT payload FROM events WHERE profile = ? AND source_id = ?').get(this.profileId, sourceId);
     return row ? JSON.parse(String(row.payload)) as StoredEvent : null;
+  }
+  /**
+   * Atomically settles a request that may still be in flight: the event it already wrote, or null after recording it as
+   * cancelled so that no later write can use it.
+   */
+  cancelRequest(requestId: string): StoredEvent | null {
+    if (typeof requestId !== 'string' || !requestId.length) throw new TypeError('Invalid request ID');
+    return this.transaction(() => {
+      const written = this.eventBySourceId(requestId);
+      if (!written) this.db.prepare('INSERT OR IGNORE INTO cancelled_requests VALUES (?, ?)').run(this.profileId, requestId);
+      return written;
+    });
   }
   private checkLimit(limit: number): void { if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid page limit'); }
   private update(task: Task, event: Event, operation: StoredEvent['operation']): Task {
