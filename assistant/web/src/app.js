@@ -6,6 +6,7 @@ import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
 import { createTechnicalDetails, formatActor, formatCapability, formatRevision, formatSourceKind } from './format.js';
 import { announceStatus } from './live-region.js';
+import { bulkActionForTask, bulkBatch, nextCardIndex, resolveKeyAction, summarizeSelection } from './triage.js';
 
 const $ = selector => document.querySelector(selector);
 let state;
@@ -29,6 +30,14 @@ let activeView = 'tasks';
 const initializedViews = new Set();
 let setupGeneration = 0;
 const queue = new ResponseQueue();
+const selectedIds = new Set();
+let searchQuery = '';
+let searchResults = null;
+let searchTimer;
+let searchController;
+let searchLoading = false;
+let lastVisibleEligible = [];
+let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
 
 const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
@@ -175,8 +184,10 @@ function activateView(view, { focus = true } = {}) {
   if (focus) focusOnTransition({ target: $(VIEW_HEADINGS[activeView]), fallback: $('#page-heading') });
 }
 function signedOut() {
-  clearTimeout(timer); state = undefined; csrf = undefined;
-  setupGeneration++; initializedViews.clear(); prompts.clear();
+  clearTimeout(timer); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
+  state = undefined; csrf = undefined; prompts.clear(); selectedIds.clear();
+  searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  setupGeneration++; initializedViews.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
@@ -193,6 +204,7 @@ function signedOut() {
   $('#attention-count').textContent = '0'; updateFilterSummary('0');
   $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
   $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
+  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -207,6 +219,9 @@ async function start(session) {
   applyView('tasks'); updateFilters(); syncFilterDrawer(); updateFilterSummary('0');
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
+  selectedIds.clear();
+  searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
   $('#create-form button').disabled = uncertain();
   if (uncertain()) showUncertainNotice();
   await sync(true);
@@ -307,6 +322,7 @@ function cardSignature(task, last) {
     last?.evidence?.reference ?? '',
     uncertain(),
     mutationPending,
+    selectedIds.has(task.taskId),
     promptSignature,
     draft ? [draft.revision, draft.inputRevision] : null,
     queued,
@@ -319,9 +335,35 @@ function findByFocusKey(container, focusKey) {
   }
   return null;
 }
+function updateBulkBar(summary) {
+  lastSelectionSummary = summary;
+  lastVisibleEligible = summary.eligible;
+  const bar = $('#bulk-bar');
+  bar.hidden = summary.eligible.length === 0;
+  if (bar.hidden) return;
+  const selectAll = $('#bulk-select-all');
+  selectAll.checked = summary.allSelected;
+  selectAll.indeterminate = summary.partiallySelected;
+  selectAll.disabled = mutationPending;
+  $('#bulk-count').textContent = summary.selectedCount
+    ? `${summary.selectedCount} ${summary.selectedCount === 1 ? 'selecionada' : 'selecionadas'}`
+    : `${summary.eligible.length} ${summary.eligible.length === 1 ? 'elegível' : 'elegíveis'}`;
+  const archiveButton = $('#bulk-archive');
+  archiveButton.hidden = summary.archivable.length === 0;
+  archiveButton.textContent = `Arquivar (${summary.archivable.length})`;
+  archiveButton.disabled = uncertain() || mutationPending;
+  const dismissButton = $('#bulk-dismiss');
+  dismissButton.hidden = summary.dismissible.length === 0;
+  dismissButton.textContent = `Recusar (${summary.dismissible.length})`;
+  dismissButton.disabled = uncertain() || mutationPending;
+  const clearButton = $('#bulk-clear');
+  clearButton.hidden = summary.selectedCount === 0;
+  clearButton.disabled = mutationPending;
+}
 function render() {
   if (!state) return;
-  const key = `${state.revision}:${filter}:${$('#channel').value}:${$('#project').value}:${uncertain()}:${mutationPending}:${lifecycle.cursor}:${queue.pending().map(item => item.id).join()}:${[...archive.names].join()}`;
+  const searchKey = searchQuery ? `${searchQuery}:${searchLoading}:${searchResults?.ids.join(',') ?? ''}:${searchResults?.nextCursor ?? ''}` : '';
+  const key = `${state.revision}:${filter}:${$('#channel').value}:${$('#project').value}:${uncertain()}:${mutationPending}:${lifecycle.cursor}:${queue.pending().map(item => item.id).join()}:${[...archive.names].join()}:${[...selectedIds].sort().join()}:${searchKey}:${$('#setup').hidden}`;
   if (key === renderedKey) return;
   renderedKey = key;
   projectOptions();
@@ -335,15 +377,24 @@ function render() {
   $('#attention-count').textContent = attentionCount;
   updateFilterSummary(attentionCount);
   const selected = $('#channel').value, project = $('#project').value;
-  const visible = tasks.filter(task => {
+  const sourceTasks = searchQuery
+    ? (searchResults ? searchResults.ids.map(id => state.tasks.get(id)).filter(Boolean) : [])
+    : tasks;
+  const visible = sourceTasks.filter(task => {
     if (project && state.projects.get(task.taskId) !== project) return false;
     if (selected && state.channels.get(task.taskId) !== selected) return false;
-    if (!selected && archive.has(state.channels.get(task.taskId))) return false;
+    if (!searchQuery && !selected && archive.has(state.channels.get(task.taskId))) return false;
+    if (searchQuery) return true;
     if (filter === 'attention') return attention(task);
     if (filter === 'active') return ['queued', 'working'].includes(task.status);
     if (filter === 'archive') return task.status === 'resolved';
     return task.status !== 'resolved';
   }).sort((a, b) => Number(attention(b)) - Number(attention(a)) || updated(b) - updated(a) || a.title.localeCompare(b.title, 'pt-BR'));
+  const eligibleIds = new Set(visible.filter(task => bulkActionForTask(task) !== null).map(task => task.taskId));
+  for (const id of [...selectedIds]) {
+    if (!eligibleIds.has(id)) selectedIds.delete(id);
+  }
+  updateBulkBar(summarizeSelection(visible, selectedIds));
   const list = $('#task-list');
   const active = document.activeElement;
   const focusInsideList = Boolean(active && list.contains(active));
@@ -381,7 +432,14 @@ function render() {
   }
   if (!visible.length) {
     const empty = el('div', undefined, 'empty');
-    empty.append(el('h2', filter === 'attention' ? 'Nenhuma decisão esperando.' : 'Nenhuma tarefa nesta vista.'), el('p', 'O estado mostrado vem deste perfil. Você pode mudar a vista ou colocar uma tarefa na fila.'));
+    if (searchQuery) {
+      empty.append(
+        el('h2', searchLoading ? 'Buscando tarefas…' : 'Nenhuma tarefa encontrada.'),
+        el('p', searchLoading ? `Consultando o perfil por “${searchQuery}”.` : `Nenhuma tarefa corresponde a “${searchQuery}”. Pressione Esc ou limpe a busca para voltar.`),
+      );
+    } else {
+      empty.append(el('h2', filter === 'attention' ? 'Nenhuma decisão esperando.' : 'Nenhuma tarefa nesta vista.'), el('p', 'O estado mostrado vem deste perfil. Você pode mudar a vista ou colocar uma tarefa na fila.'));
+    }
     list.append(empty);
   }
   if (focusInsideList && !(active.isConnected && document.activeElement === active && !active.disabled)) {
@@ -392,12 +450,30 @@ function render() {
       replacementControl.setSelectionRange(selection[0], selection[1]);
     }
   }
-  $('#more').hidden = !lifecycle.cursor;
-  $('#more').disabled = syncing;
+  const hasMore = searchQuery ? Boolean(searchResults?.nextCursor) : Boolean(lifecycle.cursor);
+  $('#more').hidden = !hasMore;
+  $('#more').disabled = syncing || searchLoading;
 }
 function card(task, last) {
   const article = el('article', undefined, 'task'); article.dataset.taskId = task.taskId;
   const meta = el('div', undefined, 'task-meta');
+  if (bulkActionForTask(task)) {
+    const selectLabel = el('label', undefined, 'task-select');
+    const checkbox = el('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedIds.has(task.taskId);
+    checkbox.disabled = mutationPending;
+    checkbox.dataset.focusKey = 'select';
+    checkbox.setAttribute('aria-label', `Selecionar tarefa: ${task.title}`);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) selectedIds.add(task.taskId);
+      else selectedIds.delete(task.taskId);
+      renderedKey = undefined;
+      render();
+    });
+    selectLabel.append(checkbox);
+    meta.append(selectLabel);
+  }
   const channel = state.channels.get(task.taskId);
   const subject = el('span', undefined, 'task-channel');
   if (channel) {
@@ -552,7 +628,7 @@ async function mutate(path, input) {
   if (uncertain() || mutationPending) return false;
   let confirmed = false;
   mutationPending = true;
-  document.querySelectorAll('.task-actions button, .response-form button, #create-form button').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button').forEach(button => { button.disabled = true; });
   try {
     const requestId = crypto.randomUUID();
     const match = /^\/web\/api\/tasks\/([^/]+)\/(transition|respond)$/.exec(path);
@@ -572,6 +648,64 @@ async function mutate(path, input) {
     } else if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
     else if ([400, 403, 404].includes(error.status)) notice('Pedido recusado sem alterar a tarefa. Atualize a página para renovar a sessão e revise o pedido antes de tentar novamente.');
     else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.');
+    else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Use Edge ou Chromium neste computador; nada foi enviado.');
+    else {
+      if (uncertain()) {
+        verifiedAbsentRequestId = null;
+        pendingReason = failureReason(error);
+        showUncertainNotice(pendingReason);
+      }
+      else notice('Não foi possível guardar o marcador de segurança. Nenhuma ação foi enviada.');
+    }
+  } finally {
+    mutationPending = false;
+    $('#create-form button').disabled = uncertain();
+    renderedKey = undefined;
+    render();
+    if (confirmed && !draining) void drainQueue();
+  }
+  return confirmed;
+}
+async function bulkMutate(targets, nextStatus) {
+  if (!state || uncertain() || mutationPending || !targets.length) return false;
+  let confirmed = false;
+  mutationPending = true;
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button').forEach(button => { button.disabled = true; });
+  try {
+    const requestId = crypto.randomUUID();
+    const { batch, remaining } = bulkBatch(targets);
+    const items = batch.map(task => ({ taskId: task.taskId, expectedRevision: task.revision, nextStatus }));
+    const path = '/web/api/tasks/bulk-transition';
+    const payload = { channelId, items };
+    const marker = { requestId, action: 'bulk-transition', path, payload };
+    const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, ...payload }), events);
+    const updated = Array.isArray(result.task?.tasks) ? result.task.tasks : [];
+    for (const task of updated) {
+      state.upsert(task);
+      selectedIds.delete(task.taskId);
+    }
+    const summary = nextStatus === 'resolved'
+      ? `${updated.length} ${updated.length === 1 ? 'tarefa arquivada' : 'tarefas arquivadas'}.`
+      : `${updated.length} ${updated.length === 1 ? 'sugestão recusada' : 'sugestões recusadas'}.`;
+    const rest = remaining ? ` Restam ${remaining} selecionadas: repita a ação para processá-las.` : '';
+    if (result.historyError) notice(`${summary}${rest} Histórico indisponível; atualize para consultá-lo.`, refreshAction);
+    else notice(`${summary}${rest} Nenhum efeito externo foi autorizado.`);
+    announceStatus(`${summary}${rest}`, { politeness: 'polite' });
+    confirmed = true;
+  } catch (error) {
+    if (error.status === 409) {
+      if (Array.isArray(error.body?.tasks)) {
+        for (const task of error.body.tasks) state.upsert(task);
+      }
+      const message = 'Uma ou mais tarefas selecionadas mudaram. Nenhuma alteração foi aplicada; revise o estado atual.';
+      notice(message);
+      announceStatus(message, { politeness: 'assertive' });
+    } else if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
+    else if ([400, 403, 404].includes(error.status)) {
+      const message = 'Ação em lote recusada sem alterar as tarefas. Atualize a página e revise a seleção.';
+      notice(message);
+      announceStatus(message, { politeness: 'assertive' });
+    } else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.');
     else if (error.message === 'coordination unavailable') notice('Este navegador não oferece coordenação segura entre abas. Use Edge ou Chromium neste computador; nada foi enviado.');
     else {
       if (uncertain()) {
@@ -675,11 +809,18 @@ async function replayPending(shown) {
   }
   let confirmed = false;
   mutationPending = true;
-  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, #notice .notice-action').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button, #notice .notice-action').forEach(button => { button.disabled = true; });
   try {
     const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events, lookupRequest);
     verifiedAbsentRequestId = null; pendingReason = '';
-    state.upsert(result.task);
+    if (Array.isArray(result.task?.tasks)) {
+      for (const task of result.task.tasks) {
+        state.upsert(task);
+        selectedIds.delete(task.taskId);
+      }
+    } else if (result.task) {
+      state.upsert(result.task);
+    }
     if (expected.action === 'respond' && expected.taskId) lifecycle.clearDraft(expected.taskId);
     if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', refreshAction);
     else notice('Estado salvo. Nenhum efeito externo foi autorizado.');
@@ -691,7 +832,11 @@ async function replayPending(shown) {
       notice('Esta ação foi cancelada antes de chegar ao serviço. Nada foi aplicado.');
     } else if (error.status === 409) {
       verifiedAbsentRequestId = null; pendingReason = '';
-      if (error.body?.task) state.upsert(error.body.task);
+      if (Array.isArray(error.body?.tasks)) {
+        for (const task of error.body.tasks) state.upsert(task);
+      } else if (error.body?.task) {
+        state.upsert(error.body.task);
+      }
       try { await events(); } catch {}
       notice('A ação já havia sido salva ou a tarefa mudou. O estado foi atualizado.');
     } else if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
@@ -781,6 +926,94 @@ async function discardPending(shown) {
     return false;
   }
 }
+async function runSearch(queryText, cursor = null) {
+  if (!state) return;
+  const trimmed = queryText.trim();
+  if (!trimmed) {
+    clearSearch(false);
+    return;
+  }
+  if (!cursor) {
+    searchController?.abort();
+    searchController = new AbortController();
+  }
+  const controller = searchController;
+  searchQuery = trimmed;
+  searchLoading = true;
+  $('#search-clear').hidden = false;
+  $('#search-status').textContent = cursor ? 'Carregando mais resultados…' : 'Buscando…';
+  renderedKey = undefined;
+  render();
+  try {
+    const params = new URLSearchParams({ limit: '100', q: trimmed });
+    if (cursor) params.set('cursor', cursor);
+    const page = await request(`/web/api/tasks?${params.toString()}`, undefined, { signal: controller?.signal });
+    if (!state || searchQuery !== trimmed) return;
+    for (const task of page.tasks) state.upsert(task);
+    state.seedChannels(page.channels);
+    const ids = cursor && searchResults?.query === trimmed ? [...searchResults.ids] : [];
+    const seen = new Set(ids);
+    for (const task of page.tasks) {
+      if (!seen.has(task.taskId)) { ids.push(task.taskId); seen.add(task.taskId); }
+    }
+    searchResults = { query: trimmed, ids, nextCursor: page.nextCursor };
+    searchLoading = false;
+    const count = ids.length;
+    const message = count
+      ? `${count} ${count === 1 ? 'tarefa encontrada' : 'tarefas encontradas'}${page.nextCursor ? ' (há mais páginas)' : ''}.`
+      : `Nenhuma tarefa encontrada para “${trimmed}”.`;
+    $('#search-status').textContent = message;
+    announceStatus(message, { politeness: 'polite' });
+    renderedKey = undefined;
+    render();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    searchLoading = false;
+    if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); return; }
+    $('#search-status').textContent = 'Não foi possível buscar agora.';
+    renderedKey = undefined;
+    render();
+  }
+}
+function clearSearch(restoreFocus = false) {
+  clearTimeout(searchTimer);
+  searchController?.abort();
+  searchController = undefined;
+  const hadSearch = Boolean(searchQuery || $('#search').value);
+  searchQuery = '';
+  searchResults = null;
+  searchLoading = false;
+  $('#search').value = '';
+  $('#search-clear').hidden = true;
+  $('#search-status').textContent = '';
+  renderedKey = undefined;
+  render();
+  if (hadSearch) announceStatus('Busca limpa. Vista ativa restaurada.', { politeness: 'polite' });
+  if (restoreFocus) {
+    focusOnTransition({ target: $('#task-list .task'), fallback: $('#page-heading') });
+  }
+}
+function focusCardByDirection(direction) {
+  const cards = [...$('#task-list').querySelectorAll('.task')];
+  if (!cards.length) return;
+  const activeCard = document.activeElement?.closest?.('.task') ?? null;
+  const currentIndex = activeCard ? cards.indexOf(activeCard) : -1;
+  const nextIndex = nextCardIndex(currentIndex, cards.length, direction);
+  if (nextIndex < 0) return;
+  const target = cards[nextIndex];
+  target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  focusOnTransition({ target, options: { preventScroll: true } });
+}
+function openEvidenceForFocusedCard() {
+  const activeCard = document.activeElement?.closest?.('.task') ?? $('#task-list .task');
+  const taskId = activeCard?.dataset?.taskId;
+  if (!taskId) return;
+  selectedTask = taskId;
+  renderEvidence();
+  const evidenceHeading = $('#evidence-heading');
+  evidenceHeading.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  focusOnTransition({ target: evidenceHeading, options: { preventScroll: true } });
+}
 function renderEvidence() {
   if (!state || !selectedTask) return;
   const task = state.tasks.get(selectedTask);
@@ -830,7 +1063,9 @@ function updateFilters() {
 }
 $('#filters').addEventListener('click', event => {
   const button = event.target.closest('[data-filter]'); if (!button) return;
-  filter = button.dataset.filter; updateFilters(); render();
+  filter = button.dataset.filter; updateFilters();
+  if (searchQuery) clearSearch(false);
+  else render();
 });
 window.addEventListener('storage', event => {
   if (!state || (event.key !== null && event.key !== lifecycle.key)) return;
@@ -944,10 +1179,84 @@ $('#channel').addEventListener('change', () => { renderedKey = undefined; render
 $('#project').addEventListener('change', () => { renderedKey = undefined; render(); });
 $('#refresh').addEventListener('click', () => sync(true));
 $('#more').addEventListener('click', async () => {
+  if (searchQuery && searchResults?.nextCursor) {
+    void runSearch(searchQuery, searchResults.nextCursor);
+    return;
+  }
   try {
     const page = await request(`/web/api/tasks?limit=100&cursor=${encodeURIComponent(lifecycle.cursor)}`);
     page.tasks.forEach(task => state.upsert(task)); state.seedChannels(page.channels); lifecycle.nextPage(page.nextCursor); render();
   } catch { notice('Não foi possível carregar a próxima página. Use Atualizar.', refreshAction); }
+});
+$('#search').addEventListener('input', event => {
+  const value = event.target.value;
+  clearTimeout(searchTimer);
+  if (!value.trim()) { clearSearch(false); return; }
+  $('#search-clear').hidden = false;
+  searchTimer = setTimeout(() => { void runSearch(value); }, 180);
+});
+$('#search').addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    clearTimeout(searchTimer);
+    void runSearch($('#search').value);
+  }
+});
+$('#search-clear').addEventListener('click', () => clearSearch(true));
+$('#bulk-select-all').addEventListener('change', event => {
+  if (event.target.checked) {
+    for (const task of lastVisibleEligible) selectedIds.add(task.taskId);
+  } else {
+    for (const task of lastVisibleEligible) selectedIds.delete(task.taskId);
+  }
+  renderedKey = undefined;
+  render();
+});
+$('#bulk-archive').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.archivable, 'resolved'); });
+$('#bulk-dismiss').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.dismissible, 'cancelled'); });
+$('#bulk-clear').addEventListener('click', () => {
+  selectedIds.clear();
+  renderedKey = undefined;
+  render();
+  announceStatus('Seleção limpa.', { politeness: 'polite' });
+});
+document.addEventListener('keydown', event => {
+  if (!state || $('#workspace').hidden) return;
+  const responseFormNode = event.target?.closest?.('.response-form') ?? null;
+  const action = resolveKeyAction(event, {
+    inResponseForm: Boolean(responseFormNode),
+    previewOpen: !$('#artifact-preview').hidden,
+    setupOpen: activeView !== 'tasks',
+    searchActive: Boolean(searchQuery),
+    inSearchInput: document.activeElement === $('#search'),
+    hasSelection: selectedIds.size > 0,
+  });
+  if (!action) return;
+  event.preventDefault();
+  if (action.type === 'submit_response') {
+    if (typeof responseFormNode?.requestSubmit === 'function') responseFormNode.requestSubmit();
+    else responseFormNode?.dispatchEvent(new Event('submit', { cancelable: true }));
+  } else if (action.type === 'close_preview') {
+    $('#preview-close').click();
+  } else if (action.type === 'close_setup') {
+    activateView('tasks');
+  } else if (action.type === 'clear_search') {
+    clearSearch(true);
+  } else if (action.type === 'clear_selection') {
+    selectedIds.clear();
+    renderedKey = undefined;
+    render();
+    announceStatus('Seleção limpa.', { politeness: 'polite' });
+  } else if (action.type === 'focus_search') {
+    if (activeView !== 'tasks') activateView('tasks', { focus: false });
+    const input = $('#search');
+    focusOnTransition({ target: input });
+    if (typeof input.select === 'function') input.select();
+  } else if (action.type === 'navigate') {
+    focusCardByDirection(action.direction);
+  } else if (action.type === 'open_evidence') {
+    openEvidenceForFocusedCard();
+  }
 });
 $('#more-events').addEventListener('click', async () => { try { await events(); render(); } catch { notice('Histórico indisponível. O cursor não avançou. Use Atualizar.', refreshAction); } });
 $('#create-form').addEventListener('submit', event => {

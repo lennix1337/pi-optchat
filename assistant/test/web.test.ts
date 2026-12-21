@@ -37,7 +37,7 @@ function event(store: TaskStore, taskId: string): Event {
 }
 
 test('web assets have restrictive headers, no credentials, path traversal or inline scripts', async () => fixture(async f => {
-  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/format.js', '/app/live-region.js', '/app/state.js', '/app/app.css']) {
+  for (const path of ['/', '/app/app.js', '/app/focus.js', '/app/format.js', '/app/live-region.js', '/app/state.js', '/app/triage.js', '/app/app.css']) {
     const res = await f.request(path); assert.equal(res.status, 200, path);
     const body = await res.text(); assert.doesNotMatch(body, /disposable-web-test-token/);
     assert.match(res.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
@@ -381,4 +381,145 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   assert.match(appJs, /activeView === 'voice' && view !== 'voice'\) cancelVoiceCapture\(\)/);
   assert.match(appJs, /activeView === 'setup'\) \{\s+void showSetup\(\);\s+startInspection\(request\);\s+\} else if/);
   assert.match(html, /<section id="view-tasks"[^>]*data-view-panel="tasks"/);
+}));
+
+test('GET /web/api/tasks supports q and status filters beyond 100 rows with cursor pagination and strict validation', async () => fixture(async f => {
+  const session = await f.login();
+  const headers = { cookie: session.cookie };
+  for (let i = 0; i < 115; i++) {
+    const id = `task-${String(i).padStart(3, '0')}`;
+    const channelId = i === 112 ? 'Financeiro-Especial' : 'Pessoal';
+    const title = i === 110 ? 'Fechar relatorio trimestral' : i === 111 ? 'Revisar relatorio mensal' : `Item comum ${i}`;
+    const entry: Event = {
+      version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId: 'panel-test', taskId: id,
+      sessionId: 'seed', channelId, runId: 'seed',
+      source: { actorId: 'seed', sourceKind: 'worker', sourceEventId: randomUUID() },
+      observedAt: new Date().toISOString(), sequence: f.store.nextSequence(),
+      evidence: { kind: 'observed', reference: 'seed://task' },
+    };
+    f.store.create({
+      version: 1, profileId: 'panel-test', taskId: id, title,
+      status: i >= 110 ? 'suggested' : 'queued',
+      verification: 'not_verified', revision: 1, inputRevision: 1,
+      sourceEventId: entry.source.sourceEventId,
+    }, entry);
+  }
+  const byTitle = await (await f.request('/web/api/tasks?q=RELATORIO&limit=1', { headers })).json() as { tasks: { taskId: string }[]; nextCursor: string | null };
+  assert.deepEqual(byTitle.tasks.map(t => t.taskId), ['task-110']);
+  assert.equal(byTitle.nextCursor, 'task-110');
+  const page2 = await (await f.request(`/web/api/tasks?q=relatorio&limit=1&cursor=${encodeURIComponent(byTitle.nextCursor!)}`, { headers })).json() as { tasks: { taskId: string }[]; nextCursor: string | null };
+  assert.deepEqual(page2.tasks.map(t => t.taskId), ['task-111']);
+  assert.equal(page2.nextCursor, null);
+
+  const byId = await (await f.request('/web/api/tasks?q=task-114', { headers })).json() as { tasks: { taskId: string }[] };
+  assert.deepEqual(byId.tasks.map(t => t.taskId), ['task-114']);
+
+  const byChannel = await (await f.request('/web/api/tasks?q=financeiro-especial', { headers })).json() as { tasks: { taskId: string }[]; channels: Record<string, string> };
+  assert.deepEqual(byChannel.tasks.map(t => t.taskId), ['task-112']);
+  assert.equal(byChannel.channels['task-112'], 'Financeiro-Especial');
+
+  const byStatus = await (await f.request('/web/api/tasks?status=suggested', { headers })).json() as { tasks: { taskId: string }[] };
+  assert.deepEqual(byStatus.tasks.map(t => t.taskId), ['task-110', 'task-111', 'task-112', 'task-113', 'task-114']);
+
+  const combined = await (await f.request('/web/api/tasks?status=suggested,queued&q=task-113', { headers })).json() as { tasks: { taskId: string }[] };
+  assert.deepEqual(combined.tasks.map(t => t.taskId), ['task-113']);
+
+  for (const invalid of ['/web/api/tasks?q=', '/web/api/tasks?q=%20%20', `/web/api/tasks?q=${'a'.repeat(201)}`, '/web/api/tasks?status=', '/web/api/tasks?status=bogus', '/web/api/tasks?status=queued,queued', '/web/api/tasks?unknown=1']) {
+    assert.equal((await f.request(invalid, { headers })).status, 400, invalid);
+  }
+}));
+
+test('POST /web/api/tasks/bulk-transition commits atomically, rolls back on conflict or invalid transition, and enforces CSRF', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const createSeed = (taskId: string, status: 'suggested' | 'queued') => {
+    const entry = event(f.store, taskId);
+    f.store.create({ version: 1, profileId: 'panel-test', taskId, title: `Tarefa ${taskId}`, status, verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: entry.source.sourceEventId }, entry);
+  };
+  createSeed('done-1', 'queued');
+  f.store.transition('done-1', 1, 'working', event(f.store, 'done-1'));
+  f.store.transition('done-1', 2, 'succeeded', event(f.store, 'done-1'));
+  createSeed('done-2', 'queued');
+  f.store.transition('done-2', 1, 'working', event(f.store, 'done-2'));
+  f.store.transition('done-2', 2, 'failed', event(f.store, 'done-2'));
+  createSeed('sugg-1', 'suggested');
+  createSeed('work-1', 'queued');
+  f.store.transition('work-1', 1, 'working', event(f.store, 'work-1'));
+
+  const noCsrf = await f.request('/web/api/tasks/bulk-transition', {
+    method: 'POST',
+    headers: { origin: f.base, cookie: session.cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId: randomUUID(), channelId: 'Pessoal', items: [{ taskId: 'done-1', expectedRevision: 3, nextStatus: 'resolved' }] }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  const disallowed = await post('/web/api/tasks/bulk-transition', {
+    items: [
+      { taskId: 'done-1', expectedRevision: 3, nextStatus: 'resolved' },
+      { taskId: 'work-1', expectedRevision: 2, nextStatus: 'resolved' },
+    ],
+  });
+  assert.equal(disallowed.status, 400);
+  assert.equal(f.store.get('done-1')?.status, 'succeeded', 'disallowed item rolls back the entire batch');
+
+  const conflict = await post('/web/api/tasks/bulk-transition', {
+    items: [
+      { taskId: 'done-1', expectedRevision: 3, nextStatus: 'resolved' },
+      { taskId: 'done-2', expectedRevision: 2, nextStatus: 'resolved' },
+    ],
+  });
+  assert.equal(conflict.status, 409);
+  const conflictBody = await conflict.json() as { error: string; conflicts: { taskId: string; currentRevision: number }[]; tasks: { taskId: string; revision: number }[] };
+  assert.equal(conflictBody.error, 'Conflict');
+  assert.equal(conflictBody.conflicts.length, 1);
+  assert.equal(conflictBody.conflicts[0].taskId, 'done-2');
+  assert.equal(conflictBody.conflicts[0].currentRevision, 3);
+  assert.equal(conflictBody.tasks[0].taskId, 'done-2');
+  assert.equal(f.store.get('done-1')?.status, 'succeeded', 'conflict rolls back earlier valid items');
+
+  const requestId = randomUUID();
+  const payload = {
+    requestId,
+    channelId: 'Pessoal',
+    items: [
+      { taskId: 'done-1', expectedRevision: 3, nextStatus: 'resolved' },
+      { taskId: 'done-2', expectedRevision: 3, nextStatus: 'resolved' },
+      { taskId: 'sugg-1', expectedRevision: 1, nextStatus: 'cancelled' },
+    ],
+  };
+  const ok = await f.request('/web/api/tasks/bulk-transition', {
+    method: 'POST',
+    headers: { origin: f.base, cookie: session.cookie, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json() as { tasks: { taskId: string; status: string; revision: number }[] };
+  assert.deepEqual(okBody.tasks.map(t => [t.taskId, t.status, t.revision]), [
+    ['done-1', 'resolved', 4],
+    ['done-2', 'resolved', 4],
+    ['sugg-1', 'cancelled', 2],
+  ]);
+  assert.equal(f.store.get('done-1')?.status, 'resolved');
+  assert.equal(f.store.get('done-2')?.status, 'resolved');
+  assert.equal(f.store.get('sugg-1')?.status, 'cancelled');
+
+  const replay = await f.request('/web/api/tasks/bulk-transition', {
+    method: 'POST',
+    headers: { origin: f.base, cookie: session.cookie, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(replay.status, 409);
+
+  const duplicateIds = await post('/web/api/tasks/bulk-transition', {
+    items: [
+      { taskId: 'sugg-1', expectedRevision: 2, nextStatus: 'resolved' },
+      { taskId: 'sugg-1', expectedRevision: 2, nextStatus: 'resolved' },
+    ],
+  });
+  assert.equal(duplicateIds.status, 400);
+
+  const missing = await post('/web/api/tasks/bulk-transition', {
+    items: [{ taskId: 'missing-task', expectedRevision: 1, nextStatus: 'resolved' }],
+  });
+  assert.equal(missing.status, 404);
 }));

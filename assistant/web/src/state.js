@@ -109,7 +109,9 @@ export class PanelLifecycle {
     }
     if (lookup?.committed === true) {
       const event = lookup.entry?.event;
-      const ours = event?.profileId === this.profileId && event.source?.sourceEventId === current.requestId;
+      const ours = event?.profileId === this.profileId
+        && (event.source?.sourceEventId === current.requestId
+          || (current.action === 'bulk-transition' && event.correlationId === current.requestId));
       if (lookup.body === 'match' && ours) {
         this.clearMarker(current);
         return { status: 'committed', entry: lookup.entry };

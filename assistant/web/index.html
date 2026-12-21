@@ -41,6 +41,14 @@
       <section id="view-tasks" class="view-panel" data-view-panel="tasks" aria-label="Tarefas">
         <div class="workspace-grid">
           <aside class="sidebar" aria-label="Organização da caixa">
+            <div class="search-box">
+            <label for="search">Buscar tarefas</label>
+            <div class="search-field">
+              <input id="search" type="search" maxlength="200" placeholder="Título, ID ou assunto (/)" autocomplete="off" spellcheck="false">
+              <button id="search-clear" type="button" hidden aria-label="Limpar busca">Limpar</button>
+            </div>
+            <p id="search-status" class="hint" role="status"></p>
+          </div>
             <details id="filter-drawer" class="filter-drawer" open>
               <summary id="filter-summary" class="filter-summary">Filtros · Precisa de você (0)</summary>
               <div class="filter-body">
@@ -62,7 +70,7 @@
               </div>
             </details>
           </aside>
-          <div class="inbox"><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" type="button" hidden>Carregar mais tarefas</button></section></div>
+          <div class="inbox"><div id="bulk-bar" class="bulk-bar" hidden role="region" aria-label="Ações em lote"><label class="bulk-select-all"><input id="bulk-select-all" type="checkbox"> <span>Selecionar elegíveis</span></label><span id="bulk-count" class="muted"></span><div class="bulk-actions"><button id="bulk-archive" type="button" hidden>Arquivar</button><button id="bulk-dismiss" type="button" hidden>Recusar</button><button id="bulk-clear" type="button" hidden>Limpar seleção</button></div></div><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" type="button" hidden>Carregar mais tarefas</button></section></div>
           <aside class="evidence" aria-labelledby="evidence-heading"><h2 id="evidence-heading" tabindex="-1">Fontes e histórico</h2><p id="evidence-intro" class="muted">Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.</p><ol id="evidence-list"></ol><button id="more-events" type="button" hidden>Carregar mais eventos</button></aside>
         </div>
       </section>
