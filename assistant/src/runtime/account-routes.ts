@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { strings as stringList } from '../contracts/validation.ts';
+import { asRecord } from '../../../src/record.ts';
 
 /**
  * Picks the account the draft executor tries next, following pi-multi-account's own files under the
@@ -30,11 +31,10 @@ function readJson(path: string): Json {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
   } catch { return {}; }
 }
-const record = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 
 const strings = (value: unknown): string[] => stringList(value) ? value as string[] : [];
 
-const positiveAt = (map: unknown, key: string): number => { const value = record(map)[key]; return typeof value === 'number' && value > 0 ? value : 0; };
+const positiveAt = (map: unknown, key: string): number => { const value = asRecord(map)[key]; return typeof value === 'number' && value > 0 ? value : 0; };
 
 /** `anthropic-account-2` and `anthropic` belong to the same account group. */
 export function accountGroup(provider: string): string { return provider.replace(/-account-\d+$/, ''); }
@@ -55,18 +55,18 @@ export class AccountRoutes {
   /** An account's saved default: its pin, else Pi's saved default for that group, else the rotation's last choice, else its live catalog's first model. */
   private defaultModel(provider: string, files: ReturnType<AccountRoutes['files']>): string | undefined {
     const group = accountGroup(provider);
-    const pin = record(files.failover.pinnedModels)[group];
+    const pin = asRecord(files.failover.pinnedModels)[group];
     if (typeof pin === 'string' && pin) return pin;
     const { defaultProvider, defaultModel } = files.settings;
     if (typeof defaultProvider === 'string' && typeof defaultModel === 'string' && accountGroup(defaultProvider) === group) return defaultModel;
-    const switches = (Array.isArray(files.state.lastSwitches) ? files.state.lastSwitches : []).map(record)
+    const switches = (Array.isArray(files.state.lastSwitches) ? files.state.lastSwitches : []).map(asRecord)
       .filter(entry => typeof entry.to === 'string').sort((a, b) => Number(b.at ?? 0) - Number(a.at ?? 0));
     for (const entry of switches) {
       const [to, ...rest] = (entry.to as string).split('/');
       if (accountGroup(to) === group && rest.length) return rest.join('/');
     }
-    const catalog = record(record(files.state.codexModelCatalogByProvider)[provider]).models;
-    const first = (Array.isArray(catalog) ? catalog.map(record) : []).sort((a, b) => Number(a.priority ?? 0) - Number(b.priority ?? 0))[0]?.id;
+    const catalog = asRecord(asRecord(files.state.codexModelCatalogByProvider)[provider]).models;
+    const first = (Array.isArray(catalog) ? catalog.map(asRecord) : []).sort((a, b) => Number(a.priority ?? 0) - Number(b.priority ?? 0))[0]?.id;
     return typeof first === 'string' ? first : undefined;
   }
   private cooling(route: Route, state: Json): boolean {

@@ -1,3 +1,5 @@
+import { record } from './record.ts';
+
 export type OutputPreviewFormat = 'json' | 'diff' | 'search' | 'html' | 'build/log';
 
 export interface OutputPreview {
@@ -111,9 +113,6 @@ function jsonPath(parent: string, key: string | number) {
     ? `${parent}.${key}` : `${parent}[${JSON.stringify(key)}]`;
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 function tableCell(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return clip(value.replace(/[\r\n\t|]+/g, ' ').trim(), 48);
@@ -131,14 +130,14 @@ function tabulateJsonArray(path: string, items: unknown[]): { lines: string[]; o
   if (items.length < 3) return undefined;
   const sampleLimit = Math.min(items.length, 50);
   let objectCount = 0;
-  for (let i = 0; i < sampleLimit; i++) if (isPlainObject(items[i])) objectCount++;
+  for (let i = 0; i < sampleLimit; i++) if (record(items[i])) objectCount++;
   if (objectCount < Math.ceil(sampleLimit * 0.75)) return undefined;
 
   const keyCounts = new Map<string, number>();
   const scanLimit = Math.min(items.length, 200);
   for (let i = 0; i < scanLimit; i++) {
     const item = items[i];
-    if (!isPlainObject(item)) continue;
+    if (!record(item)) continue;
     for (const key of Object.keys(item)) keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
   }
   if (!keyCounts.size) return undefined;
@@ -158,7 +157,7 @@ function tabulateJsonArray(path: string, items: unknown[]): { lines: string[]; o
     const freq = new Map<string, number>();
     for (let i = 0; i < scanLimit; i++) {
       const item = items[i];
-      if (!isPlainObject(item)) continue;
+      if (!record(item)) continue;
       const cell = tableCell(item[col]);
       freq.set(cell, (freq.get(cell) ?? 0) + 1);
     }
@@ -171,7 +170,7 @@ function tabulateJsonArray(path: string, items: unknown[]): { lines: string[]; o
 
   const formatRow = (index: number, tag = '') => {
     const item = items[index];
-    if (!isPlainObject(item)) return `[${index}]${tag} ${tableCell(item)}`;
+    if (!record(item)) return `[${index}]${tag} ${tableCell(item)}`;
     return `[${index}]${tag} ${cols.map(c => tableCell(item[c])).join(' | ')}`;
   };
 
@@ -189,7 +188,7 @@ function tabulateJsonArray(path: string, items: unknown[]): { lines: string[]; o
     const outliers: number[] = [];
     for (let i = headCount; i < tailStart && outliers.length < 12; i++) {
       const item = items[i];
-      if (!isPlainObject(item)) { outliers.push(i); continue; }
+      if (!record(item)) { outliers.push(i); continue; }
       const isDiag = cols.some(c => TABLE_OUTLIER.test(tableCell(item[c])));
       const isModeOutlier = !isDiag && [...colModes.entries()].some(([c, mode]) => tableCell(item[c]) !== mode);
       if (isDiag || isModeOutlier) outliers.push(i);

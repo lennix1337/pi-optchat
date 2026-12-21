@@ -4,6 +4,7 @@ import type { QuotaRow } from './quota-history.ts';
 import type { PaceForecast } from './quota-pace.ts';
 import { nonnegative } from './diagnostic-metadata.ts';
 import { readJsonOr } from './store.ts';
+import { asRecord } from './record.ts';
 
 /**
  * What one percent of an account's quota is worth in API prices. The quota history says how many points each window consumed
@@ -29,7 +30,6 @@ export interface Rates { input: number; output: number; cacheRead: number; cache
 /** `provider/model` (the base provider: `openai-codex-account-2` is `openai-codex`) to US$ per million tokens. */
 export type RateTable = Map<string, Rates>;
 
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export const baseProvider = (provider: string) => provider.replace(/-account-\d+$/, '');
 export const roleKey = (role: unknown): RoleKey => role === 'main' || role === 'subagent' || role === 'compactor' ? role : 'other';
 const emptySpend = (): Spend => ({ calls: 0, tokens: 0, usd: 0, unpricedTokens: 0 });
@@ -39,21 +39,21 @@ const addSpend = (to: Spend, call: Call) => {
 
 const rate = (value: unknown) => nonnegative(value) ? value : 0;
 const ratesOf = (value: unknown): Rates | undefined => {
-  const c = record(value);
+  const c = asRecord(value);
   const base = { input: rate(c.input), output: rate(c.output), cacheRead: rate(c.cacheRead), cacheWrite: rate(c.cacheWrite) };
   if (!base.input && !base.output && !base.cacheRead && !base.cacheWrite) return undefined;
-  const tiers = (Array.isArray(c.tiers) ? c.tiers : []).flatMap(t => nonnegative(record(t).inputTokensAbove)
-    ? [{ inputTokensAbove: record(t).inputTokensAbove as number, input: rate(record(t).input), output: rate(record(t).output), cacheRead: rate(record(t).cacheRead), cacheWrite: rate(record(t).cacheWrite) }] : []);
+  const tiers = (Array.isArray(c.tiers) ? c.tiers : []).flatMap(t => nonnegative(asRecord(t).inputTokensAbove)
+    ? [{ inputTokensAbove: asRecord(t).inputTokensAbove as number, input: rate(asRecord(t).input), output: rate(asRecord(t).output), cacheRead: rate(asRecord(t).cacheRead), cacheWrite: rate(asRecord(t).cacheWrite) }] : []);
   return { ...base, ...tiers.length ? { tiers } : {} };
 };
 
 /** Pi's model registry cache (`models-store.json`): per-token prices of every model it lists. Empty when the file is missing. */
 export function readRates(file = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'models-store.json')): RateTable {
   const table: RateTable = new Map();
-  for (const [provider, entry] of Object.entries(record(readJsonOr<unknown>(file, {})))) {
-    const models = record(entry).models;
+  for (const [provider, entry] of Object.entries(asRecord(readJsonOr<unknown>(file, {})))) {
+    const models = asRecord(entry).models;
     for (const model of Array.isArray(models) ? models : []) {
-      const m = record(model), rates = ratesOf(m.cost);
+      const m = asRecord(model), rates = ratesOf(m.cost);
       if (typeof m.id === 'string' && rates) table.set(`${provider}/${m.id}`, rates);
     }
   }
@@ -72,12 +72,12 @@ function priced(usage: Record<string, unknown>, rates: Rates): number {
 
 /** One usage.jsonl record as a call: its recorded cost when there is one, else the registry's price, else unpriced. Undefined for a record with no usage. */
 export function toCall(entry: unknown, rates: RateTable): Call | undefined {
-  const e = record(entry), usage = record(e.usage), at = typeof e.date === 'number' ? e.date : Date.parse(String(e.date));
+  const e = asRecord(entry), usage = asRecord(e.usage), at = typeof e.date === 'number' ? e.date : Date.parse(String(e.date));
   if (!Object.keys(usage).length || !Number.isFinite(at)) return undefined;
   const parts = ['input', 'output', 'cacheRead', 'cacheWrite'].reduce((sum, k) => sum + (nonnegative(usage[k]) ? usage[k] as number : 0), 0);
   const tokens = nonnegative(usage.totalTokens) && usage.totalTokens > 0 ? usage.totalTokens : parts;
   const provider = typeof e.provider === 'string' ? e.provider : '';
-  const recorded = record(usage.cost).total;
+  const recorded = asRecord(usage.cost).total;
   let usd: number | undefined;
   if (nonnegative(recorded) && recorded > 0) usd = recorded;
   else if (!parts) usd = 0;

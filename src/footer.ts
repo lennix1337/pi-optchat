@@ -3,6 +3,7 @@ import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { shortModel } from './agent-rows.ts';
 import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
 import { resetText } from './quota-format.ts';
+import { asRecord } from './record.ts';
 
 /**
  * The one-line footer under the editor, in Portuguese: the model and its thinking level, the cache hit of the last call, today's spend,
@@ -47,7 +48,7 @@ export function metaText(status: string | undefined) {
 }
 /** The text of a goal status event; undefined when the payload is not one. An empty text is an answer: the goal has nothing to show. */
 export function goalEventText(data: unknown) {
-  const text = record(data).text;
+  const text = asRecord(data).text;
   return typeof text === 'string' ? text : undefined;
 }
 /** `Claude`, `GPT`, else the provider id: what the operator calls the account's family. */
@@ -135,7 +136,6 @@ export interface FooterSources {
 }
 /** The goal extension's channel (pi-goal-x `GOAL_STATUS_EVENT`); its payload is `{ text, focused, open }`. */
 export const GOAL_STATUS_EVENT = 'goal-x:status:v1';
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const attempt = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
 
 /** The input from the session and the sources. Spend and quota are read at most once per `TTL_MS`. */
@@ -150,7 +150,7 @@ export class FooterState {
     if (now - this.at > TTL_MS || now < this.at) { this.at = now; this.spend = attempt(this.sources.spend); this.state = attempt(this.sources.quotaState); }
     const model = attempt(() => this.ctx.model), { usage, cacheHit } = this.sessionReads(model?.id, now);
     const window = usage?.contextWindow ?? model?.contextWindow;
-    const windows = model ? quotaWindows(record(record(this.state).usageByProvider)[model.provider]) : {};
+    const windows = model ? quotaWindows(asRecord(asRecord(this.state).usageByProvider)[model.provider]) : {};
     const thinking = attempt(() => this.sources.thinking?.());
     return { now, spend: this.spend, ...model ? { model: { id: model.id, thinking } } : {}, ...cacheHit !== undefined ? { cacheHit } : {}, ...window ? { context: { tokens: usage?.tokens ?? null, window } } : {},
       ...model && (windows.w5h || windows.w7d) ? { quota: { label: familyLabel(model.id, model.provider), ...windows } } : {}, goalStatus };

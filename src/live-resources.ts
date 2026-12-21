@@ -3,13 +3,13 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { getAgentDir, loadSkills, stripFrontmatter, type ExtensionAPI, type Skill } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { record } from './record.ts';
 
 /** Pi reads `mcp.json` and the skill directories at startup and on /reload only. This module lets a running session pick up
  * a server added to `mcp.json`, and read a skill created since startup, without /reload. */
 export const MCP_NOTICE_TYPE = 'optchat-mcp-config';
 
 type Config = Record<string, unknown>;
-const record = (value: unknown): value is Config => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v) => record(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
 

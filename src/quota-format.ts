@@ -4,9 +4,9 @@ import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
 import { ROLE_KEYS, type AccountEconomy, type Economy, type RoleKey, type Spend, type WindowEconomy } from './quota-economy.ts';
 import { paceText } from './quota-pace.ts';
 import { safeIdentifier } from './diagnostic-metadata.ts';
+import { asRecord } from './record.ts';
 
 
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const BRASILIA_MS = 3 * 3_600_000;
 const dayOf = (at: number) => new Date(at - BRASILIA_MS).toISOString().slice(0, 10);
 /** A reset time: the clock alone when it falls on the same Brasília day as `now` (and `always` is off), else `dd/mm HH:MM`. */
@@ -32,9 +32,9 @@ export function economyText(a: AccountEconomy | undefined): string | undefined {
 
 /** The credential kind pi-multi-account recorded for `id` (`oauth` or `api_key`), or undefined when unknown. */
 export function authTypeOf(id: string, state: unknown): 'oauth' | 'api_key' | undefined {
-  const recorded = record(record(state).authTypeByProvider)[id];
+  const recorded = asRecord(asRecord(state).authTypeByProvider)[id];
   if (recorded === 'oauth' || recorded === 'api_key') return recorded;
-  const plan = record(record(record(state).usageByProvider)[id]).plan;
+  const plan = asRecord(asRecord(asRecord(state).usageByProvider)[id]).plan;
   return plan === 'api-key' ? 'api_key' : undefined;
 }
 
@@ -48,13 +48,13 @@ export function authTag(type: 'oauth' | 'api_key' | undefined): string {
  */
 export function accountText(id: string, state: unknown, now: number, economy?: AccountEconomy): string {
   const authType = authTypeOf(id, state);
-  const invalidated = record(record(state).invalidatedByProvider)[id];
+  const invalidated = asRecord(asRecord(state).invalidatedByProvider)[id];
   if (invalidated && typeof invalidated === 'object') {
     return authType === 'api_key'
       ? '🔐 *API key recusada* — atualize com `/login` no terminal'
       : `🔐 *login OAuth expirado* — mande *login ${id}*`;
   }
-  const usage = record(record(record(state).usageByProvider)[id]), { w5h, w7d } = quotaWindows(usage);
+  const usage = asRecord(asRecord(asRecord(state).usageByProvider)[id]), { w5h, w7d } = quotaWindows(usage);
   const until = routeBlock(state, id, '', now);
   const parts = (usage.plan === 'api-key' || authType === 'api_key') && !w5h && !w7d ? ['API key, sem limite de cota']
     : [windowText('5h', w5h, now), windowText('7d', w7d, now)].filter((p): p is string => Boolean(p));
@@ -68,12 +68,12 @@ export function accountText(id: string, state: unknown, now: number, economy?: A
 
 /** The ids of every account in the cache (a reading, cooldown, invalidation or auth type), sorted; unsafe ids never reach a message. */
 export function accountIds(state: unknown): string[] {
-  const data = record(state);
+  const data = asRecord(state);
   return [...new Set([
-    ...Object.keys(record(data.usageByProvider)),
-    ...Object.keys(record(data.exhaustedUntilByProvider)),
-    ...Object.keys(record(data.invalidatedByProvider)),
-    ...Object.keys(record(data.authTypeByProvider)),
+    ...Object.keys(asRecord(data.usageByProvider)),
+    ...Object.keys(asRecord(data.exhaustedUntilByProvider)),
+    ...Object.keys(asRecord(data.invalidatedByProvider)),
+    ...Object.keys(asRecord(data.authTypeByProvider)),
   ])].filter(id => safeIdentifier(id)).sort();
 }
 
@@ -81,7 +81,7 @@ export function accountIds(state: unknown): string[] {
 export function accountLines(state: unknown, now: number, economy?: Economy, label: (id: string) => string = id => id): string[] {
   const ids = accountIds(state);
   if (!ids.length) return ['sem leitura de cota (o pi-multi-account ainda não mediu nenhuma conta)'];
-  const recordedAuth = record(record(state).authTypeByProvider);
+  const recordedAuth = asRecord(asRecord(state).authTypeByProvider);
   return ids.map(id => {
     const rawKind = recordedAuth[id];
     const tag = rawKind === 'oauth' || rawKind === 'api_key' ? authTag(rawKind) : '';

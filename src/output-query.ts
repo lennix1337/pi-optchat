@@ -1,3 +1,5 @@
+import { record } from './record.ts';
+
 export const OUTPUT_QUERY_MAX_LINES = 200;
 export const OUTPUT_QUERY_MAX_FIELDS = 50;
 export const OUTPUT_QUERY_MAX_BYTES = 24_000;
@@ -19,8 +21,6 @@ export type OutputQuery =
 type PathSegment = string | number;
 
 const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor']);
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function boundedResult(text: string, request: string) {
   if (Buffer.byteLength(text) > OUTPUT_QUERY_MAX_BYTES)
@@ -114,7 +114,7 @@ function resolvePath(root: unknown, segments: PathSegment[]) {
       if (!Array.isArray(value) || segment >= value.length || !Object.hasOwn(value, segment)) throw missingIndex(value, segment);
       value = value[segment];
     } else {
-      if (!isRecord(value)) throw new Error(`JSON path property "${segment}" requires an object`);
+      if (!record(value)) throw new Error(`JSON path property "${segment}" requires an object`);
       if (!Object.hasOwn(value, segment)) throw new Error(`JSON path property "${segment}" was not found`);
       value = value[segment];
     }
@@ -135,7 +135,7 @@ function validateFields(fields: string[]) {
 }
 
 function selectFields(value: unknown, fields: string[], strict = true) {
-  if (!isRecord(value)) throw new Error('JSON fields can only be selected from an object');
+  if (!record(value)) throw new Error('JSON fields can only be selected from an object');
   validateFields(fields);
   const selected: Record<string, unknown> = Object.create(null);
   for (const field of fields) {
@@ -157,7 +157,7 @@ function filterJsonArray(value: unknown, filter: JsonFilter): unknown[] {
     throw new Error('JSON filter requires equals or contains');
   const needle = filter.contains !== undefined ? filter.contains.toLowerCase() : undefined;
   return value.filter(item => {
-    if (!isRecord(item) || !Object.hasOwn(item, filter.field)) return false;
+    if (!record(item) || !Object.hasOwn(item, filter.field)) return false;
     const actual = item[filter.field];
     if (filter.equals !== undefined && actual !== filter.equals) return false;
     if (needle !== undefined && !String(actual ?? '').toLowerCase().includes(needle)) return false;

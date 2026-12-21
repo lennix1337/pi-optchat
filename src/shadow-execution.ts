@@ -17,6 +17,7 @@ import {
 } from './predictions.ts';
 import { accounts, QUOTA_NEAR_PERCENT, routeBlock, staleReadings } from './quota-health.ts';
 import { knownProviders } from './wake-route.ts';
+import { asRecord } from './record.ts';
 
 /** Default daily cap for speculative shadow staging. */
 export const SHADOW_MAX_PER_DAY = 1;
@@ -48,7 +49,6 @@ export interface StageShadowResult {
   reason?: 'disabled' | 'daily-cap' | 'quota' | 'no-candidate';
 }
 
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 const nextLocalDate = (at: number) => { const d = new Date(at); d.setDate(d.getDate() + 1); return localDate(d.getTime()); };
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -75,13 +75,13 @@ export function pickWorkerQuotaRoute(
   if (!Number.isFinite(gate) || gate <= 0) return undefined;
   const activeAccounts = new Map(accounts(state, now).map(account => [account.id, account]));
   const stale = new Set(staleReadings(state, now).map(entry => entry.id));
-  const usageByProvider = record(record(state).usageByProvider);
+  const usageByProvider = asRecord(asRecord(state).usageByProvider);
   for (const choice of routes) {
     if (!published(choice)) continue;
     if ((blocks[choice.provider] ?? 0) > now) continue;
     if (routeBlock(state, choice.provider, choice.model, now) !== undefined) continue;
     if (stale.has(choice.provider)) continue;
-    if (record(usageByProvider[choice.provider]).plan === 'api-key') continue;
+    if (asRecord(usageByProvider[choice.provider]).plan === 'api-key') continue;
     const account = activeAccounts.get(choice.provider);
     if (!account || account.blockedUntil !== undefined || account.used === undefined) continue;
     if (account.used < gate) return choice;
