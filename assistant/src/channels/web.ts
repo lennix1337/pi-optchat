@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Event } from '../contracts/events.ts';
-import type { Task, TaskStatus } from '../contracts/tasks.ts';
+import { taskId, type Task, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, positive, text } from '../contracts/validation.ts';
 import type { TaskStore } from '../store/db.ts';
 import type { TaskPrompt } from '../runtime/task-executor.ts';
@@ -32,7 +32,19 @@ export const operatorTransitions: Readonly<Record<TaskStatus, readonly TaskStatu
 const statuses = oneOf('suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled', 'resolved');
 const requestId = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const channel = boundedText(80);
+const searchQuery = boundedText(200);
 const cookieName = 'assistant_session';
+function parseStatusFilter(raw: string | null): TaskStatus[] | undefined {
+  if (raw === null) return undefined;
+  const parts = raw.split(',');
+  if (parts.length < 1 || parts.length > 9) throw new BadRequest();
+  const unique = new Set<TaskStatus>();
+  for (const part of parts) {
+    if (!statuses(part) || unique.has(part as TaskStatus)) throw new BadRequest();
+    unique.add(part as TaskStatus);
+  }
+  return [...unique];
+}
 const idleMs = 2 * 60 * 60 * 1000;
 const absoluteMs = 12 * 60 * 60 * 1000;
 const loginWindowMs = 60_000;
@@ -45,6 +57,7 @@ const assets: Record<string, { file: string; type: string }> = {
   '/app/format.js': { file: 'src/format.js', type: 'text/javascript; charset=utf-8' },
   '/app/live-region.js': { file: 'src/live-region.js', type: 'text/javascript; charset=utf-8' },
   '/app/state.js': { file: 'src/state.js', type: 'text/javascript; charset=utf-8' },
+  '/app/triage.js': { file: 'src/triage.js', type: 'text/javascript; charset=utf-8' },
   '/app/briefing.js': { file: 'src/briefing.js', type: 'text/javascript; charset=utf-8' },
   '/app/time.js': { file: 'src/time.js', type: 'text/javascript; charset=utf-8' },
   '/app/inspection.js': { file: 'src/inspection.js', type: 'text/javascript; charset=utf-8' },
@@ -208,9 +221,12 @@ export class WebChannel {
   private async api(req: IncomingMessage, res: ServerResponse, url: URL, sessionId: string, session: Session): Promise<void> {
     const match = /^\/web\/api\/tasks\/([^/]+)\/(transition|respond)$/.exec(url.pathname);
     if (req.method === 'GET' && url.pathname === '/web/api/tasks') {
-      query(url, ['cursor', 'limit']); const cursor = url.searchParams.get('cursor');
+      query(url, ['cursor', 'limit', 'q', 'status']); const cursor = url.searchParams.get('cursor');
       if (cursor !== null && !text(cursor)) throw new BadRequest();
-      const page = this.store.list(cursor, numberParam(url, 'limit', 100, 1, 100));
+      const q = url.searchParams.get('q');
+      if (q !== null && !searchQuery(q)) throw new BadRequest();
+      const status = parseStatusFilter(url.searchParams.get('status'));
+      const page = this.store.list(cursor, numberParam(url, 'limit', 100, 1, 100), q !== null || status ? { q: q ?? undefined, status } : undefined);
 
       send(res, 200, { ...page, channels: this.store.creationChannels(page.tasks.map(task => task.taskId)) }, securityHeaders); return;
     }
@@ -222,7 +238,7 @@ export class WebChannel {
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
     if (req.method === 'GET' && asking) { this.currentPrompt(res, url, taskIdParam(asking[1])); return; }
-    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || match)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
+    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || url.pathname === '/web/api/tasks/bulk-transition' || match)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
     query(url, []);
     const body = await readBody(req);
     const [currentId, currentSession] = this.current(req);
@@ -234,6 +250,38 @@ export class WebChannel {
       const input = body as { requestId: string; title: string; channelId: string };
       const task: Task = { version: 1, profileId: this.profileId, taskId: randomUUID(), title: input.title.trim(), status: 'queued', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: input.requestId };
       send(res, 200, mutation(() => this.store.create(task, this.event(task.taskId, input, session))), securityHeaders); return;
+    }
+    if (url.pathname === '/web/api/tasks/bulk-transition') {
+      shape(body, { requestId, channelId: channel, items: (value: unknown) => Array.isArray(value) && value.length >= 1 && value.length <= 100 });
+      const input = body as { requestId: string; channelId: string; items: unknown[] };
+      const seen = new Set<string>();
+      const items: Array<{ taskId: string; expectedRevision: number; nextStatus: TaskStatus }> = [];
+      for (const rawItem of input.items) {
+        shape(rawItem, { taskId, expectedRevision: positive, nextStatus: statuses });
+        const item = rawItem as { taskId: string; expectedRevision: number; nextStatus: TaskStatus };
+        if (seen.has(item.taskId)) throw new BadRequest();
+        seen.add(item.taskId);
+        items.push(item);
+      }
+      try {
+        const result = mutation(() => this.store.bulkTransition(
+          items,
+          (item, sequence) => this.event(item.taskId, input, session, `${input.requestId}:${item.taskId}`, sequence),
+          operatorTransitions,
+        ));
+        if (!result.ok) {
+          if (result.reason === 'not_found') { send(res, 404, { error: 'Not found', taskId: result.taskId }, securityHeaders); return; }
+          if (result.reason === 'invalid_transition') throw new BadRequest();
+          send(res, 409, { error: 'Conflict', conflicts: result.conflicts, tasks: result.tasks }, securityHeaders); return;
+        }
+        send(res, 200, { tasks: result.tasks }, securityHeaders); return;
+      } catch (error) {
+        if (error instanceof Conflict) {
+          const tasks = items.map(item => this.store.get(item.taskId)).filter((task): task is Task => task !== null);
+          send(res, 409, { error: 'Conflict', tasks }, securityHeaders); return;
+        }
+        throw error;
+      }
     }
     const id = taskIdParam(match![1]);
     if (match![2] === 'transition') {
@@ -279,7 +327,7 @@ export class WebChannel {
       throw error;
     }
   }
-  private event(taskId: string, input: { requestId: string; channelId: string }, session: Session): Event {
-    return { version: 1, eventId: randomUUID(), correlationId: input.requestId, profileId: this.profileId, taskId, sessionId: session.label, channelId: input.channelId, runId: 'web-panel', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: input.requestId }, observedAt: new Date(this.now()).toISOString(), sequence: this.store.nextSequence(), evidence: { kind: 'observed', reference: 'web-panel' } };
+  private event(taskId: string, input: { requestId: string; channelId: string }, session: Session, sourceEventId = input.requestId, sequence = this.store.nextSequence()): Event {
+    return { version: 1, eventId: randomUUID(), correlationId: input.requestId, profileId: this.profileId, taskId, sessionId: session.label, channelId: input.channelId, runId: 'web-panel', source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId }, observedAt: new Date(this.now()).toISOString(), sequence, evidence: { kind: 'observed', reference: 'web-panel' } };
   }
 }

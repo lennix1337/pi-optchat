@@ -8,7 +8,16 @@ import { assertTaskTransition, parseTask, parseTaskResponse, type Task, type Tas
 
 export type StoredEvent = { event: Event; operation: 'create' | 'transition' | 'respond'; task: Task };
 export type TaskPage = { tasks: Task[]; nextCursor: string | null };
+export type TaskListFilter = { q?: string | undefined; status?: TaskStatus | readonly TaskStatus[] | undefined };
+export type BulkTransitionItem = { taskId: string; expectedRevision: number; nextStatus: TaskStatus };
+export type BulkTransitionConflict = { taskId: string; expectedRevision: number; currentRevision: number; task: Task };
+export type BulkTransitionResult =
+  | { ok: true; tasks: Task[] }
+  | { ok: false; reason: 'not_found'; taskId: string }
+  | { ok: false; reason: 'invalid_transition' }
+  | { ok: false; reason: 'conflict'; conflicts: BulkTransitionConflict[]; tasks: Task[] };
 export type RestoreHold = { taskId: string; revision: number; title: string; status: 'queued' | 'working' };
+const TASK_STATUSES = new Set<string>(['suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled', 'resolved']);
 /**
  * Task revisions that were queued or working in a restored backup. The original may have generated or dispatched them
  * after the snapshot, so no worker starts new work for a held revision until the operator reconciles it.
@@ -97,10 +106,29 @@ export class TaskStore {
     const row = this.taskRow('SELECT snapshot FROM tasks WHERE profile = ? AND id = ?', taskId);
     return row ? parseTask(JSON.parse(String(row.snapshot))) : null;
   }
-  list(cursor: string | null = null, limit = 50): TaskPage {
+  list(cursor: string | null = null, limit = 50, filter?: TaskListFilter): TaskPage {
     this.checkLimit(limit);
     if (cursor !== null && (typeof cursor !== 'string' || !cursor.length)) throw new TypeError('Invalid task cursor');
-    const rows = this.db.prepare('SELECT snapshot FROM tasks WHERE profile = ? AND (? IS NULL OR id > ?) ORDER BY id LIMIT ?').all(this.profileId, cursor, cursor, limit + 1);
+    const clauses = ['t.profile = ?', '(? IS NULL OR t.id > ?)'];
+    const params: (string | number | null)[] = [this.profileId, cursor, cursor];
+    if (filter?.status !== undefined) {
+      const list = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (list.length < 1 || list.length > TASK_STATUSES.size || !list.every(status => typeof status === 'string' && TASK_STATUSES.has(status))) {
+        throw new TypeError('Invalid status filter');
+      }
+      clauses.push(`json_extract(t.snapshot, '$.status') IN (${list.map(() => '?').join(', ')})`);
+      params.push(...list);
+    }
+    if (filter?.q !== undefined) {
+      if (typeof filter.q !== 'string' || !filter.q.isWellFormed() || !filter.q.trim().length || filter.q.length > 200) {
+        throw new TypeError('Invalid search query');
+      }
+      const needle = filter.q.trim().toLowerCase();
+      clauses.push(`(instr(lower(t.id), ?) > 0 OR instr(lower(json_extract(t.snapshot, '$.title')), ?) > 0 OR EXISTS (SELECT 1 FROM events e WHERE e.profile = t.profile AND json_extract(e.payload, '$.operation') = 'create' AND json_extract(e.payload, '$.event.taskId') = t.id AND instr(lower(json_extract(e.payload, '$.event.channelId')), ?) > 0))`);
+      params.push(needle, needle, needle);
+    }
+    params.push(limit + 1);
+    const rows = this.db.prepare(`SELECT t.snapshot FROM tasks t WHERE ${clauses.join(' AND ')} ORDER BY t.id LIMIT ?`).all(...params);
     const tasks = rows.slice(0, limit).map(row => parseTask(JSON.parse(String(row.snapshot))));
     return { tasks, nextCursor: rows.length > limit ? tasks[tasks.length - 1].taskId : null };
   }
@@ -121,6 +149,46 @@ export class TaskStore {
       assertTaskTransition(current, nextStatus, this.profileId, expectedRevision);
       const task = parseTask({ ...current!, status: nextStatus, revision: current!.revision + 1, inputRevision: current!.inputRevision + (nextStatus === 'needs_input' ? 1 : 0) });
       return this.update(task, event, 'transition');
+    });
+  }
+  /** Validates and applies all transitions inside one SQLite transaction, rolling back on any conflict or invalid transition. */
+  bulkTransition(
+    items: readonly BulkTransitionItem[],
+    buildEvent: (item: BulkTransitionItem, sequence: number) => Event,
+    allowedTransitions?: Readonly<Record<TaskStatus, readonly TaskStatus[]>>,
+  ): BulkTransitionResult {
+    if (!Array.isArray(items) || items.length < 1 || items.length > 100) throw new TypeError('Invalid bulk transition batch');
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (typeof item.taskId !== 'string' || !item.taskId.length || seen.has(item.taskId)) throw new TypeError('Invalid or duplicate task ID');
+      if (!Number.isSafeInteger(item.expectedRevision) || item.expectedRevision < 1) throw new TypeError('Invalid expected revision');
+      if (!TASK_STATUSES.has(item.nextStatus)) throw new TypeError('Invalid task status');
+      seen.add(item.taskId);
+    }
+    return this.transaction(() => {
+      const currentTasks = new Map<string, Task>();
+      const conflicts: BulkTransitionConflict[] = [];
+      let disallowed = false;
+      for (const item of items) {
+        const current = this.get(item.taskId);
+        if (!current) return { ok: false, reason: 'not_found', taskId: item.taskId };
+        currentTasks.set(item.taskId, current);
+        if (current.revision !== item.expectedRevision) {
+          conflicts.push({ taskId: item.taskId, expectedRevision: item.expectedRevision, currentRevision: current.revision, task: current });
+        } else if (allowedTransitions && !allowedTransitions[current.status].includes(item.nextStatus)) {
+          disallowed = true;
+        }
+      }
+      if (conflicts.length) return { ok: false, reason: 'conflict', conflicts, tasks: conflicts.map(entry => entry.task) };
+      if (disallowed) return { ok: false, reason: 'invalid_transition' };
+      const updated: Task[] = [];
+      for (const item of items) {
+        const current = currentTasks.get(item.taskId)!;
+        assertTaskTransition(current, item.nextStatus, this.profileId, item.expectedRevision);
+        const task = parseTask({ ...current, status: item.nextStatus, revision: current.revision + 1, inputRevision: current.inputRevision + (item.nextStatus === 'needs_input' ? 1 : 0) });
+        updated.push(this.update(task, buildEvent(item, this.nextSequence()), 'transition'));
+      }
+      return { ok: true, tasks: updated };
     });
   }
   /** Projection and the executor lease check commit in the same task database transaction. */

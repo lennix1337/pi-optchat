@@ -91,7 +91,10 @@ export class PanelLifecycle {
   reconcile(entries) {
     this.refreshMarker();
     if (!this.marker) return false;
-    const found = entries.some(({ event }) => event.profileId === this.profileId && event.source?.sourceEventId === this.marker.requestId && (!this.marker.taskId || event.taskId === this.marker.taskId));
+    const found = entries.some(({ event }) => event.profileId === this.profileId
+      && (event.source?.sourceEventId === this.marker.requestId
+        || (this.marker.action === 'bulk-transition' && event.correlationId === this.marker.requestId))
+      && (!this.marker.taskId || event.taskId === this.marker.taskId));
     return found && this.clearMarker();
   }
   async write(marker, send, history) {

@@ -53,7 +53,7 @@ main { padding: 2.5rem 3vw 4rem; }
 .new-task form { margin-top: .75rem; }
 .inbox { min-width: 0; padding: 0 1.5rem; border-inline: 1px solid var(--line); }
 .task { padding: 1.5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.task-meta { display: flex; flex-wrap: wrap; gap: .6rem; color: var(--muted); font-size: .8125rem; margin-bottom: .55rem; font-variant-numeric: tabular-nums; }
+.task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; color: var(--muted); font-size: .8125rem; margin-bottom: .55rem; font-variant-numeric: tabular-nums; }
 .task-status { color: var(--accent); font-weight: 650; }
 .task-channel { display: inline-flex; align-items: center; gap: .35rem; }
 .task-project { padding: .05rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 600; background: oklch(93% .04 var(--project-hue, 250)); color: oklch(30% .08 var(--project-hue, 250)); }
@@ -144,5 +144,18 @@ footer { border-top: 1px solid var(--line); padding: 1rem 3vw; font-size: .8125r
 .technical-details dd { margin: 0; overflow-wrap: anywhere; }
 .technical-details code { font-size: .75rem; white-space: pre-wrap; word-break: break-word; }
 .artifact-origin { margin-top: .45rem; font-size: .875rem; color: var(--muted); }
+input[type="checkbox"] { width: 1.15rem; height: 1.15rem; min-height: 0; padding: 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.search-box { margin-bottom: 1.25rem; }
+.search-field { display: flex; flex-wrap: wrap; gap: .4rem; align-items: stretch; }
+.search-field input { flex: 1 1 120px; min-width: 0; font-size: .875rem; }
+.search-field button { font-size: .8125rem; flex-shrink: 0; }
+#search-status { margin-top: .35rem; }
+#search-status:empty { display: none; }
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding: .75rem 0; border-bottom: 1px solid var(--line); }
+.bulk-select-all { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; margin: 0; cursor: pointer; font-size: .875rem; }
+.bulk-actions { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.bulk-actions button { font-size: .8125rem; }
+#bulk-count { font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.task-select { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; margin: 0; cursor: pointer; }
 @media (max-width: 1000px) { .workspace-grid { grid-template-columns: 180px minmax(0, 1fr); } .evidence { grid-column: 2; border-left: 1px solid var(--line); padding: 1.5rem; } .inbox { border-right: 0; } }
-@media (max-width: 600px) { main { padding: 1.5rem 1rem 3rem; } .masthead { padding: .75rem 1rem; align-items: start; } .wordmark span { display: block; } .header-actions { gap: .35rem; } .theme-label { display: block; font-size: .75rem; } .theme-label select { display: block; padding-inline: .4rem; } .workspace-grid { display: block; } .sidebar { padding: 1rem 0; } .sidebar nav { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; margin-bottom: 1rem; } .new-task { margin-top: 1rem; } .inbox { padding: 0; border: 0; border-top: 1px solid var(--line); } .evidence { padding: 1.5rem 0; border: 0; } .page-heading { align-items: start; } .page-heading h1 { font-size: 2rem; } .connection { margin-bottom: 0; } .task-actions button, .task-actions .button-link { flex-grow: 1; justify-content: center; } .login { margin-top: 2rem; } .login h1 { font-size: 2.7rem; } }
+@media (max-width: 600px) { main { padding: 1.5rem 1rem 3rem; } .masthead { padding: .75rem 1rem; align-items: start; } .wordmark span { display: block; } .header-actions { gap: .35rem; } .theme-label { display: block; font-size: .75rem; } .theme-label select { display: block; padding-inline: .4rem; } .workspace-grid { display: block; } .sidebar { padding: 1rem 0; } .sidebar nav { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; margin-bottom: 1rem; } .new-task { margin-top: 1rem; } .inbox { padding: 0; border: 0; border-top: 1px solid var(--line); } .bulk-bar { flex-direction: column; align-items: stretch; } .bulk-actions button { flex-grow: 1; justify-content: center; } .evidence { padding: 1.5rem 0; border: 0; } .page-heading { align-items: start; } .page-heading h1 { font-size: 2rem; } .connection { margin-bottom: 0; } .task-actions button, .task-actions .button-link { flex-grow: 1; justify-content: center; } .login { margin-top: 2rem; } .login h1 { font-size: 2.7rem; } }
