@@ -27,7 +27,7 @@ test('set_model switches the session to another model of the same account, with 
 
 test('set_model refuses another account and leaves the model unchanged', async () => {
   const f = fake('anthropic/claude-opus-5-5');
-  await assert.rejects(run(f.host, { model: 'gpt-6.2-sol' }), /another account.*modelo gpt-6\.2-sol/);
+  await assert.rejects(run(f.host, { model: 'gpt-6.2-sol' }), /another account.*modelo openai-codex\/gpt-6\.2-sol/);
   assert.deepEqual(f.calls, []);
 });
 

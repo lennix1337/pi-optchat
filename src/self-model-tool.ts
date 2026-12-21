@@ -27,7 +27,7 @@ export function selfModelTool<C>(host: (ctx: C) => SelfModelHost) {
       if (typeof found === 'string') throw new Error(found);
       const name = `${found.provider}/${found.id}`;
       const account = current?.split('/')[0];
-      if (account !== found.provider) throw new Error(`${name} is on another account (${found.provider}, now ${account ?? 'none'}); the operator switches accounts with \`modelo ${found.id}\` in Slack.`);
+      if (account !== found.provider) throw new Error(`${name} is on another account (${found.provider}, now ${account ?? 'none'}); the operator switches accounts with \`modelo ${name}\` in Slack.`);
       const levels = h.thinkingLevels(found);
       if (args.thinking !== undefined && !levels.includes(args.thinking)) throw new Error(`${name} does not accept thinking "${args.thinking}"; it takes: ${levels.join(', ')}. Nothing changed.`);
       if (name !== current && !await h.select(found)) throw new Error(`Pi refused ${name} (no valid credential?); still on ${current ?? 'none'}.`);
