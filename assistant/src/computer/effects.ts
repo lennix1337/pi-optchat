@@ -1,6 +1,5 @@
 import type { EffectRequest, Gateway } from '../policy/gateway.ts';
 import type { Computer, ComputerManager, ExecResult } from './manager.ts';
-import { checkNavigation, type NavigationRefusal } from './network.ts';
 
 type Base = Omit<EffectRequest, 'adapter' | 'action' | 'account' | 'destination' | 'payload'>;
 
@@ -32,24 +31,6 @@ export async function runShell(gateway: Gateway, computers: ComputerManager, req
     if (metadata.adapter !== 'computer' || metadata.action !== 'shell') throw new Error('invalid_request');
     return computers.exec(metadata.account, parseArgv(bytes), { destination: metadata.destination, timeoutMs });
   });
-}
-
-/**
- * Admits a browser navigation for a computer. Internal, metadata and ungranted origins are refused before
- * the gateway records anything. This legacy unbound API stays fail-closed; external reads require the
- * gateway-bound browser-egress adapter and its inspected STDIO proxy, never a host-browser fallback.
- */
-export async function navigate(computers: ComputerManager, computerId: string, url: string, grantedOrigins: readonly string[], resolve?: (host: string) => Promise<readonly string[]>): Promise<never> {
-  computers.get(computerId);
-  let resolved: readonly string[] = [];
-  const first = checkNavigation(url, grantedOrigins);
-  if (!first.ok) throw new Error(`navigation_${first.reason satisfies NavigationRefusal}`);
-  if (resolve) {
-    try { resolved = await resolve(new URL(url).hostname); } catch { throw new Error('navigation_unresolved'); }
-    const second = checkNavigation(url, grantedOrigins, resolved);
-    if (!second.ok) throw new Error(`navigation_${second.reason}`);
-  }
-  throw new Error('computer_browser_unprovisioned');
 }
 
 /** A bounded, inert text artifact, not a URL or HTML document. */
