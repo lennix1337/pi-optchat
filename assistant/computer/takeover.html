@@ -57,8 +57,15 @@
       border: 1px solid #777777;
       border-radius: 3px;
     }
-    #release-focus {
+    .header-actions {
       margin-inline-start: auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    #release-focus,
+    #reconnect {
       min-height: 2rem;
       padding: 0.35rem 0.75rem;
       font: inherit;
@@ -70,13 +77,29 @@
       border-radius: 4px;
       cursor: pointer;
     }
-    #release-focus:hover {
+    #reconnect {
+      background: #1d5e96;
+      border-color: #7cc4ff;
+    }
+    #release-focus:hover:not(:disabled) {
       background: #404040;
     }
+    #reconnect:hover:not(:disabled) {
+      background: #2470b0;
+    }
+    #release-focus:disabled,
+    #reconnect:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
     #release-focus:focus-visible,
+    #reconnect:focus-visible,
     #screen:focus-visible {
       outline: 2px solid #7cc4ff;
       outline-offset: 2px;
+    }
+    [hidden] {
+      display: none !important;
     }
     main {
       flex: 1 1 auto;
@@ -102,7 +125,7 @@
       border: 0;
     }
     @media (max-width: 30rem) {
-      #release-focus {
+      .header-actions {
         margin-inline-start: 0;
       }
     }
@@ -114,7 +137,10 @@
     <p id="status" role="status" aria-live="polite">Isolated computer — human control</p>
     <div id="live-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <p id="escape-hint">Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Escape</kbd> or <kbd>Shift</kbd>+<kbd>Escape</kbd> to leave the remote display.</p>
-    <button type="button" id="release-focus">Release keyboard focus</button>
+    <div class="header-actions">
+      <button type="button" id="reconnect" hidden>Reconnect</button>
+      <button type="button" id="release-focus">Release keyboard focus</button>
+    </div>
   </header>
   <main>
     <div id="screen" role="region" aria-label="Isolated computer remote display" aria-describedby="escape-hint"></div>

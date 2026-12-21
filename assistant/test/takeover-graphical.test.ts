@@ -60,6 +60,7 @@ test('takeover.html provides viewport meta, landmarks, heading, accessible #scre
   assert.match(html, /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1">/);
   assert.match(html, /<header>[\s\S]*<h1>Isolated computer<\/h1>[\s\S]*<p\s+id="status"\s+role="status"\s+aria-live="polite">/);
   assert.match(html, /<p\s+id="escape-hint">[\s\S]*Ctrl[\s\S]*Alt[\s\S]*Escape[\s\S]*Shift[\s\S]*Escape[\s\S]*<\/p>/);
+  assert.match(html, /<button\s+type="button"\s+id="reconnect"\s+hidden>Reconnect<\/button>/);
   assert.match(html, /<button\s+type="button"\s+id="release-focus">/);
   assert.match(html, /<main>[\s\S]*<div\s+id="screen"\s+role="region"\s+aria-label="Isolated computer remote display"\s+aria-describedby="escape-hint"><\/div>[\s\S]*<\/main>/);
   assert.match(html, /min-height:\s*100vh/);
@@ -76,7 +77,8 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
   }
   const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
   const clientSource = readFileSync(takeoverAssetPath('takeover-client.js'), 'utf8');
-  const mockRfbPrefix = `class RFB {
+  const mockRfbPrefix = `window.__mockRfbs = [];
+class RFB {
   constructor(target, url) {
     this.target = target;
     this.url = url;
@@ -95,6 +97,7 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
     });
     target.appendChild(this.canvas);
     window.__mockRfb = this;
+    window.__mockRfbs.push(this);
   }
   focus() {
     this.focusCalls += 1;
@@ -109,8 +112,12 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
     list.push(fn);
     this.listeners.set(type, list);
   }
-  emit(type) {
-    for (const fn of this.listeners.get(type) ?? []) fn();
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    this.listeners.set(type, list.filter(item => item !== fn));
+  }
+  emit(type, event) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
   }
 }
 `;
@@ -183,6 +190,7 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
         const status = document.getElementById('status');
         const hint = document.getElementById('escape-hint');
         const button = document.getElementById('release-focus');
+        const reconnect = document.getElementById('reconnect');
         const screen = document.getElementById('screen');
         const visibleOutsideLandmarks = Array.from(document.body.children).filter(el => {
           if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return false;
@@ -226,10 +234,47 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
         };
 
         button.click();
-        window.__mockRfb.emit('disconnect');
-        const afterDisconnect = {
+        const firstRfb = window.__mockRfb;
+        firstRfb.emit('disconnect', { detail: { clean: false } });
+        const afterUnexpectedDisconnect = {
           statusText: status.textContent,
           buttonDisabled: button.disabled,
+          reconnectHidden: reconnect.hidden,
+          reconnectDisabled: reconnect.disabled,
+          scrollWidth: document.documentElement.scrollWidth,
+        };
+
+        reconnect.click();
+        const secondRfb = window.__mockRfb;
+        const whileReconnecting = {
+          rfbCount: window.__mockRfbs.length,
+          reconnectUrl: secondRfb.url,
+          buttonDisabled: button.disabled,
+          reconnectDisabled: reconnect.disabled,
+          oldListenersRemaining: (firstRfb.listeners.get('disconnect')?.length ?? 0) + (firstRfb.listeners.get('connect')?.length ?? 0),
+          statusText: status.textContent,
+        };
+
+        firstRfb.emit('disconnect', { detail: { clean: true } });
+        secondRfb.emit('connect');
+        const afterReconnect = {
+          statusText: status.textContent,
+          buttonDisabled: button.disabled,
+          reconnectHidden: reconnect.hidden,
+          focusCalls: secondRfb.focusCalls,
+        };
+
+        secondRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, bubbles: true, cancelable: true }));
+        const escapeAfterReconnect = {
+          activeId: document.activeElement?.id ?? null,
+          blurCalls: secondRfb.blurCalls,
+        };
+
+        secondRfb.emit('disconnect', { detail: { clean: true } });
+        const afterCleanDisconnect = {
+          statusText: status.textContent,
+          buttonDisabled: button.disabled,
+          reconnectHidden: reconnect.hidden,
         };
 
         return {
@@ -259,7 +304,11 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
           afterCtrlAltEscape,
           afterRestoreClick,
           afterShiftEscape,
-          afterDisconnect,
+          afterUnexpectedDisconnect,
+          whileReconnecting,
+          afterReconnect,
+          escapeAfterReconnect,
+          afterCleanDisconnect,
         };
       })()`,
     }) as { result: { value: Record<string, unknown> }; exceptionDetails?: { text?: string } };
@@ -287,7 +336,11 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
       afterCtrlAltEscape: { activeId: string | null; blurCalls: number; statusText: string; buttonText: string; leakedChord: boolean };
       afterRestoreClick: { activeTag: string | null; focusCalls: number; statusText: string; buttonText: string };
       afterShiftEscape: { activeId: string | null; blurCalls: number; leakedChord: boolean };
-      afterDisconnect: { statusText: string; buttonDisabled: boolean };
+      afterUnexpectedDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; reconnectDisabled: boolean; scrollWidth: number };
+      whileReconnecting: { rfbCount: number; reconnectUrl: string; buttonDisabled: boolean; reconnectDisabled: boolean; oldListenersRemaining: number; statusText: string };
+      afterReconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; focusCalls: number };
+      escapeAfterReconnect: { activeId: string | null; blurCalls: number };
+      afterCleanDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean };
     };
 
     assert.equal(report.mainCount, 1);
@@ -321,8 +374,26 @@ test('takeover viewer passes landmark/heading checks, reflows at 320px, and rele
     assert.equal(report.afterShiftEscape.activeId, 'release-focus');
     assert.equal(report.afterShiftEscape.blurCalls, 2);
     assert.equal(report.afterShiftEscape.leakedChord, false);
-    assert.equal(report.afterDisconnect.statusText, 'Disconnected');
-    assert.equal(report.afterDisconnect.buttonDisabled, false);
+    assert.match(report.afterUnexpectedDisconnect.statusText, /unexpectedly/i);
+    assert.equal(report.afterUnexpectedDisconnect.buttonDisabled, true);
+    assert.equal(report.afterUnexpectedDisconnect.reconnectHidden, false);
+    assert.equal(report.afterUnexpectedDisconnect.reconnectDisabled, false);
+    assert.ok(report.afterUnexpectedDisconnect.scrollWidth <= report.innerWidth, 'No horizontal overflow at 320px when Reconnect is shown');
+    assert.equal(report.whileReconnecting.rfbCount, 2);
+    assert.match(report.whileReconnecting.reconnectUrl, /\/websockify$/);
+    assert.equal(report.whileReconnecting.buttonDisabled, true);
+    assert.equal(report.whileReconnecting.reconnectDisabled, true);
+    assert.equal(report.whileReconnecting.oldListenersRemaining, 0);
+    assert.match(report.whileReconnecting.statusText, /Reconnecting/i);
+    assert.match(report.afterReconnect.statusText, /Isolated computer/);
+    assert.equal(report.afterReconnect.buttonDisabled, false);
+    assert.equal(report.afterReconnect.reconnectHidden, true);
+    assert.equal(report.afterReconnect.focusCalls, 1);
+    assert.equal(report.escapeAfterReconnect.activeId, 'release-focus');
+    assert.equal(report.escapeAfterReconnect.blurCalls, 1);
+    assert.match(report.afterCleanDisconnect.statusText, /cleanly/i);
+    assert.equal(report.afterCleanDisconnect.buttonDisabled, true);
+    assert.equal(report.afterCleanDisconnect.reconnectHidden, false);
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null

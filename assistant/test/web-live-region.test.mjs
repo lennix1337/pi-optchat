@@ -80,5 +80,7 @@ test('assistant inbox and takeover markup expose semantic live regions without a
 
   const takeoverClient = readFileSync(new URL('../computer/takeover-client.js', import.meta.url), 'utf8');
   assert.match(takeoverClient, /addEventListener\('disconnect'/);
-  assert.match(takeoverClient, /announceStatus\('Disconnected'\)/);
+  assert.match(takeoverClient, /Disconnected cleanly/);
+  assert.match(takeoverClient, /Disconnected unexpectedly/);
+  assert.match(takeoverClient, /announceStatus\(message\)/);
 });
