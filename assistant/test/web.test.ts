@@ -359,6 +359,16 @@ test('assistant stylesheet separates --control-border from decorative --line wit
   assert.match(css, /\.inbox \{[^}]*border-inline: 1px solid var\(--line\)/);
   assert.match(css, /\.task \{[^}]*border-bottom: 1px solid var\(--line\)/);
   assert.match(css, /footer \{ border-top: 1px solid var\(--line\)/);
+
+  for (const themeLine of [lightRoot, darkMedia, darkAttr]) {
+    const surface = token(themeLine, 'surface');
+    for (const toneToken of ['accent', 'ink', 'warn', 'danger']) {
+      assert.ok(contrastRatio(token(themeLine, toneToken), surface) >= 4.5, `notice --${toneToken} WCAG AA contrast on --surface`);
+    }
+  }
+  for (const tone of ['success', 'info', 'warn', 'error']) {
+    assert.match(css, new RegExp(`#notice\\[data-tone="${tone}"\\]`));
+  }
 }));
 
 test('assistant web markup uses labeled tasks section, sequential headings, and no prohibited aria-label on #task-list', async () => fixture(async f => {

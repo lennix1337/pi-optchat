@@ -68,6 +68,8 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let lookupCancelled = false;
   let cancelCommitted = false;
   let cancelResponseLost = false;
+  let holdCancel = false;
+  let releaseCancel = null;
   let lookupMismatch = false;
   let respondCancelled = false;
   let promptFetches = 0;
@@ -177,6 +179,11 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       if (cancelResponseLost) {
         lookupCancelled = true;
         req.socket.destroy();
+        return;
+      }
+      if (holdCancel) {
+        holdCancel = false;
+        releaseCancel = () => json(200, { committed: false, entry: null, cancelled: true });
         return;
       }
       return json(200, { committed: false, entry: null, cancelled: true });
@@ -417,7 +424,20 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
     await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=discard]"))');
 
+    holdCancel = true;
     await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('Array.from(document.querySelectorAll("#notice .notice-action")).every(b => b.disabled)');
+    for (let attempt = 0; attempt < 100 && !releaseCancel; attempt += 1) await new Promise(r => setTimeout(r, 20));
+    const inFlightDiscard = await evalJson(`({
+      disabledStates: Array.from(document.querySelectorAll('#notice .notice-action')).map(b => [b.dataset.recoveryAction, b.disabled]),
+      hasDismiss: Boolean(document.querySelector('#notice .notice-dismiss')),
+    })`);
+    assert.deepEqual(inFlightDiscard.disabledStates, [['retry', true], ['discard', true]], 'Descartar disables all #notice .notice-action buttons while cancelRequest() is in flight');
+    assert.equal(inFlightDiscard.hasDismiss, false, 'persistent recovery banner must not expose Fechar while uncertain');
+    const finishCancel = releaseCancel;
+    releaseCancel = null;
+    assert.equal(typeof finishCancel, 'function');
+    finishCancel();
     await waitFor('!document.querySelector("#create-form button").disabled');
     const afterDiscard = await evalJson(`({
       stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
@@ -602,6 +622,200 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     })`);
     assert.equal(afterDismiss.stored, null, 'dismissing the notice clears the marker');
     assert.match(afterDismiss.noticeText, /NÃO foi aplicada/);
+  } finally {
+    cdp?.close();
+    const exited = chrome.exitCode !== null
+      ? Promise.resolve()
+      : new Promise(resolvePromise => {
+          chrome.once('close', () => resolvePromise());
+          setTimeout(resolvePromise, 2000);
+        });
+    chrome.kill('SIGKILL');
+    await exited;
+    await new Promise(resolvePromise => server.close(() => resolvePromise()));
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('web inbox notice banner uses semantic tones, Fechar dismiss control, view-switch cleanup, and plain Portuguese copy', async t => {
+  const appSource = readFileSync(join(webRoot, 'src', 'app.js'), 'utf8');
+  assert.doesNotMatch(appSource, /marcador/i, 'app.js must not expose internal marcador jargon');
+
+  const chromeBinary = findChromeBinary();
+  if (!chromeBinary) {
+    t.skip('No headless Chromium binary available');
+    return;
+  }
+
+  const task = {
+    version: 1,
+    profileId: 'notice-tone-test',
+    taskId: 'task-1',
+    title: 'Revisar resposta do fornecedor',
+    status: 'needs_input',
+    verification: 'not_verified',
+    revision: 2,
+    inputRevision: 1,
+    sourceEventId: 'evt-1',
+  };
+  const taskEvent = {
+    task,
+    event: {
+      sequence: 1,
+      profileId: 'notice-tone-test',
+      taskId: 'task-1',
+      channelId: 'Operação',
+      observedAt: '2026-12-20T12:00:00.000Z',
+      source: { actorId: 'assistant-client', sourceKind: 'worker' },
+      evidence: { kind: 'observed', reference: 'Preciso da sua escolha antes de prosseguir.' },
+    },
+  };
+
+  let failRespond = false;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(body));
+    };
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(readFileSync(join(webRoot, 'index.html')));
+      return;
+    }
+    if (url.pathname.startsWith('/app/')) {
+      const rel = url.pathname.slice('/app/'.length);
+      const target = resolve(webRoot, 'src', rel);
+      if (target.startsWith(resolve(webRoot, 'src')) && existsSync(target)) {
+        res.writeHead(200, { 'content-type': contentTypeFor(target) });
+        res.end(readFileSync(target));
+        return;
+      }
+      res.writeHead(404); res.end(); return;
+    }
+    if (url.pathname === '/web/session') return json(200, { profileId: 'notice-tone-test', csrf: 'csrf-token' });
+    if (url.pathname === '/web/session/logout') return json(200, { ok: true });
+    if (url.pathname === '/web/api/tasks') return json(200, { tasks: [task], channels: { 'task-1': 'Operação' }, nextCursor: null });
+    if (url.pathname === '/web/api/events') return json(200, [taskEvent]);
+    if (url.pathname === '/web/api/tasks/task-1/prompt') return json(200, { revision: 2, inputRevision: 1, prompt: { options: ['Sim, continuar'] } });
+    if (url.pathname === '/web/api/tasks/task-1/respond') {
+      if (failRespond) return json(500, { error: 'uncertain' });
+      return json(200, { ...task, revision: 3, status: 'working' });
+    }
+    if (url.pathname === '/web/api/briefing') return json(200, { briefing: null });
+    if (url.pathname === '/web/api/artifacts') return json(200, { artifacts: [], more: false });
+    if (url.pathname === '/web/api/voice/status') return json(200, { available: false, reason: 'disabled in test' });
+    if (url.pathname === '/web/api/setup') return json(200, { items: [], capabilities: [] });
+    if (url.pathname === '/web/api/fleet') return json(200, { coordinator: 'local', bots: [] });
+    if (url.pathname === '/web/api/inspection') return json(200, { learning: null, notices: [], restored: [] });
+    if (url.pathname.startsWith('/web/api/requests/')) return json(200, { committed: false, entry: null });
+    return json(404, { error: 'not_found' });
+  });
+
+  await new Promise(resolvePromise => server.listen(0, '127.0.0.1', resolvePromise));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}/`;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'web-notice-tone-chrome-'));
+  const chrome = spawn(chromeBinary, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let cdp;
+
+  try {
+    const debugPort = await new Promise((resolvePromise, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome: ${stderr}`)), 15_000);
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString();
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match) { clearTimeout(timer); resolvePromise(Number(match[1])); }
+      });
+      chrome.once('exit', code => { clearTimeout(timer); reject(new Error(`Chrome exited ${code}: ${stderr}`)); });
+    });
+    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json());
+    const pageTarget = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Page.navigate', { url: baseUrl });
+
+    const evalJson = async expression => {
+      const res = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails));
+      return res.result.value;
+    };
+    const waitFor = async (predicateExpr, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await evalJson(predicateExpr)) return;
+        await new Promise(r => setTimeout(r, 40));
+      }
+      throw new Error(`Timed out waiting for: ${predicateExpr}`);
+    };
+
+    await waitFor('Boolean(document.querySelector(".quick-replies button"))');
+    await evalJson('document.querySelector(".quick-replies button").click()');
+    await waitFor('document.getElementById("notice").dataset.tone === "success"');
+    const savedNotice = await evalJson(`(() => {
+      const box = document.getElementById('notice');
+      return {
+        tone: box.dataset.tone,
+        role: box.getAttribute('role'),
+        live: box.getAttribute('aria-live'),
+        text: box.querySelector('.notice-message')?.textContent ?? '',
+        dismissText: box.querySelector('.notice-dismiss')?.textContent ?? '',
+      };
+    })()`);
+    assert.equal(savedNotice.tone, 'success');
+    assert.equal(savedNotice.role, 'status');
+    assert.equal(savedNotice.live, 'polite');
+    assert.match(savedNotice.text, /Estado salvo/);
+    assert.equal(savedNotice.dismissText, 'Fechar');
+
+    await evalJson('document.querySelector("#notice .notice-dismiss").click()');
+    await waitFor('document.getElementById("notice").childElementCount === 0');
+    assert.equal(await evalJson('document.getElementById("notice").dataset.tone ?? null'), null);
+
+    await evalJson(`(() => {
+      const select = document.getElementById('channel');
+      select.value = 'Operação';
+      select.dispatchEvent(new Event('change'));
+      document.getElementById('archive-channel').click();
+    })()`);
+    await waitFor('document.getElementById("notice").dataset.tone === "success"');
+    await evalJson('document.querySelector(\'#workspace-nav [data-view="briefing"]\').click()');
+    await waitFor('document.getElementById("notice").childElementCount === 0');
+
+    await evalJson('document.querySelector(\'#workspace-nav [data-view="tasks"]\').click()');
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:notice-tone-test', JSON.stringify({ requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:notice-tone-test' }));
+    })()`);
+    await waitFor('document.getElementById("notice").dataset.tone === "warn"');
+    assert.equal(await evalJson('Boolean(document.querySelector("#notice .notice-dismiss"))'), false);
+    await evalJson('document.querySelector(\'#workspace-nav [data-view="artifacts"]\').click()');
+    assert.equal(await evalJson('document.getElementById("notice").dataset.tone'), 'warn', 'active recovery banner must survive view switches');
+
+    await evalJson(`(() => {
+      localStorage.removeItem('assistant-panel-pending:notice-tone-test');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:notice-tone-test' }));
+    })()`);
+    await evalJson('document.getElementById("logout").click()');
+    await waitFor('document.getElementById("notice").dataset.tone === "info"');
+    const logoutNotice = await evalJson(`({
+      tone: document.getElementById('notice').dataset.tone,
+      role: document.getElementById('notice').getAttribute('role'),
+      dismissText: document.querySelector('#notice .notice-dismiss')?.textContent ?? '',
+    })`);
+    assert.equal(logoutNotice.tone, 'info');
+    assert.equal(logoutNotice.role, 'status');
+    assert.equal(logoutNotice.dismissText, 'Fechar');
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null
