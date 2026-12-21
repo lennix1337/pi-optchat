@@ -61,8 +61,9 @@ export class PanelState {
     this.after = after;
   }
 }
-function sameContent(marker, task) {
+function sameContent(marker, { event, task }) {
   const payload = marker.payload ?? {};
+  if (payload.channelId !== undefined && event.channelId !== payload.channelId) return false;
   if (marker.action === 'transition' && payload.nextStatus !== undefined) return task?.status === payload.nextStatus;
   if (marker.action === 'create' && typeof payload.title === 'string') return task?.title === payload.title.trim();
   return true;
@@ -113,7 +114,7 @@ export class PanelLifecycle {
     }
     if (lookup?.committed === true) {
       const event = lookup.entry?.event;
-      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action || !sameContent(current, lookup.entry.task)) {
+      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action || !sameContent(current, lookup.entry)) {
         return { status: 'mismatch', marker: current };
       }
       this.clearMarker(current);

@@ -144,7 +144,7 @@ test('pending action details persist across reloads and coordinatedVerify resolv
 
   const committed = await coordinatedVerify(reloaded, free, async () => ({
     committed: true,
-    entry: { operation: 'respond', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1', revision: 3, status: 'working' } },
+    entry: { operation: 'respond', event: { profileId: 'p', taskId: 't-1', channelId: 'panel', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1', revision: 3, status: 'working' } },
   }));
   assert.equal(committed.status, 'committed');
   assert.equal(committed.entry.task.revision, 3);
@@ -271,7 +271,11 @@ test('a committed entry with other content than the pending mutation is a mismat
   const create = await pending({ action: 'create', payload: { title: '  Enviar  ', channelId: 'Pessoal' } });
   const created = (title) => ({ ...stored('create', { title }), event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-c' } } });
   assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: created('Outro título') }).status, 'mismatch');
-  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: created('Enviar') }).status, 'committed');
+  const otherChannel = { ...created('Enviar'), event: { ...created('Enviar').event, channelId: 'Operação' } };
+  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: otherChannel }).status, 'mismatch', 'the same title in another channel is not this creation');
+  assert.equal(create.marker?.requestId, 'req-c');
+  const samePlace = { ...created('Enviar'), event: { ...created('Enviar').event, channelId: 'Pessoal' } };
+  assert.equal(create.reconcileLookup(create.marker, { committed: true, entry: samePlace }).status, 'committed');
 });
 
 test('a mismatch hands back the marker so the panel can dismiss the notice, and dismissing clears only that marker', async () => {
