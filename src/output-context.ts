@@ -57,11 +57,6 @@ function prepareOutput(message: AgentMessage): PreparedOutput | undefined {
   return { message, textPart, size, preview };
 }
 
-/** Deterministic, bounded, format-aware preview. Never a success classifier. */
-export function outputPreview(text: string) {
-  return previewOutput(text).text;
-}
-
 /** Provider-only projection: transcripts, journal inputs and message objects are never changed. */
 export class OutputContext {
   private readonly cached = new WeakMap<AgentMessage, { message: AgentMessage; expires: number }>();

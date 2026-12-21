@@ -28,5 +28,3 @@ export function dashboard(input: DashboardInput) {
     deliveries: [...input.deliveries],
   };
 }
-
-export type Dashboard = ReturnType<typeof dashboard>;
