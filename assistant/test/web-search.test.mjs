@@ -166,10 +166,8 @@ test('web inbox search composes active filters, syncs visible counts, and recove
       throw new Error(`Timed out waiting for: ${predicateExpr}`);
     };
 
-    // Wait for initial render with attention tasks
     await waitFor('document.querySelectorAll("#task-list .task").length === 2');
 
-    // 1. Search under "Precisa de você" (attention)
     await evalJson(`(() => {
       const input = document.getElementById('search');
       input.value = 'fatura';
@@ -182,7 +180,6 @@ test('web inbox search composes active filters, syncs visible counts, and recove
       ['t-attn-ops', 't-attn-fin'],
     );
 
-    // 2. Narrow with #project while search is active -> visible count & #search-status stay synced
     await evalJson(`(() => {
       const project = document.getElementById('project');
       project.value = 'Financeiro';
@@ -194,7 +191,6 @@ test('web inbox search composes active filters, syncs visible counts, and recove
       '1 tarefa visível (2 no servidor; filtros ativos ocultam 1).',
     );
 
-    // 3. Narrow further with non-matching #channel -> 0 visible tasks reported instead of raw server count
     await evalJson(`(() => {
       const channel = document.getElementById('channel');
       channel.value = 'Contratos';
@@ -206,7 +202,6 @@ test('web inbox search composes active filters, syncs visible counts, and recove
       '0 tarefas visíveis (2 correspondências no servidor ocultas pelos filtros ativos).',
     );
 
-    // Reset client dropdowns before testing status tab switches
     await evalJson(`(() => {
       const project = document.getElementById('project');
       const channel = document.getElementById('channel');
@@ -217,19 +212,16 @@ test('web inbox search composes active filters, syncs visible counts, and recove
     })()`);
     await waitFor('document.querySelectorAll("#task-list .task").length === 2');
 
-    // 4. Switch to "Em andamento" (active) while keeping search query
     await evalJson('document.querySelector(\'#filters [data-filter="active"]\').click()');
     await waitFor('document.querySelectorAll("#task-list .task").length === 1 && document.querySelector("#task-list .task").dataset.taskId === "t-active-fin"');
     assert.equal(await evalJson('document.getElementById("search").value'), 'fatura');
     assert.equal(searchRequests.at(-1)?.status, 'queued,working');
     assert.equal(await evalJson('document.getElementById("search-status").textContent'), '1 tarefa encontrada.');
 
-    // 5. Switch to "Arquivo" (archive) while keeping search query
     await evalJson('document.querySelector(\'#filters [data-filter="archive"]\').click()');
     await waitFor('document.querySelectorAll("#task-list .task").length === 1 && document.querySelector("#task-list .task").dataset.taskId === "t-archive-fin"');
     assert.equal(searchRequests.at(-1)?.status, 'resolved');
 
-    // 6. Trigger search failure under "Precisa de você" + Financeiro + Cobrança -> inline error recovery card
     failSearch = true;
     await evalJson(`(() => {
       const project = document.getElementById('project');
@@ -264,7 +256,6 @@ test('web inbox search composes active filters, syncs visible counts, and recove
     assert.equal(errorUi.statusText, 'Não foi possível buscar em Precisa de você.');
     assert.equal(errorUi.statusHasErrorClass, true);
 
-    // 7. Click "Tentar novamente" -> retries the exact query & restores filtered results
     failSearch = false;
     const requestsBeforeRetry = searchRequests.length;
     await evalJson('document.querySelector("#task-list .search-error button[data-focus-key=search-retry]").click()');
