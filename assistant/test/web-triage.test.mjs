@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bulkActionForTask, isEditableTarget, nextCardIndex, resolveKeyAction, summarizeSelection } from '../web/src/triage.js';
+import { BULK_LIMIT, bulkActionForTask, bulkBatch, isEditableTarget, nextCardIndex, resolveKeyAction, summarizeSelection } from '../web/src/triage.js';
 import { PanelLifecycle } from '../web/src/state.js';
 
 function storage() {
@@ -96,4 +96,12 @@ test('PanelLifecycle reconciles interrupted bulk-transition markers via correlat
   assert.equal(life.reconcile([{ event: { profileId: 'p', taskId: 't1', correlationId: 'other', source: { sourceEventId: 'other:t1' } } }]), false);
   assert.equal(life.reconcile([{ event: { profileId: 'p', taskId: 't1', correlationId: 'bulk-req-1', source: { sourceEventId: 'bulk-req-1:t1' } } }]), true);
   assert.equal(life.marker, null);
+});
+
+test('bulkBatch caps a request at the server limit and reports what is left', () => {
+  const targets = Array.from({ length: BULK_LIMIT + 7 }, (_, i) => ({ taskId: `t${i}` }));
+  const { batch, remaining } = bulkBatch(targets);
+  assert.equal(batch.length, BULK_LIMIT);
+  assert.equal(remaining, 7);
+  assert.deepEqual(bulkBatch(targets.slice(0, 3)), { batch: targets.slice(0, 3), remaining: 0 });
 });

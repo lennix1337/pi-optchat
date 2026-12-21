@@ -6,7 +6,7 @@ import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
 import { createTechnicalDetails, formatActor, formatCapability, formatRevision, formatSourceKind } from './format.js';
 import { announceStatus } from './live-region.js';
-import { bulkActionForTask, nextCardIndex, resolveKeyAction, summarizeSelection } from './triage.js';
+import { bulkActionForTask, bulkBatch, nextCardIndex, resolveKeyAction, summarizeSelection } from './triage.js';
 
 const $ = selector => document.querySelector(selector);
 let state;
@@ -538,7 +538,8 @@ async function bulkMutate(targets, nextStatus) {
   document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button').forEach(button => { button.disabled = true; });
   try {
     const requestId = crypto.randomUUID();
-    const items = targets.map(task => ({ taskId: task.taskId, expectedRevision: task.revision, nextStatus }));
+    const { batch, remaining } = bulkBatch(targets);
+    const items = batch.map(task => ({ taskId: task.taskId, expectedRevision: task.revision, nextStatus }));
     const marker = { requestId, action: 'bulk-transition' };
     const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request('/web/api/tasks/bulk-transition', { requestId, channelId, items }), events);
     const updated = Array.isArray(result.task?.tasks) ? result.task.tasks : [];
@@ -549,9 +550,10 @@ async function bulkMutate(targets, nextStatus) {
     const summary = nextStatus === 'resolved'
       ? `${updated.length} ${updated.length === 1 ? 'tarefa arquivada' : 'tarefas arquivadas'}.`
       : `${updated.length} ${updated.length === 1 ? 'sugestão recusada' : 'sugestões recusadas'}.`;
-    if (result.historyError) notice(`${summary} Histórico indisponível; atualize para consultá-lo.`, refreshAction);
-    else notice(`${summary} Nenhum efeito externo foi autorizado.`);
-    announceStatus(summary, { politeness: 'polite' });
+    const rest = remaining ? ` Restam ${remaining} selecionadas: repita a ação para processá-las.` : '';
+    if (result.historyError) notice(`${summary}${rest} Histórico indisponível; atualize para consultá-lo.`, refreshAction);
+    else notice(`${summary}${rest} Nenhum efeito externo foi autorizado.`);
+    announceStatus(`${summary}${rest}`, { politeness: 'polite' });
     confirmed = true;
   } catch (error) {
     if (error.status === 409) {

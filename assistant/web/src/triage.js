@@ -1,4 +1,6 @@
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+/** The bulk endpoint accepts at most this many tasks per request. */
+export const BULK_LIMIT = 100;
 const ARCHIVABLE_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
 
 /** Returns true when focus is inside an input, textarea, select, or contenteditable control. */
@@ -83,4 +85,9 @@ export function summarizeSelection(visibleTasks, selectedIds) {
     allSelected: eligible.length > 0 && selectedCount === eligible.length,
     partiallySelected: selectedCount > 0 && selectedCount < eligible.length,
   };
+}
+
+/** Splits a selection into the batch one request can carry and the number of tasks left for the next one. */
+export function bulkBatch(targets) {
+  return { batch: targets.slice(0, BULK_LIMIT), remaining: Math.max(0, targets.length - BULK_LIMIT) };
 }
