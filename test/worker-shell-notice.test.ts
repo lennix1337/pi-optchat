@@ -23,7 +23,7 @@ async function until(condition: () => boolean) {
 
 
 
-async function harness() {
+async function harness(notify?: 'end') {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-worker-shell-'));
   const watcher = join(dir, 'watch.cjs');
   writeFileSync(watcher, "const fs=require('fs');const f=process.argv[2];const t=setInterval(()=>{if(fs.existsSync(f)){console.log('GATE-DONE');clearInterval(t)}},20);");
@@ -42,7 +42,7 @@ async function harness() {
       const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: last?.role === 'toolResult' ? `${task} started` : `${task} heard: ${lastText}` }],
         api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: 'stop', usage: emptyUsage() };
       if (first) {
-        message.content = [{ type: 'toolCall', id: `start-${task}`, name: 'shell_start', arguments: { command: `node "${watcher.replace(/\\/g, '/')}" "${marker(task)}"` } }];
+        message.content = [{ type: 'toolCall', id: `start-${task}`, name: 'shell_start', arguments: { command: `node "${watcher.replace(/\\/g, '/')}" "${marker(task)}"`, ...(notify === undefined ? {} : { notify }) } }];
         message.stopReason = 'toolUse';
       }
       void (async () => {
@@ -89,20 +89,24 @@ test('a worker starts a shell with its own shell_start and the end arrives in it
   } finally { await h.cleanup(); }
 });
 
-test('a finished worker is resumed by its shell\'s end, as tell resumes it', async () => {
-  const h = await harness();
-  try {
-    const [id] = await h.children.spawn([{ task: 'finisher' }], h.dir);
-    await until(() => !h.children.active && h.reports.length === 1);
-    assert.equal(h.children.history.records.get(id)?.state, 'completed');
-    h.release('finisher');
-    await until(() => h.reports.length === 2);
-    await until(() => !h.children.active);
-    assert.ok(h.heard(id), 'the resumed worker saw the end message');
-    assert.match(h.reports[1], new RegExp(`^\\[${id}\\] finisher heard: \\[shell `));
-    assert.deepEqual(h.mainNotices, []);
-  } finally { await h.cleanup(); }
-});
+for (const notify of [undefined, 'end'] as const) {
+  test(`a finished worker is resumed once by its shell's end (${notify ?? 'default'} notice)`, async () => {
+    const h = await harness(notify);
+    try {
+      const [id] = await h.children.spawn([{ task: 'finisher' }], h.dir);
+      await until(() => !h.children.active && h.reports.length === 1);
+      assert.equal(h.children.history.records.get(id)?.state, 'completed');
+      h.release('finisher');
+      await until(() => h.reports.length === 2);
+      await until(() => !h.children.active);
+      const completions = h.children.messages(id).flatMap(m => m.role === 'user'
+        ? textContent(m.content).match(/\[shell [0-9a-f-]{36}\] completed/g) ?? [] : []);
+      assert.deepEqual(completions, [`[shell ${h.shells.list()[0].id}] completed`], 'the resumed worker gets its shell completion exactly once');
+      assert.match(h.reports[1], new RegExp(`^\\[${id}\\] finisher heard: \\[shell `));
+      assert.deepEqual(h.mainNotices, []);
+    } finally { await h.cleanup(); }
+  });
+}
 
 test('a worker that was stopped cannot take the notice: the main agent hears it, with the worker id', async () => {
   const h = await harness();
