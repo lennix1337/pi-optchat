@@ -165,9 +165,9 @@ function withoutScratchHeredocs(command: string): string {
 }
 
 function sedInPlaceOutsideTmp(command: string, cwdTmp: boolean): boolean {
-  return [...command.matchAll(/\bsed\s+-i\b((?:'[^']*'|"[^"]*"|[^\n;&|'"])*)/gu)].some(([, rest]) => {
+  return [...command.matchAll(/(?<!["'])\bsed\s+-i\b((?:'[^']*'|"[^"]*"|[^\n;&|'"])*)/gu)].some(([, rest]) => {
     const files = rest.replace(/'[^']*'|"[^"]*"/gu, ' ').trim().split(/\s+/u).filter(arg => arg && !arg.startsWith('-') && /[\\/.]/u.test(arg));
-    return !files.length || files.some(file => !/^\/(?:tmp|etc)\//u.test(file) && !(cwdTmp && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(file) && !PARENT_COMPONENT.test(file)));
+    return !files.length || files.some(file => !/^\/(?:tmp|etc)\//u.test(file) && !NOTES.test(file) && !(cwdTmp && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(file) && !PARENT_COMPONENT.test(file)));
   });
 }
 

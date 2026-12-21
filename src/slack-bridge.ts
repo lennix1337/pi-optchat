@@ -74,6 +74,7 @@ const LONG_POLL_MS = 15_000;
 
 const HELD_MS = 1_000;
 const REPORTS_KEPT = 500;
+const MIRROR_CHARS = 3000;
 const FOLLOW_UP_MS = 6 * 60 * 60_000;
 const WORKERS_STARTED = /^Started: ([0-9a-f]{8}(?:, [0-9a-f]{8})*)\./;
 const TASK_THREAD_AFTER_MS = 60_000;
@@ -318,6 +319,8 @@ export class SlackBridge {
     thinking?: CommandState['thinking']; setThinking?: CommandState['setThinking']; proactivityPaused?: CommandState['proactivityPaused'];
     /** On (setting `slackEveryAnswer`, for a Pi nobody watches at a terminal): the final answer of every run, not only of Slack and wakes, goes to the DM. */
     everyAnswer?: () => boolean;
+    /** On: every worker report and shell end is also posted to the DM, so he sees what each agent said. */
+    mirrorJobs?: () => boolean;
     taskThreadAfterMs?: () => number | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
@@ -816,7 +819,19 @@ export class SlackBridge {
   /** A report delivered as a custom message (a shell end, a subagent's report): machine text, and the end of a job a Slack run started. */
   sawReportNotice(text = ''): void {
     this.machineOnly = this.machineOnly ?? true;
-    this.claimJob(text, kindOf(text));
+    const kind = kindOf(text);
+    this.mirrorJob(text, kind);
+    this.claimJob(text, kind);
+  }
+
+  private readonly mirrored = new Set<string>();
+  /** A worker report or shell end, posted to the DM as it arrived: nothing an agent says stays hidden in the terminal. */
+  private mirrorJob(text: string, kind: MessageKind): void {
+    if ((kind !== 'worker' && kind !== 'shell') || !this.options.mirrorJobs?.() || this.mirrored.has(text)) return;
+    this.mirrored.add(text);
+    if (this.mirrored.size > REPORTS_KEPT) this.mirrored.delete(this.mirrored.values().next().value!);
+    const body = text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text;
+    void this.publish(`\u{1F916} ${body}`, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
@@ -837,6 +852,7 @@ export class SlackBridge {
     this.machineOnly = (this.machineOnly ?? true) && fromMachine(kind);
     if (kind === 'claim-check') return;
     if (kind === 'whatsapp') this.whatsapp = true;
+    this.mirrorJob(text, kind);
     this.claimJob(text, kind);
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
@@ -1252,7 +1268,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
