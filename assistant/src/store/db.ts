@@ -109,6 +109,11 @@ export class TaskStore {
     if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new TypeError('Invalid event cursor');
     return this.db.prepare('SELECT payload FROM events WHERE profile = ? AND sequence > ? ORDER BY sequence LIMIT ?').all(this.profileId, afterSequence, limit).map(row => JSON.parse(String(row.payload)) as StoredEvent);
   }
+  eventBySourceId(sourceId: string): StoredEvent | null {
+    if (typeof sourceId !== 'string' || !sourceId.length) throw new TypeError('Invalid source event ID');
+    const row = this.db.prepare('SELECT payload FROM events WHERE profile = ? AND source_id = ?').get(this.profileId, sourceId);
+    return row ? JSON.parse(String(row.payload)) as StoredEvent : null;
+  }
   private checkLimit(limit: number): void { if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid page limit'); }
   private update(task: Task, event: Event, operation: StoredEvent['operation']): Task {
     this.append(event, task, operation);

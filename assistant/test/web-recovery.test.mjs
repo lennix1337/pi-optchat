@@ -62,9 +62,12 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
   let failPrompt = true;
   let failVersions = true;
   let failRespond = false;
+  let respondConflict = false;
+  let lookupCommitted = false;
   let promptFetches = 0;
   let versionFetches = 0;
   let syncFetches = 0;
+  const seenRespondRequestIds = [];
 
   const task = {
     version: 1,
@@ -139,8 +142,38 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       return json(200, { revision: 2, inputRevision: 1, prompt: { options: ['Sim, continuar', 'Aguardar'] } });
     }
     if (url.pathname === '/web/api/tasks/task-1/respond') {
-      if (failRespond) return json(500, { error: 'uncertain' });
-      return json(200, { task: { ...task, revision: 3, status: 'working' } });
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        seenRespondRequestIds.push(body.requestId);
+        if (failRespond) return json(500, { error: 'uncertain' });
+        if (respondConflict) return json(409, { error: 'Conflict', task: { ...task, revision: 3, status: 'working' } });
+        return json(200, { ...task, revision: 3, status: 'working' });
+      });
+      return;
+    }
+    if (url.pathname.startsWith('/web/api/requests/')) {
+      const reqId = decodeURIComponent(url.pathname.slice('/web/api/requests/'.length));
+      if (lookupCommitted) {
+        return json(200, {
+          committed: true,
+          entry: {
+            operation: 'respond',
+            event: {
+              sequence: 2,
+              profileId: 'recovery-test',
+              taskId: 'task-1',
+              channelId: 'Operação',
+              observedAt: '2026-12-20T12:01:00.000Z',
+              source: { actorId: 'web-operator', sourceKind: 'external', sourceEventId: reqId },
+              evidence: { kind: 'observed', reference: 'web-panel' },
+            },
+            task: { ...task, revision: 3, status: 'working' },
+          },
+        });
+      }
+      return json(200, { committed: false, entry: null });
     }
     if (url.pathname === '/web/api/artifacts') {
       return json(200, { artifacts: [artifact], more: false });
@@ -311,9 +344,84 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
       };
     })()`);
     assert.match(uncertainBanner.text, /Resultado não confirmado/);
-    assert.equal(uncertainBanner.actionText, 'Atualizar');
+    assert.equal(uncertainBanner.actionText, 'Verificar');
     assert.equal(uncertainBanner.inViewport, true);
     assert.equal(uncertainBanner.createDisabled, true);
+
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+    const absentBanner = await evalJson(`(() => {
+      const notice = document.getElementById('notice');
+      return {
+        text: notice.querySelector('.notice-message')?.textContent ?? '',
+        buttons: Array.from(notice.querySelectorAll('.notice-action')).map(b => b.textContent),
+        createDisabled: document.querySelector('#create-form button').disabled,
+      };
+    })()`);
+    assert.match(absentBanner.text, /não foi salva/i);
+    assert.deepEqual(absentBanner.buttons, ['Tentar novamente', 'Descartar']);
+    assert.equal(absentBanner.createDisabled, true);
+
+    await evalJson('document.querySelector("#notice [data-recovery-action=discard]").click()');
+    await waitFor('!document.querySelector("#create-form button").disabled');
+    const afterDiscard = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      createDisabled: document.querySelector('#create-form button').disabled,
+      submitDisabled: document.querySelector('.response-form button[type=submit]').disabled,
+      quickReplyDisabled: document.querySelector('.quick-replies button').disabled,
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterDiscard.stored, null);
+    assert.equal(afterDiscard.createDisabled, false);
+    assert.equal(afterDiscard.submitDisabled, false);
+    assert.equal(afterDiscard.quickReplyDisabled, false);
+    assert.match(afterDiscard.noticeText, /descartada/i);
+
+    const beforeRetryCount = seenRespondRequestIds.length;
+    await evalJson('document.querySelector(".response-form button[type=submit]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=verify]"))');
+    const firstAttemptId = seenRespondRequestIds[beforeRetryCount];
+    assert.ok(firstAttemptId);
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('Boolean(document.querySelector("#notice [data-recovery-action=retry]"))');
+
+    failRespond = false;
+    respondConflict = true;
+    await evalJson('document.querySelector("#notice [data-recovery-action=retry]").click()');
+    await waitFor('!document.querySelector("#create-form button").disabled');
+    assert.equal(seenRespondRequestIds[beforeRetryCount + 1], firstAttemptId, 'Try again must reuse the original requestId');
+    const afterConflict = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterConflict.stored, null);
+    assert.match(afterConflict.noticeText, /atualizado/i);
+
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '11111111-1111-4111-8111-111111111111', action: 'respond', taskId: 'task-1' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    lookupCommitted = true;
+    await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterCommittedVerify = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterCommittedVerify.stored, null);
+    assert.match(afterCommittedVerify.noticeText, /confirmada/i);
+
+    await evalJson(`(() => {
+      localStorage.setItem('assistant-panel-pending:recovery-test', JSON.stringify({ requestId: '22222222-2222-4222-8222-222222222222', action: 'create' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === true');
+    await evalJson(`(() => {
+      localStorage.removeItem('assistant-panel-pending:recovery-test');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'assistant-panel-pending:recovery-test' }));
+    })()`);
+    await waitFor('document.querySelector("#create-form button").disabled === false');
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null

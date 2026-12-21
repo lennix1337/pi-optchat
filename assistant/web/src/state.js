@@ -94,11 +94,34 @@ export class PanelLifecycle {
     const found = entries.some(({ event }) => event.profileId === this.profileId && event.source?.sourceEventId === this.marker.requestId && (!this.marker.taskId || event.taskId === this.marker.taskId));
     return found && this.clearMarker();
   }
+  reconcileLookup(expected, lookup) {
+    this.refreshMarker();
+    const current = this.marker;
+    if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) {
+      return { status: 'stale' };
+    }
+    if (lookup?.committed === true) {
+      const event = lookup.entry?.event;
+      if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && event.taskId !== current.taskId)) {
+        return { status: 'mismatch' };
+      }
+      this.clearMarker(current);
+      return { status: 'committed', entry: lookup.entry };
+    }
+    if (lookup?.committed === false) return { status: 'absent', marker: current };
+    return { status: 'unknown', marker: current };
+  }
   async write(marker, send, history) {
     this.refreshMarker();
     if (this.marker) throw new Error('pending mutation');
 
-    const pending = { requestId: marker.requestId, action: marker.action, ...(marker.taskId ? { taskId: marker.taskId } : {}) };
+    const pending = {
+      requestId: marker.requestId,
+      action: marker.action,
+      ...(marker.taskId ? { taskId: marker.taskId } : {}),
+      ...(marker.path ? { path: marker.path } : {}),
+      ...(marker.payload ? { payload: marker.payload } : {}),
+    };
     this.storage.setItem(this.key, JSON.stringify(pending));
     this.marker = pending;
     let task;
@@ -109,6 +132,22 @@ export class PanelLifecycle {
       throw error;
     }
     this.clearMarker(pending);
+    try { await history(); return { task }; }
+    catch (historyError) { return { task, historyError }; }
+  }
+  async replay(expected, send, history) {
+    this.refreshMarker();
+    const current = this.marker;
+    if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) {
+      throw new Error('marker changed');
+    }
+    let task;
+    try { task = await send(current); }
+    catch (error) {
+      if ([400, 401, 403, 404, 409].includes(error.status)) this.clearMarker(current);
+      throw error;
+    }
+    this.clearMarker(current);
     try { await history(); return { task }; }
     catch (historyError) { return { task, historyError }; }
   }
@@ -123,6 +162,31 @@ export async function coordinatedWrite(lifecycle, locks, marker, send, history) 
 export async function coordinatedReconcile(lifecycle, locks, entries) {
   if (!locks?.request) return false;
   return locks.request(lifecycle.key, { ifAvailable: true }, lock => lock ? lifecycle.reconcile(entries) : false);
+}
+export async function coordinatedVerify(lifecycle, locks, lookup) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('panel busy');
+    lifecycle.refreshMarker();
+    const expected = lifecycle.marker;
+    if (!expected) return { status: 'none' };
+    const result = await lookup(expected);
+    return lifecycle.reconcileLookup(expected, result);
+  });
+}
+export async function coordinatedReplay(lifecycle, locks, expected, send, history) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error('panel busy');
+    return lifecycle.replay(expected, send, history);
+  });
+}
+export async function coordinatedDiscard(lifecycle, locks, expected = lifecycle.marker) {
+  if (!locks?.request) throw new Error('coordination unavailable');
+  return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error('panel busy');
+    return lifecycle.clearMarker(expected);
+  });
 }
 export const labels = {
   suggested: 'Sugestão', queued: 'Na fila', working: 'Em andamento', needs_input: 'Precisa de você',

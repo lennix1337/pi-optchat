@@ -218,6 +218,15 @@ export class WebChannel {
       query(url, ['after', 'limit']);
       send(res, 200, this.store.events(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 100, 1, 100)), securityHeaders); return;
     }
+    const requestLookup = /^\/web\/api\/requests\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && requestLookup) {
+      query(url, []);
+      let id: string;
+      try { id = decodeURIComponent(requestLookup[1]); } catch (error) { if (error instanceof URIError) throw new BadRequest(); throw error; }
+      if (!requestId(id)) throw new BadRequest();
+      const entry = this.store.eventBySourceId(id);
+      send(res, 200, entry ? { committed: true, entry } : { committed: false, entry: null }, securityHeaders); return;
+    }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
@@ -233,7 +242,17 @@ export class WebChannel {
       shape(body, { requestId, title: boundedText(200), channelId: channel });
       const input = body as { requestId: string; title: string; channelId: string };
       const task: Task = { version: 1, profileId: this.profileId, taskId: randomUUID(), title: input.title.trim(), status: 'queued', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: input.requestId };
-      send(res, 200, mutation(() => this.store.create(task, this.event(task.taskId, input, session))), securityHeaders); return;
+      try {
+        send(res, 200, mutation(() => this.store.create(task, this.event(task.taskId, input, session))), securityHeaders);
+      } catch (error) {
+        if (error instanceof Conflict) {
+          const existing = this.store.eventBySourceId(input.requestId)?.task ?? null;
+          send(res, 409, { error: 'Conflict', ...(existing ? { task: existing } : {}) }, securityHeaders);
+          return;
+        }
+        throw error;
+      }
+      return;
     }
     const id = taskIdParam(match![1]);
     if (match![2] === 'transition') {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coordinatedReconcile, coordinatedWrite, PanelLifecycle } from '../web/src/state.js';
+import { coordinatedDiscard, coordinatedReconcile, coordinatedReplay, coordinatedVerify, coordinatedWrite, PanelLifecycle } from '../web/src/state.js';
 
 function storage() {
   const data = new Map();
@@ -119,4 +119,90 @@ test('paging progress survives polls and drafts retain their original decision',
   life.saveDraft(task, 'private response');
   assert.deepEqual(life.draft({ ...task, revision: 4, inputRevision: 5 }), { revision: 2, inputRevision: 3, text: 'private response' });
   assert.equal([...life.storage.data.values()].join(''), '');
+});
+
+test('pending action details persist across reloads and coordinatedVerify resolves committed vs absent', async () => {
+  const store = storage();
+  const life = new PanelLifecycle('p', store);
+  const free = { request: async (name, options, callback) => { assert.equal(name, life.key); assert.equal(options.ifAvailable, true); return callback({ name }); } };
+  const marker = { requestId: 'req-1', action: 'respond', taskId: 't-1', path: '/web/api/tasks/t-1/respond', payload: { revision: 2, inputRevision: 1, text: 'sim', channelId: 'panel' } };
+  await assert.rejects(life.write(marker, async () => { throw Error('timeout'); }, async () => {}));
+
+  const reloaded = new PanelLifecycle('p', store);
+  assert.deepEqual(reloaded.marker, marker);
+
+  const absent = await coordinatedVerify(reloaded, free, async () => ({ committed: false, entry: null }));
+  assert.equal(absent.status, 'absent');
+  assert.equal(reloaded.marker?.requestId, 'req-1', 'absent verification keeps lock until operator chooses retry or discard');
+
+  const mismatched = await coordinatedVerify(reloaded, free, async () => ({
+    committed: true,
+    entry: { event: { profileId: 'other', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1' } },
+  }));
+  assert.equal(mismatched.status, 'mismatch');
+  assert.equal(reloaded.marker?.requestId, 'req-1');
+
+  const committed = await coordinatedVerify(reloaded, free, async () => ({
+    committed: true,
+    entry: { operation: 'respond', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-1' } }, task: { taskId: 't-1', revision: 3, status: 'working' } },
+  }));
+  assert.equal(committed.status, 'committed');
+  assert.equal(committed.entry.task.revision, 3);
+  assert.equal(reloaded.marker, null);
+  assert.equal(store.data.size, 0);
+});
+
+test('coordinatedReplay reuses the original requestId, reconciles 409 conflicts, and respects concurrent tabs', async () => {
+  const store = storage();
+  const life = new PanelLifecycle('p', store);
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const busy = { request: async (name, options, callback) => { assert.equal(options.ifAvailable, true); return callback(null); } };
+  const marker = { requestId: 'req-retry', action: 'create', path: '/web/api/tasks', payload: { title: 'Enviar', channelId: 'Pessoal' } };
+  await assert.rejects(life.write(marker, async () => { throw Object.assign(Error('500'), { status: 500 }); }, async () => {}));
+
+  let sentRequestId = null;
+  await assert.rejects(coordinatedReplay(life, busy, life.marker, async m => { sentRequestId = m.requestId; return {}; }, async () => {}), /panel busy/);
+  assert.equal(sentRequestId, null);
+
+  await assert.rejects(coordinatedReplay(life, free, life.marker, async m => {
+    sentRequestId = m.requestId;
+    throw Object.assign(Error('timeout'), { name: 'TimeoutError' });
+  }, async () => {}), /timeout/);
+  assert.equal(sentRequestId, 'req-retry');
+  assert.equal(life.marker?.requestId, 'req-retry');
+
+  await assert.rejects(coordinatedReplay(life, free, life.marker, async m => {
+    sentRequestId = m.requestId;
+    throw Object.assign(Error('conflict'), { status: 409 });
+  }, async () => {}), /conflict/);
+  assert.equal(sentRequestId, 'req-retry');
+  assert.equal(life.marker, null, '409 conflict on replay clears the pending marker');
+
+  await assert.rejects(life.write({ ...marker, requestId: 'req-ok' }, async () => { throw Error('offline'); }, async () => {}));
+  const result = await coordinatedReplay(life, free, life.marker, async m => {
+    assert.equal(m.requestId, 'req-ok');
+    return { taskId: 't-new', revision: 1 };
+  }, async () => {});
+  assert.equal(result.task.taskId, 't-new');
+  assert.equal(life.marker, null);
+});
+
+test('coordinatedDiscard acquires the profile lock and never clears a replacement marker from another tab', async () => {
+  const store = storage();
+  const tabA = new PanelLifecycle('p', store);
+  const tabB = new PanelLifecycle('p', store);
+  const free = { request: async (name, options, callback) => { assert.equal(name, tabA.key); assert.equal(options.ifAvailable, true); return callback({ name }); } };
+  const busy = { request: async (name, options, callback) => callback(null) };
+
+  await assert.rejects(tabA.write({ requestId: 'req-a', action: 'create' }, async () => { throw Error('offline'); }, async () => {}));
+  const staleMarker = tabA.marker;
+  await assert.rejects(coordinatedDiscard(tabA, busy, staleMarker), /panel busy/);
+  assert.equal(JSON.parse(store.getItem(tabA.key)).requestId, 'req-a');
+
+  assert.equal(await coordinatedDiscard(tabB, free, staleMarker), true);
+  assert.equal(store.data.size, 0);
+
+  await assert.rejects(tabB.write({ requestId: 'req-b', action: 'create' }, async () => { throw Error('offline'); }, async () => {}));
+  assert.equal(await coordinatedDiscard(tabA, free, staleMarker), false);
+  assert.equal(JSON.parse(store.getItem(tabA.key)).requestId, 'req-b');
 });

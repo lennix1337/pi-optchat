@@ -134,10 +134,74 @@ test('malformed and privileged requests fail closed, no journal changes', async 
 test('task create replay is a conflict, never a second task', async () => fixture(async f => {
   const session = await f.login();
   const headers = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
-  const body = JSON.stringify({ requestId: randomUUID(), title: 'Once', channelId: 'Pessoal' });
+  const reqId = randomUUID();
+  const body = JSON.stringify({ requestId: reqId, title: 'Once', channelId: 'Pessoal' });
   const post = () => f.request('/web/api/tasks', { method: 'POST', headers, body });
-  assert.equal((await post()).status, 200); assert.equal((await post()).status, 409);
+  const first = await post();
+  assert.equal(first.status, 200);
+  const created = await first.json() as { taskId: string };
+  const second = await post();
+  assert.equal(second.status, 409);
+  const conflict = await second.json() as { error: string; task?: { taskId: string; sourceEventId: string } };
+  assert.equal(conflict.task?.taskId, created.taskId);
+  assert.equal(conflict.task?.sourceEventId, reqId);
   assert.equal(f.store.list().tasks.length, 1);
+}));
+
+test('GET /web/api/requests/:requestId reports committed and absent requests with auth, validation, and read-only guarantees', async () => fixture(async f => {
+  const session = await f.login();
+  const authHeaders = { cookie: session.cookie };
+  const postHeaders = { cookie: session.cookie, origin: f.base, 'x-assistant-csrf': session.csrf, 'content-type': 'application/json' };
+  const missingId = randomUUID();
+
+  assert.equal((await f.request(`/web/api/requests/${missingId}`)).status, 401);
+  assert.equal((await f.request(`/web/api/requests/${missingId}`, { headers: { authorization: `Bearer ${token}` } })).status, 401);
+  assert.equal((await f.request('/web/api/requests/not-a-uuid', { headers: authHeaders })).status, 400);
+  assert.equal((await f.request(`/web/api/requests/${missingId}?profileId=foreign`, { headers: authHeaders })).status, 400);
+
+  const absentRes = await f.request(`/web/api/requests/${missingId}`, { headers: authHeaders });
+  assert.equal(absentRes.status, 200);
+  assert.match(absentRes.headers.get('content-security-policy')!, /default-src 'none'/);
+  assert.deepEqual(await absentRes.json(), { committed: false, entry: null });
+
+  const createReqId = randomUUID();
+  const createRes = await f.request('/web/api/tasks', {
+    method: 'POST',
+    headers: postHeaders,
+    body: JSON.stringify({ requestId: createReqId, title: 'Verificar envio', channelId: 'Pessoal' }),
+  });
+  assert.equal(createRes.status, 200);
+  const task = await createRes.json() as { taskId: string };
+
+  const eventsBefore = f.store.events().length;
+  const committedCreate = await f.request(`/web/api/requests/${createReqId}`, { headers: authHeaders });
+  assert.equal(committedCreate.status, 200);
+  const createBody = await committedCreate.json() as { committed: boolean; entry: { operation: string; event: { source: { sourceEventId: string }; profileId: string }; task: { taskId: string; title: string } } };
+  assert.equal(createBody.committed, true);
+  assert.equal(createBody.entry.operation, 'create');
+  assert.equal(createBody.entry.event.profileId, 'panel-test');
+  assert.equal(createBody.entry.event.source.sourceEventId, createReqId);
+  assert.equal(createBody.entry.task.taskId, task.taskId);
+  assert.equal(f.store.events().length, eventsBefore, 'request lookup must be strictly read-only');
+
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const respondReqId = randomUUID();
+  const respondRes = await f.request(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, {
+    method: 'POST',
+    headers: postHeaders,
+    body: JSON.stringify({ requestId: respondReqId, revision: 3, inputRevision: 2, text: 'PRIVATE-LOOKUP-CANARY', channelId: 'Pessoal' }),
+  });
+  assert.equal(respondRes.status, 200);
+  const committedRespond = await f.request(`/web/api/requests/${respondReqId}`, { headers: authHeaders });
+  assert.equal(committedRespond.status, 200);
+  const respondText = await committedRespond.text();
+  assert.doesNotMatch(respondText, /PRIVATE-LOOKUP-CANARY/);
+  const respondBody = JSON.parse(respondText) as { committed: boolean; entry: { operation: string; task: { revision: number; status: string } } };
+  assert.equal(respondBody.committed, true);
+  assert.equal(respondBody.entry.operation, 'respond');
+  assert.equal(respondBody.entry.task.revision, 4);
+  assert.equal(respondBody.entry.task.status, 'working');
 }));
 
 function contrastRatio(hexA: string, hexB: string): number {
