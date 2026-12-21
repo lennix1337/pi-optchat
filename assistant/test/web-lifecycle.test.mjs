@@ -213,6 +213,10 @@ test('a 409 on replay clears the marker only after a lookup shows no other opera
   await assert.rejects(coordinatedReplay(refused, free, refused.marker, conflict, async () => {}, async () => ({ committed: false, entry: null })), /conflict/);
   assert.equal(refused.marker, null, 'a real conflict with nothing recorded clears the marker');
 
+  const lateCancel = await pending();
+  await assert.rejects(coordinatedReplay(lateCancel, free, lateCancel.marker, conflict, async () => {}, async () => ({ committed: false, entry: null, cancelled: true })), error => error.body?.cancelled === true);
+  assert.equal(lateCancel.marker, null, 'a cancellation found by the lookup reaches the panel as a cancellation');
+
   const cancelled = await pending();
   await assert.rejects(coordinatedReplay(cancelled, free, cancelled.marker, async () => { throw Object.assign(Error('cancelled'), { status: 409, body: { cancelled: true } }); }, async () => {}, async () => { throw Error('not asked'); }), /cancelled/);
   assert.equal(cancelled.marker, null);

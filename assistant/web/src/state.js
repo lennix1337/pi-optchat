@@ -164,7 +164,10 @@ export class PanelLifecycle {
     let result;
     try { result = this.reconcileLookup(current, await lookup(current)); } catch { throw new Error('conflict unverified'); }
     if (result.status === 'committed') return result.entry.task;
-    if (result.status === 'absent' || result.status === 'cancelled') { this.clearMarker(current); throw conflict; }
+    if (result.status === 'absent' || result.status === 'cancelled') {
+      this.clearMarker(current);
+      throw result.status === 'cancelled' ? Object.assign(conflict, { body: { ...conflict.body, cancelled: true } }) : conflict;
+    }
     throw new Error('conflict unverified');
   }
 }
