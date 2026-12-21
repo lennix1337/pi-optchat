@@ -183,11 +183,14 @@ export function registerReapingBash(pi: ExtensionAPI, moveLong?: LongBashMover) 
   const definition = reapingBash(process.cwd());
   prepareRtkEnvironment();
   const parameters = Type.Object({ ...definition.parameters.properties,
-    [FULL_OUTPUT_PARAM]: Type.Optional(Type.Boolean({ description: 'Run the command exactly as written, without the automatic compact output. Only when the compact output hid what you need.' })) });
+    [FULL_OUTPUT_PARAM]: Type.Optional(Type.Unsafe<boolean | 'null'>({
+      enum: [true, false, 'null'],
+      description: 'Set true to run the command exactly as written, without compacting the output. The string "null" is equivalent to omitting this option.',
+    })) });
   const description = [definition.description, moveLong ? LONG_COMMAND_NOTE : '', FULL_OUTPUT_NOTE].filter(Boolean).join(' ');
   pi.registerTool({ ...definition, parameters, description,
     execute: async (id, input, signal, onUpdate, ctx) => {
-      const { [FULL_OUTPUT_PARAM]: full, ...rest } = input as typeof input & { [FULL_OUTPUT_PARAM]?: boolean };
+      const { [FULL_OUTPUT_PARAM]: full, ...rest } = input;
       const params = { ...rest, command: await compactCommand(rest.command, full === true) };
       const moved = moveLong?.(params, ctx.cwd, signal);
       if (moved) { const { details, ...result } = await moved; return { ...result, details: details as BashToolDetails | undefined }; }
