@@ -640,6 +640,8 @@ test('only a fresh restart marker for this very process counts as a restart', ()
     assert.equal(selfRestartPending(dir, 4243, now), false, 'another process');
     utimesSync(marker, new Date(now - 10 * 60_000), new Date(now - 10 * 60_000));
     assert.equal(selfRestartPending(dir, 4242, now), false, 'a stale marker from a reused pid');
+    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'a marker dated in the future after a clock change');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
