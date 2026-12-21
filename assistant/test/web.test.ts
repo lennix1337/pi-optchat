@@ -206,5 +206,6 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   const appJs = await appRes.text();
   assert.match(appJs, /panel\.hidden = panel\.dataset\.viewPanel !== activeView;/);
   assert.match(appJs, /activeView === 'voice' && view !== 'voice'\) cancelVoiceCapture\(\)/);
+  assert.match(appJs, /activeView === 'setup'\) \{\s+void showSetup\(\);\s+startInspection\(request\);\s+\} else if/);
   assert.match(html, /<section id="view-tasks"[^>]*data-view-panel="tasks"/);
 }));
