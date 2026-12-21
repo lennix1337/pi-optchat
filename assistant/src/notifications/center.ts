@@ -93,7 +93,8 @@ export class NotificationCenter {
       CREATE TABLE IF NOT EXISTS notification_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, changed INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, category TEXT NOT NULL,
         ref TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, accepted INTEGER, read INTEGER,
-        UNIQUE (id, channel));`);
+        UNIQUE (id, channel));
+      CREATE INDEX IF NOT EXISTS notifications_channel_state_seq ON notifications (channel, state, seq);`);
   }
   private authorize(authority: object): void { if (authority !== this.options.operatorAuthority) throw new Error('unauthorized'); }
   private setting(name: string, value: unknown): void {
