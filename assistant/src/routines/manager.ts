@@ -86,7 +86,8 @@ export class RoutineManager {
         state TEXT NOT NULL, paused_reason TEXT, activated_by TEXT, next_run INTEGER, failures INTEGER NOT NULL DEFAULT 0,
         last_tick INTEGER NOT NULL DEFAULT 0, current_job TEXT);
       CREATE TABLE IF NOT EXISTS routine_runs (routine_id TEXT NOT NULL, slot TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
-        job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));`);
+        job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));
+      CREATE INDEX IF NOT EXISTS routine_runs_status_at ON routine_runs (status, at);`);
   }
 
   private transaction<T>(fn: () => T): T { return immediate(this.db, fn); }

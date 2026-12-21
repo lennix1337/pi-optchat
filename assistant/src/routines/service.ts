@@ -97,8 +97,9 @@ export class RoutineService {
     if (!this.owned && !(this.owned = await this.runtime.acquire())) return;
     try {
       this.routines.tick();
-      while (await this.runtime.runOnce());
-      this.routines.tick();
+      let ran = 0;
+      for (let count = await this.runtime.runOnce(); count > 0; count = await this.runtime.runOnce()) ran += count;
+      if (ran > 0) this.routines.tick();
     } catch (error) {
 
       if (error instanceof Error && error.message === 'lease_lost') this.owned = false;
