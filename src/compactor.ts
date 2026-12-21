@@ -5,7 +5,7 @@ import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { accountGroup } from './profiles.ts';
 import { PROMPT } from './recipe-prompt.ts';
 import { IMPORT_GUIDANCE, SUMMARY_SIGNPOSTS, compaction, tooLong } from './prompts.ts';
-import { bytes, NODE, start, type Compressor, type Compression, type Part } from './memory.ts';
+import { bytes, NODE, start, type Compressor, type Part } from './memory.ts';
 import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic, type SummaryVerdict } from './compactor-diagnostics.ts';

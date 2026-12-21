@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { Type } from 'typebox';
 import { record as isRecord } from './cache.ts';
 import { checkoutSlug, type FolderSlug } from './checkout-slug.ts';
-import { normalPath, segments } from './effect-classifier.ts';
+import { segments } from './effect-classifier.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
 

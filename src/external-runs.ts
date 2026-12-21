@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
-import { isActiveRun, isTerminalState, orderRuns, type RunInfo, type RunState } from './runs.ts';
+import { isActiveRun, isTerminalState, type RunInfo, type RunState } from './runs.ts';
 import { nonnegative } from './diagnostic-metadata.ts';
 import { atomicWrite } from './store.ts';
 import { record } from './record.ts';
