@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, canPollTasks, shouldFullSync, labels, subjectLabel } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -16,6 +16,10 @@ let selectedTask;
 let lifecycle;
 let timer;
 let syncing = false;
+let initialSynced = false;
+let eventsCaughtUp = false;
+let lastFullSyncAt = 0;
+let resyncRequested = null;
 let connectionState = 'connecting';
 let announcedEvidenceTask;
 let announcedEvidenceEmpty;
@@ -39,8 +43,20 @@ let searchLoading = false;
 let lastVisibleEligible = [];
 let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
 
+const POLL_INTERVAL_MS = 5000;
+const FULL_RESYNC_INTERVAL_MS = 10 * 60 * 1000;
 const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
+const canPoll = () => canPollTasks({ signedIn: Boolean(state), activeView, hidden: Boolean(document.hidden) });
+function stopPolling() {
+  clearTimeout(timer);
+  timer = undefined;
+}
+function schedulePoll() {
+  stopPolling();
+  if (!canPoll()) return;
+  timer = setTimeout(() => { void sync({ manual: false, background: true }); }, POLL_INTERVAL_MS);
+}
 let renderedKey;
 const channelId = `panel-${crypto.randomUUID()}`;
 const EVIDENCE_INTRO = 'Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.';
@@ -166,7 +182,13 @@ function applyView(view) {
 }
 function activateView(view, { focus = true } = {}) {
   if (activeView === 'voice' && view !== 'voice') cancelVoiceCapture();
+  const previousView = activeView;
   applyView(view);
+  if (activeView !== 'tasks') {
+    stopPolling();
+  } else if (previousView !== 'tasks' && canPoll()) {
+    void sync({ manual: false, background: false });
+  }
   if (state && activeView === 'setup') {
     void showSetup();
     startInspection(request);
@@ -184,7 +206,8 @@ function activateView(view, { focus = true } = {}) {
   if (focus) focusOnTransition({ target: $(VIEW_HEADINGS[activeView]), fallback: $('#page-heading') });
 }
 function signedOut() {
-  clearTimeout(timer); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
+  stopPolling(); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
+  initialSynced = false; eventsCaughtUp = false; lastFullSyncAt = 0; resyncRequested = null;
   state = undefined; csrf = undefined; prompts.clear(); selectedIds.clear();
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
   setupGeneration++; initializedViews.clear();
@@ -208,6 +231,8 @@ function signedOut() {
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
+  stopPolling();
+  initialSynced = false; eventsCaughtUp = false; lastFullSyncAt = 0; resyncRequested = null;
   csrf = session.csrf; state = new PanelState(session.profileId);
   lifecycle = new PanelLifecycle(session.profileId, localStorage);
   archive = new ChannelArchive(session.profileId, localStorage);
@@ -227,15 +252,51 @@ async function start(session) {
   await sync(true);
   if (!openDeepLink()) focusOnTransition({ target: $('#page-heading') });
 }
-async function sync(manual = false) {
-  if (!state || syncing) return;
-  syncing = true; clearTimeout(timer);
+function normalizeSyncOptions(option) {
+  if (typeof option === 'boolean') return { manual: option, full: option, background: !option };
+  return {
+    manual: Boolean(option?.manual),
+    full: Boolean(option?.full ?? option?.manual),
+    background: option?.background ?? !option?.manual,
+  };
+}
+async function sync(option = false) {
+  const opts = normalizeSyncOptions(option);
+  if (!state) return;
+  if (syncing) {
+    resyncRequested = resyncRequested
+      ? { manual: resyncRequested.manual || opts.manual, full: resyncRequested.full || opts.full, background: resyncRequested.background && opts.background }
+      : opts;
+    return;
+  }
+  const { manual, full, background } = opts;
+  if (!manual && !canPoll()) {
+    stopPolling();
+    return;
+  }
+  syncing = true; stopPolling();
+  const fullSync = shouldFullSync({
+    initialSynced,
+    eventsCaughtUp,
+    connectionState,
+    manual,
+    full,
+    lastFullSyncAt,
+    now: Date.now(),
+    fullResyncIntervalMs: FULL_RESYNC_INTERVAL_MS,
+  });
   try {
-    const page = await request('/web/api/tasks?limit=100');
-    for (const task of page.tasks) state.upsert(task);
-    state.seedChannels(page.channels);
-    lifecycle.pollPage(page.nextCursor);
-    await events();
+    if (fullSync) {
+      const page = await request(`/web/api/tasks?limit=100${background ? '&background=1' : ''}`);
+      for (const task of page.tasks) state.upsert(task);
+      state.seedChannels(page.channels);
+      lifecycle.pollPage(page.nextCursor);
+    }
+    await events({ background });
+    if (fullSync) {
+      initialSynced = true;
+      lastFullSyncAt = Date.now();
+    }
     const verified = uncertain() ? await verifyPending({ manual: false }) : false;
     if (manual && !uncertain() && !verified) notice('');
     $('#create-form button').disabled = uncertain() || mutationPending;
@@ -259,13 +320,20 @@ async function sync(manual = false) {
   } finally {
     syncing = false;
     $('#more').disabled = false;
-    if (state) timer = setTimeout(() => sync(), 5000);
+    const queuedSync = resyncRequested;
+    resyncRequested = null;
+    if (queuedSync && state && (queuedSync.manual || canPoll())) {
+      void sync(queuedSync);
+    } else {
+      schedulePoll();
+    }
   }
 }
-async function events() {
-  const entries = await request(`/web/api/events?after=${state.after}&limit=100`);
+async function events({ background = false } = {}) {
+  const entries = await request(`/web/api/events?after=${state.after}&limit=100${background ? '&background=1' : ''}`);
   state.apply(entries);
-  $('#more-events').hidden = entries.length < 100;
+  eventsCaughtUp = entries.length < 100;
+  $('#more-events').hidden = eventsCaughtUp;
   renderEvidence();
 }
 function projectOptions() {
@@ -1101,6 +1169,10 @@ function openDeepLink() {
   return focusOnTransition({ target: node, options: { preventScroll: true } });
 }
 window.addEventListener('hashchange', openDeepLink);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPolling();
+  else if (canPoll()) void sync({ manual: false, background: true });
+});
 const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
   if (!state) return;

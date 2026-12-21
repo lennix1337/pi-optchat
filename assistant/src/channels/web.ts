@@ -137,7 +137,8 @@ export class WebChannel {
   }
 
   private async authenticated(req: IncomingMessage, res: ServerResponse, url: URL, host: string): Promise<void> {
-    const [id, session] = this.current(req);
+    const passive = req.method === 'GET' && (url.pathname === '/web/api/events' || url.pathname === '/web/api/tasks') && url.searchParams.get('background') === '1';
+    const [id, session] = this.current(req, { touch: !passive });
     if (!session) { send(res, 401, { error: 'Unauthorized' }, securityHeaders); return; }
     if (req.method === 'POST' && req.headers['x-assistant-csrf'] !== session.csrf) { send(res, 403, { error: 'Forbidden' }, securityHeaders); return; }
     if (url.pathname === '/web/session/logout' && req.method === 'POST') {
@@ -194,12 +195,12 @@ export class WebChannel {
     const site = req.headers['sec-fetch-site'];
     return req.headers.origin === this.originOf(host) && (site === undefined || site === 'same-origin');
   }
-  private current(req: IncomingMessage): [string | null, Session | null] {
+  private current(req: IncomingMessage, { touch = true }: { touch?: boolean } = {}): [string | null, Session | null] {
     const id = (req.headers.cookie ?? '').split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? null;
     const session = id ? this.sessions.get(id) ?? null : null;
     const now = this.now();
     if (!session || now - session.seen > idleMs || now - session.created > absoluteMs) { if (id) this.sessions.delete(id); return [null, null]; }
-    session.seen = now;
+    if (touch) session.seen = now;
     return [id, session];
   }
   private async session(req: IncomingMessage, res: ServerResponse, url: URL, host: string): Promise<void> {
@@ -229,7 +230,9 @@ export class WebChannel {
   private async api(req: IncomingMessage, res: ServerResponse, url: URL, sessionId: string, session: Session): Promise<void> {
     const match = /^\/web\/api\/tasks\/([^/]+)\/(transition|respond)$/.exec(url.pathname);
     if (req.method === 'GET' && url.pathname === '/web/api/tasks') {
-      query(url, ['cursor', 'limit', 'q', 'status']); const cursor = url.searchParams.get('cursor');
+      query(url, ['cursor', 'limit', 'q', 'status', 'background']); const cursor = url.searchParams.get('cursor');
+      const background = url.searchParams.get('background');
+      if (background !== null && background !== '1') throw new BadRequest();
       if (cursor !== null && !text(cursor)) throw new BadRequest();
       const q = url.searchParams.get('q');
       if (q !== null && !searchQuery(q)) throw new BadRequest();
@@ -239,7 +242,9 @@ export class WebChannel {
       send(res, 200, { ...page, channels: this.store.creationChannels(page.tasks.map(task => task.taskId)) }, securityHeaders); return;
     }
     if (req.method === 'GET' && url.pathname === '/web/api/events') {
-      query(url, ['after', 'limit']);
+      query(url, ['after', 'limit', 'background']);
+      const background = url.searchParams.get('background');
+      if (background !== null && background !== '1') throw new BadRequest();
       send(res, 200, this.store.events(numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), numberParam(url, 'limit', 100, 1, 100)), securityHeaders); return;
     }
     const requestLookup = /^\/web\/api\/requests\/([^/]+)$/.exec(url.pathname);

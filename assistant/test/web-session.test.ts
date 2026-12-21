@@ -99,3 +99,38 @@ test('wrong hosts, login floods and session storage are bounded', async () => cl
   f.advance(2 * 3_600_000 + 1);
   assert.equal((await f.login()).status, 200, 'expired sessions must be reaped');
 }));
+
+test('passive background polls do not extend idle session expiry while user-initiated requests do', async () => clockFixture(async f => {
+  const login = await f.login();
+  const cookie = cookieOf(login);
+  const { csrf } = await login.json() as { csrf: string };
+
+  for (const invalid of ['/web/api/events?background=0', '/web/api/events?background=true', '/web/api/events?background=1&background=1', '/web/api/tasks?background=0']) {
+    assert.equal((await fetch(`${f.base}${invalid}`, { headers: { cookie } })).status, 400, invalid);
+  }
+
+  for (let i = 0; i < 12; i++) {
+    f.advance(10 * 60 * 1000);
+    const res = await fetch(`${f.base}/web/api/events?after=0&limit=100&background=1`, { headers: { cookie } });
+    assert.equal(res.status, 200, `passive poll ${i} within idle window should succeed`);
+    assert.deepEqual(await res.json(), []);
+  }
+  f.advance(1);
+  assert.equal((await fetch(`${f.base}/web/api/events?after=0&limit=100&background=1`, { headers: { cookie } })).status, 401, 'passive polls must not extend idleMs');
+  assert.equal((await f.session(cookie)).status, 401, 'expired session must be evicted');
+
+  const activeLogin = await f.login();
+  const activeCookie = cookieOf(activeLogin);
+  const { csrf: activeCsrf } = await activeLogin.json() as { csrf: string };
+  f.advance(90 * 60 * 1000);
+  assert.equal((await fetch(`${f.base}/web/api/events?after=0&limit=100`, { headers: { cookie: activeCookie } })).status, 200);
+  f.advance(90 * 60 * 1000);
+  assert.equal((await fetch(`${f.base}/web/api/tasks?limit=100`, { headers: { cookie: activeCookie } })).status, 200, 'non-background events call refreshed session.seen');
+  f.advance(90 * 60 * 1000);
+  assert.equal((await fetch(`${f.base}/web/api/tasks`, { method: 'POST', headers: { origin: f.base, cookie: activeCookie, 'x-assistant-csrf': activeCsrf, 'content-type': 'application/json' }, body: JSON.stringify({ requestId: randomUUID(), title: 'Keep alive', channelId: 'Pessoal' }) })).status, 200);
+  f.advance(90 * 60 * 1000);
+  assert.equal((await fetch(`${f.base}/web/api/tasks?limit=100&background=1`, { headers: { cookie: activeCookie } })).status, 200, 'POST refreshed session.seen and passive tasks poll still works within idleMs');
+  f.advance(30 * 60 * 1000 + 1);
+  assert.equal((await fetch(`${f.base}/web/api/tasks?limit=100&background=1`, { headers: { cookie: activeCookie } })).status, 401, 'passive tasks poll must not extend idleMs');
+  void csrf;
+}));

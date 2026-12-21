@@ -292,3 +292,10 @@ export class DeclinedSources extends StoredNames {
 }
 export const setupLabels = { ready: 'Pronto', not_verified: 'Não verificado', needs_setup: 'Precisa configurar' };
 export function attention(task) { return ['needs_input', 'ready_for_review', 'suggested'].includes(task.status); }
+export function canPollTasks({ signedIn, activeView, hidden }) {
+  return Boolean(signedIn) && activeView === 'tasks' && !hidden;
+}
+export function shouldFullSync({ initialSynced, eventsCaughtUp, connectionState, manual = false, full = false, lastFullSyncAt = 0, now = Date.now(), fullResyncIntervalMs = 600_000 }) {
+  if (manual || full || !initialSynced || !eventsCaughtUp || connectionState === 'offline') return true;
+  return lastFullSyncAt > 0 && now - lastFullSyncAt >= fullResyncIntervalMs;
+}

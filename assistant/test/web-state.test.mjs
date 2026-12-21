@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PanelState, splitChannel, subjectLabel } from '../web/src/state.js';
+import { PanelState, canPollTasks, shouldFullSync, splitChannel, subjectLabel } from '../web/src/state.js';
 
 test('event resume is contiguous, deduplicated and cannot roll back a newer snapshot', () => {
   const state = new PanelState('p');
@@ -58,4 +58,31 @@ test('platform conversation ids read as names; other subjects are shown as writt
   assert.equal(subjectLabel('slack:C0ABC123'), 'Slack · canal C0ABC123');
   assert.equal(subjectLabel('Slack #harness'), 'Slack #harness');
   assert.equal(subjectLabel('Pessoal'), 'Pessoal');
+});
+
+test('polling policy gates background ticks on signed-in visible tasks view and selects full vs incremental sync', () => {
+  assert.equal(canPollTasks({ signedIn: true, activeView: 'tasks', hidden: false }), true);
+  assert.equal(canPollTasks({ signedIn: false, activeView: 'tasks', hidden: false }), false);
+  assert.equal(canPollTasks({ signedIn: true, activeView: 'tasks', hidden: true }), false);
+  for (const view of ['briefing', 'artifacts', 'voice', 'setup']) {
+    assert.equal(canPollTasks({ signedIn: true, activeView: view, hidden: false }), false, view);
+  }
+
+  const steady = {
+    initialSynced: true,
+    eventsCaughtUp: true,
+    connectionState: 'online',
+    manual: false,
+    full: false,
+    lastFullSyncAt: 1_000,
+    now: 6_000,
+    fullResyncIntervalMs: 600_000,
+  };
+  assert.equal(shouldFullSync(steady), false);
+  assert.equal(shouldFullSync({ ...steady, initialSynced: false }), true);
+  assert.equal(shouldFullSync({ ...steady, eventsCaughtUp: false }), true);
+  assert.equal(shouldFullSync({ ...steady, connectionState: 'offline' }), true);
+  assert.equal(shouldFullSync({ ...steady, manual: true }), true);
+  assert.equal(shouldFullSync({ ...steady, full: true }), true);
+  assert.equal(shouldFullSync({ ...steady, now: 1_000 + 600_000 }), true);
 });
