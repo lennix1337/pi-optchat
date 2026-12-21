@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, clipWords, selfRestartPending, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
@@ -601,6 +601,50 @@ test('a run without a Slack message posts nothing; an empty run still answers th
     await f.bridge.runEnded([]);
     assert.match(String((f.requests.filter(r => r.path === '/v1/slack/send').at(-1)?.body as { text: string }).text), /sem resposta/);
   } finally { f.close(); }
+});
+
+test('a run cut by a restart it requested itself reports the restart, not an aborted run', async () => {
+  let restarting = false;
+  const f = fixture([], { everyAnswer: () => true, restarting: () => restarting });
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
+  const aborted = { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'This operation was aborted' };
+  const endWith = async (prompt: string) => {
+    const before = sends().length;
+    f.bridge.sawUserMessage(prompt);
+    await f.bridge.runEnded([aborted] as unknown as AgentMessage[]);
+    assert.equal(sends().length, before + 1, 'each run posts exactly one message');
+    return sends().at(-1)!;
+  };
+  try {
+    restarting = true;
+    for (const prompt of [`${SLACK_PREFIX}reinicia o pi`, 'reinicia de novo']) {
+      const text = await endWith(prompt);
+      assert.doesNotMatch(text, /parou sem resposta|aborted/);
+      assert.match(text, /Reiniciando o Pi/);
+    }
+    restarting = false;
+    assert.match(await endWith('roda o build'), /parou sem resposta \(aborted\)/, 'an abort while no restart of this Pi is pending is still reported');
+  } finally { f.close(); }
+});
+
+test('only a fresh restart marker for this very process counts as a restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'self-restart-'));
+  try {
+    const now = 10_000_000;
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'no marker');
+    mkdirSync(join(dir, SELF_RESTART_DIR), { recursive: true });
+    const marker = join(dir, SELF_RESTART_DIR, '4242');
+    writeFileSync(marker, '');
+    utimesSync(marker, new Date(now - 5_000), new Date(now - 5_000));
+    assert.equal(selfRestartPending(dir, 4242, now), true);
+    assert.equal(selfRestartPending(dir, 4243, now), false, 'another process');
+    utimesSync(marker, (now + 0.5) / 1000, (now + 0.5) / 1000);
+    assert.equal(selfRestartPending(dir, 4242, now), true, 'a marker written earlier in the same millisecond');
+    utimesSync(marker, new Date(now - 10 * 60_000), new Date(now - 10 * 60_000));
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'a stale marker from a reused pid');
+    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'a marker dated in the future after a clock change');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('with every answer on, a run the operator started outside Slack or WhatsApp sends its answer or its error to the DM', async () => {
