@@ -86,6 +86,22 @@ test('profile filters isolate distinct task and event identities', () => fixture
   } finally { a.close(); b.close(); }
 }));
 
+test('cursor pages of list, listActive and listOpen never cross profiles', () => fixture(path => {
+  const a = new TaskStore(path, 'a'); const b = new TaskStore(path, 'b');
+  try {
+    const make = (store: TaskStore, profile: string, taskId: string, sequence: number) => store.create(
+      queuedTask(profile, taskId, taskId, `src-${taskId}`),
+      storeEvent(profile, taskId, sequence, { eventId: `ev-${taskId}`, sourceEventId: `src-${taskId}`, correlationId: 'correlation', actorId: 'actor', sourceKind: 'external', reference: 'reference' }),
+    );
+    make(a, 'a', 't1', 1); make(b, 'b', 't2', 1); make(a, 'a', 't3', 2); make(b, 'b', 't4', 2);
+    for (const read of [(s: TaskStore, c: string | null) => s.list(c, 10), (s: TaskStore, c: string | null) => s.listActive(c, 10), (s: TaskStore, c: string | null) => s.listOpen(c, 10)]) {
+      assert.deepEqual(read(a, 't1').tasks.map(t => t.taskId), ['t3']);
+      assert.deepEqual(read(b, 't2').tasks.map(t => t.taskId), ['t4']);
+      assert.deepEqual(read(a, null).tasks.map(t => t.taskId), ['t1', 't3']);
+    }
+  } finally { a.close(); b.close(); }
+}));
+
 test('stale transition revision rejects an otherwise legal transition', () => fixture(path => {
   const store = new TaskStore(path, 'a');
   try {

@@ -446,3 +446,38 @@ test('there is no default connection: only the named connections are read', () =
   assert.ok(rig.fake.requests('/gmail').every(r => r.account === 'dentai'));
   assert.equal(ACCOUNTS.dentai.email, rig.google.list()[0].email);
 }));
+
+test('briefing includes every tail open task behind 2,000+ resolved rows and keeps tasks source ok', () => withGoogle(async rig => {
+  const raw = new DatabaseSync(join(rig.dir, 'tasks.db'));
+  try {
+    raw.exec('BEGIN IMMEDIATE');
+    const insert = raw.prepare('INSERT INTO tasks (profile, id, snapshot) VALUES (?, ?, ?)');
+    for (let i = 0; i < 2100; i++) {
+      const id = `0000-resolved-${String(i).padStart(4, '0')}`;
+      insert.run('p', id, JSON.stringify({
+        version: 1, profileId: 'p', taskId: id, title: `Resolved ${i}`, status: 'resolved',
+        verification: 'not_verified', revision: 2, inputRevision: 1, sourceEventId: `src-${id}`,
+      }));
+    }
+    const tailOpen = [
+      ['z-open-1', 'Tail queued task', 'queued'],
+      ['z-open-2', 'Tail needs input task', 'needs_input'],
+      ['z-open-3', 'Tail failed task', 'failed'],
+    ] as const;
+    for (const [id, title, status] of tailOpen) {
+      insert.run('p', id, JSON.stringify({
+        version: 1, profileId: 'p', taskId: id, title, status,
+        verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: `src-${id}`,
+      }));
+    }
+    raw.exec('COMMIT');
+  } finally { raw.close(); }
+
+  const briefings = composer(rig, { connections: [] });
+  const daily = await briefings.daily();
+  assert.deepEqual(daily.sources.find(source => source.sourceId === 'tasks'), { sourceId: 'tasks', state: 'ok', error: null });
+  assert.deepEqual(
+    sections(daily, 'tasks').map(item => [item.sourceRef, item.reason]).sort(),
+    [['task:z-open-1', 'queued'], ['task:z-open-2', 'needs_input'], ['task:z-open-3', 'failed']],
+  );
+}));

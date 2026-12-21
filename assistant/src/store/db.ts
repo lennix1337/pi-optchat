@@ -20,6 +20,10 @@ export const RESTORE_HOLDS_TABLE = 'CREATE TABLE IF NOT EXISTS restore_holds (pr
  */
 export const TASK_CREATION_SQL = "SELECT payload FROM events WHERE profile = ? AND json_extract(payload, '$.event.taskId') = ? AND json_extract(payload, '$.operation') = 'create' LIMIT 1";
 export const TASK_CREATION_INDEX = "CREATE INDEX IF NOT EXISTS events_task_creation ON events (profile, json_extract(payload, '$.event.taskId')) WHERE json_extract(payload, '$.operation') = 'create'";
+export const TASK_ACTIVE_PREDICATE = "json_extract(snapshot, '$.status') IN ('queued', 'working')";
+export const TASK_OPEN_PREDICATE = "json_extract(snapshot, '$.status') IN ('suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'failed')";
+export const TASK_ACTIVE_INDEX = `CREATE INDEX IF NOT EXISTS tasks_active ON tasks (profile, id) WHERE ${TASK_ACTIVE_PREDICATE}`;
+export const TASK_OPEN_INDEX = `CREATE INDEX IF NOT EXISTS tasks_open ON tasks (profile, id) WHERE ${TASK_OPEN_PREDICATE}`;
 /** Restore runs this on the snapshot's task database: every task revision that was queued or working is held. */
 export const RESTORE_HOLDS_FENCE = "INSERT OR REPLACE INTO restore_holds (profile, task_id, revision) SELECT profile, id, json_extract(snapshot, '$.revision') FROM tasks WHERE json_extract(snapshot, '$.status') IN ('queued', 'working')";
 
@@ -46,6 +50,8 @@ export class TaskStore {
         if (!this.db.prepare('SELECT id FROM task_store_identity LIMIT 1').get()) this.db.prepare('INSERT INTO task_store_identity VALUES (?)').run(randomUUID());
         this.db.exec(RESTORE_HOLDS_TABLE);
         this.db.exec(TASK_CREATION_INDEX);
+        this.db.exec(TASK_ACTIVE_INDEX);
+        this.db.exec(TASK_OPEN_INDEX);
         this.db.exec('COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     } catch (error) { this.db.close(); throw error; }
@@ -97,13 +103,19 @@ export class TaskStore {
     const row = this.taskRow('SELECT snapshot FROM tasks WHERE profile = ? AND id = ?', taskId);
     return row ? parseTask(JSON.parse(String(row.snapshot))) : null;
   }
-  list(cursor: string | null = null, limit = 50): TaskPage {
+  private listPage(cursor: string | null, limit: number, filter = ''): TaskPage {
     this.checkLimit(limit);
     if (cursor !== null && (typeof cursor !== 'string' || !cursor.length)) throw new TypeError('Invalid task cursor');
-    const rows = this.db.prepare('SELECT snapshot FROM tasks WHERE profile = ? AND (? IS NULL OR id > ?) ORDER BY id LIMIT ?').all(this.profileId, cursor, cursor, limit + 1);
+    const extra = filter ? ` AND ${filter}` : '';
+    const rows = cursor === null
+      ? this.db.prepare(`SELECT snapshot FROM tasks WHERE profile = ?${extra} ORDER BY id LIMIT ?`).all(this.profileId, limit + 1)
+      : this.db.prepare(`SELECT snapshot FROM tasks WHERE profile = ?${extra} AND id > ? ORDER BY id LIMIT ?`).all(this.profileId, cursor, limit + 1);
     const tasks = rows.slice(0, limit).map(row => parseTask(JSON.parse(String(row.snapshot))));
     return { tasks, nextCursor: rows.length > limit ? tasks[tasks.length - 1].taskId : null };
   }
+  list(cursor: string | null = null, limit = 50): TaskPage { return this.listPage(cursor, limit); }
+  listActive(cursor: string | null = null, limit = 50): TaskPage { return this.listPage(cursor, limit, TASK_ACTIVE_PREDICATE); }
+  listOpen(cursor: string | null = null, limit = 50): TaskPage { return this.listPage(cursor, limit, TASK_OPEN_PREDICATE); }
   events(afterSequence = 0, limit = 50): StoredEvent[] {
     this.checkLimit(limit);
     if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new TypeError('Invalid event cursor');

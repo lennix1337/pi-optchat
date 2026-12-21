@@ -173,9 +173,9 @@ test('one task the executor cannot prepare fails visibly; the other tasks still 
 
 test('a failing pass is reported and the executor keeps running, instead of stopping for every task', async () => fixture(async f => {
   const executor = await f.executor(async () => ({ kind: 'draft', text: 'pronto' }));
-  const list = f.store.list.bind(f.store);
+  const listActive = f.store.listActive.bind(f.store);
   let failures = 1;
-  f.store.list = (cursor, limit) => { if (failures-- > 0) throw new Error('database is locked'); return list(cursor, limit); };
+  f.store.listActive = (cursor, limit) => { if (failures-- > 0) throw new Error('database is locked'); return listActive(cursor, limit); };
   const errors: string[] = [];
   executor.start(error => errors.push(error.message));
   f.create('after', 'Depois da falha');
@@ -289,4 +289,25 @@ test('an operator cancel during generation wins over the late result', async () 
   finish(); await pass;
   assert.equal(f.store.get('cancel')!.status, 'cancelled');
   assert.doesNotMatch(f.notes('cancel').join('\n'), /tarde/);
+}));
+
+test('queued tasks behind 2,000+ resolved rows are picked up on the first tick', async () => fixture(async f => {
+  const raw = new DatabaseSync(join(f.dir, 'tasks.sqlite'));
+  try {
+    raw.exec('BEGIN IMMEDIATE');
+    const insert = raw.prepare('INSERT INTO tasks (profile, id, snapshot) VALUES (?, ?, ?)');
+    for (let i = 0; i < 2100; i++) {
+      const id = `0000-resolved-${String(i).padStart(4, '0')}`;
+      insert.run(PROFILE, id, JSON.stringify({
+        version: 1, profileId: PROFILE, taskId: id, title: `Resolved ${i}`, status: 'resolved',
+        verification: 'not_verified', revision: 2, inputRevision: 1, sourceEventId: `src-${id}`,
+      }));
+    }
+    raw.exec('COMMIT');
+  } finally { raw.close(); }
+  f.create('z-queued-tail', 'Tarefa na cauda');
+  const executor = await f.executor(async () => ({ kind: 'draft', text: 'pronto na primeira passada' }));
+  await executor.tick();
+  assert.equal(f.store.get('z-queued-tail')!.status, 'ready_for_review');
+  assert.match(f.notes('z-queued-tail').at(-1)!, /pronto na primeira passada$/);
 }));

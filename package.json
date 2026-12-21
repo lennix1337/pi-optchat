@@ -16,6 +16,7 @@
     "lint:comments": "node scripts/lint-comments.mjs",
     "verify": "node scripts/verify.mjs",
     "test": "node scripts/verify.mjs --test-only",
+    "test:mjs": "node scripts/test-mjs.mjs",
     "test:one": "node --experimental-transform-types --no-warnings --import ./test/support.ts --test",
     "test:pi-compat": "node --import tsx --test test/pi-runtime-compat.test.mjs",
     "bot:smoke": "node --experimental-transform-types --no-warnings scripts/bot-smoke.mjs",
