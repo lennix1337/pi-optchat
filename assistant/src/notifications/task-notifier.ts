@@ -56,7 +56,7 @@ export class TaskNotifier {
         }
         cursor = stored.event.sequence;
       }
-      center.setCursor(name, cursor);
+      if (page.length > 0) center.setCursor(name, cursor);
       if (page.length < PAGE) break;
     }
     await center.deliver(channel, transport);

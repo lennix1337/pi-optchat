@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createNotificationCenter, type DeliveredNotification } from '../src/notifications/center.ts';
 import { withDir } from './runtime-support.ts';
 
@@ -158,4 +159,25 @@ test('a crash between transport acceptance and recording stays uncertain without
     assert.equal(reopened.list()[0].state, 'uncertain');
     assert.equal(reopened.list()[0].reason, 'dispatch_in_flight');
   } finally { reopened.close(); }
+}));
+
+test('deliver query uses notifications_channel_state_seq index on new and existing databases', () => withDir('notify-index-', async dir => {
+  const dbPath = join(dir, 'notifications.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE notification_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, changed INTEGER NOT NULL);
+      CREATE TABLE notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, category TEXT NOT NULL,
+        ref TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, accepted INTEGER, read INTEGER,
+        UNIQUE (id, channel));
+      INSERT INTO notifications (id, channel, category, ref, state, created) VALUES ('old-1', 'local', 'task_finished', 'task-1', 'read', 1);`);
+  } finally { legacy.close(); }
+  const c = center(dir);
+  const raw = new DatabaseSync(dbPath);
+  try {
+    const plan = raw.prepare("EXPLAIN QUERY PLAN SELECT * FROM notifications WHERE channel = ? AND state = 'pending' ORDER BY seq LIMIT ?").all('local', 50) as Array<{ detail: string }>;
+    assert.ok(plan.some(row => row.detail.includes('SEARCH notifications USING INDEX notifications_channel_state_seq')), `expected index search, got: ${JSON.stringify(plan)}`);
+    assert.ok(plan.every(row => !row.detail.includes('SCAN notifications')), `unexpected full table scan: ${JSON.stringify(plan)}`);
+    assert.equal(c.list().length, 1);
+  } finally { raw.close(); c.close(); }
 }));
