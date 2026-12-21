@@ -6,7 +6,7 @@ import { startInspection, stopInspection } from './inspection.js';
 import { focusOnTransition } from './focus.js';
 import { createTechnicalDetails, formatActor, formatCapability, formatRevision, formatSourceKind } from './format.js';
 import { announceStatus } from './live-region.js';
-import { bulkActionForTask, bulkBatch, nextCardIndex, resolveKeyAction, summarizeSelection } from './triage.js';
+import { bulkActionForTask, bulkBatch, filterVisibleTasks, formatSearchErrorDescription, formatSearchStatus, nextCardIndex, resolveKeyAction, statusFilterParam, summarizeSelection } from './triage.js';
 
 const $ = selector => document.querySelector(selector);
 let state;
@@ -36,6 +36,9 @@ let searchResults = null;
 let searchTimer;
 let searchController;
 let searchLoading = false;
+let searchLoadingMore = false;
+let searchError = null;
+let lastAnnouncedSearchStatus = '';
 let lastVisibleEligible = [];
 let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
 
@@ -186,7 +189,7 @@ function activateView(view, { focus = true } = {}) {
 function signedOut() {
   clearTimeout(timer); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
   state = undefined; csrf = undefined; prompts.clear(); selectedIds.clear();
-  searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  searchQuery = ''; searchResults = null; searchLoading = false; searchLoadingMore = false; searchError = null; lastAnnouncedSearchStatus = ''; lastVisibleEligible = [];
   setupGeneration++; initializedViews.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
@@ -204,7 +207,7 @@ function signedOut() {
   $('#attention-count').textContent = '0'; updateFilterSummary('0');
   $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
   $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
-  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
+  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#search-status').classList.remove('search-status-error'); $('#bulk-bar').hidden = true;
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -220,8 +223,8 @@ async function start(session) {
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
   selectedIds.clear();
-  searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
-  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
+  searchQuery = ''; searchResults = null; searchLoading = false; searchLoadingMore = false; searchError = null; lastAnnouncedSearchStatus = ''; lastVisibleEligible = [];
+  $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#search-status').classList.remove('search-status-error'); $('#bulk-bar').hidden = true;
   $('#create-form button').disabled = uncertain();
   if (uncertain()) showUncertainNotice();
   await sync(true);
@@ -362,7 +365,9 @@ function updateBulkBar(summary) {
 }
 function render() {
   if (!state) return;
-  const searchKey = searchQuery ? `${searchQuery}:${searchLoading}:${searchResults?.ids.join(',') ?? ''}:${searchResults?.nextCursor ?? ''}` : '';
+  const searchKey = searchQuery
+    ? `${searchQuery}:${searchLoading}:${searchLoadingMore}:${searchError ? `${searchError.filter}:${searchError.cursor ?? ''}` : ''}:${searchResults?.filter ?? ''}:${searchResults?.ids.join(',') ?? ''}:${searchResults?.nextCursor ?? ''}`
+    : '';
   const key = `${state.revision}:${filter}:${$('#channel').value}:${$('#project').value}:${uncertain()}:${mutationPending}:${lifecycle.cursor}:${queue.pending().map(item => item.id).join()}:${[...archive.names].join()}:${[...selectedIds].sort().join()}:${searchKey}:${$('#setup').hidden}`;
   if (key === renderedKey) return;
   renderedKey = key;
@@ -380,16 +385,33 @@ function render() {
   const sourceTasks = searchQuery
     ? (searchResults ? searchResults.ids.map(id => state.tasks.get(id)).filter(Boolean) : [])
     : tasks;
-  const visible = sourceTasks.filter(task => {
-    if (project && state.projects.get(task.taskId) !== project) return false;
-    if (selected && state.channels.get(task.taskId) !== selected) return false;
-    if (!searchQuery && !selected && archive.has(state.channels.get(task.taskId))) return false;
-    if (searchQuery) return true;
-    if (filter === 'attention') return attention(task);
-    if (filter === 'active') return ['queued', 'working'].includes(task.status);
-    if (filter === 'archive') return task.status === 'resolved';
-    return task.status !== 'resolved';
+  const visible = filterVisibleTasks(sourceTasks, {
+    filter,
+    project,
+    channel: selected,
+    projects: state.projects,
+    channels: state.channels,
+    archivedChannels: archive,
   }).sort((a, b) => Number(attention(b)) - Number(attention(a)) || updated(b) - updated(a) || a.title.localeCompare(b.title, 'pt-BR'));
+  const searchStatusNode = $('#search-status');
+  const searchStatus = formatSearchStatus({
+    query: searchQuery,
+    filterLabel: FILTER_LABELS[filter] ?? 'Tarefas',
+    loading: searchLoading,
+    loadingMore: searchLoadingMore,
+    error: Boolean(searchError),
+    visibleCount: visible.length,
+    serverCount: searchResults?.ids.length ?? 0,
+    hasMore: Boolean(searchResults?.nextCursor),
+  });
+  searchStatusNode.textContent = searchStatus.text;
+  searchStatusNode.classList.toggle('search-status-error', searchStatus.isError);
+  if (!searchQuery) {
+    lastAnnouncedSearchStatus = '';
+  } else if (!searchLoading && searchStatus.text && searchStatus.text !== lastAnnouncedSearchStatus) {
+    lastAnnouncedSearchStatus = searchStatus.text;
+    announceStatus(searchStatus.text, { politeness: 'polite' });
+  }
   const eligibleIds = new Set(visible.filter(task => bulkActionForTask(task) !== null).map(task => task.taskId));
   for (const id of [...selectedIds]) {
     if (!eligibleIds.has(id)) selectedIds.delete(id);
@@ -430,7 +452,31 @@ function render() {
       }
     }
   }
-  if (!visible.length) {
+  if (searchQuery && searchError) {
+    const errorCard = el('div', undefined, 'search-error');
+    errorCard.setAttribute('role', 'status');
+    const description = formatSearchErrorDescription({
+      query: searchQuery,
+      filterLabel: FILTER_LABELS[filter] ?? 'Tarefas',
+      project,
+      channelLabel: selected ? subjectLabel(selected) : '',
+    });
+    const actionsRow = el('div', undefined, 'search-error-actions');
+    const retryButton = el('button', 'Tentar novamente', 'primary');
+    retryButton.type = 'button';
+    retryButton.dataset.focusKey = 'search-retry';
+    retryButton.addEventListener('click', () => {
+      const retryCursor = searchError?.cursor ?? null;
+      void runSearch(searchQuery, retryCursor);
+    });
+    const clearButton = el('button', 'Limpar busca');
+    clearButton.type = 'button';
+    clearButton.dataset.focusKey = 'search-clear-error';
+    clearButton.addEventListener('click', () => clearSearch(true));
+    actionsRow.append(retryButton, clearButton);
+    errorCard.append(el('h2', 'Não foi possível buscar tarefas agora.'), el('p', description), actionsRow);
+    list.append(errorCard);
+  } else if (!visible.length) {
     const empty = el('div', undefined, 'empty');
     if (searchQuery) {
       empty.append(
@@ -444,13 +490,13 @@ function render() {
   }
   if (focusInsideList && !(active.isConnected && document.activeElement === active && !active.disabled)) {
     const replacementCard = focusedTaskId ? [...list.children].find(node => node.dataset?.taskId === focusedTaskId) : null;
-    const replacementControl = findByFocusKey(replacementCard, focusedKey);
-    focusOnTransition({ target: [replacementControl, replacementCard], fallback: list });
+    const replacementControl = replacementCard ? findByFocusKey(replacementCard, focusedKey) : findByFocusKey(list, focusedKey);
+    focusOnTransition({ target: [replacementControl, replacementCard, list.querySelector('.task')], fallback: list });
     if (replacementControl && document.activeElement === replacementControl && selection && typeof replacementControl.setSelectionRange === 'function') {
       replacementControl.setSelectionRange(selection[0], selection[1]);
     }
   }
-  const hasMore = searchQuery ? Boolean(searchResults?.nextCursor) : Boolean(lifecycle.cursor);
+  const hasMore = searchQuery ? Boolean(searchResults?.nextCursor && !searchError) : Boolean(lifecycle.cursor);
   $('#more').hidden = !hasMore;
   $('#more').disabled = syncing || searchLoading;
 }
@@ -933,44 +979,46 @@ async function runSearch(queryText, cursor = null) {
     clearSearch(false);
     return;
   }
+  const requestFilter = filter;
   if (!cursor) {
     searchController?.abort();
     searchController = new AbortController();
+    searchResults = null;
   }
   const controller = searchController;
   searchQuery = trimmed;
   searchLoading = true;
+  searchLoadingMore = Boolean(cursor);
+  searchError = null;
+  lastAnnouncedSearchStatus = '';
   $('#search-clear').hidden = false;
-  $('#search-status').textContent = cursor ? 'Carregando mais resultados…' : 'Buscando…';
   renderedKey = undefined;
   render();
   try {
-    const params = new URLSearchParams({ limit: '100', q: trimmed });
+    const params = new URLSearchParams({ limit: '100', q: trimmed, status: statusFilterParam(requestFilter) });
     if (cursor) params.set('cursor', cursor);
     const page = await request(`/web/api/tasks?${params.toString()}`, undefined, { signal: controller?.signal });
-    if (!state || searchQuery !== trimmed) return;
+    if (!state || searchQuery !== trimmed || filter !== requestFilter) return;
     for (const task of page.tasks) state.upsert(task);
     state.seedChannels(page.channels);
-    const ids = cursor && searchResults?.query === trimmed ? [...searchResults.ids] : [];
+    const ids = cursor && searchResults?.query === trimmed && searchResults?.filter === requestFilter ? [...searchResults.ids] : [];
     const seen = new Set(ids);
     for (const task of page.tasks) {
       if (!seen.has(task.taskId)) { ids.push(task.taskId); seen.add(task.taskId); }
     }
-    searchResults = { query: trimmed, ids, nextCursor: page.nextCursor };
+    searchResults = { query: trimmed, filter: requestFilter, ids, nextCursor: page.nextCursor };
     searchLoading = false;
-    const count = ids.length;
-    const message = count
-      ? `${count} ${count === 1 ? 'tarefa encontrada' : 'tarefas encontradas'}${page.nextCursor ? ' (há mais páginas)' : ''}.`
-      : `Nenhuma tarefa encontrada para “${trimmed}”.`;
-    $('#search-status').textContent = message;
-    announceStatus(message, { politeness: 'polite' });
+    searchLoadingMore = false;
+    searchError = null;
     renderedKey = undefined;
     render();
   } catch (error) {
-    if (error.name === 'AbortError') return;
+    if (controller?.signal.aborted || error.name === 'AbortError') return;
+    if (!state || searchQuery !== trimmed || filter !== requestFilter) return;
     searchLoading = false;
+    searchLoadingMore = false;
     if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); return; }
-    $('#search-status').textContent = 'Não foi possível buscar agora.';
+    searchError = { query: trimmed, filter: requestFilter, cursor };
     renderedKey = undefined;
     render();
   }
@@ -983,9 +1031,13 @@ function clearSearch(restoreFocus = false) {
   searchQuery = '';
   searchResults = null;
   searchLoading = false;
+  searchLoadingMore = false;
+  searchError = null;
+  lastAnnouncedSearchStatus = '';
   $('#search').value = '';
   $('#search-clear').hidden = true;
   $('#search-status').textContent = '';
+  $('#search-status').classList.remove('search-status-error');
   renderedKey = undefined;
   render();
   if (hadSearch) announceStatus('Busca limpa. Vista ativa restaurada.', { politeness: 'polite' });
@@ -1064,8 +1116,11 @@ function updateFilters() {
 $('#filters').addEventListener('click', event => {
   const button = event.target.closest('[data-filter]'); if (!button) return;
   filter = button.dataset.filter; updateFilters();
-  if (searchQuery) clearSearch(false);
-  else render();
+  const activeQuery = $('#search').value.trim() || searchQuery;
+  if (activeQuery) {
+    clearTimeout(searchTimer);
+    void runSearch(activeQuery);
+  } else render();
 });
 window.addEventListener('storage', event => {
   if (!state || (event.key !== null && event.key !== lifecycle.key)) return;
