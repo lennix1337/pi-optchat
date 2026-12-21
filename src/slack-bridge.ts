@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, jobIdsOf, kindOf, type MessageKind } from './message-kind.ts';
+import { shellDigest } from './shell-digest.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
@@ -228,9 +229,19 @@ export function wakeChannel(messages: readonly AgentMessage[]): string | null | 
   return projectOf(...delivering.map(call => JSON.stringify(call.arguments))) ?? null;
 }
 
-export function finalText(messages: readonly AgentMessage[]): string {
+function rawFinalText(messages: readonly AgentMessage[]): string {
   const last = [...messages].reverse().find(m => m.role === 'assistant');
-  return last ? withoutCompactionBlocks(textContent(last.content, false)) : '';
+  return last ? textContent(last.content, false) : '';
+}
+
+export function finalText(messages: readonly AgentMessage[]): string {
+  return withoutCompactionBlocks(rawFinalText(messages));
+}
+
+/** The final reply was written as a memory line: finalText drops it, so the run needs a rewrite, not an empty answer. */
+export function memoryShapedFinal(messages: readonly AgentMessage[]): boolean {
+  const raw = rawFinalText(messages).trim();
+  return raw !== '' && finalText(messages) === '' && memoryShapedReply(raw);
 }
 
 
@@ -847,8 +858,8 @@ export class SlackBridge {
     if ((kind !== 'worker' && kind !== 'shell') || !this.options.mirrorJobs?.() || this.mirrored.has(text)) return;
     this.mirrored.add(text);
     if (this.mirrored.size > REPORTS_KEPT) this.mirrored.delete(this.mirrored.values().next().value!);
-    const body = text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text;
-    void this.publish(`\u{1F916} ${body}`, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
+    const body = kind === 'shell' ? shellDigest(text) : `\u{1F916} ${text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text}`;
+    void this.publish(body, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
@@ -1050,7 +1061,8 @@ export class SlackBridge {
           reply = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      await this.answer(answering, reply || failure(messages, this.options.restarting?.()) || EMPTY_RUN, true);
+      const fallback = failure(messages, this.options.restarting?.()) || (machineOnly ? '' : EMPTY_RUN);
+      if (reply || fallback) await this.answer(answering, reply || fallback, true);
       return;
     }
     if (!waking) {
