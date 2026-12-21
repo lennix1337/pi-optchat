@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, taskDirectory, type AgentTiming } from '../src/agents.ts';
 import { HANDOFF_MAX_BYTES, HandoffTooLarge } from '../src/handoff-envelope.ts';
+import { addCommitment, readCommitments, registerCommitments, updateCommitment } from '../src/commitments.ts';
 import { STEERABLE } from '../src/prompts.ts';
 import type { Settings } from '../src/settings.ts';
 import { Memory, PAGE } from '../src/memory.ts';
@@ -26,6 +28,135 @@ async function until(condition: () => boolean) {
   const deadline = Date.now() + 10000;
   while (!condition()) { if (Date.now() > deadline) throw new Error('Timed out'); await new Promise(r => setTimeout(r, 10)); }
 }
+
+async function commitmentWorkers(t: TestContext, controls: { open?: (cwd: string) => Promise<void>; quotaBlock?: () => number | undefined } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-spawn-link-'));
+  const memory = new Memory(dir, async input => input.source, () => {});
+  const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+  const prompts: ReturnType<typeof readCommitments>[] = [], reports: string[] = [], warnings: string[] = [];
+  runtime.registerProvider('optchat-test', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [{ id: 'child', name: 'Synthetic child', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple(model) {
+      prompts.push(readCommitments(dir));
+      const stream = createAssistantMessageEventStream();
+      const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: 'Finished, without close evidence.' }],
+        api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: 'stop', usage: emptyUsage() };
+      stream.push({ type: 'done', reason: 'stop', message }); stream.end();
+      return stream;
+    },
+  });
+  const commitments = registerCommitments({ registerTool() {}, on() {} } as never, () => ({ dir, sourceExists: () => true }));
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
+    async text => { reports.push(text); }, text => warnings.push(text), dir, {
+      settings: nested, onRunEnd: commitments.runEnded, quotaBlock: controls.quotaBlock,
+      async createSession(options) {
+        if (options?.cwd) await controls.open?.(options.cwd);
+        return createAgentSession({ ...options, modelRuntime: runtime });
+      },
+    });
+  t.after(async () => { await children.close(); await memory.close(); removeDir(dir); });
+  return { dir, children, prompts, reports, warnings };
+}
+
+test('spawn links the commitment before the first prompt and the real worker end updates only that item', async t => {
+  const { dir, children, prompts, reports, warnings } = await commitmentWorkers(t);
+  const linked = addCommitment(dir, { text: 'Do the work', source: '0', links: { prs: ['owner/repo#1'], next: 'Inspect evidence' } });
+  const unrelated = addCommitment(dir, { text: 'Unrelated', source: '0' });
+  const started: string[] = [];
+  await children.start([{ task: 'Do the work', commitmentId: linked.id }], dir, undefined, undefined, ids => {
+    started.push(...ids);
+    assert.deepEqual(readCommitments(dir).find(c => c.id === linked.id)?.links?.runs, ids);
+  });
+  await until(() => reports.length === 1);
+  assert.deepEqual(prompts[0].find(c => c.id === linked.id)?.links?.runs, started);
+  const [updated, untouched] = readCommitments(dir);
+  assert.equal(updated.notes.at(-1)?.text, `worker run ${started[0]} completed`);
+  assert.equal(updated.status, 'open');
+  assert.equal(updated.evidence, undefined);
+  assert.equal(updated.next, 'Inspect evidence');
+  assert.deepEqual(updated.links?.prs, ['owner/repo#1']);
+  assert.deepEqual(untouched, unrelated);
+  await children.start([{ task: 'No commitment' }], dir);
+  await until(() => reports.length === 2);
+  assert.deepEqual(readCommitments(dir), [updated, untouched]);
+  assert.deepEqual(warnings, []);
+});
+
+test('spawn rejects unknown and closed commitments before any session opens', async t => {
+  let opens = 0;
+  const { dir, children, prompts } = await commitmentWorkers(t, { async open() { opens++; } });
+  const item = addCommitment(dir, { text: 'Closed task', source: '0' });
+  updateCommitment(dir, { id: item.id, status: 'dropped', evidence: 'operator: "drop this task"' }, Date.now(), () => true);
+  await assert.rejects(children.start([{ task: 'valid task' }, { task: 'bad ID', commitmentId: 'c_missing' }], dir), /No commitment c_missing/);
+  await assert.rejects(children.start([{ task: 'closed', commitmentId: item.id }], dir), /already dropped/);
+  assert.equal(opens, 0);
+  assert.deepEqual(prompts, []);
+  assert.equal(children.history.records.size, 0);
+});
+
+test('a batch failure before spawn acceptance leaves no run link or provider prompt', async t => {
+  const { dir, children, prompts } = await commitmentWorkers(t, { async open(cwd) { if (cwd.endsWith('fail')) throw new Error('synthetic open failure'); } });
+  const fail = join(dir, 'fail');
+  mkdirSync(fail);
+  const item = addCommitment(dir, { text: 'Do the work', source: '0' });
+  await assert.rejects(children.start([{ task: 'first', commitmentId: item.id }, { task: 'second', cwd: fail }], dir), /synthetic open failure/);
+  assert.deepEqual(readCommitments(dir), [item]);
+  assert.deepEqual(prompts, []);
+});
+
+test('spawn rechecks a commitment closed while a worker session opens', async t => {
+  const opening = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const { dir, children, prompts } = await commitmentWorkers(t, { async open() { opening.resolve(); await release.promise; } });
+  const item = addCommitment(dir, { text: 'Do the work', source: '0' });
+  const spawn = children.start([{ task: 'first', commitmentId: item.id }], dir);
+  let dropped;
+  try {
+    await Promise.race([opening.promise, spawn]);
+    dropped = updateCommitment(dir, { id: item.id, status: 'dropped', evidence: 'operator: "drop this task"' }, Date.now(), () => true);
+  } finally { release.resolve(); }
+  await assert.rejects(spawn, /already dropped/);
+  assert.deepEqual(readCommitments(dir), [dropped]);
+  assert.deepEqual(prompts, []);
+});
+
+test('a quota-queued spawn is linked at acceptance and blocks a duplicate', async t => {
+  const { dir, children, prompts } = await commitmentWorkers(t, { quotaBlock: () => Date.now() + 60_000 });
+  const item = addCommitment(dir, { text: 'Do the work', source: '0' });
+  const [id] = await children.spawn([{ task: 'queued', commitmentId: item.id }], dir);
+  assert.equal(children.info(id)?.parked?.queued, true);
+  assert.deepEqual(readCommitments(dir)[0].links?.runs, [id]);
+  await assert.rejects(children.spawn([{ task: 'duplicate', commitmentId: item.id }], dir), new RegExp(`tell ${id}\\b`));
+  assert.deepEqual(prompts, []);
+});
+
+test('concurrent spawns in distinct Git worktrees reserve one run per commitment', async t => {
+  const opening = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const { dir, children, prompts } = await commitmentWorkers(t, { async open(cwd) {
+    if (cwd === first) { opening.resolve(); await release.promise; }
+  } });
+  const repo = join(dir, 'repo'), first = join(dir, 'first'), second = join(dir, 'second');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  mkdirSync(repo);
+  git('init');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'fixture');
+  git('worktree', 'add', '--detach', first);
+  git('worktree', 'add', '--detach', second);
+  const linked = addCommitment(dir, { text: 'One run', source: '0' });
+  const contract = 'Goal: Implement the work.\nAcceptance: Correct behavior.\nEvidence: A test.\nAuthority: The test worktree.';
+  const one = children.spawn([{ task: contract, cwd: first, kind: 'code', commitmentId: linked.id }], dir);
+  let duplicate: unknown;
+  try {
+    await Promise.race([opening.promise, one]);
+    duplicate = await children.spawn([{ task: contract, cwd: second, kind: 'code', commitmentId: linked.id }], dir).catch((error: unknown) => error);
+  } finally { release.resolve(); }
+  const [id] = await one;
+  await until(() => !children.active);
+  assert.equal(prompts.length, 1, `both worktrees launched: ${JSON.stringify(duplicate)}`);
+  assert.ok(duplicate instanceof Error);
+  assert.match(duplicate.message, new RegExp(`tell ${id}\\b`));
+  assert.deepEqual(readCommitments(dir)[0].links?.runs, [id]);
+});
 
 test('by default (Group subagent reports off), real SDK children stream, deliver independently, acknowledge steering, stop, and retain profile-local history/usage', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-agents-'));

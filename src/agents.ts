@@ -39,6 +39,7 @@ import { OutputContext, outputReadTool } from './output-context.ts';
 import { PerformanceMetrics, registerPerformance, performanceTool } from './performance.ts';
 import { focusedChildView } from './child-context.ts';
 import { childToolSchemas } from './child-resources.ts';
+import { linkSpawnedRuns, readSpawnCommitments } from './commitments.ts';
 import { HANDOFF_MAX_BYTES, checkHandoffSummary } from './handoff-envelope.ts';
 import { reportAppendix, workCheckout, worktreeOf } from './crew-accept.ts';
 import { routerReport } from './router-mode.ts';
@@ -167,7 +168,7 @@ export function specialistMemoryTool(crew: () => Crew, project: Specialist, tran
  * `patrol`: a read-only worker of the project (see patrol.ts), started by the heartbeat only; its report is recorded, never delivered, unless it fails.
  * `mcp`: explicit opt-in/out for external MCP servers (plan/mechanical skip `mcp` by default).
  */
-export interface SpawnTask { task: string; cwd?: string; kind?: WorkerKind; project?: Specialist; model?: string; peer?: string; patrol?: boolean; mcp?: boolean }
+export interface SpawnTask { task: string; cwd?: string; kind?: WorkerKind; project?: Specialist; model?: string; peer?: string; patrol?: boolean; mcp?: boolean; commitmentId?: string }
 /** Why `task` may not pair with its `peer` (undefined: it may): only two of the main agent's contract workers of one project, each with no other peer. */
 export function peerRefusal(records: ReadonlyMap<string, RunInfo>, task: SpawnTask, project: string | undefined) {
   const id = task.peer;
@@ -281,6 +282,8 @@ export class Children {
   private readonly peerTools = new Map<string, () => void>();
   /** Peers named by spawns still launching, so two concurrent spawns cannot pair the same worker. */
   private readonly pairing = new Set<string>();
+  /** Covers session opening, before a linked run is visible in history. */
+  private readonly commitmentReservations = new Map<string, string>();
   /** Workers waiting for their account's quota: when each is tried again. */
   private readonly parkTimers = new Map<string, unknown>();
   private readonly parkGeneration = new Map<string, number>();
@@ -573,35 +576,51 @@ export class Children {
     if (depth > subagentLevels) throw new Error(`Delegation depth limit reached: this profile allows ${subagentLevels} level${subagentLevels === 1 ? '' : 's'} of subagents.`);
     if (this.closing) throw new Error('Profile is closing.');
     const slot = this.admit(parentId, tasks.length);
-    try { this.checkWorkers(tasks, cwd, parentId, replay); } catch (error) { slot.profile.release(); slot.own?.release(); throw error; }
-    const peers = tasks.flatMap(task => task.peer ?? []);
-    for (const peer of peers) this.pairing.add(peer);
+    let reserved: ReturnType<Children['reserveCommitments']>, peers: string[] = [];
     let launched: LiveRun[], views: string[], specialists: Specialist[], queued: QueuedTask[] = [];
     try {
+      reserved = this.reserveCommitments(tasks, parentId === undefined && !connected);
+      this.checkWorkers(tasks, cwd, parentId, replay);
+      peers = tasks.flatMap(task => task.peer ?? []);
+      for (const peer of peers) this.pairing.add(peer);
       const renderingAt = performance.now();
       const allModels = tasks.map(task => this.modelOf(task));
       specialists = connected ? [] : this.ensureSpecialists(tasks, cwd);
-
-      const resets = allModels.map((chosen, i) => replay !== undefined || parentId !== undefined || connected || tasks[i].peer !== undefined ? undefined : this.options.quotaBlock?.(chosen.selected.provider, chosen.selected.model));
-      for (const [i, reset] of resets.entries()) {
-        if (reset === undefined) continue;
-        const { selected } = allModels[i];
-        const model = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking })
-          .map(route => route.split('/')).filter(parts => parts.length >= 2)
-          .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
-        if (model) { allModels[i] = { selected: { ...selected, provider: model.provider }, model }; resets[i] = undefined; }
-      }
-      const ready = tasks.flatMap((task, i) => resets[i] === undefined ? [i] : []);
-      queued = tasks.flatMap((task, i) => resets[i] === undefined ? [] : [this.queue(task, allModels[i].selected, cwd, depth, parkUntil(this.now(), 0, resets[i]))]);
+      const resets = this.quotaResets(tasks, allModels, replay === undefined && parentId === undefined && !connected);
+      const ready = tasks.flatMap((_task, i) => resets[i] === undefined ? [i] : []);
+      const queue = (i: number, id?: string) => this.queue(tasks[i], allModels[i].selected, cwd, depth, parkUntil(this.now(), 0, resets[i]), id);
+      const waiting = tasks.flatMap((_task, i) => resets[i] === undefined ? [] : [i]);
+      if (!reserved) queued = waiting.map(i => queue(i));
       const run = ready.map(i => tasks[i]), models = ready.map(i => allModels[i]);
       views = this.viewsOf(run, models, cwd, connected);
       this.timed('view', undefined, renderingAt, views.reduce((sum, view) => sum + view.length, 0));
-      launched = run.length ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids: replay === undefined ? undefined : [replay], slot: slot.profile })) : [];
-      for (const live of launched) if (live.info.peer) this.pair(live.info.id, live.info.peer.id);
-    } finally { slot.profile.release(); slot.own?.release(); for (const peer of peers) this.pairing.delete(peer); }
+      const pair = (opened: LiveRun[]) => { for (const live of opened) if (live.info.peer) this.pair(live.info.id, live.info.peer.id); };
+      const reservation = reserved;
+      const accept = reservation ? (opened: LiveRun[]) => {
+        queued = this.acceptCommitmentRuns(reservation.links, waiting.map(i => reservation.ids[i]), () => {
+          const pending = waiting.map(i => queue(i, reservation.ids[i]));
+          pair(opened);
+          return pending;
+        });
+      } : undefined;
+      const ids = reservation ? ready.map(i => reservation.ids[i]) : replay === undefined ? undefined : [replay];
+      launched = run.length || accept ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot: slot.profile, accept })) : [];
+      if (!accept) pair(launched);
+    } finally {
+      slot.profile.release(); slot.own?.release();
+      for (const peer of peers) this.pairing.delete(peer);
+      for (const link of reserved?.links ?? []) this.commitmentReservations.delete(link.commitmentId);
+    }
 
-    const batch = groupReports && !connected ? { ids: launched.map(c => c.info.id), reports: new Map<string, string>() } : undefined;
-    onLaunch?.(launched.map(c => c.info.id));
+    const ids = launched.map(c => c.info.id), grouped = groupReports && !connected;
+    onLaunch?.(ids);
+    this.executeBatch(launched, views, grouped ? { ids, reports: new Map<string, string>() } : undefined);
+    this.changed();
+    this.watch();
+    for (const item of queued) this.arm(item.id);
+    return { ids, grouped, specialists, models: launched.map(c => c.info.model), queued };
+  }
+  private executeBatch(launched: LiveRun[], views: string[], batch: LiveRun['batch']) {
     for (const [i, live] of launched.entries()) {
       live.batch = batch;
       const work = this.execute(live, `${views[i]}\n\n${live.info.kind ? `Working directory: ${live.info.cwd.replace(/\\/g, '/')}\nYour model: ${live.info.model} (thinking ${live.info.thinking}).\n\n` : ''}Your task:\n${live.info.task}`).catch(error => this.warn(`Subagent completion failed: ${String(error)}`))
@@ -609,10 +628,47 @@ export class Children {
       this.completions.add(work);
       live.completion = work;
     }
-    this.changed();
-    this.watch();
-    for (const item of queued) this.arm(item.id);
-    return { ids: launched.map(c => c.info.id), grouped: batch !== undefined, specialists, models: launched.map(c => c.info.model), queued };
+  }
+  private reserveCommitments(tasks: SpawnTask[], allowed: boolean) {
+    if (!tasks.some(task => task.commitmentId !== undefined)) return undefined;
+    if (!allowed) throw new Error('Only the main agent can link a spawn to a commitment.');
+    const ids = tasks.map(() => randomUUID().slice(0, 8));
+    const links = tasks.flatMap(({ commitmentId }, i) => commitmentId === undefined ? [] : [{ commitmentId, runId: ids[i] }]);
+    const items = readSpawnCommitments(this.profileDirectory, links.map(link => link.commitmentId));
+    const distinct = new Set<string>();
+    for (const item of items) {
+      if (distinct.has(item.id)) throw new Error(`Only one task in a spawn can name ${item.id}. Nothing was started.`);
+      distinct.add(item.id);
+      const holder = this.commitmentReservations.get(item.id) ?? item.links?.runs?.find(id =>
+        this.running.has(id) || this.resuming.has(id) || this.history.records.get(id)?.parked);
+      if (holder) throw new Error(`${item.id} already has worker ${holder} opening, queued or active. Nothing was started. Use tell ${holder} to continue its work once the run is available.`);
+    }
+    for (const { commitmentId, runId } of links) this.commitmentReservations.set(commitmentId, runId);
+    return { ids, links };
+  }
+  private acceptCommitmentRuns(links: NonNullable<ReturnType<Children['reserveCommitments']>>['links'], queueIds: string[], prepare: () => QueuedTask[]) {
+    try {
+      const queued = prepare();
+      linkSpawnedRuns(this.profileDirectory, links, this.now());
+      return queued;
+    } catch (error) {
+      for (const id of queueIds) try { this.history.remove(id); }
+      catch (failure) { this.warn(`Could not remove unaccepted queued run ${id}: ${String(failure)}`); }
+      throw error;
+    }
+  }
+  private quotaResets(tasks: SpawnTask[], models: ReturnType<Children['modelOf']>[], enabled: boolean) {
+    return models.map(({ selected }, i) => {
+      if (!enabled || tasks[i].peer !== undefined) return undefined;
+      const reset = this.options.quotaBlock?.(selected.provider, selected.model);
+      if (reset === undefined) return undefined;
+      const model = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking })
+        .map(route => route.split('/')).filter(parts => parts.length >= 2)
+        .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
+      if (!model) return reset;
+      models[i] = { selected: { ...selected, provider: model.provider }, model };
+      return undefined;
+    });
   }
   /** What a contract worker's task must satisfy before anything starts: a contract, a valid project and a repo no other writer holds. */
   private checkWorkers(tasks: SpawnTask[], cwd: string, parentId?: string, except?: string) {
@@ -720,8 +776,8 @@ export class Children {
     launch.then(done, done);
     return launch;
   }
-  private async launchBatch({ tasks, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot }: { slot?: Reservation; tasks: SpawnTask[]; cwd: string; depth: number; parentId?: string; connected: boolean;
-    models: { selected: ModelChoice; model: Model<Api> }[]; signal?: AbortSignal; cancelled: () => boolean; ids?: string[] }) {
+  private async launchBatch({ tasks, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot, accept }: { slot?: Reservation; tasks: SpawnTask[]; cwd: string; depth: number; parentId?: string; connected: boolean;
+    models: { selected: ModelChoice; model: Model<Api> }[]; signal?: AbortSignal; cancelled: () => boolean; ids?: string[]; accept?: (opened: LiveRun[]) => void }) {
     const launched: LiveRun[] = [];
     let reserved = tasks.length;
     this.launching += reserved;
@@ -748,6 +804,11 @@ export class Children {
         session.subscribe(event => this.observe(live, event));
         signal?.throwIfAborted();
         if (cancelled()) throw new Error('Parent or profile is stopping.');
+      }
+      if (accept) {
+        signal?.throwIfAborted();
+        if (cancelled()) throw new Error('Parent or profile is stopping.');
+        accept(launched);
       }
     } catch (error) {
       for (const child of launched) {
@@ -851,7 +912,7 @@ export class Children {
   }
   private delegationTools(parentId: string, cwd: string, levels: number, maxAgents: number) {
     return [{ name: 'spawn', label: 'Delegate task', description: `Delegate parts of your task. Results arrive automatically after this run; never poll or sleep waiting. Maximum depth ${levels} and ${maxAgents} active agents per profile.`,
-      parameters: childToolSchemas.spawn,
+      parameters: childToolSchemas.delegate,
       execute: async (_id: string, args: { tasks: SpawnTask[] }, signal?: AbortSignal) => result(await this.start(args.tasks, cwd, signal, parentId)),
     }, { name: 'tell', label: 'Guide child', description: 'Guide a direct child; a finished one resumes with its conversation and reports again.',
       parameters: childToolSchemas.tell,
@@ -1134,8 +1195,8 @@ export class Children {
     this.changed();
   }
   /** A task of a spawn whose account is out of quota: recorded now (so tell, zoom and the panel know it), started by arm()'s timer. */
-  private queue(task: SpawnTask, selected: ModelChoice, cwd: string, depth: number, until: number): QueuedTask {
-    const id = randomUUID().slice(0, 8), directory = taskDirectory(cwd, task.cwd), project = task.kind ? task.project ?? specialistOf(directory) : undefined, now = this.now();
+  private queue(task: SpawnTask, selected: ModelChoice, cwd: string, depth: number, until: number, id = randomUUID().slice(0, 8)): QueuedTask {
+    const directory = taskDirectory(cwd, task.cwd), project = task.kind ? task.project ?? specialistOf(directory) : undefined, now = this.now();
     const info: RunInfo = { id, task: task.task, cwd: directory, model: `${selected.provider}/${selected.model}`, thinking: selected.thinking, parentSession: this.options.parentSession ?? '', depth,
       started: now, ended: now, state: 'interrupted', guidance: [], ...(task.kind ? { kind: task.kind, project } : {}),
       parked: { until, reason: 'its account is out of quota', provider: selected.provider, attempts: 0, queued: true },
