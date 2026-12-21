@@ -187,6 +187,37 @@ test('coordinatedReplay reuses the original requestId, reconciles 409 conflicts,
   assert.equal(life.marker, null);
 });
 
+test('a 409 on replay clears the marker only after a lookup shows no other operation took the request', async () => {
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const conflict = async () => { throw Object.assign(Error('conflict'), { status: 409, body: {} }); };
+  const pending = async () => {
+    const life = new PanelLifecycle('p', storage());
+    await assert.rejects(life.write({ requestId: 'req-9', action: 'respond', taskId: 't-1' }, async () => { throw Error('offline'); }, async () => {}));
+    return life;
+  };
+  const entry = (operation, taskId = 't-1') => ({ operation, event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-9' } }, task: { taskId, revision: 3, status: 'working' } });
+
+  const other = await pending();
+  await assert.rejects(coordinatedReplay(other, free, other.marker, conflict, async () => {}, async () => ({ committed: true, entry: entry('transition') })), /unverified/);
+  assert.equal(other.marker?.requestId, 'req-9', 'a different operation under the same ID keeps the marker');
+
+  const offline = await pending();
+  await assert.rejects(coordinatedReplay(offline, free, offline.marker, conflict, async () => {}, async () => { throw Error('down'); }), /unverified/);
+  assert.equal(offline.marker?.requestId, 'req-9');
+
+  const same = await pending();
+  assert.equal((await coordinatedReplay(same, free, same.marker, conflict, async () => {}, async () => ({ committed: true, entry: entry('respond') }))).task.taskId, 't-1');
+  assert.equal(same.marker, null, 'the same operation already saved confirms the work');
+
+  const refused = await pending();
+  await assert.rejects(coordinatedReplay(refused, free, refused.marker, conflict, async () => {}, async () => ({ committed: false, entry: null })), /conflict/);
+  assert.equal(refused.marker, null, 'a real conflict with nothing recorded clears the marker');
+
+  const cancelled = await pending();
+  await assert.rejects(coordinatedReplay(cancelled, free, cancelled.marker, async () => { throw Object.assign(Error('cancelled'), { status: 409, body: { cancelled: true } }); }, async () => {}, async () => { throw Error('not asked'); }), /cancelled/);
+  assert.equal(cancelled.marker, null);
+});
+
 test('a 401 on replay keeps the marker so the original request is looked up after signing in again', async () => {
   const life = new PanelLifecycle('p', storage());
   const free = { request: async (name, options, callback) => callback({ name }) };

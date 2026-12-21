@@ -141,7 +141,7 @@ export class PanelLifecycle {
     try { await history(); return { task }; }
     catch (historyError) { return { task, historyError }; }
   }
-  async replay(expected, send, history) {
+  async replay(expected, send, history, lookup) {
     this.refreshMarker();
     const current = this.marker;
     if (!expected || !current || current.requestId !== expected.requestId || current.action !== expected.action || current.taskId !== expected.taskId) {
@@ -150,12 +150,22 @@ export class PanelLifecycle {
     let task;
     try { task = await send(current); }
     catch (error) {
-      if ([400, 404, 409].includes(error.status)) this.clearMarker(current);
-      throw error;
+      if (error.status === 409 && error.body?.cancelled !== true && lookup) task = await this.settleConflict(current, error, lookup);
+      else {
+        if ([400, 404, 409].includes(error.status)) this.clearMarker(current);
+        throw error;
+      }
     }
     this.clearMarker(current);
     try { await history(); return { task }; }
     catch (historyError) { return { task, historyError }; }
+  }
+  async settleConflict(current, conflict, lookup) {
+    let result;
+    try { result = this.reconcileLookup(current, await lookup(current)); } catch { throw new Error('conflict unverified'); }
+    if (result.status === 'committed') return result.entry.task;
+    if (result.status === 'absent' || result.status === 'cancelled') { this.clearMarker(current); throw conflict; }
+    throw new Error('conflict unverified');
   }
 }
 export async function coordinatedWrite(lifecycle, locks, marker, send, history) {
@@ -180,11 +190,11 @@ export async function coordinatedVerify(lifecycle, locks, lookup) {
     return lifecycle.reconcileLookup(expected, result);
   });
 }
-export async function coordinatedReplay(lifecycle, locks, expected, send, history) {
+export async function coordinatedReplay(lifecycle, locks, expected, send, history, lookup) {
   if (!locks?.request) throw new Error('coordination unavailable');
   return locks.request(lifecycle.key, { ifAvailable: true }, lock => {
     if (!lock) throw new Error('panel busy');
-    return lifecycle.replay(expected, send, history);
+    return lifecycle.replay(expected, send, history, lookup);
   });
 }
 /** Discards the marker only when the service, under the same lock, records the request as cancelled before any write used it. */

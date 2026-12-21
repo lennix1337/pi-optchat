@@ -667,7 +667,7 @@ async function replayPending(shown) {
   mutationPending = true;
   document.querySelectorAll('.task-actions button, .response-form button, #create-form button, #notice .notice-action').forEach(button => { button.disabled = true; });
   try {
-    const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events);
+    const result = await coordinatedReplay(lifecycle, navigator.locks, expected, marker => request(marker.path, { requestId: marker.requestId, ...marker.payload }), events, marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}`));
     verifiedAbsentRequestId = null; pendingReason = '';
     state.upsert(result.task);
     if (expected.action === 'respond' && expected.taskId) lifecycle.clearDraft(expected.taskId);
