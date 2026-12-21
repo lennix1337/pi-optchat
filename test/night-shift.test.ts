@@ -142,6 +142,7 @@ test('night-shift digest lists only last night log entries, capped at 5 lines, a
       () => 0,
       {
         now: () => at(10, 8, 29),
+        canPost: () => true,
         nightShift: () => cfg,
         request: async () => { throw new Error('offline'); },
         gh: async () => { throw new Error('offline'); },
@@ -157,6 +158,7 @@ test('night-shift digest lists only last night log entries, capped at 5 lines, a
       () => 0,
       {
         now: () => at(10, 8, 30),
+        canPost: () => true,
         nightShift: () => cfg,
         request: async () => { throw new Error('offline'); },
         gh: async () => { throw new Error('offline'); },
