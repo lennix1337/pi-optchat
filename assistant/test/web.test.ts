@@ -246,6 +246,25 @@ test('POST /web/api/requests/:requestId/cancel records the request as cancelled,
   assert.equal(body.entry.task.taskId, task.taskId);
 }));
 
+test('a cancelled request ID is refused as Cancelled even when the task moved on, for transitions and responses', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const cancel = (id: string) => f.request(`/web/api/requests/${id}/cancel`, { method: 'POST', headers: { cookie: session.cookie, origin: f.base, 'content-type': 'application/json', 'x-assistant-csrf': session.csrf }, body: '{}' });
+  const task = await (await post('/web/api/tasks', { title: 'Avançou' })).json() as { taskId: string; revision: number };
+  const staleTransition = randomUUID();
+  const staleRespond = randomUUID();
+  assert.equal((await cancel(staleTransition)).status, 200);
+  assert.equal((await cancel(staleRespond)).status, 200);
+  f.store.transition(task.taskId, 1, 'working', event(f.store, task.taskId));
+  f.store.transition(task.taskId, 2, 'needs_input', event(f.store, task.taskId));
+  const transition = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { requestId: staleTransition, expectedRevision: task.revision, nextStatus: 'cancelled' });
+  assert.equal(transition.status, 409);
+  assert.deepEqual(await transition.json(), { error: 'Cancelled', cancelled: true });
+  const respond = await post(`/web/api/tasks/${encodeURIComponent(task.taskId)}/respond`, { requestId: staleRespond, revision: 1, inputRevision: 1, text: 'tarde', channelId: 'Pessoal' });
+  assert.equal(respond.status, 409);
+  assert.deepEqual(await respond.json(), { error: 'Cancelled', cancelled: true });
+}));
+
 test('a request lookup answers match, mismatch or unknown for the full mutation body and never returns its text', async () => fixture(async f => {
   const session = await f.login();
   const authHeaders = { cookie: session.cookie };

@@ -113,7 +113,7 @@ export class PanelLifecycle {
         this.clearMarker(current);
         return { status: 'committed', entry: lookup.entry };
       }
-      return { status: lookup.body === 'mismatch' || !ours ? 'mismatch' : 'unknown', marker: current };
+      return { status: lookup.body === 'mismatch' || !ours ? 'mismatch' : 'unverifiable', marker: current };
     }
     if (lookup?.committed === false && lookup.cancelled === true) return { status: 'cancelled', marker: current };
     if (lookup?.committed === false) return { status: 'absent', marker: current };

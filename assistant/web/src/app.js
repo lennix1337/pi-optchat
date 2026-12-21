@@ -58,10 +58,13 @@ function el(tag, text, className) {
 }
 const refreshAction = { label: 'Atualizar', onClick: () => { void sync(true); } };
 const verifyAction = { label: 'Verificar', recovery: 'verify', onClick: () => { void verifyPending({ manual: true }); } };
-function showMismatchNotice(marker) {
-  notice('O serviço usou o identificador desta ação pendente para outra operação. A ação pendente NÃO foi aplicada. Verifique de novo ou descarte o aviso.', [
+function showMismatchNotice(marker, unverifiable = false) {
+  const message = unverifiable
+    ? 'O serviço gravou uma ação com este identificador antes da atualização e não guarda como conferi-la. Não sei dizer se foi esta ação pendente. Confira a caixa e descarte o aviso.'
+    : 'O serviço usou o identificador desta ação pendente para outra operação. A ação pendente NÃO foi aplicada. Verifique de novo ou descarte o aviso.';
+  notice(message, [
     verifyAction,
-    { label: 'Descartar aviso', recovery: 'dismiss', onClick: () => { void dismissMismatch(marker); } },
+    { label: 'Descartar aviso', recovery: 'dismiss', onClick: () => { void dismissMismatch(marker, unverifiable); } },
   ]);
 }
 function notice(message, actionOrActions) {
@@ -632,7 +635,7 @@ async function verifyPending({ manual = false } = {}) {
       renderedKey = undefined; render();
       return !uncertain();
     }
-    if (result.status === 'mismatch') showMismatchNotice(result.marker);
+    if (result.status === 'mismatch' || result.status === 'unverifiable') showMismatchNotice(result.marker, result.status === 'unverifiable');
     else if (manual) notice('Não foi possível confirmar no serviço. O marcador foi mantido. Verifique de novo.', verifyAction);
     return false;
   } catch (error) {
@@ -713,13 +716,15 @@ async function replayPending(shown) {
   }
   return confirmed;
 }
-async function dismissMismatch(shown) {
+async function dismissMismatch(shown, unverifiable = false) {
   if (!state || !lifecycle || mutationPending || verifying) return false;
   try {
     const cleared = await coordinatedDiscard(lifecycle, navigator.locks, shown);
     if (!cleared) { notice('O marcador pendente mudou em outra aba. Confira o estado atual.'); return false; }
     verifiedAbsentRequestId = null; pendingReason = '';
-    notice('Aviso descartado. A ação pendente NÃO foi aplicada: o serviço usou o identificador dela para outra operação. O painel foi destravado.');
+    notice(unverifiable
+      ? 'Aviso descartado. O painel não sabe se a ação foi aplicada: confira a caixa antes de repetir. O painel foi destravado.'
+      : 'Aviso descartado. A ação pendente NÃO foi aplicada: o serviço usou o identificador dela para outra operação. O painel foi destravado.');
   } catch (error) {
     if (error.message === 'panel busy') notice('Outra aba está usando o marcador pendente. Tente novamente em instantes.');
     else notice('Este navegador não oferece coordenação segura entre abas. Nada foi alterado.');
@@ -752,8 +757,8 @@ async function discardPending(shown) {
       if (result.entry?.operation === 'respond' && result.entry?.task?.taskId) lifecycle.clearDraft(result.entry.task.taskId);
       try { await events(); } catch {}
       notice('A ação anterior foi confirmada no serviço. Nada foi descartado.');
-    } else if (result.status === 'mismatch') {
-      showMismatchNotice(result.marker);
+    } else if (result.status === 'mismatch' || result.status === 'unverifiable') {
+      showMismatchNotice(result.marker, result.status === 'unverifiable');
     } else if (result.status === 'absent' || result.status === 'unknown') {
       notice('Não foi possível confirmar no serviço. Nada foi descartado.', verifyAction);
     } else {

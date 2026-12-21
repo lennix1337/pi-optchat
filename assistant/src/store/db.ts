@@ -158,6 +158,9 @@ export class TaskStore {
     });
   }
   /** Whether `cancelRequest` recorded this request before any write used it. */
+  private refuseCancelled(event: Event): void {
+    if (this.isRequestCancelled(event.source.sourceEventId)) throw new RequestCancelled();
+  }
   isRequestCancelled(requestId: string): boolean {
     if (typeof requestId !== 'string' || !requestId.length) throw new TypeError('Invalid request ID');
     return Boolean(this.db.prepare('SELECT 1 FROM cancelled_requests WHERE profile = ? AND request_id = ?').get(this.profileId, requestId));
@@ -170,6 +173,7 @@ export class TaskStore {
   }
   transition(taskId: string, expectedRevision: number, nextStatus: TaskStatus, event: Event, bodyHash?: string): Task {
     return this.transaction(() => {
+      this.refuseCancelled(event);
       const current = this.get(taskId);
       assertTaskTransition(current, nextStatus, this.profileId, expectedRevision);
       const task = parseTask({ ...current!, status: nextStatus, revision: current!.revision + 1, inputRevision: current!.inputRevision + (nextStatus === 'needs_input' ? 1 : 0) });
@@ -189,6 +193,7 @@ export class TaskStore {
   }
   respond(responseInput: TaskResponse, event: Event, bodyHash?: string): Task {
     return this.transaction(() => {
+      this.refuseCancelled(event);
       if (!responseInput || responseInput.profileId !== this.profileId) throw new TypeError('Invalid response profile');
       const current = this.get(responseInput.taskId);
       const response = parseTaskResponse(responseInput, current);

@@ -126,6 +126,16 @@ test('real browser against the real service: Descartar cancels the original requ
     await waitFor('/NÃO foi aplicada/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
     assert.equal(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'Descartar aviso clears the marker');
 
+    const legacyId = crypto.randomUUID();
+    assert.equal(await savedRequest(legacyId, 'Título antigo'), 200);
+    (store as unknown as { db: { prepare(sql: string): { run(...args: string[]): void } } }).db.prepare('DELETE FROM request_bodies WHERE request_id = ?').run(legacyId);
+    await reloadWithMarker(legacyId, 'Título antigo');
+    await waitFor('/antes da atualização/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.notEqual(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'an unverifiable action keeps the marker until the operator dismisses it');
+    await evaluate('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('/não sabe se a ação foi aplicada/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    assert.equal(await evaluate(`localStorage.getItem(${JSON.stringify(pendingKey)})`), null, 'dismissing the legacy notice unlocks the panel');
+
     const matchId = crypto.randomUUID();
     assert.equal(await savedRequest(matchId, 'Título igual'), 200);
     await reloadWithMarker(matchId, 'Título igual');

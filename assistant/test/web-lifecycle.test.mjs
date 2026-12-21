@@ -21,8 +21,8 @@ test('uncertain marker is persisted before dispatch and only a matching body con
   const restored = new PanelLifecycle('p', store);
   const entry = { operation: 'respond', event: { profileId: 'p', taskId: 't', source: { sourceEventId: 'r' } }, task: { taskId: 't' } };
   assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'mismatch' }).status, 'mismatch');
-  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'unknown' }).status, 'unknown');
-  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry }).status, 'unknown', 'a service that sends no verdict confirms nothing');
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'unknown' }).status, 'unverifiable');
+  assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry }).status, 'unverifiable', 'a service that sends no verdict confirms nothing');
   assert.equal(store.data.size, 1);
   assert.equal(restored.reconcileLookup(restored.marker, { committed: true, entry, body: 'match' }).status, 'committed');
   assert.equal(store.data.size, 0);
@@ -271,8 +271,12 @@ test('the service compares the full mutation body: same ID, task and channel wit
   assert.equal(same.marker, null);
 
   const noVerdict = await pending();
-  assert.equal((await coordinatedVerify(noVerdict, free, async () => ({ committed: true, body: 'unknown', entry: { operation: 'respond', event: { profileId: 'p', source: { sourceEventId: 'req-t' } }, task } }))).status, 'unknown');
+  const legacy = await coordinatedVerify(noVerdict, free, async () => ({ committed: true, body: 'unknown', entry: { operation: 'respond', event: { profileId: 'p', source: { sourceEventId: 'req-t' } }, task } }));
+  assert.equal(legacy.status, 'unverifiable', 'an action saved before the service kept hashes cannot be checked');
   assert.equal(noVerdict.marker?.requestId, 'req-t');
+  assert.equal(noVerdict.draft(task).text, 'texto pendente');
+  assert.equal(await coordinatedDiscard(noVerdict, free, legacy.marker), true, 'the notice can be dismissed');
+  assert.equal(noVerdict.marker, null);
 });
 
 test('a mismatch hands back the marker so the panel can dismiss the notice, and dismissing clears only that marker', async () => {
