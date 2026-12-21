@@ -86,6 +86,11 @@ test('cross-tab lock admission rejects unavailable or held locks before dispatch
   assert.equal(result.task.taskId, 't'); assert.equal(sent, 1);
 });
 
+test('a marker without a payload, written by an older tab, has no body hash to compare', async () => {
+  assert.equal(await mutationHash({ requestId: 'r', action: 'create', path: '/web/api/tasks' }), null);
+  assert.match(await mutationHash({ requestId: 'r', action: 'create', payload: { title: 'x' } }), /^[0-9a-f]{64}$/);
+});
+
 test('clearing a marker cannot remove a replacement identity', async () => {
   const store = storage(); const life = new PanelLifecycle('p', store);
   await assert.rejects(life.write({ requestId: 'A', action: 'create' }, async () => { throw Error('lost'); }, async () => {}));

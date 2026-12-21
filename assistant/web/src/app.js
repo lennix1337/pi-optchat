@@ -590,8 +590,13 @@ async function mutate(path, input) {
   }
   return confirmed;
 }
+async function cancelRequest(marker) {
+  const bodyHash = await mutationHash(marker);
+  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, bodyHash ? { bodyHash } : {});
+}
 async function lookupRequest(marker) {
-  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}?hash=${await mutationHash(marker)}`);
+  const hash = await mutationHash(marker);
+  return request(`/web/api/requests/${encodeURIComponent(marker.requestId)}${hash ? `?hash=${hash}` : ''}`);
 }
 async function verifyPending({ manual = false } = {}) {
   if (!state || !lifecycle || verifying || mutationPending || !uncertain()) return false;
@@ -746,7 +751,7 @@ async function discardPending(shown) {
     return false;
   }
   try {
-    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, async marker => request(`/web/api/requests/${encodeURIComponent(marker.requestId)}/cancel`, { bodyHash: await mutationHash(marker) }));
+    const result = await coordinatedDiscardIfAbsent(lifecycle, navigator.locks, expected, cancelRequest);
     if (result.status === 'discarded') {
       verifiedAbsentRequestId = null; pendingReason = '';
       notice('Ação pendente descartada. O serviço recusará o envio original se ele chegar depois. O painel foi destravado.');

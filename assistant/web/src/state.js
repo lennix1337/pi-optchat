@@ -62,7 +62,8 @@ export class PanelState {
   }
 }
 export async function mutationHash(marker) {
-  const body = marker.payload ?? {};
+  if (!marker.payload) return null;
+  const body = marker.payload;
   const keys = Object.keys(body).filter(key => key !== 'requestId').sort();
   const canonical = JSON.stringify([marker.action, marker.taskId ?? null, keys.map(key => [key, body[key]])]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
