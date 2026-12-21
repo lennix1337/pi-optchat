@@ -12,7 +12,7 @@ import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
  * it is held to the same rule. Failing, pending or unreadable checks refuse the merge with the reason (the operator
  * once saw merges land over red CI). `--admin`, which skips the checks, is an effect the approval gate reserves for him.
  *
- * One exception: a failing check whose Actions job never ran a step (GitHub refused to start it: billing or spending
+ * One exception: a failing or cancelled check whose Actions job never ran a step (GitHub refused to start it: billing or spending
  * limit) tested nothing, so it does not block once the repository's own verification passed on that exact head:
  * `scripts/local-verify.mjs` leaves a receipt named after the commit in the local-verify folder.
  */
