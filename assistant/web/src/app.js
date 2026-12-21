@@ -585,7 +585,10 @@ async function replayPending(shown) {
       try { await events(); } catch {}
       notice('A ação já havia sido salva ou a tarefa mudou. O estado foi atualizado.');
     } else if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
-    else if ([400, 403, 404].includes(error.status)) {
+    else if (error.status === 403 && uncertain()) {
+      verifiedAbsentRequestId = null; pendingReason = '';
+      notice('O reenvio foi recusado e o envio original continua sem confirmação. Atualize a página para renovar a sessão e use Verificar.', verifyAction);
+    } else if ([400, 403, 404].includes(error.status)) {
       verifiedAbsentRequestId = null; pendingReason = '';
       notice('Pedido recusado sem alterar a tarefa. Atualize a página para renovar a sessão e revise o pedido antes de tentar novamente.');
     } else if (error.message === 'panel busy') notice('Outra aba está enviando uma ação. Confira o estado depois que ela terminar; nada foi enviado nesta aba.', verifyAction);
