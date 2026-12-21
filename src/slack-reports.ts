@@ -5,7 +5,6 @@ import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { assistantConfig, assistantRequest } from './assistant-client.ts';
@@ -308,6 +307,17 @@ export class DailySummary {
   }
 }
 
+/** Splits on LF only, like the JSONL writers do: a lone CR is JSON whitespace inside a record, not a record boundary. */
+export async function* lfLines(stream: AsyncIterable<string>): AsyncGenerator<string> {
+  let rest = '';
+  for await (const chunk of stream) {
+    const parts = (rest + chunk).split('\n');
+    rest = parts.pop() ?? '';
+    yield* parts;
+  }
+  if (rest) yield rest;
+}
+
 /** A failed or incomplete session scan cannot support a trustworthy share. */
 export async function sessionShares(root: string, now: number): Promise<Pick<SummaryInputs, 'opusMachineShare' | 'wakeWithoutDelivery'>> {
   let total = 0, machine = 0, wakes = 0, without = 0;
@@ -316,16 +326,14 @@ export async function sessionShares(root: string, now: number): Promise<Pick<Sum
     const tally = createSessionTally(start, undefined, now);
     const yields = createWakeYield(start, now);
     const stream = createReadStream(path, { encoding: 'utf8' });
-    const lines = createInterface({ input: stream, crlfDelay: Infinity });
     try {
-      for await (const line of lines) {
+      for await (const line of lfLines(stream)) {
         if (!line.trim()) continue;
         const event = JSON.parse(line) as WakeEvent;
         tally.push(event);
         yields.push(event);
       }
     } finally {
-      lines.close();
       stream.destroy();
     }
     const yieldSummary = yields.finish().summary;

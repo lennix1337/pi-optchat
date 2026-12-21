@@ -289,6 +289,23 @@ test('sessionShares counts recent events in a file whose mtime is older than 24h
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('sessionShares keeps a record intact when a lone CR sits inside it', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const lines = [
+      JSON.stringify({ type: 'custom_message', customType: 'gitwatch', content: 'update' }).replace('"type":', '"type":\r'),
+      JSON.stringify({ type: 'message', timestamp: new Date(now - 1000).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } }),
+      JSON.stringify({ type: 'custom_message', timestamp: new Date(now - 900).toISOString(), content: '[OptChat heartbeat] check' }),
+    ];
+    writeFileSync(join(sessionsDir, 'project', 'cr.jsonl'), lines.join('\r\n'));
+
+    const result = await sessionShares(sessionsDir, now);
+    assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('sessionShares streams asynchronously so a 10ms timer fires during a large scan', async () => {
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
