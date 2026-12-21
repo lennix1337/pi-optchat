@@ -23,6 +23,9 @@ let mutationPending = false;
 let draining = false;
 let archive;
 let declined;
+let activeView = 'tasks';
+const initializedViews = new Set();
+let setupGeneration = 0;
 const queue = new ResponseQueue();
 const selectedIds = new Set();
 let searchQuery = '';
@@ -37,6 +40,21 @@ const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
 let renderedKey;
 const channelId = `panel-${crypto.randomUUID()}`;
+const EVIDENCE_INTRO = 'Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.';
+const VIEW_HEADINGS = {
+  tasks: '#page-heading',
+  briefing: '#briefing-heading',
+  artifacts: '#artifacts-heading',
+  voice: '#voice-heading',
+  setup: '#setup-heading',
+};
+const FILTER_LABELS = {
+  attention: 'Precisa de você',
+  active: 'Em andamento',
+  all: 'Todas as tarefas',
+  archive: 'Arquivo',
+};
+const narrowQuery = window.matchMedia?.('(max-width: 600px)');
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -76,16 +94,70 @@ async function request(path, body, { signal } = {}) {
   if (!res.ok) throw new RequestError(res.status, value);
   return value;
 }
+function syncFilterDrawer() {
+  const drawer = $('#filter-drawer');
+  if (drawer && narrowQuery) drawer.open = !narrowQuery.matches;
+}
+function updateFilterSummary(attentionCount = $('#attention-count')?.textContent ?? '0') {
+  const summary = $('#filter-summary');
+  if (!summary) return;
+  const parts = [FILTER_LABELS[filter] ?? 'Tarefas'];
+  if (filter === 'attention') parts[0] = `${parts[0]} (${attentionCount})`;
+  const project = $('#project')?.value;
+  const channel = $('#channel')?.value;
+  if (project) parts.push(project);
+  if (channel) parts.push(subjectLabel(channel));
+  summary.textContent = `Filtros · ${parts.join(' · ')}`;
+}
+function applyView(view) {
+  activeView = Object.hasOwn(VIEW_HEADINGS, view) ? view : 'tasks';
+  document.querySelectorAll('#workspace-nav [data-view]').forEach(button => {
+    if (button.dataset.view === activeView) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('[data-view-panel]').forEach(panel => {
+    panel.hidden = panel.dataset.viewPanel !== activeView;
+  });
+}
+function activateView(view, { focus = true } = {}) {
+  applyView(view);
+  if (state && activeView !== 'tasks' && !initializedViews.has(activeView)) {
+    initializedViews.add(activeView);
+    if (activeView === 'briefing') startBriefing(request);
+    else if (activeView === 'artifacts') startArtifacts(request);
+    else if (activeView === 'voice') {
+      void startVoice(request, async ({ text }) => {
+        if (uncertain() || mutationPending) throw new Error('panel busy');
+        await mutate('/web/api/tasks', { title: text, channelId: 'Voz' });
+      });
+    } else if (activeView === 'setup') {
+      void showSetup();
+      startInspection(request);
+    }
+  }
+  if (focus) focusOnTransition({ target: $(VIEW_HEADINGS[activeView]), fallback: $('#page-heading') });
+}
 function signedOut() {
   clearTimeout(timer); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
   state = undefined; csrf = undefined; prompts.clear(); selectedIds.clear();
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  setupGeneration++; initializedViews.clear();
+  filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   stopArtifacts(); stopVoice(); stopBriefing(); stopInspection();
+  applyView('tasks'); updateFilters();
   $('#workspace').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
   $('#task-list').replaceChildren(); $('#evidence-list').replaceChildren();
+  $('#evidence-intro').textContent = EVIDENCE_INTRO;
+  $('#more').hidden = true; $('#more-events').hidden = true;
+  $('#project').replaceChildren(new Option('Todos os projetos', ''));
+  $('#project').value = ''; $('#project').hidden = true; $('#project-field').hidden = true;
+  $('#channel').replaceChildren(new Option('Todos os assuntos', ''));
+  $('#channel').value = ''; $('#archive-channel').hidden = true;
+  $('#attention-count').textContent = '0'; updateFilterSummary('0');
+  $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
+  $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
-  $('#setup').hidden = true; $('#setup-status').textContent = ''; $('#fleet-status').textContent = ''; $('#tasks-section').hidden = false; $('#task-list').hidden = false;
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -93,19 +165,16 @@ async function start(session) {
   lifecycle = new PanelLifecycle(session.profileId, localStorage);
   archive = new ChannelArchive(session.profileId, localStorage);
   declined = new DeclinedSources(session.profileId, localStorage);
+  setupGeneration++; initializedViews.clear(); prompts.clear();
+  filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
+  connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
+  applyView('tasks'); updateFilters(); syncFilterDrawer(); updateFilterSummary('0');
   $('#login').hidden = true; $('#workspace').hidden = false; $('#logout').hidden = false;
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
-  selectedTask = undefined; renderedKey = undefined; selectedIds.clear();
+  selectedIds.clear();
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
-  connectionState = 'connecting'; announcedEvidenceTask = undefined; announcedEvidenceEmpty = undefined;
   $('#create-form button').disabled = uncertain();
-  startArtifacts(request); startBriefing(request); startInspection(request);
-
-  void startVoice(request, async ({ text }) => {
-    if (uncertain() || mutationPending) throw new Error('panel busy');
-    await mutate('/web/api/tasks', { title: text, channelId: 'Voz' });
-  });
   if (uncertain()) notice('Resultado não confirmado. Atualize o histórico antes de repetir a ação.', refreshAction);
   await sync(true);
   if (!openDeepLink()) focusOnTransition({ target: $('#page-heading') });
@@ -154,6 +223,18 @@ async function events() {
   $('#more-events').hidden = entries.length < 100;
   renderEvidence();
   return reconciled;
+}
+function projectOptions() {
+  const field = $('#project-field');
+  const select = $('#project');
+  const selected = select.value;
+  const projects = [...new Set(state.projects.values())].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const options = [new Option('Todos os projetos', ''), ...projects.map(name => new Option(name, name))];
+  select.replaceChildren(...options);
+  select.value = projects.includes(selected) ? selected : '';
+  const empty = projects.length === 0;
+  select.hidden = empty;
+  if (field) field.hidden = empty;
 }
 function channelOptions() {
   const select = $('#channel'); const selected = select.value;
@@ -214,8 +295,7 @@ function updateBulkBar(summary) {
   lastSelectionSummary = summary;
   lastVisibleEligible = summary.eligible;
   const bar = $('#bulk-bar');
-  const setupOpen = !$('#setup').hidden;
-  bar.hidden = setupOpen || summary.eligible.length === 0;
+  bar.hidden = summary.eligible.length === 0;
   if (bar.hidden) return;
   const selectAll = $('#bulk-select-all');
   selectAll.checked = summary.allSelected;
@@ -242,13 +322,16 @@ function render() {
   const key = `${state.revision}:${filter}:${$('#channel').value}:${$('#project').value}:${uncertain()}:${mutationPending}:${lifecycle.cursor}:${queue.pending().map(item => item.id).join()}:${[...archive.names].join()}:${[...selectedIds].sort().join()}:${searchKey}:${$('#setup').hidden}`;
   if (key === renderedKey) return;
   renderedKey = key;
+  projectOptions();
   channelOptions();
   const tasks = [...state.tasks.values()];
 
   const latest = new Map();
   for (const entry of state.events) latest.set(entry.event.taskId, entry.event);
   const updated = task => latest.get(task.taskId)?.sequence ?? 0;
-  $('#attention-count').textContent = String(tasks.filter(attention).length);
+  const attentionCount = String(tasks.filter(attention).length);
+  $('#attention-count').textContent = attentionCount;
+  updateFilterSummary(attentionCount);
   const selected = $('#channel').value, project = $('#project').value;
   const sourceTasks = searchQuery
     ? (searchResults ? searchResults.ids.map(id => state.tasks.get(id)).filter(Boolean) : [])
@@ -324,10 +407,9 @@ function render() {
     }
   }
   const hasMore = searchQuery ? Boolean(searchResults?.nextCursor) : Boolean(lifecycle.cursor);
-  $('#more').hidden = !$('#setup').hidden || !hasMore;
+  $('#more').hidden = !hasMore;
   $('#more').disabled = syncing || searchLoading;
 }
-const PROJECT_NAMES = { dentai: 'DentAI', genexus18mcp: 'GeneXus18MCP', harness: 'Harness' };
 function card(task, last) {
   const article = el('article', undefined, 'task'); article.dataset.taskId = task.taskId;
   const meta = el('div', undefined, 'task-meta');
@@ -357,7 +439,11 @@ function card(task, last) {
   } else subject.textContent = 'Canal não carregado';
   meta.append(el('span', labels[task.status], 'task-status'), subject);
   const project = state.projects.get(task.taskId);
-  if (project) meta.append(el('span', PROJECT_NAMES[project] ?? project, `task-project project-${project}`));
+  if (project) {
+    const badge = el('span', project, 'task-project');
+    badge.style.setProperty('--project-hue', String(channelMark(project).hue));
+    meta.append(badge);
+  }
   meta.append(el('span', formatRevision(task.revision)));
   if (last) meta.append(el('span', `atualizado ${new Date(last.observedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`));
   const heading = el('h3'); const link = el('a', task.title); link.href = taskLink(task.taskId); link.dataset.focusKey = 'title'; heading.append(link);
@@ -740,8 +826,11 @@ function openDeepLink() {
   if (!taskId || !state) return false;
   const task = state.tasks.get(taskId);
   if (!task) { notice('A tarefa do link não está carregada neste perfil. Carregue mais tarefas ou confira o link.'); return false; }
+  activateView('tasks', { focus: false });
   const channel = state.channels.get(taskId);
+  const project = state.projects.get(taskId);
   filter = 'all'; if (task.status === 'resolved') filter = 'archive';
+  if ($('#project').value && $('#project').value !== project) $('#project').value = '';
   if ($('#channel').value && $('#channel').value !== channel) $('#channel').value = '';
   if (archive.has(channel)) $('#channel').value = channel;
   updateFilters(); renderedKey = undefined; render();
@@ -753,18 +842,20 @@ function openDeepLink() {
 window.addEventListener('hashchange', openDeepLink);
 const optional = new Set(['model', 'isolation', 'google', 'notifications']);
 async function showSetup() {
-  $('#setup').hidden = false; $('#bulk-bar').hidden = true; $('#tasks-section').hidden = true; $('#task-list').hidden = true; $('#more').hidden = true;
-  focusOnTransition({ target: $('#setup-heading') });
+  if (!state) return;
+  const current = ++setupGeneration;
   $('#setup-status').textContent = 'Verificando localmente\u2026';
   $('#setup-list').replaceChildren();
   $('#capability-list').replaceChildren();
-  void showFleet();
+  void showFleet(current);
   let body;
   try { body = await request(`/web/api/setup?declined=${encodeURIComponent([...declined.names].join(','))}`); }
   catch (error) {
+    if (current !== setupGeneration) return;
     if (error.status === 401) { signedOut(); notice('Sess\u00e3o encerrada. Entre novamente.'); return; }
     $('#setup-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e a configura\u00e7\u00e3o.' : 'N\u00e3o foi poss\u00edvel verificar agora. Nada foi marcado como pronto.'; return;
   }
+  if (current !== setupGeneration) return;
   $('#setup-list').replaceChildren(...body.items.map(item => {
     const li = el('li', undefined, `setup-item setup-${item.status}`);
     li.append(el('strong', item.label), el('span', setupLabels[item.status], 'setup-status'), el('p', item.detail));
@@ -782,24 +873,41 @@ async function showSetup() {
     ? `Verifica\u00e7\u00e3o conclu\u00edda: ${ready} de ${body.items.length} prontos.`
     : 'Nenhum item de configura\u00e7\u00e3o encontrado.';
 }
-async function showFleet() {
+async function showFleet(current = setupGeneration) {
+  if (!state) return;
   $('#fleet-status').textContent = 'Consultando bots\u2026';
   $('#fleet-list').replaceChildren();
   let fleet;
   try { fleet = await request('/web/api/fleet'); }
-  catch (error) { $('#fleet-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.'; return; }
+  catch (error) {
+    if (current !== setupGeneration) return;
+    $('#fleet-status').textContent = error.status === 404 ? 'Este servi\u00e7o n\u00e3o exp\u00f5e os bots.' : 'N\u00e3o foi poss\u00edvel ler os bots agora.'; return;
+  }
+  if (current !== setupGeneration) return;
   if (!fleet.bots.length) { $('#fleet-status').textContent = `S\u00f3 o coordenador (${fleet.coordinator}); nenhum bot configurado.`; return; }
   $('#fleet-list').replaceChildren(...fleet.bots.map(bot => {
-    const state = bot.running === true ? (bot.busy === true ? 'trabalhando' : 'ocioso, esperando mensagem') : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
-    return el('li', `${bot.name} (${bot.id}): ${state}; canais ${bot.channels.join(', ')}`);
+    const botState = bot.running === true ? (bot.busy === true ? 'trabalhando' : 'ocioso, esperando mensagem') : bot.running === false ? (bot.unread ? 'parado, com mensagens na fila' : 'parado (sobe quando chega mensagem)') : 'estado desconhecido';
+    return el('li', `${bot.name} (${bot.id}): ${botState}; canais ${bot.channels.join(', ')}`);
   }));
   $('#fleet-status').textContent = `${fleet.bots.length} ${fleet.bots.length === 1 ? 'bot carregado' : 'bots carregados'}.`;
 }
-$('#open-setup').addEventListener('click', () => void showSetup());
-$('#close-setup').addEventListener('click', () => {
-  $('#setup').hidden = true; $('#tasks-section').hidden = false; $('#task-list').hidden = false; renderedKey = undefined; render();
-  focusOnTransition({ target: $('#open-setup'), fallback: $('#page-heading') });
+$('#workspace-nav').addEventListener('click', event => {
+  const button = event.target.closest('[data-view]'); if (!button) return;
+  activateView(button.dataset.view);
 });
+$('#workspace-nav').addEventListener('keydown', event => {
+  const buttons = [...document.querySelectorAll('#workspace-nav [data-view]')];
+  const index = buttons.indexOf(event.target.closest('[data-view]'));
+  if (index < 0) return;
+  let next = -1;
+  if (event.key === 'ArrowRight') next = (index + 1) % buttons.length;
+  else if (event.key === 'ArrowLeft') next = (index - 1 + buttons.length) % buttons.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = buttons.length - 1;
+  if (next >= 0) { event.preventDefault(); buttons[next].focus(); }
+});
+narrowQuery?.addEventListener?.('change', syncFilterDrawer);
+$('#setup-refresh').addEventListener('click', () => void showSetup());
 $('#archive-channel').addEventListener('click', () => {
   const name = $('#channel').value; if (!name) return;
   if (archive.has(name)) { archive.restore(name); notice(`Assunto ${name} restaurado na lista.`); }
@@ -857,7 +965,7 @@ document.addEventListener('keydown', event => {
   const action = resolveKeyAction(event, {
     inResponseForm: Boolean(responseFormNode),
     previewOpen: !$('#artifact-preview').hidden,
-    setupOpen: !$('#setup').hidden,
+    setupOpen: activeView !== 'tasks',
     searchActive: Boolean(searchQuery),
     inSearchInput: document.activeElement === $('#search'),
     hasSelection: selectedIds.size > 0,
@@ -870,7 +978,7 @@ document.addEventListener('keydown', event => {
   } else if (action.type === 'close_preview') {
     $('#preview-close').click();
   } else if (action.type === 'close_setup') {
-    $('#close-setup').click();
+    activateView('tasks');
   } else if (action.type === 'clear_search') {
     clearSearch(true);
   } else if (action.type === 'clear_selection') {
@@ -879,7 +987,7 @@ document.addEventListener('keydown', event => {
     render();
     announceStatus('Seleção limpa.', { politeness: 'polite' });
   } else if (action.type === 'focus_search') {
-    if (!$('#setup').hidden) $('#close-setup').click();
+    if (activeView !== 'tasks') activateView('tasks', { focus: false });
     const input = $('#search');
     focusOnTransition({ target: input });
     if (typeof input.select === 'function') input.select();

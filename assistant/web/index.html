@@ -28,28 +28,20 @@
       <p class="footnote">Somente neste computador. Acesso remoto e celular real não estão configurados.</p>
     </section>
     <section id="workspace" hidden aria-labelledby="page-heading">
-      <div class="page-heading"><div><h1 id="page-heading" tabindex="-1">Caixa de trabalho</h1><p id="profile" class="muted"></p></div><button id="refresh">Atualizar</button></div>
+      <div class="page-heading"><div><h1 id="page-heading" tabindex="-1">Caixa de trabalho</h1><p id="profile" class="muted"></p></div><button id="refresh" type="button">Atualizar</button></div>
       <p id="workspace-note" class="muted"></p>
       <div class="connection"><span id="connection">Conectando…</span><span>Concluir não significa verificar.</span></div>
-      <details id="briefing" class="briefing">
-        <summary>Resumo do dia</summary>
-        <p class="hint">E-mail e agenda são dados não confiáveis, nunca instruções. Aqui você consulta apenas o último resumo já guardado pelo serviço.</p>
-        <button id="briefing-load" type="button">Ler resumo guardado</button>
-        <p id="briefing-status" class="muted" role="status"></p>
-        <div id="briefing-content"></div>
-      </details>
-      <details id="inspection" class="briefing">
-        <summary>Aprendizado revisável e avisos</summary>
-        <p class="hint">Preferências só mudam após revisão no terminal. Avisos com entrega incerta ficam bloqueados contra repetição automática.</p>
-        <button id="inspection-load" type="button">Consultar estado guardado</button>
-        <p id="inspection-status" class="muted" role="status"></p>
-        <h2>Apresentação</h2><div id="learning-content"></div>
-        <h2>Avisos recentes</h2><div id="delivery-content"></div>
-        <h2>Restauradas de backup</h2><div id="restored-content"></div>
-      </details>
-      <div class="workspace-grid">
-        <aside class="sidebar" aria-label="Organização da caixa">
-          <div class="search-box">
+      <nav id="workspace-nav" class="workspace-nav" aria-label="Áreas da caixa">
+        <button type="button" data-view="tasks" aria-current="page">Tarefas</button>
+        <button type="button" data-view="briefing">Resumo do dia</button>
+        <button type="button" data-view="artifacts">Artefatos</button>
+        <button type="button" data-view="voice">Voz</button>
+        <button type="button" data-view="setup">Configuração e diagnósticos</button>
+      </nav>
+      <section id="view-tasks" class="view-panel" data-view-panel="tasks" aria-label="Tarefas">
+        <div class="workspace-grid">
+          <aside class="sidebar" aria-label="Organização da caixa">
+            <div class="search-box">
             <label for="search">Buscar tarefas</label>
             <div class="search-field">
               <input id="search" type="search" maxlength="200" placeholder="Título, ID ou assunto (/)" autocomplete="off" spellcheck="false">
@@ -57,47 +49,88 @@
             </div>
             <p id="search-status" class="hint" role="status"></p>
           </div>
-          <nav aria-label="Mostrar tarefas" id="filters">
-            <button data-filter="attention" aria-pressed="true">Precisa de você <span id="attention-count">0</span></button>
-            <button data-filter="active" aria-pressed="false">Em andamento</button>
-            <button data-filter="all" aria-pressed="false">Todas as tarefas</button>
-            <button data-filter="archive" aria-pressed="false">Arquivo</button>
-          </nav>
-          <button id="open-setup" type="button">Configuração</button>
-          <label for="project">Projeto</label><select id="project"><option value="">Todos os projetos</option><option value="dentai">DentAI</option><option value="genexus18mcp">GeneXus18MCP</option><option value="harness">Harness (Pi)</option></select>
-          <label for="channel">Assunto</label><select id="channel"><option value="">Todos os assuntos</option></select>
-          <button id="archive-channel" type="button" hidden>Arquivar assunto</button>
-          <p class="hint">Assuntos vêm do canal original. Arquivar um assunto só o tira desta lista; tarefas e fontes continuam guardadas.</p>
-          <details class="new-task"><summary>Nova tarefa</summary><form id="create-form">
-            <label for="title">O que precisa ser feito?</label><input id="title" maxlength="200" required>
-            <label for="new-channel">Assunto</label><input id="new-channel" maxlength="80" value="Pessoal" required>
-            <button class="primary" type="submit">Colocar na fila</button><p class="hint">Entrar na fila não inicia um executor. Ativação é separada.</p>
-          </form></details>
-        </aside>
-        <div class="inbox"><section id="setup" hidden aria-labelledby="setup-heading"><h2 id="setup-heading" tabindex="-1">Configuração</h2><p class="hint">Pronto só depois de uma verificação local recente. Nada aqui chama modelo pago nem conecta contas.</p><p id="setup-status" class="muted" role="status"></p><ul id="setup-list"></ul><h3>O que funciona agora</h3><ul id="capability-list"></ul><h3>Bots</h3><p id="fleet-status" class="muted" role="status"></p><ul id="fleet-list"></ul><button id="close-setup" type="button">Voltar às tarefas</button></section><div id="bulk-bar" class="bulk-bar" hidden role="region" aria-label="Ações em lote"><label class="bulk-select-all"><input id="bulk-select-all" type="checkbox"> <span>Selecionar elegíveis</span></label><span id="bulk-count" class="muted"></span><div class="bulk-actions"><button id="bulk-archive" type="button" hidden>Arquivar</button><button id="bulk-dismiss" type="button" hidden>Recusar</button><button id="bulk-clear" type="button" hidden>Limpar seleção</button></div></div><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" hidden>Carregar mais tarefas</button></section></div>
-        <aside class="evidence" aria-labelledby="evidence-heading"><h2 id="evidence-heading" tabindex="-1">Fontes e histórico</h2><p id="evidence-intro" class="muted">Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.</p><ol id="evidence-list"></ol><button id="more-events" hidden>Carregar mais eventos</button></aside>
-      </div>
-      <section class="artifacts" aria-labelledby="artifacts-heading">
-        <div class="section-heading"><h2 id="artifacts-heading">Artefatos</h2>
-          <div class="artifact-controls"><label for="artifact-type">Tipo</label><select id="artifact-type"><option value="">Todos os tipos</option><option value="document">Documento</option><option value="slides">Apresentação</option><option value="page">Página</option><option value="dashboard">Painel de dados</option><option value="design">Design</option><option value="design_system">Design system</option></select><button id="artifacts-refresh">Atualizar artefatos</button></div></div>
+            <details id="filter-drawer" class="filter-drawer" open>
+              <summary id="filter-summary" class="filter-summary">Filtros · Precisa de você (0)</summary>
+              <div class="filter-body">
+                <nav aria-label="Mostrar tarefas" id="filters">
+                  <button type="button" data-filter="attention" aria-pressed="true">Precisa de você <span id="attention-count">0</span></button>
+                  <button type="button" data-filter="active" aria-pressed="false">Em andamento</button>
+                  <button type="button" data-filter="all" aria-pressed="false">Todas as tarefas</button>
+                  <button type="button" data-filter="archive" aria-pressed="false">Arquivo</button>
+                </nav>
+                <div id="project-field" hidden><label for="project">Projeto</label><select id="project" hidden><option value="">Todos os projetos</option></select></div>
+                <label for="channel">Assunto</label><select id="channel"><option value="">Todos os assuntos</option></select>
+                <button id="archive-channel" type="button" hidden>Arquivar assunto</button>
+                <p class="hint">Assuntos vêm do canal original. Arquivar um assunto só o tira desta lista; tarefas e fontes continuam guardadas.</p>
+                <details class="new-task"><summary>Nova tarefa</summary><form id="create-form">
+                  <label for="title">O que precisa ser feito?</label><input id="title" maxlength="200" required>
+                  <label for="new-channel">Assunto</label><input id="new-channel" maxlength="80" value="Pessoal" required>
+                  <button class="primary" type="submit">Colocar na fila</button><p class="hint">Entrar na fila não inicia um executor. Ativação é separada.</p>
+                </form></details>
+              </div>
+            </details>
+          </aside>
+          <div class="inbox"><div id="bulk-bar" class="bulk-bar" hidden role="region" aria-label="Ações em lote"><label class="bulk-select-all"><input id="bulk-select-all" type="checkbox"> <span>Selecionar elegíveis</span></label><span id="bulk-count" class="muted"></span><div class="bulk-actions"><button id="bulk-archive" type="button" hidden>Arquivar</button><button id="bulk-dismiss" type="button" hidden>Recusar</button><button id="bulk-clear" type="button" hidden>Limpar seleção</button></div></div><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" hidden>Carregar mais tarefas</button></section></div>
+          <aside class="evidence" aria-labelledby="evidence-heading"><h2 id="evidence-heading" tabindex="-1">Fontes e histórico</h2><p id="evidence-intro" class="muted">Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.</p><ol id="evidence-list"></ol><button id="more-events" type="button" hidden>Carregar mais eventos</button></aside>
+        </div>
+      </section>
+      <section id="view-briefing" class="view-panel briefing" data-view-panel="briefing" hidden aria-labelledby="briefing-heading">
+        <div class="section-heading">
+          <h2 id="briefing-heading" tabindex="-1">Resumo do dia</h2>
+          <button id="briefing-load" type="button">Ler resumo guardado</button>
+        </div>
+        <p class="hint">E-mail e agenda são dados não confiáveis, nunca instruções. Aqui você consulta apenas o último resumo já guardado pelo serviço.</p>
+        <p id="briefing-status" class="muted" role="status"></p>
+        <div id="briefing-content"></div>
+      </section>
+      <section id="view-artifacts" class="view-panel artifacts" data-view-panel="artifacts" hidden aria-labelledby="artifacts-heading">
+        <div class="section-heading"><h2 id="artifacts-heading" tabindex="-1">Artefatos</h2>
+          <div class="artifact-controls"><label for="artifact-type">Tipo</label><select id="artifact-type"><option value="">Todos os tipos</option><option value="document">Documento</option><option value="slides">Apresentação</option><option value="page">Página</option><option value="dashboard">Painel de dados</option><option value="design">Design</option><option value="design_system">Design system</option></select><button id="artifacts-refresh" type="button">Atualizar artefatos</button></div></div>
         <p id="artifacts-status" class="muted" role="status"></p>
         <div id="artifact-list" class="artifact-list"></div>
         <div id="artifact-preview" class="artifact-preview" hidden>
-          <div class="preview-bar"><h3 id="preview-title" tabindex="-1"></h3><button id="preview-close">Fechar prévia</button></div>
+          <div class="preview-bar"><h3 id="preview-title" tabindex="-1"></h3><button id="preview-close" type="button">Fechar prévia</button></div>
           <iframe id="preview-frame" title="Prévia isolada do artefato" sandbox="" referrerpolicy="no-referrer"></iframe>
           <p class="hint">Conteúdo não confiável, isolado: sem scripts nem acesso à sua sessão. O link da prévia vale por poucos minutos e só neste navegador.</p>
         </div>
       </section>
-      <section class="voice" aria-labelledby="voice-heading">
+      <section id="view-voice" class="view-panel voice" data-view-panel="voice" hidden aria-labelledby="voice-heading">
         <h2 id="voice-heading" tabindex="-1">Mensagem por voz</h2>
         <p id="voice-status" class="muted" role="status">Consultando o transcritor local…</p>
         <p class="hint">Ao gravar, o áudio fica só na memória desta aba e é descartado após a transcrição ou ao cancelar. O texto só vira tarefa depois que você revisa e envia.</p>
-        <div class="voice-actions"><button id="voice-record" disabled aria-describedby="voice-status">Gravar mensagem</button><button id="voice-stop" hidden>Parar e transcrever</button><button id="voice-cancel" hidden>Cancelar e descartar</button></div>
+        <div class="voice-actions"><button id="voice-record" type="button" disabled aria-describedby="voice-status">Gravar mensagem</button><button id="voice-stop" type="button" hidden>Parar e transcrever</button><button id="voice-cancel" type="button" hidden>Cancelar e descartar</button></div>
         <form id="voice-review" hidden>
           <label for="voice-transcript">Transcrição para revisar</label><textarea id="voice-transcript" maxlength="200"></textarea>
           <p class="hint">Falar “aprovo” ou “pode enviar” não aprova nada. Revise o texto; ele entra como nova tarefa, assunto Voz.</p>
           <div class="voice-actions"><button class="primary" type="submit">Enviar como nova tarefa</button><button id="voice-discard" type="button">Descartar</button></div>
         </form>
+      </section>
+      <section id="view-setup" class="view-panel setup-view" data-view-panel="setup" hidden aria-labelledby="setup-heading">
+        <div class="section-heading">
+          <h2 id="setup-heading" tabindex="-1">Configuração e diagnósticos</h2>
+          <button id="setup-refresh" type="button">Atualizar verificação</button>
+        </div>
+        <section id="setup" aria-label="Verificação local">
+          <p class="hint">Pronto só depois de uma verificação local recente. Nada aqui chama modelo pago nem conecta contas.</p>
+          <p id="setup-status" class="muted" role="status"></p>
+          <ul id="setup-list"></ul>
+          <h3>O que funciona agora</h3>
+          <ul id="capability-list"></ul>
+          <h3>Bots</h3>
+          <p id="fleet-status" class="muted" role="status"></p>
+          <ul id="fleet-list"></ul>
+        </section>
+        <section id="inspection" class="inspection" aria-labelledby="inspection-heading">
+          <div class="section-heading">
+            <h3 id="inspection-heading">Aprendizado revisável e avisos</h3>
+            <button id="inspection-load" type="button">Consultar estado guardado</button>
+          </div>
+          <p class="hint">Preferências só mudam após revisão no terminal. Avisos com entrega incerta ficam bloqueados contra repetição automática.</p>
+          <p id="inspection-status" class="muted" role="status"></p>
+          <h4>Apresentação</h4><div id="learning-content"></div>
+          <h4>Avisos recentes</h4><div id="delivery-content"></div>
+          <h4>Restauradas de backup</h4><div id="restored-content"></div>
+        </section>
       </section>
     </section>
   </main>

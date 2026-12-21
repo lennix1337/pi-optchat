@@ -447,7 +447,7 @@ export class BriefingComposer {
       let cursor: string | null = null;
       for (let page = 0; ; page++) {
         if (page >= MAX_STORE_PAGES) { truncated = true; break; }
-        const result = store.list(cursor, 50);
+        const result = store.listOpen(cursor, 50);
         for (const task of result.tasks) {
           if (!OPEN_STATUSES.has(task.status)) continue;
           items.push({ section: 'tasks', title: task.title, sourceRef: `task:${task.taskId}`, reason: task.status, urgency: NEEDS_OWNER.has(task.status) ? 'urgent' : 'normal', uncertainty: 'low', untrusted: false, startable: false });

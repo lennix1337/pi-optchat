@@ -204,8 +204,7 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   const appRes = await f.request('/app/app.js');
   assert.equal(appRes.status, 200);
   const appJs = await appRes.text();
-  assert.match(appJs, /\$\('#tasks-section'\)\.hidden = true;/);
-  assert.match(appJs, /\$\('#tasks-section'\)\.hidden = false;/);
+  assert.match(appJs, /panel\.hidden = panel\.dataset\.viewPanel !== activeView;/);
 }));
 
 test('GET /web/api/tasks supports q and status filters beyond 100 rows with cursor pagination and strict validation', async () => fixture(async f => {

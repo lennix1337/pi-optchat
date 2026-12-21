@@ -30,18 +30,23 @@ test('the project suffix of a channel becomes the task project; the subject keep
   const entry = (sequence, channelId) => ({ event: { sequence, profileId: 'p', taskId: 't', channelId, evidence: { reference: '-' } }, task: { ...task, revision: sequence }, operation: 'transition' });
   state.apply([entry(1, 'OptChat'), entry(2, 'OptChat')]);
   assert.equal(state.channels.get('t'), 'OptChat'); assert.equal(state.projects.get('t'), undefined);
-  state.apply([entry(3, 'OptChat \u00b7 harness')]);
-  assert.equal(state.channels.get('t'), 'OptChat'); assert.equal(state.projects.get('t'), 'harness');
-  assert.deepEqual(splitChannel('Shell \u00b7 dentai'), ['Shell', 'dentai']);
-  assert.deepEqual(splitChannel('Pessoal \u00b7 outro'), ['Pessoal \u00b7 outro', undefined]);
+  state.apply([entry(3, 'OptChat \u00b7 alpha')]);
+  assert.equal(state.channels.get('t'), 'OptChat'); assert.equal(state.projects.get('t'), 'alpha');
+  assert.deepEqual(splitChannel('Shell \u00b7 beta'), ['Shell', 'beta']);
+  assert.deepEqual(splitChannel('Pessoal \u00b7 outro'), ['Pessoal', 'outro']);
+  assert.deepEqual(splitChannel('Equipe \u00b7 Triagem \u00b7 gamma'), ['Equipe \u00b7 Triagem', 'gamma']);
+  assert.deepEqual(splitChannel('Pessoal'), ['Pessoal', undefined]);
+  assert.deepEqual(splitChannel(' \u00b7 sem-assunto'), [' \u00b7 sem-assunto', undefined]);
+  assert.deepEqual(splitChannel('Sem projeto \u00b7 '), ['Sem projeto \u00b7 ', undefined]);
+  assert.deepEqual(splitChannel(undefined), [undefined, undefined]);
 });
 
 test('a listed task knows its subject and project from the page, before its events are loaded', () => {
   const state = new PanelState('p');
   state.upsert({ taskId: 't', profileId: 'p', revision: 9, status: 'ready_for_review' });
-  state.seedChannels({ t: 'Pessoal', u: 'Wake \u00b7 harness', foreign: 42 });
+  state.seedChannels({ t: 'Pessoal', u: 'Wake \u00b7 projeto-x', foreign: 42 });
   assert.equal(state.channels.get('t'), 'Pessoal'); assert.equal(state.projects.get('t'), undefined);
-  assert.equal(state.channels.get('u'), 'Wake'); assert.equal(state.projects.get('u'), 'harness');
+  assert.equal(state.channels.get('u'), 'Wake'); assert.equal(state.projects.get('u'), 'projeto-x');
   assert.equal(state.channels.has('foreign'), false);
   state.seedChannels({ t: 'Outro' });
   assert.equal(state.channels.get('t'), 'Pessoal', 'the first channel stays the subject');
