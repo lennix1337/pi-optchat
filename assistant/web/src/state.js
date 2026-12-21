@@ -108,7 +108,7 @@ export class PanelLifecycle {
     if (lookup?.committed === true) {
       const event = lookup.entry?.event;
       if (!event || event.profileId !== this.profileId || event.source?.sourceEventId !== current.requestId || (current.taskId && (event.taskId !== current.taskId || lookup.entry?.task?.taskId !== current.taskId)) || lookup.entry?.operation !== current.action) {
-        return { status: 'mismatch' };
+        return { status: 'mismatch', marker: current };
       }
       this.clearMarker(current);
       return { status: 'committed', entry: lookup.entry };

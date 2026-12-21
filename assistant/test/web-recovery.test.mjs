@@ -510,13 +510,23 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     })()`);
     await waitFor('document.querySelector("#create-form button").disabled === true');
     await evalJson('document.querySelector("#notice [data-recovery-action=verify]").click()');
-    await waitFor('/não corresponde/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
+    await waitFor('/para outra operação/.test(document.querySelector("#notice .notice-message")?.textContent ?? "")');
     const afterMismatch = await evalJson(`({
       stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
       verifyDisabled: document.querySelector('#notice [data-recovery-action=verify]')?.disabled ?? null,
     })`);
     assert.notEqual(afterMismatch.stored, null, 'a mismatching answer keeps the marker');
     assert.equal(afterMismatch.verifyDisabled, false, 'Verificar stays available after a mismatching answer');
+    const mismatchButtons = await evalJson(`Array.from(document.querySelectorAll('#notice .notice-action')).map(b => b.textContent)`);
+    assert.deepEqual(mismatchButtons, ['Verificar', 'Descartar aviso']);
+    await evalJson('document.querySelector("#notice [data-recovery-action=dismiss]").click()');
+    await waitFor('document.querySelector("#create-form button").disabled === false');
+    const afterDismiss = await evalJson(`({
+      stored: localStorage.getItem('assistant-panel-pending:recovery-test'),
+      noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+    })`);
+    assert.equal(afterDismiss.stored, null, 'dismissing the notice clears the marker');
+    assert.match(afterDismiss.noticeText, /NÃO foi aplicada/);
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null

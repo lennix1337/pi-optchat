@@ -255,6 +255,22 @@ test('a committed entry of another operation or task is a mismatch and keeps the
   assert.equal(life.reconcileLookup(life.marker, { committed: true, entry: entry('respond') }).status, 'committed');
 });
 
+test('a mismatch hands back the marker so the panel can dismiss the notice, and dismissing clears only that marker', async () => {
+  const free = { request: async (name, options, callback) => callback({ name }) };
+  const life = new PanelLifecycle('p', storage());
+  await assert.rejects(life.write({ requestId: 'req-m', action: 'respond', taskId: 't-1' }, async () => { throw Error('offline'); }, async () => {}));
+  const taken = { committed: true, entry: { operation: 'transition', event: { profileId: 'p', taskId: 't-1', source: { sourceEventId: 'req-m' } }, task: { taskId: 't-1', revision: 3, status: 'working' } } };
+  const verified = await coordinatedVerify(life, free, async () => taken);
+  assert.equal(verified.status, 'mismatch');
+  assert.equal(verified.marker?.requestId, 'req-m', 'a mismatch carries the marker it refers to');
+  assert.equal(life.marker?.requestId, 'req-m', 'the mismatch itself keeps the marker');
+  const changed = { ...verified.marker, requestId: 'req-other' };
+  assert.equal(await coordinatedDiscard(life, free, changed), false, 'a marker the operator did not see is not dismissed');
+  assert.equal(life.marker?.requestId, 'req-m');
+  assert.equal(await coordinatedDiscard(life, free, verified.marker), true);
+  assert.equal(life.marker, null);
+});
+
 test('discard asks the service to cancel the request under the lock and keeps the work when it committed first', async () => {
   const free = { request: async (name, options, callback) => callback({ name }) };
   const pending = async () => {
