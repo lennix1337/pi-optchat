@@ -154,7 +154,7 @@ test('voice UI moves focus across recording, review, and cancel without stealing
     }
   });
 
-  const { startVoice, stopVoice } = await import(`../web/src/voice/voice-ui.js?focus-test=${Date.now()}`);
+  const { startVoice, stopVoice, cancelVoiceCapture } = await import(`../web/src/voice/voice-ui.js?focus-test=${Date.now()}`);
   activeElement = outside;
   await startVoice(async path => {
     if (path === '/web/api/voice/status') return { version: 1, state: 'available', languages: ['pt-BR'] };
@@ -174,6 +174,13 @@ test('voice UI moves focus across recording, review, and cancel without stealing
   activeElement = discard;
   await discard.click();
   assert.equal(activeElement, record, 'discarding review returns focus to #voice-record');
+
+  activeElement = record;
+  await record.click();
+  assert.equal(stop.hidden, false, 'a capture is open and can be stopped');
+  cancelVoiceCapture();
+  assert.equal(cancel.hidden, true, 'leaving the Voice view cancels an open capture');
+  assert.equal(record.disabled, false, 'the capture can be started again after the cancel');
 
   activeElement = record;
   await startVoice(async () => ({ version: 1, state: 'blocked', languages: [] }), async () => {});
