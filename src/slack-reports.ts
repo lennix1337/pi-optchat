@@ -2,7 +2,7 @@ import { donePredictions, readStaged } from './predictions.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -313,8 +313,6 @@ export async function sessionShares(root: string, now: number): Promise<Pick<Sum
   let total = 0, machine = 0, wakes = 0, without = 0;
   const start = now - 86_400_000;
   const scanFile = async (path: string): Promise<void> => {
-    const info = await stat(path);
-    if (info.mtimeMs < start) return;
     const tally = createSessionTally(start, undefined, now);
     const yields = createWakeYield(start, now);
     const stream = createReadStream(path, { encoding: 'utf8' });

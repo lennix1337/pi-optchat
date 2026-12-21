@@ -268,24 +268,20 @@ test('a dropped GitHub connection is retried once by the PR watch instead of sur
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('sessionShares skips files with mtime older than 24h without opening them', async () => {
+test('sessionShares counts recent events in a file whose mtime is older than 24h', async () => {
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
   try {
     mkdirSync(join(sessionsDir, 'project'), { recursive: true });
-    const aged = join(sessionsDir, 'project', 'aged.jsonl');
-    writeFileSync(aged, '{invalid json that would abort scan if read');
-    const oldTime = new Date(now - 86_400_000 - 10_000);
-    utimesSync(aged, oldTime, oldTime);
-
-    const recent = join(sessionsDir, 'project', 'recent.jsonl');
+    const restored = join(sessionsDir, 'project', 'restored.jsonl');
     const lines = [
       { type: 'custom_message', customType: 'gitwatch', content: 'update' },
-      { type: 'message', timestamp: new Date(now - 1000).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
-      { type: 'custom_message', timestamp: new Date(now - 900).toISOString(), content: '[OptChat heartbeat] check' },
+      { type: 'message', timestamp: new Date(now - 3_600_000).toISOString(), message: { role: 'assistant', model: 'claude-opus-4' } },
+      { type: 'custom_message', timestamp: new Date(now - 3_500_000).toISOString(), content: '[OptChat heartbeat] check' },
     ];
-    writeFileSync(recent, lines.map(e => JSON.stringify(e)).join('\n'));
-    utimesSync(recent, new Date(now - 500), new Date(now - 500));
+    writeFileSync(restored, lines.map(e => JSON.stringify(e)).join('\n'));
+    const oldTime = new Date(now - 2 * 86_400_000);
+    utimesSync(restored, oldTime, oldTime);
 
     const result = await sessionShares(sessionsDir, now);
     assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
