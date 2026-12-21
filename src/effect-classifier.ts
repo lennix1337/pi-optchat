@@ -1,5 +1,6 @@
 import { record } from './cache.ts';
-import { browserConsentEffect, browserScriptEffects, commandExternalEffects, pageScriptEffects, scriptFileEffects } from './external-effects.ts';
+import { browserConsentEffect, browserScriptEffects, commandExternalEffects, pageScriptEffects, scriptFileEffects, unquote } from './external-effects.ts';
+export { unquote };
 
 /** High-impact effects the autonomy contract decides on. */
 export const ACTIONS = ['push', 'push-main', 'force-push', 'merge', 'publish', 'deploy', 'production-write', 'paid',
@@ -49,7 +50,6 @@ async function asynchronous<T>(evaluation: Evaluation<T>): Promise<T> {
 
 const modelClient = /\b(?:ModelRuntime|createAgentSession|completeSimple|streamSimple)\b|from\s+['"](?:@anthropic-ai\/sdk|openai|@google\/genai|@google\/generative-ai)['"]|api\.anthropic\.com|api\.openai\.com|generativelanguage\.googleapis\.com/;
 
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 const home = () => (process.env.HOME ?? process.env.USERPROFILE ?? '~').replaceAll('\\', '/');
 /**
  * Lowercase forward-slash path; Git Bash `/c/...` becomes `c:/...`; a relative path is resolved against `base`. With

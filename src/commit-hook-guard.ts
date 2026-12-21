@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { commandWords, normalPath, segments } from './effect-classifier.ts';
+import { commandWords, normalPath, segments, unquote } from './effect-classifier.ts';
 
 // external: Git commit executes pre-commit hooks before completing.
 
@@ -12,8 +12,6 @@ import { commandWords, normalPath, segments } from './effect-classifier.ts';
 
 /** A hook can run for minutes; a foreground bash call with less timeout than this may end while the commit is still going. */
 export const MIN_COMMIT_HOOK_TIMEOUT_SECONDS = 900;
-
-const unquote = (word: string) => word.replace(/^(['"])([^]*)\1$/, '$2');
 
 const RUNS_NO_HOOK = new Set(['--no-verify', '-n', '--dry-run']);
 

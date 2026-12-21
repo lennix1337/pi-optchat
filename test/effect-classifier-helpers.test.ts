@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { databaseDestructive, planModel, scriptCommands, productionWriteHost } from '../src/effect-classifier.ts';
+import { databaseDestructive, planModel, scriptCommands, productionWriteHost, unquote } from '../src/effect-classifier.ts';
 
 test('databaseDestructive: flags destructive SQL and database commands', () => {
   for (const text of [
@@ -41,4 +41,19 @@ test('productionWriteHost: names the ssh host only when something is written', (
   assert.equal(productionWriteHost('ssh prod ls /tmp'), undefined);
   assert.equal(productionWriteHost('ls /tmp'), undefined);
   assert.equal(productionWriteHost('ssh deploy@prod.example.com psql -c "DROP TABLE users"'), 'prod.example.com');
+});
+
+test('unquote: strips matching outer quotes and preserves other tokens', () => {
+  assert.equal(unquote("'hello'"), 'hello');
+  assert.equal(unquote('"hello"'), 'hello');
+  assert.equal(unquote('"line 1\nline 2"'), 'line 1\nline 2');
+  assert.equal(unquote("'line 1\nline 2'"), 'line 1\nline 2');
+  assert.equal(unquote(`"mismatched'`), `"mismatched'`);
+  assert.equal(unquote(`'mismatched"`), `'mismatched"`);
+  assert.equal(unquote('plain'), 'plain');
+  assert.equal(unquote('""'), '');
+  assert.equal(unquote("''"), '');
+  assert.equal(unquote('"'), '"');
+  assert.equal(unquote("'"), "'");
+  assert.equal(unquote(`'"nested"'`), '"nested"');
 });
