@@ -13,6 +13,8 @@ import { STEERABLE } from '../src/prompts.ts';
 import type { Settings } from '../src/settings.ts';
 import { Memory, PAGE } from '../src/memory.ts';
 import { RunHistory } from '../src/runs.ts';
+import { holdProfile, ProfileBusyError } from '../src/profiles.ts';
+import { storeFor } from '../src/store.ts';
 import { emptyUsage, UsageLedger } from '../src/usage.ts';
 import { runTranscript, textContent, withoutFullChat } from '../src/transcript.ts';
 import { memoryTools } from '../src/tools.ts';
@@ -139,23 +141,30 @@ test('concurrent spawns in distinct Git worktrees reserve one run per commitment
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
   mkdirSync(repo);
   git('init');
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'fixture');
+  const tree = git('write-tree').toString().trim();
+  const commit = git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'fixture').toString().trim();
+  git('update-ref', 'HEAD', commit);
   git('worktree', 'add', '--detach', first);
   git('worktree', 'add', '--detach', second);
   const linked = addCommitment(dir, { text: 'One run', source: '0' });
   const contract = 'Goal: Implement the work.\nAcceptance: Correct behavior.\nEvidence: A test.\nAuthority: The test worktree.';
-  const one = children.spawn([{ task: contract, cwd: first, kind: 'code', commitmentId: linked.id }], dir);
-  let duplicate: unknown;
+  const unlock = await holdProfile(storeFor(dir), dir, 'fixture', 'first runtime', () => {});
   try {
-    await Promise.race([opening.promise, one]);
-    duplicate = await children.spawn([{ task: contract, cwd: second, kind: 'code', commitmentId: linked.id }], dir).catch((error: unknown) => error);
-  } finally { release.resolve(); }
-  const [id] = await one;
-  await until(() => !children.active);
-  assert.equal(prompts.length, 1, `both worktrees launched: ${JSON.stringify(duplicate)}`);
-  assert.ok(duplicate instanceof Error);
-  assert.match(duplicate.message, new RegExp(`tell ${id}\\b`));
-  assert.deepEqual(readCommitments(dir)[0].links?.runs, [id]);
+    const one = children.spawn([{ task: contract, cwd: first, kind: 'code', commitmentId: linked.id }], dir);
+    let duplicate: unknown;
+    try {
+      await Promise.race([opening.promise, one]);
+      await assert.rejects(holdProfile(storeFor(dir), dir, 'fixture', 'second runtime', () => {}),
+        error => error instanceof ProfileBusyError && error.owner === 'first runtime');
+      duplicate = await children.spawn([{ task: contract, cwd: second, kind: 'code', commitmentId: linked.id }], dir).catch((error: unknown) => error);
+    } finally { release.resolve(); }
+    const [id] = await one;
+    await until(() => !children.active);
+    assert.equal(prompts.length, 1, `both worktrees launched: ${JSON.stringify(duplicate)}`);
+    assert.ok(duplicate instanceof Error);
+    assert.match(duplicate.message, new RegExp(`tell ${id}\\b`));
+    assert.deepEqual(readCommitments(dir)[0].links?.runs, [id]);
+  } finally { await unlock(); }
 });
 
 test('by default (Group subagent reports off), real SDK children stream, deliver independently, acknowledge steering, stop, and retain profile-local history/usage', async () => {

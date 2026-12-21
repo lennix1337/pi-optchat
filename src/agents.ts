@@ -261,6 +261,7 @@ export function backfillChildUsage(directory: string, runs: Iterable<{ id: strin
   if (changed || Object.keys(counted).length !== Object.keys(next).length) atomicWrite(file, JSON.stringify(next));
 }
 
+/** Owns the worker runs for an open profile. The extension holds the profile lock before creating this owner. */
 export class Children {
   private readonly running = new Map<string, LiveRun>();
   readonly history: RunHistory;
