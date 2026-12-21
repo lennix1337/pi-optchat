@@ -61,6 +61,7 @@ import { memoryTools, result, searchTool } from './tools.ts';
 import { Children, loadedBuiltins } from './agents.ts';
 import { childToolSchemas } from './child-resources.ts';
 import { retargetTool } from './retarget-tool.ts';
+import { selfModelTool } from './self-model-tool.ts';
 import { isActiveRun, type RunInfo } from './runs.ts';
 import { exportBrowser } from './browser.ts';
 import { registerWhatsAppBridge } from './whatsapp-bridge.ts';
@@ -1630,6 +1631,13 @@ export default function optchat(host: ExtensionAPI) {
     },
   });
 
+  pi.registerTool({ ...selfModelTool((ctx: ExtensionContext) => ({
+    models: () => ctx.modelRegistry.getAvailable().map(m => ({ provider: m.provider, id: m.id })),
+    current: () => ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
+    select: async ({ provider, id }) => { const found = ctx.modelRegistry.find(provider, id); return found ? pi.setModel(found) : false; },
+    thinkingLevels: ({ provider, id }) => { const found = ctx.modelRegistry.find(provider, id); return found ? getSupportedThinkingLevels(found) : []; },
+    setThinking: level => { pi.setThinkingLevel(level as never); return pi.getThinkingLevel(); },
+  })), defaultActive: false });
   pi.registerTool({ ...retargetTool(() => required().children, (id, worker) => { if (heartbeat?.waking) wakeWorkers.launched(id, [worker]); }), defaultActive: false });
 
   /** The settings page's options: every model Pi is logged in to, with the thinking levels it takes, sorted so each provider's models sit together. */
