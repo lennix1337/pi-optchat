@@ -527,8 +527,7 @@ export default function optchat(host: ExtensionAPI) {
       bundles.set(text, report.members);
       for (const key of [...bundles.keys()].slice(0, -BUNDLES_KEPT)) bundles.delete(key);
     }
-    const workers = (report.members ?? [report]).flatMap(carried => carried.runIds?.length ? carried.runIds : ['unlinked']);
-    if (report.members || report.runIds) slack.reportedJobs(text, workers);
+    if (report.members || report.runIds) slack.reportedJobs(text, report.members ?? [report]);
     if (prompt) pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true, details: { count } }, { triggerTurn: true, deliverAs: 'steer' });
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };
@@ -1118,7 +1117,7 @@ export default function optchat(host: ExtensionAPI) {
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
-      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, proactivityPaused: () => active?.config.heartbeatPaused === true,
+      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
 
       items: () => {
@@ -1590,7 +1589,7 @@ export default function optchat(host: ExtensionAPI) {
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; questions.held(freeActions); void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; slack.holdReply(); questions.held(freeActions); void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {

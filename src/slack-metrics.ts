@@ -14,8 +14,24 @@ const KEEP_MS = 35 * 86_400_000;
 type Entry = { at: number; kind: 'in' | 'out'; channel: string | null; nudge?: true };
 
 
-const NUDGE = /^(?:e\s+a[ií]|cad[eê]|como\s+(?:t[aá]|est[aá]|anda|ficou)|(?:alguma\s+)?novidades?|status|e\s+ent[aã]o)(?![\p{L}\p{N}])/iu;
-export const isNudge = (text: string) => { const t = text.trim(); return t.length <= 60 && NUDGE.test(t); };
+const LEAD = String.raw`(?:(?:e\s*a[ií]|e|da[ií]|sim|ok|mas|j[aá])[\s,]+)*`, END = String.raw`(?![\p{L}\p{N}])`;
+const NUDGE = new RegExp(String.raw`^${LEAD}(?:e\s*a[ií]|cad[eê]|como\s+(?:t[aá]|est[aá]|estamos|anda|ficou)|(?:alguma\s+)?novidades?|status|e\s+ent[aã]o|terminou|acabou|deu\s+(?:boa|bom|certo)|n(?:[aã]o)?\s+deu\s+ainda|nada\s+ainda|t[aá]\s+pronto)${END}`, 'iu');
+const DONE_YET = new RegExp(String.raw`^${LEAD}(?:fez|foi(?!\s+mal))${END}`, 'iu');
+/** He is chasing something: "eai?", "terminou?", "já fez a cópia?". A short "fez" or "foi" counts; in a longer text it does only as a question. */
+export const isNudge = (text: string) => { const t = text.trim(); return t.length <= 60 && (NUDGE.test(t) || DONE_YET.test(t) && (t.includes('?') || t.split(/\s+/).length <= 4)); };
+
+const QUESTION = new Set(['eai', 'iai', 'cade', 'status', 'novidade', 'novidades', 'como']);
+const CHASED = new Set([...QUESTION, 'terminou', 'acabou', 'pronto', 'deu', 'fez', 'foi', 'falta', 'rolou', 'conseguiu', 'ainda']);
+const FILLER = new Set(['e', 'a', 'o', 'ai', 'dai', 'ta', 'tao', 'esta', 'estao', 'estamos', 'anda', 'ficou', 'indo', 'ja', 'mas', 'mano', 'cara', 'jarvis', 'n', 'nao', 'nada', 'boa', 'bom', 'certo', 'tudo', 'isso', 'alguma', 'tem', 'entao', 'agora', 'quase', 'muito']);
+/**
+ * A message that only chases the work in progress, with no subject of its own: `asks` when it can only be a question, so the
+ * bridge may answer it alone; `maybe` for a bare "terminou", which may also be his news.
+ */
+export function statusChase(text: string): 'asks' | 'maybe' | undefined {
+  const words = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\be\s+ai\b/g, 'eai').match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.length > 8 || !words.some(w => CHASED.has(w)) || !words.every(w => CHASED.has(w) || FILLER.has(w)) || words.join() === 'como') return undefined;
+  return text.includes('?') || words.some(w => QUESTION.has(w)) ? 'asks' : 'maybe';
+}
 
 const unansweredCache = new Map<string, { stamp: string; items: UnansweredMessage[] }>();
 

@@ -9,6 +9,7 @@ const SHELL_END = /^\[shell [^\]]+\]/;
 const WORKER = /^\[(?:[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
 const SHELL_END_ID = /^\[shell ([^\]]+)\]/;
 const WORKER_ID = /^\[(?:([0-9a-f]{8})\] |([\w-]+)\] Message from subagent)/;
+const WORKER_HEAD = /^\[[\w-]+\] ((?:Message from subagent(?: \(still running\))?|Connected agent message|Watcher): )?/;
 const MACHINE = /^\[(?:OptChat[\] ]|gitwatch\]|optchat-reload-resume\])/;
 const MACHINE_TYPES = ['gitwatch', 'optchat-reload-resume'];
 
@@ -36,6 +37,12 @@ export const isNotice = (kind: MessageKind): boolean => kind === 'machine' || ki
 
 /** Not written by a person: the operator's chats (Slack, WhatsApp, terminal) are the only others. */
 export const fromMachine = (kind: MessageKind): boolean => kind !== 'human' && kind !== 'slack' && kind !== 'whatsapp';
+
+/** A worker's message without its `[id]` head; `note`: it is still at work, this is not its final report. */
+export function workerWords(text: string): { note: boolean; body: string } {
+  const head = WORKER_HEAD.exec(text);
+  return { note: head?.[1] !== undefined, body: text.slice(head?.[0].length ?? 0) };
+}
 
 /** The ID a shell end notice or a worker report names in its first line; text further down is output and names nothing. */
 export function jobIdsOf(text: string, kind: MessageKind): string[] {
