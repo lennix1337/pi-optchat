@@ -7,6 +7,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children } from '../src/agents.ts';
 import { Crew } from '../src/crew.ts';
+import { writeAreas } from './support.ts';
 import { Memory } from '../src/memory.ts';
 import { VIEW_DOC } from '../src/prompts.ts';
 import { textContent } from '../src/transcript.ts';
@@ -42,6 +43,7 @@ async function harness() {
       return stream;
     },
   } as never);
+  writeAreas(dir);
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => `${PROFILE}\n\n${OPERATIONAL}`,
     async () => {}, () => {}, dir, { route: () => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' }), crew: new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) }),
       profileInstructions: () => PROFILE, settings: () => ({ subagentLevels: 2, maxAgents: 8, memorySearch: true }) as never,
