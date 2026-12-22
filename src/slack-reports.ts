@@ -34,7 +34,7 @@ import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSum
  * Best effort: a failed post is dropped, never retried in a loop.
  */
 export type Post = (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => Promise<unknown>;
-export type ReportOwner = { dir: string; name: string };
+export type ReportOwner = { dir: string; name: string; bot?: boolean };
 
 const one = (s: string, max: number) => {
   const t = s.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();

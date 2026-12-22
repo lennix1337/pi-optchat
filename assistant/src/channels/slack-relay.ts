@@ -252,13 +252,13 @@ export class SlackRelay {
 
   private keep(channel: string, id: string): void { this.db.prepare('INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)').run(channel, id, this.now()); }
 
-  /** Remembers a post the main profile opened in a bot's channel, so what answers it comes back to the main profile. */
+  /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */
   opened(channel: string, posts: readonly string[]): void { for (const ts of posts) this.keep(channel, ts); }
 
-  /** Whether an inbound message answers such a post (a reply in its thread, or a tap on its buttons); it is then kept from the bot. */
-  keeps(message: Pick<QueuedMessage, 'channel' | 'delivery'>, post: string | undefined): boolean {
+  /** Whether an inbound message answers such a post (a reply in its thread, a tap on its buttons, an undo of such an answer); it is then kept from the bot. */
+  keeps(message: Pick<QueuedMessage, 'channel' | 'delivery' | 'ts'>, post: string | undefined): boolean {
     if (!post || !this.db.prepare('SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?').get(message.channel, post)) return false;
-    this.keep(message.channel, message.delivery);
+    for (const id of [message.delivery, message.ts]) this.keep(message.channel, id);
     return true;
   }
 

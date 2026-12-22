@@ -1538,7 +1538,7 @@ export class SlackBridge {
    * so he sees every report without opening threads.
    */
   async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
-    const to = channel === 'dm' ? null : channel ?? this.workChannel(topic);
+    const named = channel ?? this.workChannel(topic), to = named === 'dm' ? null : named;
     const opts = { broadcast: true as const, ...(choices ? { choices } : {}) };
     let posted = to;
     let thread: string;

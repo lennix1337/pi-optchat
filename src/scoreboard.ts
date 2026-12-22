@@ -156,7 +156,7 @@ export class WeeklyScoreboard {
     const owner = this.owner();
     const now = (this.options.now ?? Date.now)();
     const local = new Date(now);
-    if (!owner || local.getDay() !== (this.options.weekday ?? 1) || local.getHours() < (this.options.at ?? 9) || local.getHours() >= (this.options.until ?? 12)) return false;
+    if (!owner || owner.bot || local.getDay() !== (this.options.weekday ?? 1) || local.getHours() < (this.options.at ?? 9) || local.getHours() >= (this.options.until ?? 12)) return false;
     const file = join(owner.dir, STATE), saved = readJsonOr<Saved>(file, {}), week = localDate(now);
     if (saved.week === week) return false;
     if (this.scanning) return false;
@@ -172,7 +172,6 @@ export class WeeklyScoreboard {
       });
       atomicWrite(file, JSON.stringify({ week, ...routing ? { routing } : {}, ...traction ? { downloads: traction.downloads } : saved.downloads === undefined ? {} : { downloads: saved.downloads } }));
       const text = composeScoreboard(inputs) + (cost ? `\n• ${cost}` : '');
-      // external: Slack refuses #harness when another bot owns it
       await this.post(text, 'harness').catch(() => this.post(text, null));
       return true;
     } finally { this.scanning = false; }

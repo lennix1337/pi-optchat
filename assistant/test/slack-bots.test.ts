@@ -846,19 +846,26 @@ test('the main agent posts to a channel a bot owns, and what answers that post c
   const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster: new SlackPoster(poster), bots: fleet } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
-  const sent = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/send`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Merge it?', channel: 'atlas', threadTs: null, choices: ['Yes', 'No'] }) });
+  const send = (body: unknown) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/send`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const sent = await send({ text: 'Merge it?', channel: 'atlas', threadTs: null, choices: ['Yes', 'No'] });
   assert.equal(sent.status, 200);
 
   const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay, bots: fleet, reviewLink: id => id });
-  const say = (id: string, text: string, thread?: string) => channel.accept(slackEnvelope(id, text, { channel: 'CATLAS', user: operator, ts: `1793000001.${id}`, ...(thread ? { thread_ts: thread } : {}) })).outcome;
+  const say = (id: string, text: string, thread?: string, over = {}) => channel.accept(slackEnvelope(id, text, { channel: 'CATLAS', user: operator, ts: `1793000001.${id}`, ...(thread ? { thread_ts: thread } : {}), ...over })).outcome;
   assert.equal(say('1', 'a new subject'), 'relayed');
   assert.equal(say('2', 'reply to the main agent', posted), 'relayed');
   assert.equal(say('3', 'reply in another thread', '1793000000.1'), 'relayed');
   const tap = { type: 'block_actions', api_app_id: appId, team: { id: team }, user: { id: operator }, channel: { id: 'CATLAS' }, container: { channel_id: 'CATLAS', message_ts: posted }, message: { text: 'Merge it?' }, actions: [{ action_id: 'optchat_choice_0', value: 'Yes', action_ts: '1793000002.1' }] };
   assert.equal(channel.accept(tap).outcome, 'relayed');
 
+  const react = { type: 'event_callback', event_id: 'undo', team_id: team, api_app_id: appId, event: { type: 'reaction_added', reaction: 'leftwards_arrow_with_hook', user: operator, item_user: operator, item: { type: 'message', channel: 'CATLAS', ts: '1793000001.2' } } };
+  assert.equal(channel.accept(react).outcome, 'relayed');
+  const follow = await send({ text: 'Done.', channel: 'atlas', threadTs: '1793000002.1' });
+  assert.equal(follow.status, 200);
+  assert.equal(say('4', 'reply after the tap', '1793000002.1', { subtype: 'thread_broadcast' }), 'relayed');
+
   const texts = () => ({ main: relay.after(0, 20, fleet.inboxScope()).map(m => m.text), atlas: fleet.byId.get('atlas')!.relay.after(0, 20, fleet.inboxScope('atlas')).map(m => m.text) });
-  const expected = { main: ['reply to the main agent', 'Sobre "Merge it?": Yes'], atlas: ['a new subject', 'reply in another thread'] };
+  const expected = { main: ['reply to the main agent', 'Sobre "Merge it?": Yes', '', 'reply after the tap'], atlas: ['a new subject', 'reply in another thread'] };
   assert.deepEqual(texts(), expected);
   fleet.close();
   fleet = start();
