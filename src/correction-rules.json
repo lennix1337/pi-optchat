@@ -1,12 +1,12 @@
 [
   {
     "id": "free-action",
-    "guardedAt": "2026-11-22T21:18:51Z",
+    "guardedAt": "2026-12-22T18:00:00Z",
     "quote": "já falei umas 300 vezes, pode mergear, pode reiniciar; sim sempre pode recarregar",
     "date": "02/11, 15/11",
     "scope": "assistant final text",
     "detector": "free-action",
-    "precision": "Explicit permission questions naming a free action; context and exceptions are not inferred."
+    "precision": "Questions in the first person asking leave (posso, quer que eu, mesclo, publico...), outside his list (money, prices, ads, turning on, deploy, deletion, credentials, other people, bypassing a check), open questions and choices; one with no subject of its own is read with the two sentences before it."
   },
   {
     "id": "ending-offer",

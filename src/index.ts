@@ -9,7 +9,7 @@ import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
-import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, freeActionQuestions, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
+import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
 import { homeShell, workerHome } from './home-dashboard.ts';
 import { registerWorkTracker } from './work-tracker.ts';
@@ -263,7 +263,8 @@ export default function optchat(host: ExtensionAPI) {
   registerConfigProtectGuard(pi);
   registerCauseClaimGuard(pi);
   registerAttachmentGuard(pi);
-  registerSendClaimGuard(pi);
+  const questions = questionHold();
+  registerSendClaimGuard(pi, questions);
   registerPackagePiiGuard(pi);
   const grantFor = (effect: import('./autonomy.ts').Effect, allowPaid = false) => {
     const profile = active;
@@ -1563,7 +1564,7 @@ export default function optchat(host: ExtensionAPI) {
     const admissions = read ? uncheckedAdmissions(finalText(messages)) : [];
     const causes = read ? abandonedCauses(finalText(messages)) : [];
     const utc = read ? utcTimes(finalText(messages)) : [];
-    const freeActions = read ? freeActionQuestions(finalText(messages)) : [];
+    const freeActions = read && !slack.whatsapp ? questions.fresh(finalText(messages)) : [];
     const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
     const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
@@ -1572,7 +1573,7 @@ export default function optchat(host: ExtensionAPI) {
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; questions.held(freeActions); void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {
@@ -1580,7 +1581,7 @@ export default function optchat(host: ExtensionAPI) {
       if (active) await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model after the wake: ${errorText(error)}`, 'error'));
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
-      claimRetried = false;
+      claimRetried = false; questions.runEnded();
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
