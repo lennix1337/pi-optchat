@@ -1,29 +1,64 @@
 import { Type, type Static } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { flat, PAGE, start, type Memory } from './memory.ts';
+import { flat, PAGE, start, type Entry, type Memory } from './memory.ts';
 import { loadImages } from './images.ts';
 import { runTranscript } from './transcript.ts';
-import { findInRange, FIND, type MemoryRead } from './zoom-navigation.ts';
+import { findInRangeAsync, FIND, type MemoryRead } from './zoom-navigation.ts';
 export type { MemoryRead };
 export const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {} });
 export const SEARCH_PAGE = 20;
 const SNIPPET = 200;
 
-/** One page of hits, each with its id, the view line holding it, its date and a snippet around the first match; at most ~5 KB. */
-export function searchPage(memory: Memory, text: string, before?: number) {
-  const hits = memory.search(text, before), older = before === undefined ? '' : 'older ';
+function formatSearchPage(memory: Memory, text: string, hits: Entry[], before: number | undefined, texts?: ReadonlyMap<number, string>) {
+  const older = before === undefined ? '' : 'older ';
   if (!hits.length) return `No ${older}messages contain "${text}".`;
   const page = hits.slice(0, SEARCH_PAGE), needle = text.toLowerCase();
   const lines = page.map(entry => {
-
-    const at = Math.max(0, entry.text.toLowerCase().indexOf(needle) - SNIPPET / 4);
-    const snippet = flat(entry.text.slice(at, at + SNIPPET).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, ''));
+    const body = texts?.get(entry.i) ?? entry.text;
+    const at = Math.max(0, body.toLowerCase().indexOf(needle) - SNIPPET / 4);
+    const snippet = flat(body.slice(at, at + SNIPPET).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, ''));
 
     const line = memory.covering(entry.i);
-    return `${entry.i}${line?.l ? ` (in ${start(line)}+${2 ** line.l})` : ''} · ${new Date(entry.date).toString().slice(0, 21)} · ${entry.kind}: ${at ? '…' : ''}${snippet}${at + SNIPPET < entry.text.length ? '…' : ''}`;
+    return `${entry.i}${line?.l ? ` (in ${start(line)}+${2 ** line.l})` : ''} · ${new Date(entry.date).toString().slice(0, 21)} · ${entry.kind}: ${at ? '…' : ''}${snippet}${at + SNIPPET < body.length ? '…' : ''}`;
   });
   const more = hits.length > page.length ? `\nOlder matches: search again with before: ${page[page.length - 1].i}.` : '';
   return `${hits.length} ${older}${hits.length === 1 ? 'message contains' : 'messages contain'} "${text}", newest first:\n${lines.join('\n')}${more}`;
+}
+
+/** One page of hits, each with its id, the view line holding it, its date and a snippet around the first match; at most ~5 KB. */
+export function searchPage(memory: Memory, text: string, before?: number) {
+  const hits = memory.search(text, before);
+  if (!hits.length) return formatSearchPage(memory, text, hits, before);
+  const page = hits.slice(0, SEARCH_PAGE);
+  let texts: Map<number, string> | undefined;
+  if (memory.store.scanTexts) {
+    const cold = page.filter(entry => memory.isCold(entry.i)).map(entry => entry.i);
+    if (cold.length) {
+      texts = new Map();
+      memory.store.scanTexts(cold, (i, value) => { texts!.set(i, value); });
+    }
+  }
+  return formatSearchPage(memory, text, hits, before, texts);
+}
+
+/** Asynchronous chunked variant of `searchPage` that yields between slices while scanning cold history. */
+export async function searchPageAsync(memory: Memory, text: string, before?: number) {
+  const hits = await memory.searchAsync(text, before);
+  if (!hits.length) return formatSearchPage(memory, text, hits, before);
+  const page = hits.slice(0, SEARCH_PAGE);
+  let texts: Map<number, string> | undefined;
+  if (memory.store.scanTextsAsync) {
+    const cold = page.filter(entry => memory.isCold(entry.i)).map(entry => entry.i);
+    if (cold.length) {
+      texts = new Map();
+      await memory.store.scanTextsAsync(cold, (i, value) => {
+        if (memory.closed) return false;
+        texts!.set(i, value);
+      });
+      if (memory.closed) throw new Error('Memory is closed.');
+    }
+  }
+  return formatSearchPage(memory, text, hits, before, texts);
 }
 
 const zoomParameters = Type.Object({ id: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.String({ minLength: 1 })])),
@@ -47,7 +82,7 @@ const FIND_AGENT = 'findText searches memory messages, not an agent transcript: 
 /** A read of message or summary line id: a findText lookup (text excerpts only; the follow-up zoom on a hit returns the images its page names), or the page zoom opens. */
 export async function readMemory(m: Memory, id: number, { n = 1, offset, limit, findText }: Pick<ZoomArguments, 'n' | 'offset' | 'limit' | 'findText'>, onRead?: (read: MemoryRead) => void) {
   if (findText !== undefined) {
-    const found = findInRange(m, { id, n, findText, offset, limit });
+    const found = await findInRangeAsync(m, { id, n, findText, offset, limit });
 
     for (const read of found.reads.toReversed()) onRead?.(read);
     return result(found.text);
@@ -90,4 +125,4 @@ export function memoryTools(memory: () => Memory, runs?: (id: string) => readonl
 export const searchTool = (memory: () => Memory) => ({ name: 'search', label: 'Search memory',
   description: `Find the original messages that contain text (plain text, any case), newest first, ${SEARCH_PAGE} at a time; before: id continues with older ones. zoom(id, 1) gives a hit whole.`,
   parameters: Type.Object({ text: Type.String({ minLength: 1 }), before: Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }),
-  async execute(_id: string, args: { text: string; before?: number }) { return result(searchPage(memory(), args.text, args.before)); } });
+  async execute(_id: string, args: { text: string; before?: number }) { return result(await searchPageAsync(memory(), args.text, args.before)); } });

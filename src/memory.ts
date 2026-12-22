@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { FileStore, localDay, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
 import { runSliced, runSync, sortSteps } from './sliced.ts';
 import { scrubSecrets } from './secret-scrub.ts';
@@ -27,6 +29,13 @@ type HiddenBatch = HiddenRange | HiddenRange[];
 /** Numeric undo keeps its original single-range shape; one array represents one match batch. */
 export interface HiddenState { batches: HiddenBatch[]; slackSeq: number; at?: number }
 const isOperatorEntry = (e: Entry) => e.kind === 'user' && !e.origin && (!!e.slack || !!e.receipt || operatorWords(e.text) !== undefined);
+function appendSorted(target: number[], items: number[], minExclusive = -1) {
+  if (!items.length) return;
+  let sorted = true;
+  for (let k = 1; k < items.length; k++) if (items[k] < items[k - 1]) { sorted = false; break; }
+  if (!sorted) items.sort((a, b) => a - b);
+  for (const i of items) if (i > minExclusive) target.push(i);
+}
 function isToolEntry(e?: Entry) {
   switch (e?.kind) {
     case 'tool': case 'echo': return true;
@@ -551,6 +560,8 @@ export class Memory {
   private peak = 0;
   private scheduled = false;
   private stopped = false;
+  get closed() { return this.stopped; }
+  isCold(i: number) { return this.root[i] instanceof ColdEntry; }
   /** Waiters that need every line now, so a call's summary stops waiting for its result. */
   private flushing = 0;
   private readonly chat: Sawtooth;
@@ -896,19 +907,15 @@ export class Memory {
     this.changeHidden([...this.batches, range], seq, this.root.length);
     return range;
   }
-  undoMatch(term: string, seq?: number): HiddenRange[] | undefined {
-    const text = term.trim();
-    if ([...text].length < 3) return;
-    const needle = text.toLowerCase();
-    const selected = new Uint8Array(this.root.length);
-    for (let i = 0; i < this.root.length;) {
+  private applyMatchedRanges(matched: number[], limit: number, seq: number | undefined): HiddenRange[] {
+    const selected = new Uint8Array(limit);
+    for (const i of matched) {
+      if (i >= limit || this.isHidden(i) || selected[i]) continue;
       const entry = this.root[i];
-      if (this.isHidden(i) || !entry.text.toLowerCase().includes(needle)) { i++; continue; }
       const { from, to } = isToolEntry(entry) ? this.toolRange(i) : isOperatorEntry(entry) ? this.exchangeRange(i) : { from: i, to: i + 1 };
-      selected.fill(1, from, to);
-      i = to;
+      selected.fill(1, from, Math.min(to, limit));
     }
-    for (const { from, to } of this.hidden) selected.fill(0, from, to);
+    for (const { from, to } of this.hidden) if (from < limit) selected.fill(0, from, Math.min(to, limit));
     const ranges: HiddenRange[] = [];
     for (let i = 0; i < selected.length;) {
       if (!selected[i]) { i++; continue; }
@@ -918,6 +925,55 @@ export class Memory {
     }
     if (ranges.length) this.changeHidden([...this.batches, ranges], seq, this.root.length);
     return ranges;
+  }
+  undoMatch(term: string, seq?: number): HiddenRange[] | undefined {
+    const text = term.trim();
+    if ([...text].length < 3) return;
+    const needle = text.toLowerCase(), limit = this.root.length;
+    const matched: number[] = [], cold: number[] = [];
+    for (let i = 0; i < limit; i++) {
+      if (this.isHidden(i)) continue;
+      const entry = this.root[i];
+      if (entry instanceof ColdEntry && this.store.scanTexts) cold.push(i);
+      else if (entry.text.toLowerCase().includes(needle)) matched.push(i);
+    }
+    if (cold.length) {
+      this.store.scanTexts!(cold, (i, entryText) => {
+        if (entryText.toLowerCase().includes(needle)) matched.push(i);
+      });
+    }
+    return this.applyMatchedRanges(matched, limit, seq);
+  }
+  /** Asynchronous chunked variant of `undoMatch` that yields between slices while scanning cold history. */
+  async undoMatchAsync(term: string, seq?: number): Promise<HiddenRange[] | undefined> {
+    const text = term.trim();
+    if ([...text].length < 3) return;
+    if (this.stopped) throw new Error('Memory is closed.');
+    const needle = text.toLowerCase(), limit = this.root.length;
+    const matched: number[] = [], cold: number[] = [];
+    let started = performance.now(), steps = 0;
+    for (let i = 0; i < limit; i++) {
+      if (this.isHidden(i)) continue;
+      const entry = this.root[i];
+      if (entry instanceof ColdEntry && this.store.scanTextsAsync) {
+        cold.push(i);
+      } else {
+        if (entry.text.toLowerCase().includes(needle)) matched.push(i);
+        if ((++steps & 63) === 0 && performance.now() - started >= 12) {
+          await yieldLoop();
+          if (this.stopped) throw new Error('Memory is closed.');
+          started = performance.now();
+        }
+      }
+    }
+    if (cold.length) {
+      await this.store.scanTextsAsync!(cold, (i, entryText) => {
+        if (this.stopped) return false;
+        if (entryText.toLowerCase().includes(needle)) matched.push(i);
+      });
+    }
+    if (this.stopped) throw new Error('Memory is closed.');
+    return this.applyMatchedRanges(matched, limit, seq);
   }
   redo(seq?: number): HiddenBatch | undefined {
     const last = this.batches.at(-1);
@@ -1327,7 +1383,20 @@ export class Memory {
    * nor the logged zoom/search calls and results, which only copy memory. Tree changes do not affect original-message hits. */
   search(text: string, before = this.root.length) {
     const needle = text.toLowerCase(), limit = Math.min(before, this.root.length);
-    const hits = this.hitIndexes(needle, limit), page: Entry[] = [];
+    const hits = this.hitIndexes(needle, limit);
+    return this.collectSearchHits(hits, limit);
+  }
+  /** Asynchronous chunked variant of `search` that yields between slices while scanning cold history. */
+  async searchAsync(text: string, before = this.root.length): Promise<Entry[]> {
+    if (this.stopped) throw new Error('Memory is closed.');
+    const snapshotEnd = this.root.length;
+    const needle = text.toLowerCase(), limit = Math.min(before, snapshotEnd);
+    const hits = await this.hitIndexesAsync(needle, limit, snapshotEnd);
+    if (this.stopped) throw new Error('Memory is closed.');
+    return this.collectSearchHits(hits, limit);
+  }
+  private collectSearchHits(hits: readonly number[], limit: number) {
+    const page: Entry[] = [];
     for (let k = hits.length - 1; k >= 0; k--) if (hits[k] < limit && !this.isHidden(hits[k])) page.push(this.root[hits[k]]);
     return page;
   }
@@ -1340,14 +1409,85 @@ export class Memory {
     if (retained) this.retainHits(needle, index);
     return index.hits;
   }
+  private async hitIndexesAsync(needle: string, limit: number, snapshotEnd: number): Promise<readonly number[]> {
+    const retained = needle.length > 0 && needle.length <= SEARCH_CACHE_QUERY_CHARS;
+    const existing = retained ? this.searchCache.get(needle) : undefined;
+    const scanEnd = retained ? snapshotEnd : limit;
+    const from = existing ? existing.scanned : 0;
+    if (existing && from >= scanEnd) {
+      this.retainHits(needle, existing);
+      return existing.hits;
+    }
+    const matched = await this.scanRangeAsync(needle, from, scanEnd);
+    if (this.stopped) throw new Error('Memory is closed.');
+    if (!retained) return matched;
+    const latest = this.searchCache.get(needle);
+    if (latest && latest.scanned >= scanEnd) {
+      this.retainHits(needle, latest);
+      return latest.hits;
+    }
+    const target: HitIndex = latest ?? (existing ? { scanned: existing.scanned, hits: [...existing.hits] } : { scanned: 0, hits: [] });
+    appendSorted(target.hits, matched, target.scanned - 1);
+    target.scanned = Math.max(target.scanned, scanEnd);
+    this.retainHits(needle, target);
+    return target.hits;
+  }
   private extendHits(needle: string, index: HitIndex, end: number) {
+    if (index.scanned >= end) return;
+    const matched: number[] = [], cold: number[] = [];
     for (let i = index.scanned; i < end; i++) {
       this.scans++;
-      const entry = this.root[i], text = entry.text;
-      if ((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) continue;
-      if (text.toLowerCase().includes(needle)) index.hits.push(i);
+      const entry = this.root[i];
+      if (entry instanceof ColdEntry && this.store.scanTexts) {
+        cold.push(i);
+      } else {
+        const text = entry.text;
+        if ((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) continue;
+        if (text.toLowerCase().includes(needle)) matched.push(i);
+      }
     }
+    if (cold.length) {
+      this.store.scanTexts!(cold, (i, text) => {
+        const entry = this.root[i];
+        if ((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) return;
+        if (text.toLowerCase().includes(needle)) matched.push(i);
+      });
+    }
+    appendSorted(index.hits, matched);
     index.scanned = Math.max(index.scanned, end);
+  }
+  private async scanRangeAsync(needle: string, from: number, end: number): Promise<number[]> {
+    const matched: number[] = [], cold: number[] = [];
+    let started = performance.now(), steps = 0;
+    for (let i = from; i < end; i++) {
+      this.scans++;
+      const entry = this.root[i];
+      if (entry instanceof ColdEntry && this.store.scanTextsAsync) {
+        cold.push(i);
+      } else {
+        const text = entry.text;
+        if (!((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) && text.toLowerCase().includes(needle)) {
+          matched.push(i);
+        }
+        if ((++steps & 63) === 0 && performance.now() - started >= 12) {
+          await yieldLoop();
+          if (this.stopped) throw new Error('Memory is closed.');
+          started = performance.now();
+        }
+      }
+    }
+    if (cold.length) {
+      await this.store.scanTextsAsync!(cold, (i, text) => {
+        if (this.stopped) return false;
+        const entry = this.root[i];
+        if ((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) return;
+        if (text.toLowerCase().includes(needle)) matched.push(i);
+      });
+    }
+    if (this.stopped) throw new Error('Memory is closed.');
+    const out: number[] = [];
+    appendSorted(out, matched);
+    return out;
   }
   /** Keeps the query most recently used, evicting the least recent queries past the query and total-index budgets. */
   private retainHits(needle: string, index: HitIndex) {

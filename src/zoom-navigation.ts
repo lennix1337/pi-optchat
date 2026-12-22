@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { alignedBlocks, flat, noLine, type Memory } from './memory.ts';
 
 /** One successful read of memory, as the arguments that reopen what the caller saw. */
@@ -44,11 +46,13 @@ const blocks = (from: number, to: number) => alignedBlocks(from, to).reverse();
 
 
 const COPY_KINDS = new Set<string>(['tool', 'echo']);
-const isCopy = ({ kind, text }: { kind: string; text: string }) => COPY_KINDS.has(kind) && /^(zoom|search)[ :]/.test(text);
+const isCopyText = (kind: string, text: string) => COPY_KINDS.has(kind) && /^(zoom|search)[ :]/.test(text);
+const SCAN_WINDOW_MESSAGES = 512;
+const SCAN_WINDOW_BYTES = 1_500_000;
 
 /** The arguments of one findText lookup, as zoom received them. */
 export interface FindArgs { id: number; n: number; findText: string; offset?: number; limit?: number }
-interface Hit { id: number; start: number; from: number; to: number }
+interface Hit { id: number; start: number; from: number; to: number; textLength: number; excerpt: string }
 interface Scan { hits: Hit[]; searched: number; examined: number; skipped: number; more: boolean; resume?: { id: number; offset: number }; older: number }
 
 
@@ -57,14 +61,16 @@ function checkRange(memory: Memory, id: number, n: number) {
     throw noLine(id, n, memory.root.length);
 }
 
-function checkFind(memory: Memory, { id, n, findText, offset }: FindArgs) {
+function checkFindArgs(memory: Memory, { id, n, findText, offset }: FindArgs) {
   if (typeof findText !== 'string' || !findText.length || findText.length > FIND.maxText || LONE_SURROGATE.test(findText))
     throw new Error(`findText must be 1 to ${FIND.maxText} characters of well-formed text.`);
   checkRange(memory, id, n);
   if (n === 1 && memory.isHidden(id)) throw new Error('This message is hidden.');
-  if (offset === undefined) return;
-  if (n !== 1) throw new Error('With findText, offset (where the search starts) needs n = 1.');
-  const { length } = memory.root[id].text;
+  if (offset !== undefined && n !== 1) throw new Error('With findText, offset (where the search starts) needs n = 1.');
+}
+
+function checkOffset(id: number, offset: number, text: string) {
+  const { length } = text;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= Math.max(1, length))
     throw new Error(`Message ${id} has ${length} characters; offset must be 0 to ${Math.max(0, length - 1)}.`);
 }
@@ -79,8 +85,10 @@ function spans(text: string, begin: number, end: number, needle: string, max: nu
 
 
 function hitAt(text: string, id: number, start: number, stop: number): Hit {
-  const from = Math.max(0, start - FIND.context), to = Math.min(text.length, stop + FIND.context);
-  return { id, start, from: from > 0 && LOW.test(text[from]) ? from - 1 : from, to: to < text.length && HIGH.test(text[to - 1]) ? to + 1 : to };
+  const rawFrom = Math.max(0, start - FIND.context), rawTo = Math.min(text.length, stop + FIND.context);
+  const from = rawFrom > 0 && LOW.test(text[rawFrom]) ? rawFrom - 1 : rawFrom;
+  const to = rawTo < text.length && HIGH.test(text[rawTo - 1]) ? rawTo + 1 : rawTo;
+  return { id, start, from, to, textLength: text.length, excerpt: flat(text.slice(from, to)) };
 }
 
 
@@ -105,21 +113,122 @@ function scanMessage(scan: Scan, text: string, i: number, needle: string, begin:
   return false;
 }
 
-function scanRange(memory: Memory, { id, n, findText, offset }: FindArgs): Scan {
-  const scan: Scan = { hits: [], searched: 0, examined: 0, skipped: 0, more: false, older: id }, needle = fold(findText).text;
-  for (let i = id + n - 1; i >= id; i--) {
-    if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; break; }
-    const entry = memory.root[i];
-    if (memory.isHidden(i) || (n > 1 && isCopy(entry))) scan.skipped++;
-    else if (!scanMessage(scan, entry.text, i, needle, n === 1 ? offset ?? 0 : 0)) break;
+function nextWindow(memory: Memory, hi: number, lo: number) {
+  const cold: number[] = [];
+  let bytes = 0, count = 0, i = hi;
+  for (; i >= lo && count < SCAN_WINDOW_MESSAGES; i--) {
+    count++;
+    if (memory.isHidden(i)) continue;
+    if (memory.isCold(i)) {
+      const size = memory.root[i].size;
+      if (cold.length > 0 && bytes + size > SCAN_WINDOW_BYTES) break;
+      cold.push(i);
+      bytes += size;
+    }
   }
+  return { winLo: i + 1, cold };
+}
+
+function scanRange(memory: Memory, { id, n, findText, offset }: FindArgs, initialText?: string): Scan {
+  const scan: Scan = { hits: [], searched: 0, examined: 0, skipped: 0, more: false, older: id }, needle = fold(findText).text;
+  if (n === 1) {
+    const text = initialText ?? memory.root[id].text;
+    scanMessage(scan, text, id, needle, offset ?? 0);
+    return scan;
+  }
+  const stopAt = Math.max(id, id + n - FIND.scanMessages);
+  if (!memory.store.scanTexts) {
+    for (let i = id + n - 1; i >= id; i--) {
+      if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; break; }
+      if (memory.isHidden(i)) { scan.skipped++; continue; }
+      const entry = memory.root[i], text = entry.text;
+      if (isCopyText(entry.kind, text)) scan.skipped++;
+      else if (!scanMessage(scan, text, i, needle, 0)) break;
+    }
+    return scan;
+  }
+  for (let hi = id + n - 1; hi >= stopAt;) {
+    const { winLo, cold } = nextWindow(memory, hi, stopAt);
+    const texts = new Map<number, string>();
+    if (cold.length) memory.store.scanTexts(cold, (index, text) => { texts.set(index, text); });
+    for (let i = hi; i >= winLo; i--) {
+      if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; return scan; }
+      if (memory.isHidden(i)) { scan.skipped++; continue; }
+      const entry = memory.root[i], text = texts.get(i) ?? entry.text;
+      if (isCopyText(entry.kind, text)) scan.skipped++;
+      else if (!scanMessage(scan, text, i, needle, 0)) return scan;
+    }
+    hi = winLo - 1;
+  }
+  if (stopAt > id && scan.examined + scan.skipped === FIND.scanMessages) scan.older = stopAt;
+  return scan;
+}
+
+async function scanRangeAsync(memory: Memory, { id, n, findText, offset }: FindArgs, initialText?: string): Promise<Scan> {
+  const scan: Scan = { hits: [], searched: 0, examined: 0, skipped: 0, more: false, older: id }, needle = fold(findText).text;
+  if (n === 1) {
+    let text = initialText;
+    if (text === undefined) {
+      if (memory.isCold(id) && memory.store.scanTextsAsync) {
+        await memory.store.scanTextsAsync([id], (_index, value) => { text = value; });
+        if (memory.closed) throw new Error('Memory is closed.');
+      }
+      text ??= memory.root[id].text;
+    }
+    scanMessage(scan, text, id, needle, offset ?? 0);
+    return scan;
+  }
+  const stopAt = Math.max(id, id + n - FIND.scanMessages);
+  let started = performance.now(), steps = 0;
+  if (!memory.store.scanTextsAsync) {
+    for (let i = id + n - 1; i >= id; i--) {
+      if (memory.closed) throw new Error('Memory is closed.');
+      if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; break; }
+      if (memory.isHidden(i)) { scan.skipped++; continue; }
+      const entry = memory.root[i], text = entry.text;
+      if (isCopyText(entry.kind, text)) scan.skipped++;
+      else if (!scanMessage(scan, text, i, needle, 0)) break;
+      if ((++steps & 63) === 0 && performance.now() - started >= 12) {
+        await yieldLoop();
+        if (memory.closed) throw new Error('Memory is closed.');
+        started = performance.now();
+      }
+    }
+    return scan;
+  }
+  for (let hi = id + n - 1; hi >= stopAt;) {
+    if (memory.closed) throw new Error('Memory is closed.');
+    const { winLo, cold } = nextWindow(memory, hi, stopAt);
+    const texts = new Map<number, string>();
+    if (cold.length) {
+      await memory.store.scanTextsAsync(cold, (index, text) => {
+        if (memory.closed) return false;
+        texts.set(index, text);
+      });
+      if (memory.closed) throw new Error('Memory is closed.');
+    }
+    for (let i = hi; i >= winLo; i--) {
+      if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; return scan; }
+      if (memory.isHidden(i)) { scan.skipped++; continue; }
+      const entry = memory.root[i], text = texts.get(i) ?? entry.text;
+      if (isCopyText(entry.kind, text)) scan.skipped++;
+      else if (!scanMessage(scan, text, i, needle, 0)) return scan;
+      if ((++steps & 63) === 0 && performance.now() - started >= 12) {
+        await yieldLoop();
+        if (memory.closed) throw new Error('Memory is closed.');
+        started = performance.now();
+      }
+    }
+    hi = winLo - 1;
+  }
+  if (stopAt > id && scan.examined + scan.skipped === FIND.scanMessages) scan.older = stopAt;
   return scan;
 }
 
 function renderHit(memory: Memory, hit: Hit) {
-  const { text, kind, date } = memory.root[hit.id];
-  const next = text.length <= FIND.nextLimit ? `zoom(id: ${hit.id}, n: 1)` : `zoom(id: ${hit.id}, n: 1, offset: ${hit.from}, limit: ${FIND.nextLimit})`;
-  return `${hit.id} · ${date} · ${kind} · character ${hit.start} of ${text.length} · ${next}\n  ${hit.from ? '…' : ''}${flat(text.slice(hit.from, hit.to))}${hit.to < text.length ? '…' : ''}`;
+  const { kind, date } = memory.root[hit.id];
+  const next = hit.textLength <= FIND.nextLimit ? `zoom(id: ${hit.id}, n: 1)` : `zoom(id: ${hit.id}, n: 1, offset: ${hit.from}, limit: ${FIND.nextLimit})`;
+  return `${hit.id} · ${date} · ${kind} · character ${hit.start} of ${hit.textLength} · ${next}\n  ${hit.from ? '…' : ''}${hit.excerpt}${hit.to < hit.textLength ? '…' : ''}`;
 }
 
 
@@ -148,7 +257,29 @@ function render(memory: Memory, scan: Scan, args: FindArgs) {
  * With n = 1, `offset` starts the search inside that message. `reads` are the excerpts, for callers that track what was read.
  */
 export function findInRange(memory: Memory, args: FindArgs): { text: string; reads: MemoryRead[] } {
-  checkFind(memory, args);
-  const scan = scanRange(memory, args);
+  checkFindArgs(memory, args);
+  let initialText: string | undefined;
+  if (args.offset !== undefined) {
+    initialText = memory.root[args.id].text;
+    checkOffset(args.id, args.offset, initialText);
+  }
+  const scan = scanRange(memory, args, initialText);
+  return { text: render(memory, scan, args), reads: scan.hits.map(hit => ({ id: hit.id, n: 1, offset: hit.from, limit: hit.to - hit.from })) };
+}
+
+/** Asynchronous chunked variant of `findInRange` that yields between slices while scanning cold history. */
+export async function findInRangeAsync(memory: Memory, args: FindArgs): Promise<{ text: string; reads: MemoryRead[] }> {
+  if (memory.closed) throw new Error('Memory is closed.');
+  checkFindArgs(memory, args);
+  let initialText: string | undefined;
+  if (args.offset !== undefined) {
+    if (memory.isCold(args.id) && memory.store.scanTextsAsync) {
+      await memory.store.scanTextsAsync([args.id], (_index, value) => { initialText = value; });
+      if (memory.closed) throw new Error('Memory is closed.');
+    }
+    initialText ??= memory.root[args.id].text;
+    checkOffset(args.id, args.offset, initialText);
+  }
+  const scan = await scanRangeAsync(memory, args, initialText);
   return { text: render(memory, scan, args), reads: scan.hits.map(hit => ({ id: hit.id, n: 1, offset: hit.from, limit: hit.to - hit.from })) };
 }

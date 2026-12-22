@@ -57,6 +57,12 @@ export interface Store {
   reader?(i: number): (() => string) | undefined;
   /** Reads message `i`'s full JSON record back from the log when available. */
   readRecord?(i: number): Record<string, unknown> | undefined;
+  /** Reads multiple messages' texts in batch, grouping by backing file to avoid per-message open/close overhead.
+   * Return `false` from `onText` to stop early. */
+  scanTexts?(indexes: readonly number[], onText: (i: number, text: string) => boolean | void): void;
+  /** Reads multiple messages' texts asynchronously in bounded chunks, yielding to the event loop between slices.
+   * Return `false` from `onText` to stop early. */
+  scanTextsAsync?(indexes: readonly number[], onText: (i: number, text: string) => boolean | void): Promise<void>;
   /** Whether summary node (`l`, `i`) can be read back from the tree files, so Memory can drop old summaries from RAM. */
   hasNode?(l: number, i: number): boolean;
   /** Reads summary node (`l`, `i`) back from the tree files. */
@@ -253,6 +259,21 @@ function lineText(data: Buffer, offset: number, length: number, i: number, file:
 }
 
 const READ_CACHE_MS = 1000;
+const SCAN_CHUNK = 256 * 1024;
+const SCAN_SLICE_MS = 12;
+
+type ScanItem = { i: number; offset: number; length: number };
+
+function chunkSpan(items: ScanItem[], idx: number, maxChunk: number) {
+  const start = items[idx].offset;
+  let span = items[idx].length;
+  for (let k = idx + 1; k < items.length; k++) {
+    const end = items[k].offset + items[k].length - start;
+    if (end > maxChunk) break;
+    if (end > span) span = end;
+  }
+  return span;
+}
 
 const MAX_PACKED_INDEX = 10_000_000;
 const MAX_PACKED_LEVEL = 32;
@@ -529,6 +550,116 @@ export class FileStore implements Store {
     if (!line) return undefined;
     try { return JSON.parse(this.readAt(line.file, line.offset, line.length).toString('utf8')) as Record<string, unknown>; }
     catch { return undefined; }
+  }
+  private groupLines(indexes: readonly number[]) {
+    const groups = new Map<string, { items: ScanItem[]; sorted: boolean }>();
+    for (const i of indexes) {
+      const line = this.getLine(i);
+      if (!line) continue;
+      let group = groups.get(line.file);
+      if (!group) { group = { items: [], sorted: true }; groups.set(line.file, group); }
+      const prev = group.items.at(-1);
+      if (prev && line.offset < prev.offset) group.sorted = false;
+      group.items.push({ i, offset: line.offset, length: line.length });
+    }
+    const result = new Map<string, ScanItem[]>();
+    for (const [file, group] of groups) {
+      if (!group.sorted) group.items.sort((a, b) => a.offset - b.offset);
+      result.set(file, group.items);
+    }
+    return result;
+  }
+  scanTexts(indexes: readonly number[], onText: (i: number, text: string) => boolean | void) {
+    const groups = this.groupLines(indexes);
+    if (!groups.size) return;
+    const buf = Buffer.allocUnsafe(SCAN_CHUNK);
+    for (const [file, items] of groups) {
+      if (this.cached?.file === file) {
+        const data = this.cached.data;
+        for (const item of items) {
+          if (onText(item.i, lineText(data, item.offset, item.length, item.i, file)) === false) return;
+        }
+        continue;
+      }
+      const fd = openSync(file, 'r');
+      try {
+        let winStart = 0, winEnd = 0, view = buf.subarray(0, 0);
+        for (let idx = 0; idx < items.length; idx++) {
+          const item = items[idx];
+          let text: string;
+          if (item.offset >= winStart && item.offset + item.length <= winEnd) {
+            text = lineText(view, item.offset - winStart, item.length, item.i, file);
+          } else if (item.length > SCAN_CHUNK) {
+            const big = Buffer.allocUnsafe(item.length);
+            const n = readSync(fd, big, 0, item.length, item.offset);
+            this.readBytes += n;
+            text = lineText(big.subarray(0, n), 0, item.length, item.i, file);
+          } else {
+            const toRead = chunkSpan(items, idx, SCAN_CHUNK);
+            const n = readSync(fd, buf, 0, toRead, item.offset);
+            this.readBytes += n;
+            winStart = item.offset;
+            winEnd = item.offset + n;
+            view = buf.subarray(0, n);
+            text = lineText(view, 0, item.length, item.i, file);
+          }
+          if (onText(item.i, text) === false) return;
+        }
+      } finally { closeSync(fd); }
+    }
+  }
+  async scanTextsAsync(indexes: readonly number[], onText: (i: number, text: string) => boolean | void) {
+    let started = performance.now(), steps = 0;
+    const groups = this.groupLines(indexes);
+    if (!groups.size) return;
+    const buf = Buffer.allocUnsafe(SCAN_CHUNK);
+    for (const [file, items] of groups) {
+      const cached = this.cached?.file === file ? this.cached.data : undefined;
+      if (cached) {
+        for (const item of items) {
+          if (onText(item.i, lineText(cached, item.offset, item.length, item.i, file)) === false) return;
+          if ((++steps & 63) === 0 && performance.now() - started >= SCAN_SLICE_MS) {
+            await yieldLoop();
+            started = performance.now();
+          }
+        }
+        continue;
+      }
+      const fh = await open(file, 'r');
+      try {
+        let winStart = 0, winEnd = 0, view = buf.subarray(0, 0);
+        for (let idx = 0; idx < items.length; idx++) {
+          const item = items[idx];
+          let text: string;
+          if (item.offset >= winStart && item.offset + item.length <= winEnd) {
+            text = lineText(view, item.offset - winStart, item.length, item.i, file);
+          } else if (item.length > SCAN_CHUNK) {
+            const big = Buffer.allocUnsafe(item.length);
+            const { bytesRead } = await fh.read(big, 0, item.length, item.offset);
+            this.readBytes += bytesRead;
+            text = lineText(big.subarray(0, bytesRead), 0, item.length, item.i, file);
+            started = performance.now();
+          } else {
+            const toRead = chunkSpan(items, idx, SCAN_CHUNK);
+            const { bytesRead } = await fh.read(buf, 0, toRead, item.offset);
+            this.readBytes += bytesRead;
+            winStart = item.offset;
+            winEnd = item.offset + bytesRead;
+            view = buf.subarray(0, bytesRead);
+            text = lineText(view, 0, item.length, item.i, file);
+          }
+          if (onText(item.i, text) === false) return;
+          if ((++steps & 63) === 0 && performance.now() - started >= SCAN_SLICE_MS) {
+            await yieldLoop();
+            started = performance.now();
+          }
+        }
+      } finally { await fh.close(); }
+      if (performance.now() - started >= SCAN_SLICE_MS) {
+        await yieldLoop();
+        started = performance.now();
+      }
+    }
   }
   hasNode(l: number, i: number) { return this.getNode(l, i) !== undefined; }
   nodeText(l: number, i: number) {
