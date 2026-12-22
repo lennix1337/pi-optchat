@@ -172,7 +172,7 @@ const reapingBash = (cwd: string) => {
 /** The result of a call the mover took: the command's own output when it ended within the grace, else its shell ID. */
 export interface MovedResult { content: { type: 'text'; text: string }[]; isError?: boolean; details?: { id: string } }
 /** A bash call the mover takes: it resolves to the tool result, or returns undefined to run the call here. */
-export type LongBashMover = (args: { command: string; timeout?: number }, cwd: string, signal?: AbortSignal) => Promise<MovedResult> | undefined;
+export type LongBashMover = (args: { command: string; timeout?: number }, cwd: string, signal?: AbortSignal, callId?: string) => Promise<MovedResult> | undefined;
 
 /**
  * On Windows, Pi's bash tool and the user's `!` commands run with the reaping kill; elsewhere Pi's own already reaches the
@@ -192,7 +192,7 @@ export function registerReapingBash(pi: ExtensionAPI, moveLong?: LongBashMover) 
     execute: async (id, input, signal, onUpdate, ctx) => {
       const { [FULL_OUTPUT_PARAM]: full, ...rest } = input;
       const params = { ...rest, command: await compactCommand(rest.command, full === true) };
-      const moved = moveLong?.(params, ctx.cwd, signal);
+      const moved = moveLong?.(params, ctx.cwd, signal, id);
       if (moved) { const { details, ...result } = await moved; return { ...result, details: details as BashToolDetails | undefined }; }
       const result = await reapingBash(ctx.cwd).execute(id, params, signal, onUpdate, ctx);
       const structured = result.structuredContent as { exit_code?: unknown; output?: unknown } | undefined;
