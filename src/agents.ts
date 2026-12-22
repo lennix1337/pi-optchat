@@ -44,7 +44,8 @@ import { reportAppendix, workCheckout, worktreeOf } from './crew-accept.ts';
 import { routerReport } from './router-mode.ts';
 import { PARK_MARGIN_MS, PARK_MAX, parkUntil, quotaError, untilText } from './quota-hold.ts';
 import { quotaAlternates } from './quota-health.ts';
-import { PEER_MESSAGES, WORKER_KINDS, WRITER_KINDS, checkContract, goalOf, projectOf, proposalOf, readTree, repoRoot, specialistOf, type Crew, type Specialist, type WorkerKind } from './crew.ts';
+import { areaNamed, areaOfPath } from './projects.ts';
+import { PEER_MESSAGES, WORKER_KINDS, WRITER_KINDS, checkContract, goalOf, proposalOf, readTree, repoRoot, type Crew, type Specialist, type WorkerKind } from './crew.ts';
 export { CWD_DOC } from './child-resources.ts';
 export { PEER_MESSAGES } from './crew.ts';
 export const PEER_LIMIT = 'Peer limit reached: send the rest to the manager with tell_parent.';
@@ -298,6 +299,8 @@ export class Children {
     this.external = new ExternalRuns(profileDirectory);
     this.rpc = new SubagentRpc(options.events);
     options.crew?.bindRuns(() => this.history.records.values());
+    const areas = options.crew?.areas() ?? [];
+    for (const run of this.history.records.values()) if (run.project) run.project = (areaNamed(areas, run.project) ?? areaOfPath(areas, run.cwd))?.slug ?? run.project;
     for (const warning of this.history.warnings) warn(warning);
     if (options.usage) backfillChildUsage(profileDirectory, this.history.records.values(), options.usage, warn);
   }
@@ -538,11 +541,10 @@ export class Children {
   /** The spawn tools' answer, saying how this spawn's reports will come back. */
   async start(tasks: SpawnTask[], cwd: string, signal?: AbortSignal, parentId?: string, launched?: (ids: string[]) => void) {
     const earlier = this.finishedAlready(tasks, cwd, parentId);
-    const { ids, grouped, specialists, models, queued } = await this.launch(tasks, cwd, signal, parentId, false, launched);
-    const created = specialists.map(slug => ` Note: new specialist ${slug} created; its charter is a template, so add what its workers need to know with the crew tool.`).join('');
+    const { ids, grouped, models, queued } = await this.launch(tasks, cwd, signal, parentId, false, launched);
     const waiting = queued.length ? `${ids.length ? ' ' : ''}${queuedText(queued, this.now())}` : '';
-    if (!ids.length) return `${waiting}${created}`;
-    return `Started: ${ids.join(', ')}. Model${ids.length > 1 ? 's' : ''}: ${ids.map((id, i) => `${id} on ${models[i]}`).join(', ')}. ${grouped && ids.length > 1 ? 'Their reports will arrive together, as one message, once all of them have finished.' : 'Reports will arrive automatically.'}${waiting}${created}${earlier}`;
+    if (!ids.length) return waiting;
+    return `Started: ${ids.join(', ')}. Model${ids.length > 1 ? 's' : ''}: ${ids.map((id, i) => `${id} on ${models[i]}`).join(', ')}. ${grouped && ids.length > 1 ? 'Their reports will arrive together, as one message, once all of them have finished.' : 'Reports will arrive automatically.'}${waiting}${earlier}`;
   }
   /** A contract spawn where a worker of the same project and directory finished less than a day ago: the answer names it, since a follow-up
    * (review findings, red CI, a new requirement) is `tell`, which keeps its conversation instead of building a new prompt cache. Information
@@ -552,7 +554,7 @@ export class Children {
     const now = this.now();
     const hints = tasks.flatMap(task => {
       if (!task.kind || task.peer !== undefined) return [];
-      const directory = taskDirectory(cwd, task.cwd).toLowerCase(), project = task.project ?? specialistOf(taskDirectory(cwd, task.cwd));
+      const directory = taskDirectory(cwd, task.cwd).toLowerCase(), project = this.specialistOf(task, cwd);
       const found = [...this.history.records.values()].filter(run => run.kind && run.project === project && run.cwd.toLowerCase() === directory && !run.connected
         && run.ended !== undefined && now - run.ended < FOLLOW_UP_MS && ['completed', 'failed', 'stopped', 'interrupted'].includes(run.state) && run.sessionFile)
         .sort((a, b) => (b.ended ?? 0) - (a.ended ?? 0))[0];
@@ -577,7 +579,7 @@ export class Children {
     if (this.closing) throw new Error('Profile is closing.');
     const slot = this.admit(parentId, tasks.length);
     let reserved: ReturnType<Children['reserveCommitments']>, peers: string[] = [];
-    let launched: LiveRun[], views: string[], specialists: Specialist[], queued: QueuedTask[] = [];
+    let launched: LiveRun[], views: string[], queued: QueuedTask[] = [];
     try {
       reserved = this.reserveCommitments(tasks, parentId === undefined && !connected);
       this.checkWorkers(tasks, cwd, parentId, replay);
@@ -585,7 +587,6 @@ export class Children {
       for (const peer of peers) this.pairing.add(peer);
       const renderingAt = performance.now();
       const allModels = tasks.map(task => this.modelOf(task));
-      specialists = connected ? [] : this.ensureSpecialists(tasks, cwd);
       const resets = this.quotaResets(tasks, allModels, replay === undefined && parentId === undefined && !connected);
       const ready = tasks.flatMap((_task, i) => resets[i] === undefined ? [i] : []);
       const queue = (i: number, id?: string) => this.queue(tasks[i], allModels[i].selected, cwd, depth, parkUntil(this.now(), 0, resets[i]), id);
@@ -618,7 +619,7 @@ export class Children {
     this.changed();
     this.watch();
     for (const item of queued) this.arm(item.id);
-    return { ids, grouped, specialists, models: launched.map(c => c.info.model), queued };
+    return { ids, grouped, models: launched.map(c => c.info.model), queued };
   }
   private executeBatch(launched: LiveRun[], views: string[], batch: LiveRun['batch']) {
     for (const [i, live] of launched.entries()) {
@@ -675,7 +676,7 @@ export class Children {
     const claimed = new Set<string>();
     for (const task of tasks) {
       if (task.peer !== undefined) {
-        const project = task.project ?? specialistOf(taskDirectory(cwd, task.cwd));
+        const project = this.specialistOf(task, cwd);
         const why = parentId !== undefined ? 'Only the main agent pairs workers.' : claimed.has(task.peer) || this.pairing.has(task.peer) ? `${task.peer} already has a peer (another task being started): one reviewer per author.`
           : this.deleting.has(task.peer) ? `${task.peer} is being deleted by the user.` : peerRefusal(this.history.records, task, project);
         if (why) throw new Error(`${why} Nothing was started.`);
@@ -683,7 +684,7 @@ export class Children {
       }
       if (!task.kind) continue;
       checkContract(task.task);
-      if (task.project !== undefined) this.options.crew?.check(task.project);
+      this.specialistOf(task, cwd);
     }
     this.checkWriters(tasks, cwd, except);
   }
@@ -714,16 +715,8 @@ export class Children {
       holders.set(top.toLowerCase(), 'another task of this spawn');
     }
   }
-  /** Gives each contract worker's specialist a charter when it has none; returns the specialists created. */
-  private ensureSpecialists(tasks: SpawnTask[], cwd: string) {
-    const created: Specialist[] = [];
-    for (const task of tasks) {
-      if (!task.kind || !this.options.crew) continue;
-      const directory = taskDirectory(cwd, task.cwd), slug = task.project ?? specialistOf(directory);
-      if (slug && !created.includes(slug) && this.options.crew.ensure(slug, projectOf(directory)?.path ?? directory)) created.push(slug);
-    }
-    return created;
-  }
+  /** The specialist a contract task works as; throws when it names a project of no area. */
+  private specialistOf(task: SpawnTask, cwd: string) { return task.kind ? this.options.crew?.specialistFor(task.project, taskDirectory(cwd, task.cwd)) : undefined; }
   /** Keeps the "## Memory proposal" of a contract worker's report for the manager to apply or reject. */
   private proposeMemory(info: RunInfo) {
     if (!info.kind || !info.project || info.state !== 'completed' || this.deleting.has(info.id) || !this.options.crew) return;
@@ -763,7 +756,7 @@ export class Children {
   private viewsOf(tasks: SpawnTask[], models: { model: Model<Api> }[], cwd: string, connected: boolean) {
     let fullView: string | undefined;
     return tasks.map((task, i) => {
-      if (task.kind && this.options.crew && !connected) return this.options.crew.brief(task.kind, task.project ?? specialistOf(taskDirectory(cwd, task.cwd)), task.peer);
+      if (task.kind && this.options.crew && !connected) return this.options.crew.brief(task.kind, this.specialistOf(task, cwd), task.peer);
       fullView ??= this.memory.render();
       const tierBudget = bindingTierBudget(models[i].model, refreshFraction(this.settings.refreshAt));
       return (this.settings.focusedSubagents || tierBudget !== undefined) && !connected ? focusedChildView(fullView) : fullView;
@@ -787,7 +780,7 @@ export class Children {
         const { selected, model } = models[index];
         signal?.throwIfAborted();
         if (cancelled()) throw new Error('Parent or profile is stopping.');
-        const id = ids?.[index] ?? randomUUID().slice(0, 8), directory = taskDirectory(cwd, task.cwd), project = task.kind ? task.project ?? specialistOf(directory) : undefined;
+        const id = ids?.[index] ?? randomUUID().slice(0, 8), directory = taskDirectory(cwd, task.cwd), project = this.specialistOf(task, cwd);
         const openingAt = performance.now();
         const unattendedWake = !!(this.options.unattendedWake?.() || (parentId && this.history.records.get(parentId)?.unattendedWake));
         if (unattendedWake && task.model !== undefined && !planModel(`${selected.provider}/${selected.model}`) && !this.options.orderGrant?.({ action: 'paid', targets: ['subagent'] })) throw new Error('Unattended wake: a model outside the plan needs an operator grant.');
@@ -1195,7 +1188,7 @@ export class Children {
   }
   /** A task of a spawn whose account is out of quota: recorded now (so tell, zoom and the panel know it), started by arm()'s timer. */
   private queue(task: SpawnTask, selected: ModelChoice, cwd: string, depth: number, until: number, id = randomUUID().slice(0, 8)): QueuedTask {
-    const directory = taskDirectory(cwd, task.cwd), project = task.kind ? task.project ?? specialistOf(directory) : undefined, now = this.now();
+    const directory = taskDirectory(cwd, task.cwd), project = this.specialistOf(task, cwd), now = this.now();
     const info: RunInfo = { id, task: task.task, cwd: directory, model: `${selected.provider}/${selected.model}`, thinking: selected.thinking, parentSession: this.options.parentSession ?? '', depth,
       started: now, ended: now, state: 'interrupted', guidance: [], ...(task.kind ? { kind: task.kind, project } : {}),
       parked: { until, reason: 'its account is out of quota', provider: selected.provider, attempts: 0, queued: true },

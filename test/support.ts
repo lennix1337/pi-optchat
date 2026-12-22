@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import type { Area } from '../src/projects.ts';
 
 // external: Pi can rewrite auth.json after test cleanup, and terminated worker threads do not emit exit.
 // external: macOS Unix socket paths have a short length limit.
@@ -53,6 +54,17 @@ export function hookedPi() {
 /** Fires an ordinary successful `read` result and returns what the hooks appended to it, if anything. */
 export const plainToolResult = (fire: (name: string, event: Record<string, unknown>) => unknown) =>
   fire('tool_result', { toolName: 'read', toolCallId: 'r', input: {}, isError: false, content: [{ type: 'text', text: 'x' }] }) as { content: { text: string }[] } | undefined;
+
+/** Three areas, as `crew/<slug>/charter.md` headers in a profile (`writeAreas`) or as the list the pure functions take. */
+export const AREAS: Area[] = [
+  { slug: 'dentai', name: 'Dara', repos: ['dentai*'], channel: 'dentai' },
+  { slug: 'genexus18mcp', name: 'Nexo', repos: ['genexus18mcp*'], channel: 'genexus18mcp' },
+  { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'ripwire'], channel: 'harness' },
+];
+export const charterOf = ({ name, repos, channel }: Omit<Area, 'slug'>, body = '') => `---\nname: ${name}\nrepos: ${repos.join(', ')}\n${channel ? `channel: ${channel}\n` : ''}---\n${body}`;
+export function writeAreas(profileDir: string, areas = AREAS) {
+  for (const area of areas) { mkdirSync(join(profileDir, 'crew', area.slug), { recursive: true }); writeFileSync(join(profileDir, 'crew', area.slug, 'charter.md'), charterOf(area)); }
+}
 
 /** Whether a fixture model's call is a compaction: it has the same system prompt as a turn, so only its task marks it. */
 export const isCompaction = (context: { messages: readonly { role: string; content?: unknown }[] }) =>

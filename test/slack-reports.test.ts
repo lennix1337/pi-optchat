@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { addCommitment } from '../src/commitments.ts';
 import { tallySession } from '../src/machine-turn-share.ts';
-import { channelOfWork, projectOf, projectOfRun } from '../src/projects.ts';
+import { areaOfRun, areaOfWork } from '../src/projects.ts';
+import { AREAS, writeAreas } from './support.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
 
@@ -15,19 +16,20 @@ type Posted = { text: string; channel: string | null; topic?: string; choices?: 
 const full = (dir: string) => readFileSync(join(dir, 'morning-full.md'), 'utf8');
 const recorder = () => { const posts: Posted[] = []; return { posts, post: async (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => { posts.push({ text, channel, topic, ...choices ? { choices } : {} }); return { parts: 1, ts: '1793.1' }; } }; };
 
-test('projects come from projetos/<repo> paths, most mentioned first', () => {
+test('the area of a work comes from its projetos/<repo> paths, most mentioned first', () => {
+  const projectOf = (text: string) => areaOfWork(AREAS, text)?.slug;
   assert.equal(projectOf('cd C:/projetos/dentai-mono && pnpm test'), 'dentai');
   assert.equal(projectOf('C:\\projetos\\Genexus18MCP'), 'genexus18mcp');
   assert.equal(projectOf('cd C:/projetos/pi-optchat; cat C:/projetos/dotfiles/x; C:/projetos/dentai-mono'), 'harness');
   assert.equal(projectOf('C:/projetos/other-thing'), undefined);
   const shop = 'cd ~/projetos/shop && npm test; ls ~/projetos/shop; cat ~/projetos/pi-optchat/x';
   assert.equal(projectOf(shop), undefined, 'a passing mention does not name the work');
-  assert.equal(channelOfWork({ shop: 'stores' }, shop), 'stores');
+  assert.equal(areaOfWork([...AREAS, { slug: 'shops', name: 'Shops', repos: ['shop'], channel: 'stores' }], shop)?.channel, 'stores');
   const run = [{ role: 'assistant', content: [
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/a.ts' } },
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },
     { type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }] as unknown as AgentMessage[];
-  assert.equal(projectOfRun(run), 'harness', 'where it delivered wins over where it read');
+  assert.equal(areaOfRun(AREAS, run)?.slug, 'harness', 'where it delivered wins over where it read');
 });
 
 test('PR changes: CI green/red, merged, closed, and only freshly opened PRs announce themselves', () => {
@@ -54,6 +56,7 @@ test('a profile without the assistant never asks GitHub: nothing could be posted
 
 test('the PR watch records silently on its first pass, then posts changes in each PR thread', async () => {
   const dir = temp();
+  writeAreas(dir);
   writeFileSync(join(dir, 'assistant.json'), '{}');
   try {
     const node = (state: string, ci: string, repo = 'pi-optchat') => ({ number: 13, title: 'Inbox', url: `https://github.com/lennix1337/${repo}/pull/13`, state, isDraft: false, createdAt: '2020-01-01T00:00:00Z',
@@ -66,7 +69,7 @@ test('the PR watch records silently on its first pass, then posts changes in eac
     assert.match(calls[0]!.join(' '), /q=is:pr author:@me is:open/);
     assert.match(calls[1]!.join(' '), /q=is:pr author:@me updated:>=2026-10-27/);
     nodes = [node('OPEN', 'FAILURE'), node('OPEN', 'FAILURE', 'elsewhere')];
-    assert.equal(await watch.poll(), 1, 'a repo outside the three projects stays silent');
+    assert.equal(await watch.poll(), 1, 'a repo of no area stays silent');
     assert.deepEqual(r.posts[0], { text: '❌ CI vermelho · <https://github.com/lennix1337/pi-optchat/pull/13|pi-optchat#13> Inbox', channel: 'harness', topic: 'pr:lennix1337/pi-optchat#13' });
     assert.equal(await watch.poll(), 0, 'no change, no post');
     nodes = [node('MERGED', 'SUCCESS')];
@@ -78,6 +81,7 @@ test('the PR watch records silently on its first pass, then posts changes in eac
 
 test('an open PR merged out of sight leaves the open list, and GitHub activity is kept for the stall check', async () => {
   const dir = temp();
+  writeAreas(dir);
   writeFileSync(join(dir, 'assistant.json'), '{}');
   try {
     const node = (n: number, updatedAt: string) => ({ number: n, title: `T${n}`, url: `https://github.com/lennix1337/pi-optchat/pull/${n}`, state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z', updatedAt,
@@ -225,6 +229,7 @@ test('an empty day still says so', () => {
 
 test('the two PR searches of a pass run at the same time, not one after the other', async () => {
   const dir = temp();
+  writeAreas(dir);
   writeFileSync(join(dir, 'assistant.json'), '{}');
   try {
     const node = (number: number) => ({ number, title: 'Inbox', url: `https://github.com/lennix1337/pi-optchat/pull/${number}`, state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z',
