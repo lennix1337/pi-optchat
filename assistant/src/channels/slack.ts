@@ -172,7 +172,7 @@ export class SlackChannel {
 
   /**
    * A tap on an answer button under a question the bot posted (DM or project channel): the operator's reply, queued as a
-   * plain message that names the question, never a command and never an approval. One answer per question post (a second
+   * plain message that quotes the line that asks (else the first), never a command and never an approval. One answer per question post (a second
    * tap is a duplicate, and is answered in the question's thread); the post loses its buttons and says which one was chosen.
    */
   private choiceClick(relay: SlackRelay, body: Record<string, any>): Received {
@@ -182,7 +182,7 @@ export class SlackChannel {
     if (!this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const question = typeof body.message?.text === 'string' ? body.message.text : '';
-    const lead = question.trim().split('\n')[0]!.slice(0, 120);
+    const lines: string[] = question.trim().split('\n'), lead = (lines.findLast(line => /\?(?!\w)/.test(line)) ?? lines[0]!).slice(0, 300);
     const thread = typeof body.container?.thread_ts === 'string' ? body.container.thread_ts : undefined;
     const retire = { channel, ts: post, text: `${question}\n→ Escolhido: *${label}*` };
     const delivery = `${CHOICE_ACTION}:${channel}:${post}`;

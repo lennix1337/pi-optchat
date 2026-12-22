@@ -99,7 +99,7 @@ test('an unreachable service is down only after two rounds, wakes the agent here
     await tell(back);
     assert.equal(wakes.length, 1, 'a recovery needs no turn');
     assert.deepEqual(posts, []);
-    assert.deepEqual(healthLines(readHealth(dir, ASSISTANT_HEALTH_FILE)).map(l => l.replace(/ \(\d+ ms\)$/, '')), [`✅ ${ASSISTANT_PROBE}`]);
+    assert.deepEqual(healthLines(readHealth(dir, ASSISTANT_HEALTH_FILE), T0).map(l => l.replace(/ \(\d+ ms\)$/, '')), [`✅ ${ASSISTANT_PROBE}`]);
   });
 });
 
