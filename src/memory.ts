@@ -718,7 +718,6 @@ export class Memory {
       if ((i & 255) === 0) yield;
     }
     yield* sortSteps(originals, (a, b) => a.l - b.l || a.i - b.i);
-    // A refused message has no summary, but the merges above it were built from its own text: they are complete.
     const refused = new Set<number>();
     for (const record of terminal) { if (record.type === 'terminal') refused.add(key(record)); else refused.delete(key(record)); }
     yield* this.loadSummaries(originals, refused);
