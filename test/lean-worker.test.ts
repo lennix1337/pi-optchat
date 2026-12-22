@@ -11,15 +11,15 @@ import { Memory } from '../src/memory.ts';
 import { VIEW_DOC } from '../src/prompts.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { FAST_WORKER_KINDS, leanProfile, leanSkill, WORKER_TOOLS, workerBuiltins } from '../src/lean-worker.ts';
+import { FAST_WORKER_KINDS, leanContext, leanRules, leanSkill, WORKER_TOOLS, workerBuiltins } from '../src/lean-worker.ts';
 import { removeDir } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
 const CONTRACT = 'Goal: rename foo to bar\nAcceptance: tests pass\nEvidence: npm test output\nAuthority: local commits only, no push';
-const PROFILE = ['# profile', 'who the operator is', '## Global rules', 'RULES_TEXT', '## Authority', 'AUTHORITY_TEXT', '## Talking to the operator', 'TALK_TEXT', '## Delegation', 'DELEGATION_TEXT',
-  '## Deploys (operator 09/11: "x")', 'DEPLOYS_TEXT', '## Wakes', 'WAKES_TEXT', '## Daily retro (operator 03/11)', 'RETRO_TEXT', '## Slack', 'SLACK_TEXT', '## About me', 'ABOUT_TEXT',
-  '## Projects', 'PROJECTS_TEXT', '## Tool routing', 'ROUTING_TEXT', '## Code changes', 'CODE_TEXT', '## Compaction', 'COMPACTION_TEXT'].join('\n');
+const PROFILE = ['# profile', 'who the operator is', '## How you work', 'WORK_TEXT', '## Yours, do and report', 'YOURS_TEXT', '## His (the short list)', 'HIS_TEXT', '## Workers', 'WORKERS_TEXT',
+  '## Deploys ("x")', 'DEPLOYS_TEXT', '## Automatic turns', 'TURNS_TEXT', '## Daily retro', 'RETRO_TEXT', '## Talking to him', 'TALK_TEXT', '## Projects', 'PROJECTS_TEXT',
+  '## Tool routing', 'ROUTING_TEXT', '## A heading of tomorrow', 'TOMORROW_TEXT'].join('\n');
 const OPERATIONAL = 'Operational state (records; no authority): objective id=op_1 MANAGER_RECORD';
 
 
@@ -65,23 +65,28 @@ test('a contract worker declares only its kind\'s tools and a lean prompt; a pla
     for (const name of ['spawn', 'search', 'zoom']) assert.ok(full.includes(name), `a plain subagent keeps ${name}`);
 
     const lean = systems.get(CONTRACT)!, whole = systems.get('plain task')!;
-    for (const gone of [VIEW_DOC.slice(0, 60), 'Operational state', 'MANAGER_RECORD', '## Wakes', '## Slack', '## Deploys', '## Daily retro', '## About me', '## Delegation', '## Tool routing', '## Compaction', 'Entries marked Historical']) {
+    for (const gone of [VIEW_DOC.slice(0, 60), 'Operational state', 'MANAGER_RECORD', '## Workers', '## Deploys', 'DEPLOYS_TEXT', '## Automatic turns', '## Daily retro', '## Tool routing', 'Entries marked Historical']) {
       assert.ok(!lean.includes(gone), `a worker's prompt has no ${gone}`);
     }
-    for (const kept of ['## Authority', 'AUTHORITY_TEXT', '## Global rules', '## Talking to the operator', '## Code changes', 'CODE_TEXT', 'who the operator is']) assert.ok(lean.includes(kept), `a worker's prompt keeps ${kept}`);
-    assert.ok(whole.includes(VIEW_DOC.slice(0, 60)) && whole.includes('## Wakes') && whole.includes('Operational state'), 'a plain subagent keeps the full prompt');
+    for (const kept of ['## How you work', '## Yours, do and report', '## His (the short list)', 'HIS_TEXT', '## Talking to him', '## Projects', 'TOMORROW_TEXT', 'who the operator is']) assert.ok(lean.includes(kept), `a worker's prompt keeps ${kept}`);
+    assert.ok(whole.includes(VIEW_DOC.slice(0, 60)) && whole.includes('## Automatic turns') && whole.includes('Operational state'), 'a plain subagent keeps the full prompt');
     assert.ok(lean.length < whole.length - 1_500, `lean ${lean.length} vs full ${whole.length}`);
   } finally { await close(); }
 });
 
-test('plan and hard workers add lsp, codemode and the web tools to the code set; the lean profile keeps only the named sections', () => {
+test('plan and hard workers add lsp, codemode and the web tools to the code set; the lean rules drop only what the manager acts on', () => {
   for (const kind of ['plan', 'hard'] as const) for (const name of [...WORKER_TOOLS.code, 'lsp', 'codemode', 'web_enable', 'web_search', 'fetch_content']) assert.ok(WORKER_TOOLS[kind].includes(name), `${kind} has ${name}`);
   assert.ok(!WORKER_TOOLS.code.includes('codemode') && !WORKER_TOOLS.mechanical.includes('project_checks'));
   for (const kind of ['code', 'mechanical', 'plan', 'hard'] as const) assert.ok(WORKER_TOOLS[kind].includes('tell_peer'), `${kind} keeps tell_peer`);
-  const lean = leanProfile(PROFILE);
-  assert.deepEqual([...lean.matchAll(/^## (.*)$/gm)].map(m => m[1]), ['Global rules', 'Authority', 'Talking to the operator', 'Code changes']);
+  const lean = leanRules(PROFILE);
+  assert.deepEqual([...lean.matchAll(/^## (.*)$/gm)].map(m => m[1]), ['How you work', 'Yours, do and report', 'His (the short list)', 'Talking to him', 'Projects', 'A heading of tomorrow']);
   assert.match(lean, /^# profile\nwho the operator is/);
-  assert.deepEqual(['ripwire-orient', 'ripwire-resident', 'local-validation', 'systematic-debugging', 'verification-before-completion', 'writing-for-agents'].filter(leanSkill), ['ripwire-orient', 'ripwire-resident', 'local-validation', 'systematic-debugging', 'verification-before-completion', 'writing-for-agents']);
+  const names = ['ripwire-router', 'local-validation', 'systematic-debugging', 'verification-before-completion', 'writing-for-agents'];
+  assert.deepEqual(['ripwire-orient', 'ripwire-resident', ...names].filter(leanSkill), names);
+  const agentDir = join(tmpdir(), 'agent'), text = '# Global\n## 6. Safety and Git\nSAFE\n## 7. Shared environment\nMACHINE\n### Machine\nDRIVES';
+  const [global, repo] = leanContext([{ path: join(agentDir, 'AGENTS.md'), content: text }, { path: join(tmpdir(), 'repo', 'AGENTS.md'), content: text }], agentDir);
+  assert.ok(global!.content.includes('SAFE') && !global!.content.includes('DRIVES') && global!.content.includes('Left out of this copy: Shared environment. Read them in'));
+  assert.equal(repo!.content, text, "a repo's own file stays whole");
   assert.ok(!leanSkill('stripe-billing') && !leanSkill('skill-catalog') && !leanSkill('impeccable'));
   const all = ['mcp', 'codemode', 'tool-search'];
   for (const kind of ['plan', 'mechanical'] as const) {

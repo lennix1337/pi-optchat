@@ -6,7 +6,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import * as sdk from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
-import { leanProfile, leanSkill, PATROL_TOOLS, WORKER, WORKER_CWD, WORKER_TOOLS, workerBuiltins } from './lean-worker.ts';
+import { leanContext, leanRules, leanSkill, PATROL_TOOLS, WORKER, WORKER_CWD, WORKER_TOOLS, workerBuiltins } from './lean-worker.ts';
 import { patrolTool } from './patrol.ts';
 import { AgentBudget, type Reservation } from './agent-budget.ts';
 import { deriveRunContext, exposedTools, type RunContext } from './run-policy.ts';
@@ -836,7 +836,7 @@ export class Children {
     const metrics = new PerformanceMetrics();
     const { subagentLevels, maxAgents, memorySearch } = this.settings, delegates = depth < subagentLevels && !kind;
 
-    const profile = kind ? leanProfile(this.options.profileInstructions?.() ?? this.instructions()) : this.instructions();
+    const profile = kind ? leanRules(this.options.profileInstructions?.() ?? this.instructions()) : this.instructions();
     const instructions = [profile, delegates ? delegation(maxAgents) : NO_DELEGATION, STEERABLE, connected ? CONNECTED : NOT_CONNECTED].filter(Boolean).join('\n\n');
 
     const fraction = refreshFraction(this.settings.refreshAt);
@@ -890,7 +890,7 @@ export class Children {
         pi.on('before_agent_start', event => {
           event.systemPromptOptions.customPrompt = kind ? WORKER : allowSearch(`${SUBAGENT}\n\n${VIEW_DOC}${memorySearch ? SEARCH_DOC : ''}`, memorySearch);
           event.systemPromptOptions.sections.instructions = instructions;
-          if (kind) { event.systemPromptOptions.cwd = WORKER_CWD; event.systemPromptOptions.contextFiles = relativeContext(event.systemPromptOptions.contextFiles ?? [], directory); }
+          if (kind) { event.systemPromptOptions.cwd = WORKER_CWD; event.systemPromptOptions.contextFiles = relativeContext(leanContext(event.systemPromptOptions.contextFiles ?? [], getAgentDir()), directory); }
         });
         pi.on('before_provider_request', (event, ctx) => ctx.model?.api === 'anthropic-messages' ? cachePayload(kind ? markBriefPrefix(event.payload) : event.payload, { prefix: prefixRetention(ctx.model) })
           : codexFastPayload(event.payload, ctx.model?.api, this.settings.codexFastUntilYear, this.now()));
