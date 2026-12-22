@@ -83,6 +83,17 @@ test('an edited instructions section is sent as Pi\'s section update; an edit no
     built(BASE, [], 'A different preamble.\n\n' + NEW)[0]);
 });
 
+test('a large change rewrites the head at the next turn instead of following the view in every request; in the middle of a turn it does not', () => {
+  const big = `<instructions>\n${'an invented new rule\n'.repeat(700)}</instructions>`, sections = { instructions: big };
+  const head = new StableHead();
+  head.apply(built(BASE, call('a', 2)), options(1));
+  const inside = head.apply(built(BASE, call('a', 2), PROMPT(big)), options(1, { sections }));
+  assert.deepEqual(inside[0], built(BASE, [])[0], 'the running turn keeps the head it began with');
+  assert.deepEqual(inside.at(-1), { role: 'system', content: '', sections, timestamp: 3 });
+  assert.deepEqual(head.apply(built(BASE, [], PROMPT(big)), options(2, { sections })), built(BASE, [], PROMPT(big)), 'the next turn is sent as built');
+  assert.equal(head.saved()?.prompt, PROMPT(big));
+});
+
 test('a reload keeps the head its entry was written with: the saved base comes back and Pi\'s changes since go after the view', async () => {
   const before = new StableHead();
   const sent = before.apply(built(BASE, call('a', 2)), options(3));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTrigger, tallySession, turnOwner, type SessionEvent } from '../src/machine-turn-share.ts';
+import { classifyTrigger, loadLine, tallySession, turnOwner, type SessionEvent } from '../src/machine-turn-share.ts';
 
 test('classifies user and custom messages, with heartbeat before machine type', () => {
   for (const text of ['[gitwatch] PR', '[optchat-reload-resume] go', '[shell 1] done', '[OptChat claim check] hi']) {
@@ -63,4 +63,19 @@ test('a watched group that arrives as a user message is not the operator; his ow
   assert.equal(classifyTrigger(says('[WhatsApp watch: demo group] new message')), 'machine');
   assert.equal(classifyTrigger(says('[WhatsApp] oi')), 'human');
   assert.equal(classifyTrigger(says('arruma o site')), 'human');
+});
+
+test('per trigger, before and after the cut: turns, requests, what Claude read and how many requests zoomed', () => {
+  const asked = (hour: number, cacheRead: number, tool?: string, model = 'claude-sonnet-5') => ({ type: 'message', timestamp: `2026-01-01T0${hour}:00:00Z`,
+    message: { role: 'assistant', model, usage: { input: 1_000, cacheRead, cacheWrite: 4_000 }, content: tool ? [{ type: 'toolCall', name: tool }] : [{ type: 'text', text: 'done' }] } });
+  const events = [
+    { type: 'custom_message', customType: 'gitwatch', content: 'event' }, asked(1, 80_000, 'bash'), asked(1, 90_000),
+    { type: 'custom_message', customType: 'gitwatch', content: 'event' }, asked(2, 100_000),
+    { type: 'message', message: { role: 'user', content: '[Slack] any news of the sample shop?' } }, asked(3, 60_000), asked(3, 0, undefined, 'gpt-6'),
+    { type: 'custom_message', customType: 'gitwatch', content: 'event' }, asked(4, 40_000, 'zoom'), asked(4, 44_000),
+  ];
+  const { loads } = tallySession(events.map(e => JSON.stringify(e)).join('\n'), 0, Date.parse('2026-01-01T03:30:00Z'));
+  assert.deepEqual(loads.before, { machine: { turns: 2, requests: 3, context: 285_000, reread: 270_000, zoom: 0 }, human: { turns: 1, requests: 1, context: 65_000, reread: 60_000, zoom: 0 } });
+  assert.deepEqual(loads.after, { machine: { turns: 1, requests: 2, context: 94_000, reread: 84_000, zoom: 1 } });
+  assert.equal(loadLine('after', 'machine', { turns: 100, requests: 400, context: 24_000_000, reread: 21_000_000, zoom: 6 }), 'after\tmachine\t100\t400\t4.0\t60.0K\t21.0M\t6 (1.5%)');
 });
