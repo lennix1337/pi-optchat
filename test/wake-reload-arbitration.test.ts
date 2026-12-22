@@ -9,9 +9,11 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import * as pinnedPi from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import optchat from '../src/index.ts';
+import { readHeartbeat } from '../src/heartbeat.ts';
+import { missionFile } from '../src/mission.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { RELOAD_ENTRY } from '../src/self-reload.ts';
-import { textContent } from '../src/transcript.ts';
+import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { isCompaction, loopLag, removeDir } from './support.ts';
 
@@ -202,4 +204,67 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
     if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
     removeDir(dir); mark('cleanup-end');
   }
+});
+
+test('a mission wake that reloads itself keeps its results, its next task and the check of its report', { timeout: 60_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wake-reload-mission-')), previous = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = dir;
+  const timer = globalThis.setTimeout, asked: string[] = [], posts: string[] = [], errors: string[] = [];
+  let fire: (() => void) | undefined;
+  t.mock.method(globalThis, 'setTimeout', ((fn: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    if (delay === 60_000 && !fire) { fire = () => fn(...args); return timer(() => {}, 60_000).unref(); }
+    return timer(fn, delay, ...args);
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input)), body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.origin !== 'http://127.0.0.1:38123') throw new Error('external fetch forbidden');
+    if (url.pathname === '/v1/slack/send' && body.channel === 'wakes') posts.push(body.text);
+    return Response.json(url.pathname === '/v1/slack/inbox' ? { messages: [] } : { parts: 1, ts: '1.1', channel: 'C1' });
+  });
+  createProfile('fixture'); const profile = profilePath('fixture'), file = missionFile(profile), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
+  writeFileSync(join(profile, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'fixture', endpoint: 'http://127.0.0.1:38123', token: 'synthetic' }));
+  writeFileSync(file, 'Goal: Pay for the next invoice\n\n## Tasks\n- [ ] Task A\n- [ ] Task B\n\n## Results\n');
+  saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1, slackEveryAnswer: true, compactor: choice });
+  const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
+  runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
+    models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple(model, context) {
+      const last = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1).map(m => withoutFullChat(textContent(m.content)).split('</chat>').at(-1)!).join('\n');
+      let reply = 'Pronto.', reload = false;
+      if (!isCompaction(context)) {
+        asked.push(last);
+        if (last.includes('Native Pi reload completed.')) { writeFileSync(file, `${readFileSync(file, 'utf8').replace('- [ ] Task A', '- [x] Task A')}- 22/12 12:05 task A done\n`); reply = 'Tarefa A feita.'; }
+        else if (last.includes('[OptChat claim check]')) reply = 'Ainda não confirmei o merge.';
+        else if (last.includes('Next open task') || last.includes('This wake is about to end')) reply = 'PR #123 mesclado e a página está no ar.';
+        else reload = last.includes('You have been idle for');
+      }
+      const content: AssistantMessage['content'] = [reload ? { type: 'toolCall', id: 'reload', name: 'self_reload', arguments: { checkpoint: 'Finish task A.' } } : { type: 'text', text: reply }], stopReason = reload ? 'toolUse' : 'stop';
+      const message: AssistantMessage = { role: 'assistant', content, stopReason, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage: emptyUsage() };
+      const stream = createAssistantMessageEventStream(); queueMicrotask(() => { stream.push({ type: 'done', reason: stopReason, message }); stream.end(); }); return stream;
+    } });
+  const settingsManager = pi.SettingsManager.inMemory({ packages: [], compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' });
+  const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
+    disabledBuiltinExtensions: ['mcp', 'codemode'], extensionFactories: [optchat] });
+  await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+  const session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload'] })).session;
+  await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} },
+    commandContextActions: { reload: () => session.reload() } as any });
+  t.after(async () => {
+    await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose();
+    if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
+    removeDir(dir);
+  });
+  await session.prompt('Initialize the synthetic session.');
+  assert.ok(fire, 'heartbeat must have been armed'); fire();
+  const wake = () => readHeartbeat(profile).wakeLog.at(-1);
+  for (const end = Date.now() + 20_000; !posts.length && (wake()?.endedAt === undefined || !session.isIdle || Date.now() < wake()!.endedAt! + 500);) {
+    if (Date.now() > end) assert.fail(`the wake did not end:\n${asked.map(text => text.slice(-300)).join('\n---\n')}\n${errors.join('\n')}`);
+    await new Promise(resolve => timer(resolve, 10));
+  }
+  assert.ok(asked.some(text => text.includes('goes on in this same wake') && text.includes('Next open task: Task B')), 'the mission goes on after the reload');
+  assert.equal(asked.some(text => text.includes('This wake is about to end')), false);
+  assert.deepEqual(wake()?.commits, ['result 22/12 12:05 task A done']);
+  assert.ok(asked.some(text => /\[OptChat claim check\][^]*#123/.test(text)), 'what goes to #wakes is checked, also after a reload');
+  assert.match(posts.join('\n'), /Ainda não confirmei o merge/);
+  assert.deepEqual(errors, []);
 });

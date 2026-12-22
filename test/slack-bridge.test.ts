@@ -574,6 +574,39 @@ test('the claim check sending a reply back keeps its draft from the operator: on
   } finally { f.close(); }
 });
 
+test('an answer the claim check held is not posted while the retry works, and still arrives when the retry fails or is stopped', async t => {
+  const said = (text: string) => ({ ...replies(text)[0]!, stopReason: 'stop' }) as AgentMessage, held = said('A fila tem 14 itens. Corrijo a lentidão?'), check = { role: 'custom', customType: REPORT_TYPE, content: claimRetryText([], [], [], [], ['Corrijo a lentidão?']), display: true } as unknown as AgentMessage;
+  const stopped = (stopReason: string, errorMessage?: string) => ({ role: 'assistant', content: [], stopReason, errorMessage }) as unknown as AgentMessage;
+  const halted = '⚠️ Parei no meio, sem terminar de conferir esta resposta', note = `A fila tem 14 itens. Corrijo a lentidão?\n\n${halted}`;
+  for (const [opening, end, expected] of [
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('error', '529')], `${note} (error): 529`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('aborted')], `${note} (aborted): sem detalhes`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('stop')], `${note}.`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.')], 'Corrigi; a fila tem 2 itens.'],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.'), stopped('error', '529')], `Corrigi; a fila tem 2 itens.\n\n${halted} (error): 529`],
+    ['mede a fila', [held, check, stopped('error', '529')], `${note} (error): 529`],
+  ] as const) for (const asReport of [true, false]) {
+    const f = fixture([], { everyAnswer: () => true }); t.after(() => f.close());
+    const text = (check as { content: string }).content;
+    f.bridge.sawUserMessage(opening);
+    f.bridge.assistantSaid(held);
+    if (asReport) f.bridge.sawReportNotice(text); else f.bridge.sawUserMessage(text);
+    f.bridge.sawUserMessage('texto digitado no terminal');
+    await settle();
+    assert.deepEqual(posts(f), [], 'nothing leaves before the retry ends');
+    await f.bridge.runEnded([...end], undefined, false, false);
+    assert.deepEqual(posts(f).map(p => (p as { text: string }).text), [expected]);
+  }
+  const f = fixture([], { everyAnswer: () => true }), done = said('Corrigi; a fila tem 2 itens.'); t.after(() => f.close());
+  f.bridge.sawUserMessage(`${SLACK_PREFIX}mede a fila`);
+  f.bridge.sawReportNotice((check as { content: string }).content);
+  f.bridge.assistantSaid(done);
+  f.bridge.sawUserMessage('texto digitado no terminal');
+  await f.bridge.runEnded([held, check, done, stopped('error', '529')], undefined, false, false);
+  await settle();
+  assert.deepEqual(posts(f).map(p => (p as { text: string }).text), ['Corrigi; a fila tem 2 itens.', '⚠️ A execução parou sem resposta (error): 529'], 'what already left is not sent again');
+});
+
 test('a project channel message is marked with its channel and the run answers in that channel', async () => {
   const f = fixture([{ seq: 1, ts: '7.0', thread: null, text: 'como ta a release?', channelName: 'genexus18mcp' }]);
   try {

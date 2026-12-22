@@ -1,11 +1,11 @@
 # Jarvis health and cached quota
 
-In an open OptChat profile with `assistant.json`, `/optchat-health` runs the registered monitors and displays their persisted state. Automatic rounds start after one minute, then run every five minutes. The morning summary includes production, this PC and model quota.
+In an open OptChat profile with `assistant.json`, `/optchat-health` runs the registered monitors and displays their persisted state. Automatic rounds start after one minute, then run every five minutes. The full morning summary (`morning-full.md`) includes production, this PC and model quota; the 07:00 brief names only what is broken. A reading nobody repeated for 36 hours shows as ⚪ with its date, neither healthy nor broken.
 
 Quota reads only `provider-failover-state.json` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). It never calls providers, reads credentials, switches accounts or changes failover state. `pi-multi-account` continues to own routing and recovery.
 
 - The fullest unexpired primary/secondary window describes each measured account. A current provider cooldown also counts as exhausted.
-- At 90% or more, a still-serving account enters the morning forecast. Reset times use Brasília time.
+- At 90% or more, a still-serving account enters the forecast of the full morning summary. Reset times use Brasília time.
 - Only exhaustion of every **monitored** account fails the probe. Two failed rounds produce one DM alert, without a model wake; recovery posts once.
 - Missing, malformed or expired readings mean availability is unknown, not that every account is available. Cached usage is an estimate, not a live request or proof that an unmetered provider works.
 

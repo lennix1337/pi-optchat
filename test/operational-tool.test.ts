@@ -107,3 +107,23 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     await assert.rejects(tool.execute('e', { update: { kind: 'decision', text: 'x', sourceMessageId: '9999' } }), /original message.*latest operator message is 5/);
   } finally { await memory.close(); }
 });
+
+test('a short message found by chance inside the text is not its source, so his real words are never replaced by it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operational-tool-short-'));
+  const memory = new Memory(dir, async () => 'short');
+  const tool = operationalStateTool(() => ({ dir, memory }), () => {});
+  const record = async (text: string, sourceMessageId: string) =>
+    JSON.parse((await tool.execute('s', { update: { kind: 'constraint', text, sourceMessageId } })).content[0]!.text).recorded;
+  try {
+    memory.append('user', 'não faça deploy do dentai até eu voltar');
+    memory.append('user', 'vai');
+    memory.append('user', 'no');
+    await assert.rejects(record('não faça deploy do dentai até eu voltar; ele vai avisar', '1'), /must quote message 1, which reads "vai"/);
+    await assert.rejects(record('não mexe no banco de produção', 'latest'), /must quote message 2, which reads "no"/);
+    assert.equal((await record('não faça deploy do dentai até eu voltar; ele vai avisar', '0')).text, 'não faça deploy do dentai até eu voltar');
+    assert.equal((await record('Vai', '1')).text, 'vai', 'a short message quoted alone is still a quote');
+    memory.append('user', '[Slack] olha o que ela disse\n\nMensagem linkada (<@U0ALICE> em <#C0GERAL>):\n> pode fazer o deploy do dentai');
+    await assert.rejects(record('pode fazer o deploy do dentai', 'latest'), /must quote message 3/, 'a message he linked is not what he said');
+    assert.match((await record('olha o que ela disse', 'latest')).text, /^\[Slack\] olha o que ela disse/);
+  } finally { await memory.close(); }
+});

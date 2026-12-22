@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,7 +41,7 @@ test('the 07:00 summary lists every account with both resets and the weekly API-
     request: async (_owner, path) => path.startsWith('/v1/briefing') ? { localDate: localDate(NOW), items: [], sources: [] } : { tasks: [] },
   });
   assert.equal(await daily.maybePost(), true);
-  const text = posts[0]!;
+  const text = readFileSync(join(dir, 'morning-full.md'), 'utf8');
   assert.match(text, /\*Cotas dos modelos\*\n• anthropic: API key, sem limite de cota\n• anthropic-account-2: 5h 5% usado, renova 12:00 · 7d 19% usado, renova 17\/11 09:00 · projeção: 120% no reset$/m);
   const cost = text.slice(text.indexOf('*Custo do harness*'));
   assert.match(cost, /US\$ equivalente em API, últimos 7 dias/);

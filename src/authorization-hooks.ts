@@ -147,12 +147,11 @@ async function contractVerdict({ dir: contractDir, repo, orderGrant, productionH
 
 
 function contractAdmission(gate: EffectApprovals, contract: ContractSource) {
-  const notes = new Map<string, string>();
   const pendingEffects = new Map<string, PendingEffect>();
 
   const decide = async (pending: PendingApproval, call: { session: string; cwd: string; tool: string; input: unknown }, ctx: ExtensionContext) => {
     const verdict = await contractVerdict(contract, pending, call, ctx);
-    if (verdict === 'run') { gate.approveByContract(call.session, pending.token); return undefined; }
+    if (verdict === 'run') { pendingEffects.delete(pending.token); gate.approveByContract(call.session, pending.token); return undefined; }
     if (verdict?.effect) {
       pendingEffects.set(pending.token, {
         action: verdict.effect.action,
@@ -168,15 +167,14 @@ function contractAdmission(gate: EffectApprovals, contract: ContractSource) {
     async admit(call: { session: string; cwd: string; tool: string; input: unknown }, ctx: ExtensionContext) {
       const refusal = withProductionHosts(contract.productionHosts?.(), () => gate.admit(call));
       const pending = refusal?.token ? gate.pendingFor(call.session).find(p => p.token === refusal.token) : undefined;
-      if (!pending || notes.has(pending.token)) return { refusal, note: (pending && notes.get(pending.token)) ?? '' };
+      if (!pending) return { refusal, note: '' };
       const note = await decide(pending, call, ctx);
 
       if (note === undefined) return { refusal: withProductionHosts(contract.productionHosts?.(), () => gate.admit(call)), note: '' };
-      if (note) notes.set(pending.token, note);
       return { refusal, note };
     },
     take: (token: string) => { const entry = pendingEffects.get(token); pendingEffects.delete(token); return entry; },
-    clear: () => { notes.clear(); pendingEffects.clear(); },
+    clear: () => pendingEffects.clear(),
   };
 }
 

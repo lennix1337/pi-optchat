@@ -31,6 +31,8 @@ export interface Beat {
   wake: boolean; text: string; model?: string; unchanged?: boolean;
   /** Set by a profile's wakeTriage: `signal` when projects have news (listed in `signals`), `build` when only the cadence woke it. */
   trigger?: 'signal' | 'build'; signals?: Signal[];
+  /** It carries what must not wait for tomorrow (an unanswered message, an overdue commitment, a patrol's question, the last turn's error), so it may use the wakes kept for that. */
+  urgent?: boolean;
   sweep?: readonly string[];
   /** Speculative shadow prediction staged during this idle wake. */
   staged?: StagedEntry;
@@ -336,6 +338,8 @@ export interface HeartbeatDeps {
 }
 
 export const SWEEP_MS = 25_000;
+/** The part of the daily wakes only an urgent beat may use: scheduled, build and mission wakes, and a radar that moved, stop before it. */
+export const URGENT_SHARE = 1 / 4;
 const DAY = 24 * 60 * 60_000, KEPT_CHECKS = 48, KEPT_WAKES = 48, KEPT_WAKE_DAYS = 7, REPLY_MAX = 300;
 const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX - 1)}…` : reply;
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
@@ -544,6 +548,8 @@ export class Heartbeat {
   /** The chat settled: if a wake's turn was running, record how it went (once; later settles are the operator's turns). */
   /** True between a wake and the end of the run it started. */
   get waking() { return this.open !== undefined; }
+  /** When the wake that has not settled yet began. */
+  get wokeAt() { return this.open; }
   turnSettled(summary: WakeSummary) {
     if (this.open === undefined) return;
     const reply = boundedReply(summary.reply), saved = this.saved();
@@ -668,7 +674,7 @@ export class Heartbeat {
         const text = ideaFindings.length && !checked.findings.length && !obligationFindings.length
           ? ideaFindings[0]!.line
           : `signal: ${signals.map(signal => signal.project).join(', ')}`;
-        beat = { wake: true, trigger: 'signal', signals, text, ...live.length ? { obligations: live } : {} };
+        beat = { wake: true, trigger: 'signal', signals, text, ...checked.findings.length || obligationFindings.length ? { urgent: true } : {}, ...live.length ? { obligations: live } : {} };
       } else if (obChecked && saved.obligationSeen?.length && obChecked.seen.length < saved.obligationSeen.length) {
         seen = { obligationSeen: obChecked.seen };
       }
@@ -719,10 +725,11 @@ export class Heartbeat {
       this.deps.note(`Heartbeat could not read wake refusals: ${error instanceof Error ? error.message : String(error)}`);
       this.arm(); return;
     }
-    const recent = this.saved().wakes.filter(wake => at - wake < DAY), cap = this.deps.maxWakes();
-    if (recent.length >= cap) {
-      this.deps.note(`Heartbeat would wake the agent (${beat.text}) but already used ${cap} wake${cap === 1 ? '' : 's'} in 24 h.`);
-      this.save({ verdict: 'WAKE', text: `${beat.text} (not woken: ${cap} wakes in 24 h)` }); this.arm(); return;
+    const recent = this.saved().wakes.filter(wake => at - wake < DAY), cap = this.deps.maxWakes(), kept = beat.urgent ? 0 : Math.floor(cap * URGENT_SHARE);
+    if (recent.length >= cap - kept) {
+      const used = Math.min(recent.length, cap);
+      this.deps.note(`Heartbeat would wake the agent (${beat.text}) but already used ${used} wake${used === 1 ? '' : 's'} in 24 h${used < cap ? ` (${cap - used} kept for urgent signals)` : ''}.`);
+      this.save({ verdict: 'WAKE', text: `${beat.text} (not woken: ${used} wakes in 24 h)` }); this.arm(); return;
     }
 
     if (this.deps.wakeSweep) {
@@ -755,7 +762,7 @@ export class Heartbeat {
     const readable = radarDigest(radar) !== undefined, first = saved.projectDigests === undefined;
     const { missions, lastRuns, lastStop } = triage;
     const stop = projectDigests(undefined, lastStop);
-    const { 'global:stop': _old, ...kept } = saved.projectDigests ?? {};
+    const { 'global:stop': stopSeen, ...kept } = saved.projectDigests ?? {};
     const digests = readable ? projectDigests(radar, lastStop) : { ...kept, ...stop };
     const { 'global:stop': _stop, ...radarOnly } = digests;
     const before = { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} }, patrol = this.deps.patrol?.();
@@ -769,6 +776,7 @@ export class Heartbeat {
       if (o.commitmentId && triageIds.has(o.commitmentId)) continue;
       asked.push({ id: o.commitmentId ?? o.key, project: o.project, kind: 'due', line: o.summary });
     }
+    const urgent = asked.length > 0 || !!due?.findings.length || stop['global:stop'] !== undefined && stop['global:stop'] !== stopSeen;
     const usage = process.memoryUsage();
     const heap = recordHeapSample(saved.heap ?? [], { at, heapUsedMb: (this.deps.heapMb?.() ?? usage.heapUsed / 1_048_576), afterGc: false, rssMb: (this.deps.rssMb?.() ?? usage.rss / 1_048_576), heapTotalMb: usage.heapTotal / 1_048_576, externalMb: usage.external / 1_048_576 });
     const heapLine = heapGrowthLine(heapGrowth(heap, at));
@@ -778,7 +786,7 @@ export class Heartbeat {
     for (const line of this.readIdeaReasons(at)) asked.push({ id: '', project: 'global', kind: 'due', line });
     const seen: Seen = { projectDigests: digests, stalled: stalledMissions({ missions, lastRuns, now: at, stallHours }), ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
     const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, missions, lastRuns, now: at, stallHours, stalled: saved.stalled ?? [], lastStop }), [...due?.findings ?? [], ...asked]);
-    if (found.length) return { seen, beat: { wake: true, trigger: 'signal', signals: found, text: `signal: ${found.map(signal => signal.project).join(', ')}`, ...live.length ? { obligations: [...live] } : {} } };
+    if (found.length) return { seen, beat: { wake: true, trigger: 'signal', signals: found, text: `signal: ${found.map(signal => signal.project).join(', ')}`, ...urgent ? { urgent } : {}, ...live.length ? { obligations: [...live] } : {} } };
     const lastWake = saved.wakes.at(-1) ?? this.startedAt;
     if (at - lastWake >= triage.buildMinutes * 60_000) return { seen, beat: { wake: true, trigger: 'build', text: 'build cadence', ...live.length ? { obligations: [...live] } : {} } };
     return { seen };

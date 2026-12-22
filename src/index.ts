@@ -4,12 +4,12 @@ import { predictionsTool } from './predictions.ts';
 import { formatIdeasBoard, ideasConfig, ideasTool, readIdeas } from './ideas.ts';
 import { configuredShadowRepos, reconcileAcceptedShadow, shadowWakeNote, stageNextPrediction, workerRoutesForShadow } from './shadow-execution.ts';
 import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night-shift.ts';
-import { WakeWorkers, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
+import { WakeWorkers, WORKER_DELIVERY_MS, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
-import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, freeActionQuestions, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
+import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
 import { homeShell, workerHome } from './home-dashboard.ts';
 import { registerWorkTracker } from './work-tracker.ts';
@@ -20,6 +20,7 @@ import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
 import { logSent, registerSlackReports } from './slack-reports.ts';
+import { briefNote, briefWriter } from './morning-brief.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { cachedEconomy } from './quota-load.ts';
 import { readQuotaHistory } from './quota-history.ts';
@@ -89,15 +90,16 @@ import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { registerPackagePiiGuard } from './package-pii-guard.ts';
 import { registerSuiteOnceGuard } from './suite-once-guard.ts';
 import { renderSelf, vaultNames } from './self.ts';
-import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadar, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
+import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
 import { nextQueueItem, queueFile } from './heartbeat-queue.ts';
-import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission } from './mission.ts';
+import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
 import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
+import { withoutBridgeNotes } from './slack-policy.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
 import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
@@ -113,6 +115,7 @@ import { UsageLedger } from './usage.ts';
 import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
+import { runsForever } from './long-commands.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
 import { deriveRunContext, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
@@ -207,7 +210,7 @@ export default function optchat(host: ExtensionAPI) {
   let adoptedProfile = adopted?.profile;
 
   const canStartShell = () => { required(); if (stopping) throw new Error('Profile is closing'); };
-  const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells') };
+  const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells'), wake: () => runContext?.sourceRef === 'wake' };
   registerReapingBash(pi, longCommandMover(shells, shellSettings, () => active !== undefined && !stopping));
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
@@ -261,14 +264,15 @@ export default function optchat(host: ExtensionAPI) {
   registerConfigProtectGuard(pi);
   registerCauseClaimGuard(pi);
   registerAttachmentGuard(pi);
-  registerSendClaimGuard(pi);
+  const questions = questionHold();
+  registerSendClaimGuard(pi, questions);
   registerPackagePiiGuard(pi);
   const grantFor = (effect: import('./autonomy.ts').Effect, allowPaid = false) => {
     const profile = active;
     if (!profile) return undefined;
     const said = (id: string) => {
       const source = /^(0|[1-9]\d*)$/.test(id) ? profile.memory.root[Number(id)] : undefined;
-      return source?.kind === 'user' && !source.origin ? source.text : undefined;
+      return source?.kind === 'user' && !source.origin ? withoutBridgeNotes(source.text) : undefined;
     };
     try { return orderGrantFor(readOperationalState(join(profile.dir, 'operational-state.json')), effect, said, Date.now(), undefined, allowPaid); }
     catch { return undefined;   }
@@ -340,8 +344,8 @@ export default function optchat(host: ExtensionAPI) {
   let fault: string | undefined;
   /** Reports not yet in memory. `count`: how many subagent reports the text joins. `batch`: held while the rest of that spawn runs, not sent yet.
    * `steered`: last sent into a running turn, where Esc or a dequeue can clear it from Pi's queue unseen. `solo`: always sent as a message of
-   * its own. `members`: only on the transient bundle that carries several reports in one message; the reports stay here, each with its own receipt. */
-  let reports: { text: string; count?: number; batch?: string; steered?: boolean; sentAt?: number; runIds?: string[]; workerRecovery?: boolean; awaitingProcessing?: boolean; observed?: boolean; responded?: boolean; solo?: boolean; members?: Report[] }[] = [];
+   * its own. `fromWake`: from a shell a wake started, so the turn it starts runs under the wake's fence, whoever spoke last. `members`: only on the transient bundle that carries several reports in one message; the reports stay here, each with its own receipt. */
+  let reports: { text: string; count?: number; batch?: string; steered?: boolean; sentAt?: number; runIds?: string[]; workerRecovery?: boolean; awaitingProcessing?: boolean; observed?: boolean; responded?: boolean; solo?: boolean; fromWake?: boolean; members?: Report[] }[] = [];
   type Report = (typeof reports)[number];
   /** While every model the main agent could run on is out of quota, reports wait here instead of starting turns that would fail (see quota-hold.ts). */
   let outage: QuotaOutage<Report> | undefined;
@@ -383,7 +387,7 @@ export default function optchat(host: ExtensionAPI) {
   let settledAt = Date.now();
   /** The open wake was already sent back once for a memory-line reply; a second one settles as it is. */
   let wakeRetried: WakeRetried = {};
-  /** The mission's result lines when the running wake began; undefined in a wake without a mission. */
+  /** The mission's result lines when the running wake began, or was resumed by a reload (the earlier ones are in its record); undefined in a wake without a mission. */
   let missionResults: string[] | undefined;
   /** Output of the mission's `Numbers:` command at the last heartbeat tick. */
   let missionNumbers: string | undefined;
@@ -424,7 +428,7 @@ export default function optchat(host: ExtensionAPI) {
     const jobs = runningShells(shells).map(j => `${j.id} running for ${age(j.started)}: ${oneLine(j.command).slice(0, 160)}`);
     const ideasBoard = formatIdeasBoard(readIdeas(a.dir), ideasConfig(a.config), now) || undefined;
     return beatSnapshot({ view: a.memory.render(), state: renderOperationalContext(readOperationalState(join(a.dir, 'operational-state.json'))),
-      idleMinutes: idleMinutes(), lastStop, agents, shells: jobs, plan: heartbeatPlan(a.config), queueItem: nextQueueItem(a.dir), radar,
+      idleMinutes: idleMinutes(), lastStop, agents, shells: jobs, plan: heartbeatPlan(a.config), queueItem: readMission(a.dir, now)?.open[0] ?? nextQueueItem(a.dir), radar,
       obligations: liveObligations({ ...obligationSource(a), now }), refusals: activeRefusals(a.dir, now).map(rule => rule.topic), ideas: ideasBoard });
   };
   const showTitle = (ctx: ExtensionContext) => {
@@ -432,7 +436,7 @@ export default function optchat(host: ExtensionAPI) {
     if (a) title.show(text => ctx.ui.setTitle(text), mainTitle(a.name, working, a.children.ids.length));
   };
   /** Journals written before batches held plain strings. */
-  const isPendingReport = (s: unknown): s is string | { text: string; count?: number; awaitingProcessing?: boolean } =>
+  const isPendingReport = (s: unknown): s is string | { text: string; count?: number; awaitingProcessing?: boolean; fromWake?: boolean } =>
     typeof s === 'string' || record(s) && typeof s.text === 'string' && (s.count === undefined || typeof s.count === 'number')
       && (s.awaitingProcessing === undefined || typeof s.awaitingProcessing === 'boolean');
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -502,8 +506,8 @@ export default function optchat(host: ExtensionAPI) {
     for (const report of items) report.sentAt = Date.now();
     if (reportDispatch) reportDispatch.pushAll(items); else for (const report of items) sendToPi(report, idle());
   };
-  /** A report that must not share its message: a wake waits on it by its text, or it is an instruction rather than news. */
-  const travelsAlone = (report: Report) => !!report.solo || !!report.awaitingProcessing || !!report.workerRecovery || report.batch !== undefined
+  /** A report that must not share its message: a wake waits on it by its text, its turn runs under a wake's fence, or it is an instruction rather than news. */
+  const travelsAlone = (report: Report) => !!report.solo || !!report.fromWake || !!report.awaitingProcessing || !!report.workerRecovery || report.batch !== undefined
     || !!report.runIds && !!heartbeat?.waking || wakeWorkers.hasReport(report.text);
   const packWaiting = (waiting: Report[]) => packReports(waiting, travelsAlone, (members, text, count): Report => ({ text, count, members }));
   const sendToPi = (report: Report, fromIdle: boolean) => {
@@ -518,7 +522,7 @@ export default function optchat(host: ExtensionAPI) {
     if (prompt) pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true, details: { count } }, { triggerTurn: true, deliverAs: 'steer' });
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };
-  const deliverReport = async (text: string, { once = false, count, runIds, workerRecovery, quiet = false }: { once?: boolean; count?: number; runIds?: string[]; workerRecovery?: boolean; quiet?: boolean } = {}) => {
+  const deliverReport = async (text: string, { once = false, count, runIds, workerRecovery, fromWake, quiet = false }: { once?: boolean; count?: number; runIds?: string[]; workerRecovery?: boolean; fromWake?: boolean; quiet?: boolean } = {}) => {
     if (once && (active?.memory.root.some(e => e.receipt === reportReceipt(text)) || reports.some(r => r.text === text))) return;
 
 
@@ -532,7 +536,7 @@ export default function optchat(host: ExtensionAPI) {
       wakeWorkers.queued(text, runIds);
       if (wakeWorkerContext) watchWakeWorkers(wakeWorkerContext);
     }
-    const report = { text, count, ...runIds ? { runIds } : {}, ...workerRecovery ? { workerRecovery } : {},
+    const report = { text, count, ...runIds ? { runIds } : {}, ...workerRecovery ? { workerRecovery } : {}, ...fromWake ? { fromWake } : {},
       ...wakeWorkers.hasReport(text) ? { awaitingProcessing: true } : {} };
     reports.push(report); saveReports();
     if (!stopping) sendReport(report);
@@ -598,7 +602,7 @@ export default function optchat(host: ExtensionAPI) {
 
       radar: async () => {
         const argv = own()?.config.heartbeatRadar, command = own() && readMission(profile.dir, Date.now())?.numbers;
-        const [text, numbers] = await Promise.all([argv && runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar), command ? runRadar(['bash', '-c', command], { what: 'Numbers' }) : undefined]);
+        const [text, numbers] = await Promise.all([argv && runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar), command ? readNumbers(command) : undefined]);
         missionNumbers = numbers;
         if (text === undefined) return undefined;
         try { atomicWrite(join(profile.dir, 'radar.md'), `${text}\n`); } catch (error) { ctx.ui.notify(`Heartbeat could not save radar.md: ${errorText(error)}`, 'warning'); }
@@ -658,7 +662,7 @@ export default function optchat(host: ExtensionAPI) {
       },
       stageShadow: () => {
         const config = own()?.config;
-        if (!config || config.speculativeShadow === false) return undefined;
+        if (!config || config.speculativeShadow === false || readMission(profile.dir, Date.now())) return undefined;
         const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id });
         const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
         return stageNextPrediction({
@@ -697,7 +701,7 @@ export default function optchat(host: ExtensionAPI) {
         missionResults = mission?.results;
         const body = mission && missionWakeText({ path: missionFile(profile.dir), mission, idleMinutes: idleMinutes(), plan: heartbeatPlan(profile.config), numbers: missionNumbers,
           grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
-          signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n') });
+          signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n'), ...beat.model ? { check: { model: beat.model, suggests: beat.text } } : {} });
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
           () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
@@ -709,7 +713,7 @@ export default function optchat(host: ExtensionAPI) {
       onSuppressed: reason => { if (own()) void slack.send(`Wake suprimido: ${reason}`, null, 'wakes').catch(error => ctx.ui.notify(`Wake suppression log failed: ${errorText(error)}`, 'warning')); },
       setTimer: (run, ms) => setTimeout(run, ms).unref(),
       clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) }, reloadTicket);
-    if (reloadTicket && heartbeat.waking) watchWakeReload(reloadTicket, ctx, profile);
+    if (reloadTicket && heartbeat.wokeAt !== undefined) { missionResults = readMission(profile.dir, heartbeat.wokeAt)?.results; watchWakeReload(reloadTicket, ctx, profile); }
     settledAt = Date.now(); heartbeat.arm();
 
     if (retroTimer) clearInterval(retroTimer);
@@ -885,7 +889,7 @@ export default function optchat(host: ExtensionAPI) {
         send: items => { if (active?.memory === memory && !stopping) dispatchReports(items.filter(item => reports.includes(item))); },
         setTimer: (run, ms) => setTimeout(run, Math.min(ms, 2 ** 31 - 1)).unref(),
         clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) });
-      const mapped = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count, awaitingProcessing: s.awaitingProcessing });
+      const mapped = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count, awaitingProcessing: s.awaitingProcessing, fromWake: s.fromWake });
       if (mapped.some(r => !r.awaitingProcessing)) {
         const loggedReports = new Set<string>();
         for (const e of memory.root) if (e.receipt) loggedReports.add(e.receipt);
@@ -931,7 +935,7 @@ export default function optchat(host: ExtensionAPI) {
       adoptedProfile = undefined;
       shells.setReporter(shellReporter({
         live: () => !stopping && active?.memory === memory,
-        main: (text, once, id) => deliverReport(text, { once, ...once && wakeWorkers.owns(id) ? { runIds: [id] } : {} }),
+        main: (text, once, job) => deliverReport(text, { once, fromWake: job.wake, ...once && wakeWorkers.owns(job.id) ? { runIds: [job.id] } : {} }),
         agent: (id, text) => children.shellNotice(id, text),
         failed: (what, job, error) => ctx.ui.notify(`Could not ${what} ${job.id}: ${errorText(error)}`, 'error'),
       }));
@@ -1128,7 +1132,8 @@ export default function optchat(host: ExtensionAPI) {
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
-  registerSlackReports(pi, slackOwner, (text, channel, topic) => slack.post(text, channel, topic), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined);
+  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined,
+    registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) });
 
   registerQuotaCommand(pi, () => slackOwner()?.dir);
   registerProdHealth(pi, () => { const owner = slackOwner(); return owner ? { ...owner, prodHealth: active?.config.prodHealth } : undefined; }, (text, channel) => slack.post(text, channel), text => deliverReport(text, { once: true }));
@@ -1182,6 +1187,7 @@ export default function optchat(host: ExtensionAPI) {
       catch (error) { ctx.ui.notify(`Could not save input: ${errorText(error)}`, 'error'); return { action: 'handled' }; }
       finally { active.metrics.record('input', performance.now() - journaled); }
     }
+    if (event.source !== 'extension' || slack.provenance(event.text, 'user')?.source === 'slack') await leaveShells(ctx);
     return { action: 'continue' };
   });
   const startRun = (ctx: ExtensionContext) => {
@@ -1201,10 +1207,11 @@ export default function optchat(host: ExtensionAPI) {
     pendingOperatorInput = undefined;
     if (!active) return;
     const vouched = operatorTurn || !('prompt' in event) ? undefined : slack.provenance(event.prompt, event.messageType);
+    const opening = event.messageType === 'user' ? event.prompt : textContent(event.message.content);
     const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
-      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
+      : heartbeat?.waking || reports.some(r => r.fromWake && r.text === opening) ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;
@@ -1236,6 +1243,7 @@ export default function optchat(host: ExtensionAPI) {
     const lessons = dreamLessons.get();
     const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
+    if (!bot && briefNote(a.dir)) event.systemPromptOptions.sections.instructions += `\n\n${briefNote(a.dir)}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
     if (skills) event.systemPromptOptions.sections.skills = skills;
     prompt = event.systemPrompt;
@@ -1263,7 +1271,7 @@ export default function optchat(host: ExtensionAPI) {
       } else if (original.role === 'toolResult' && (original.toolName === 'shell_start' || original.toolName === 'bash')) {
         const id = (original.details as { id?: unknown } | undefined)?.id;
         const job = typeof id === 'string' ? runningShells(shells).find(job => job.id === id) : undefined;
-        if (job?.notify === 'end' && job.agent === undefined) wakeWorkers.shell(job.id);
+        if (job?.notify === 'end' && job.agent === undefined && !runsForever(job.command)) wakeWorkers.shell(job.id);
       } else if (original.role === 'custom' && original.customType === REPORT_TYPE) {
         const text = textContent(original.content);
         if (reports.some(r => (r.runIds || r.workerRecovery) && r.text === text)) {
@@ -1467,35 +1475,54 @@ export default function optchat(host: ExtensionAPI) {
     if (boundary) ctx.ui.notify('Limpeza de RAM do Pi (sem modelo): mensagens antigas saíram só da tela; a memória do OptChat não mudou.', 'info');
     return boundary;
   });
-  const watchWakeWorkers = (ctx: ExtensionContext) => {
+  /** What the running wake did so far, with the result lines it wrote, and its mission as of when it woke: the last day may end during it. */
+  const wakeSoFar = (messages: AgentMessage[]) => {
+    const mission = heartbeat?.wokeAt !== undefined && missionResults && active ? readMission(active.dir, heartbeat.wokeAt) : undefined;
+    const summary = heartbeat?.waking ? heartbeat.combine(summarizeTurn(messages)) : undefined;
+    return { mission, wake: summary && mission ? creditResults(summary, missionResults!, mission.results) : summary };
+  };
+  const claimEvidence = (ctx: ExtensionContext, messages: AgentMessage[]) =>
+    evidenceText([...branchEvidenceMessages(ctx.sessionManager.getBranch().slice(-CLAIM_HISTORY) as Parameters<typeof branchEvidenceMessages>[0]), ...messages]);
+  /** Ends a wake that is only waiting, between turns: `unverified` when what it waited for is lost. The main model is back when this resolves. */
+  const closeHeldWake = async (ctx: ExtensionContext, unverified?: string) => {
+    const messages = heldWakeMessages, { wake } = wakeSoFar(messages);
+    if (!heartbeat || !active || !wake) return;
+    heartbeat.turnSettled({ ...wake, ...unverified ? { reply: unverified, stopReason: 'error' } : {}, ...ctx.model && { model: `${ctx.model.provider}/${ctx.model.id}` } });
+    working = false; showTitle(ctx);
+    const quiet = !unverified && silentWake(wake), claims = unverified || quiet ? [] : unbackedClaims(finalText(messages), claimEvidence(ctx, messages));
+    void slack.runEnded(messages, unverified ?? (claims.length ? unbackedNote(claims) : undefined), quiet, false, true);
+    clearWakeWorkers();
+    await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model: ${errorText(error)}`, 'error'));
+  };
+  /** The operator spoke: the wake no longer waits for its shells, and one that waited for nothing else ends before his turn, which is then his own and not the wake's. */
+  const leaveShells = async (ctx: ExtensionContext) => {
+    if (wakeWorkers.releaseShells() && !wakeWorkers.holding && idle() && !heartbeat?.awaitingReload) await closeHeldWake(ctx);
+  };
+  const watchWakeWorkers = (ctx: ExtensionContext, wait = Math.max(0, wakeWorkers.deadline - Date.now())) => {
     wakeWorkerContext = ctx;
     if (wakeWorkerTimer) clearTimeout(wakeWorkerTimer);
     if (!wakeWorkers.holding || !Number.isFinite(wakeWorkers.deadline)) return;
     wakeWorkerTimer = setTimeout(() => {
       wakeWorkerTimer = undefined;
       if (!active || stopping || !heartbeat?.waking) return;
+      if (!idle()) { watchWakeWorkers(ctx, WORKER_DELIVERY_MS); return; }
       const expired = wakeWorkers.expire();
       if (!expired) { watchWakeWorkers(ctx); return; }
+      if (expired === 'settle') { void settle({ aborted: false }, ctx).catch(error => ctx.ui.notify(`Could not end the wake: ${errorText(error)}`, 'error')); return; }
       ctx.ui.notify(WORKER_UNVERIFIED, 'warning');
       wakeRetried = { memory: true, empty: MAX_EMPTY_RETRIES, more: MAX_MORE_RETRIES };
 
       if (expired === 'recover') {
         void deliverReport(WORKER_RECOVERY, { workerRecovery: true }).catch(error => ctx.ui.notify(`Worker recovery dispatch failed: ${errorText(error)}`, 'error'));
         watchWakeWorkers(ctx);
-      } else if (idle()) {
+      } else {
         reports = reports.filter(r => !r.workerRecovery); saveReports();
-        const messages = [...heldWakeMessages, ...turn];
-        const summary = heartbeat.combine(summarizeTurn(messages));
-        heartbeat.turnSettled({ ...summary, reply: WORKER_UNVERIFIED, stopReason: 'error' });
-        working = false; showTitle(ctx);
-        void slack.runEnded(messages, WORKER_UNVERIFIED, false, false);
-        void wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model: ${errorText(error)}`, 'error'));
-        clearWakeWorkers(); heartbeat.arm();
+        void closeHeldWake(ctx, WORKER_UNVERIFIED); heartbeat.arm();
       }
-    }, Math.max(0, wakeWorkers.deadline - Date.now()));
+    }, wait);
     wakeWorkerTimer.unref?.();
   };
-  pi.on('agent_settled', async (_event, ctx) => {
+  const settle = async (_event: { aborted: boolean }, ctx: ExtensionContext) => {
     const abortCause = runAbortCause;
     runAbortCause = undefined;
     operatorTurn = false; pendingOperatorInput = undefined;
@@ -1514,6 +1541,7 @@ export default function optchat(host: ExtensionAPI) {
       if (remaining.length !== reports.length) { reports = remaining; saveReports(); }
     }
     wakeWorkers.settled(_event.aborted);
+    if (_event.aborted && !abortCause) wakeWorkers.releaseShells();
     if (_event.aborted) for (const r of reports) { r.observed = false; r.responded = false; }
 
     if (active && !fault && !stopping) sendReports(retryReports.filter(r => reports.includes(r)));
@@ -1524,9 +1552,7 @@ export default function optchat(host: ExtensionAPI) {
     working = !!waitingWorkers; showTitle(ctx);
     settledAt = Date.now();
     const messages = [...heldWakeMessages, ...turn];
-    const mission = heartbeat?.waking && missionResults && active ? readMission(active.dir, Date.now()) : undefined;
-    const summary = heartbeat?.waking ? heartbeat.combine(summarizeTurn(messages)) : undefined;
-    const wake = summary && mission ? creditResults(summary, missionResults!, mission.results) : summary;
+    const { mission, wake } = wakeSoFar(messages);
     if (wake && wakeWorkers.notVerified) wake.reply = `${WORKER_UNVERIFIED} ${wake.reply}`;
 
 
@@ -1536,21 +1562,21 @@ export default function optchat(host: ExtensionAPI) {
     const settled = !waitingReload && !waitingWorkers && !fault && !stopping;
     const settledCleanly = settled && !_event.aborted;
 
-    const recent = () => branchEvidenceMessages(ctx.sessionManager.getBranch().slice(-CLAIM_HISTORY) as Parameters<typeof branchEvidenceMessages>[0]);
-    const read = settledCleanly && !!finalText(messages) && !slack.unread;
-    const claims = read ? unbackedClaims(finalText(messages), evidenceText([...recent(), ...messages])) : [];
+    const read = settledCleanly && !!finalText(messages) && (!!wake || !slack.unread);
+    const claims = read ? unbackedClaims(finalText(messages), claimEvidence(ctx, messages)) : [];
     const admissions = read ? uncheckedAdmissions(finalText(messages)) : [];
     const causes = read ? abandonedCauses(finalText(messages)) : [];
     const utc = read ? utcTimes(finalText(messages)) : [];
-    const freeActions = read ? freeActionQuestions(finalText(messages)) : [];
+    const freeActions = read && !slack.whatsapp ? questions.fresh(finalText(messages)) : [];
     const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
     const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
       ((claims.length || admissions.length || causes.length || utc.length || freeActions.length || promises.length || memoryShaped) && !claimRetried && settledCleanly ? claimRetryText(claims, admissions, causes, utc, freeActions, promises, memoryShaped) : undefined);
+    if (waitingWorkers || waitingReload || retry) { heldWakeMessages = messages; turn = []; }
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; questions.held(freeActions); void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {
@@ -1558,11 +1584,10 @@ export default function optchat(host: ExtensionAPI) {
       if (active) await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model after the wake: ${errorText(error)}`, 'error'));
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
-      claimRetried = false;
+      claimRetried = false; questions.runEnded();
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
-    if (waitingWorkers || waitingReload || retry) heldWakeMessages = messages;
     if (active) {
       const dir = active.dir;
       const metrics = active.metrics, statusStarted = performance.now();
@@ -1575,7 +1600,8 @@ export default function optchat(host: ExtensionAPI) {
     }
     active?.metrics.record('settled', performance.now() - settledStarted);
     rotateSessionWhenIdle(ctx);
-  });
+  };
+  pi.on('agent_settled', settle);
   const selfReload = registerSelfReload(pi, () => {
     if (!active) return undefined;
     const blockers = [

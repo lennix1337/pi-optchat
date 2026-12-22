@@ -4,14 +4,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { addCommitment } from '../src/commitments.ts';
 import { tallySession } from '../src/machine-turn-share.ts';
 import { projectOf, projectOfRun } from '../src/projects.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'slack-reports-'));
-type Posted = { text: string; channel: string | null; topic?: string };
-const recorder = () => { const posts: Posted[] = []; return { posts, post: async (text: string, channel: string | null, topic?: string) => { posts.push({ text, channel, topic }); return { parts: 1, ts: '1793.1' }; } }; };
+type Posted = { text: string; channel: string | null; topic?: string; choices?: readonly string[] };
+const full = (dir: string) => readFileSync(join(dir, 'morning-full.md'), 'utf8');
+const recorder = () => { const posts: Posted[] = []; return { posts, post: async (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => { posts.push({ text, channel, topic, ...choices ? { choices } : {} }); return { parts: 1, ts: '1793.1' }; } }; };
 
 test('projects come from projetos/<repo> paths, most mentioned first', () => {
   assert.equal(projectOf('cd C:/projetos/dentai-mono && pnpm test'), 'dentai');
@@ -87,7 +89,7 @@ test('an open PR merged out of sight leaves the open list, and GitHub activity i
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the morning summary posts once a day between 07:00 and noon, with work done, what waits and the agenda', async () => {
+test('the morning brief posts once a day between 07:00 and noon; work done, what waits and the agenda go to the full summary', async () => {
   const dir = temp();
   try {
     let now = new Date(2026, 9, 29, 6, 59).getTime();
@@ -97,7 +99,10 @@ test('the morning summary posts once a day between 07:00 and noon, with work don
     assert.deepEqual(readDay(dir, now - 86_400_000).map(e => e.line), ['Corrigi o EPERM do teste']);
     const r = recorder();
     const paths: string[] = [];
+    let early: string | undefined;
+    writeFileSync(join(dir, 'morning-full.md'), '# 2026-10-28\n\nontem');
     const request = async (_o: unknown, path: string, body?: unknown) => {
+      early ??= full(dir);
       paths.push(`${path}${body ? ' POST' : ''}`);
       if (path === '/v1/briefing') return { localDate: body ? '2026-10-29' : '2026-10-28', sources: [{ sourceId: 'pessoal:mail', state: 'partial' }],
         items: [{ section: 'agenda', title: 'Reunião 10h', urgency: 'normal' }, { section: 'messages', title: 'VISITA 30/10', urgency: 'urgent' }, { section: 'messages', title: 'newsletter', urgency: 'low' }] };
@@ -115,8 +120,10 @@ test('the morning summary posts once a day between 07:00 and noon, with work don
     assert.equal(record.sentAt, now, 'the file records the delivery, not only the attempt');
     assert.equal(record.ts, '1793.1', "and Slack's message id");
     assert.deepEqual(paths, ['/v1/briefing', '/v1/briefing POST', '/v1/tasks?limit=50'], "yesterday's briefing is refreshed first");
-    const text = r.posts[0]!.text;
-    assert.equal(r.posts[0]!.channel, null);
+    assert.deepEqual(r.posts, [{ text: '☀️ Bom dia.\n• Nas últimas 24 horas: 1 esperando você\nNão consegui resumir a noite agora: manda *resumo* que eu mostro.', channel: null, topic: 'brief:2026-10-29' }], 'he gets the short text, with no tick for what is fine');
+    assert.equal(early, `# 2026-10-29\n\nThe brief he got:\n\n${r.posts[0]!.text}\n`, 'he may answer before the slow sources are read');
+    const text = full(dir);
+    assert.ok(text.startsWith(early.trimEnd()), 'the file opens with what he read');
     for (const part of ['#harness (1)', 'Corrigi o EPERM do teste', '1 aprovação(ões) pendente(s)', 'Pergunta minha: Qual conta usar?', 'Reunião 10h', 'VISITA 30/10', 'pessoal:mail partial', '*Pode dar problema hoje*', '*Este PC*\n\u2022 \u2705 PC: disco C: \u00b7 122 GB livres de 1023 GB', '❌ CI vermelha há 5 h: <https://github.com/o/pi-optchat/pull/9|pi-optchat#9> Quebrado'])
       assert.ok(text.includes(part), `missing ${part}`);
     assert.ok(!text.includes('newsletter') && !text.includes('Aprovação pendente'));
@@ -125,7 +132,7 @@ test('the morning summary posts once a day between 07:00 and noon, with work don
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('morning DM reports the 24h Opus machine share only when complete session data is available', async () => {
+test('the full summary reports the 24h Opus machine share only when complete session data is available', async () => {
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
   try {
@@ -151,7 +158,7 @@ test('morning DM reports the 24h Opus machine share only when complete session d
       const r = recorder(), prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
       const options = { now: () => now, canPost: () => true, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } };
       await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, options).maybePost();
-      return r.posts[0]!.text;
+      return full(dir);
     };
     const message = await post();
     assert.match(message, /Intervenções: fixture/);
@@ -165,7 +172,7 @@ test('morning DM reports the 24h Opus machine share only when complete session d
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('morning DM reports wakes without delivery across sessions only for a complete scan', async () => {
+test('the full summary reports wakes without delivery across sessions only for a complete scan', async () => {
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
   const heartbeat = { type: 'custom_message', timestamp: new Date(now - 1000).toISOString(), content: '[OptChat heartbeat] check' };
@@ -184,9 +191,9 @@ test('morning DM reports wakes without delivery across sessions only for a compl
       rmSync(join(dir, 'slack-daily.json'), { force: true });
       const r = recorder(), prs = new PrWatch(() => ({ dir, name: 'p' }), r.post);
       await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, { now: () => now, canPost: () => true, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } }).maybePost();
-      return r.posts[0]!.text;
+      return full(dir);
     };
-    assert.match(await post(), /Wakes sem entrega: 1\/3 \(33%\) — um wake sem PR\/commit\/spawn conta como vazio/);
+    assert.match(await post(), /Wakes sem entrega: 1\/3 \(33%\) — um wake sem PR\/commit conta como vazio/);
     writeWithMtime(b, '{invalid');
     assert.doesNotMatch(await post(), /Wakes sem entrega/);
     writeWithMtime(a, ''); writeWithMtime(b, '');
@@ -285,7 +292,7 @@ test('sessionShares counts recent events in a file whose mtime is older than 24h
 
     const result = await sessionShares(sessionsDir, now);
     assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
-    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit/spawn conta como vazio');
+    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit conta como vazio');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -387,6 +394,40 @@ test('DailySummary.maybePost ignores overlapping ticks while a scan is in flight
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a decision with ready answers goes out with its buttons, and only when the brief asks it', async () => {
+  const dir = temp(), now = new Date(2026, 9, 29, 7, 1).getTime();
+  try {
+    addCommitment(dir, { text: 'Religar o anúncio', source: '1', owner: 'operator', choices: ['Religa', 'Espera'] }, now - 3_600_000);
+    const morning = async (reply: string) => {
+      rmSync(join(dir, 'slack-daily.json'), { force: true });
+      const r = recorder(), offline = async () => { throw new Error('offline'); };
+      await new DailySummary(() => ({ dir, name: 'p' }), r.post, new PrWatch(() => undefined, r.post), () => 0, { now: () => now, canPost: () => true, sessionsDir: join(dir, 'none'), interventionScoreboard: async () => '', request: offline, gh: offline,
+        brief: () => ({ chat: { root: [], isHidden: () => false }, ask: async () => reply }) }).maybePost();
+      return r.posts;
+    };
+    assert.deepEqual(await morning('**Nada vendido.**\nReligo o anúncio?'), [{ text: '☀️ Bom dia. **Nada vendido.**\nReligo o anúncio?', channel: null, topic: 'brief:2026-10-29', choices: ['Religa', 'Espera'] }]);
+    const [silent] = await morning('**Nada vendido.**');
+    assert.match(silent!.text, /1 esperando você/, 'a text that forgets the decision never goes out');
+    assert.equal(silent!.choices, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a reload while the brief is written leaves the day to the next session, and only one of two sessions posts', async () => {
+  const dir = temp(), now = new Date(2026, 9, 29, 7, 1).getTime(), r = recorder(), offline = async () => { throw new Error('offline'); };
+  try {
+    const session = (during: () => unknown = () => {}) => {
+      let owner: { dir: string; name: string } | undefined = { dir, name: 'p' };
+      return { stop: () => { owner = undefined; }, daily: new DailySummary(() => owner, r.post, new PrWatch(() => undefined, r.post), () => 0, { now: () => now, canPost: () => true, sessionsDir: join(dir, 'none'), interventionScoreboard: async () => '', request: offline, gh: offline,
+        brief: () => ({ chat: { root: [], isHidden: () => false }, ask: async () => { await during(); return '**Tudo certo.**'; } }) }) };
+    };
+    const reloaded = session(() => reloaded.stop());
+    assert.equal(await reloaded.daily.maybePost(), false);
+    assert.deepEqual([r.posts.length, existsSync(join(dir, 'slack-daily.json'))], [0, false]);
+    assert.equal(await session(() => session().daily.maybePost()).daily.maybePost(), false, 'the other one was faster');
+    assert.equal(r.posts.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('sessionShares parses each non-empty line once and matches tallySession + wakeYield', async () => {
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
@@ -444,6 +485,6 @@ test('sessionShares parses each non-empty line once and matches tallySession + w
 
     assert.equal(parseCalls, expectedNonEmptyLines, 'JSON.parse must be called once per non-empty line');
     assert.equal(actual.opusMachineShare, `Opus em avisos de máquina: ${expectedMachine}/${expectedTotal} (${Number((100 * expectedMachine / expectedTotal).toFixed(1))}%) — meta: perto de 0 depois do #447`);
-    assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit/spawn conta como vazio`);
+    assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit conta como vazio`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

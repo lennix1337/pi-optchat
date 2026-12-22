@@ -17,7 +17,9 @@ export const budgetNote = (budget: number): string => `(Responda em até ${budge
 export const BUDGET_NOTE = /\n\n\(Responda em até \d+ palavras(?:, numa mensagem só(?::[^\n]*?)?|; o que passar disso vai para a thread)\.\)/;
 /** The paragraph a Slack message gets when it arrives while a run is working. */
 export const MID_RUN = '\n\n(Arrived while you were working: answer it with slack_send, then continue the current work. Do not end the run just to reply.)';
-/** His message without the notes the bridge appended to it: what he actually wrote. */
+/** His message without the notes the bridge appended to it; the messages it quotes and the files it lists stay. */
 export const withoutBridgeNotes = (text: string): string => text.replace(MID_RUN, '').replace(BUDGET_NOTE, '');
+/** The part of a message that is his: without the linked messages and the thread opening the bridge quotes after it. */
+export const beforeQuotes = (text: string): string => text.split(/\n\n(?:Mensagem linkada |Em resposta (?:à|a uma) thread)/)[0]!;
 
 export const words = (text: string): number => text.match(/\S+/g)?.length ?? 0;
