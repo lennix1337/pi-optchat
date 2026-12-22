@@ -63,7 +63,7 @@ test('cota lists each account from the cached pi-multi-account state, including 
 test('cota opens with where the points of today and yesterday went, when the profile has the history to know it', async () => {
   const none = { main: 0, auto: 0, compactor: 0, subagent: 0, other: 0 };
   const economy = { now: NOW, accounts: [], weeks: [], points: { provider: 'anthropic-account-2', today: { ...none, main: 1.1 }, yesterday: { ...none, main: 6, auto: 4, compactor: 10, subagent: 5 } } };
-  assert.match((await run('cota', state({ economy: () => economy }))).text, /^\*Cota\* \(leitura em cache\):\nHoje: conversa 1 ponto \(1% da semana\)\nOntem: conversa 6 pontos, automáticos 4, memória 10, workers 5 \(25% da semana\)\n• /);
+  assert.match((await run('cota', state({ economy: () => economy }))).text, /^\*Cota\* \(leitura em cache\):\nHoje: conversa 1 ponto \(1% da semana de anthropic-account-2\)\nOntem: conversa 6 pontos, automáticos 4, memória 10, workers 5 \(25% da semana de anthropic-account-2\)\n• /);
   assert.doesNotMatch((await run('cota', state({ economy: () => undefined }))).text, /Hoje|Ontem/);
 });
 

@@ -155,11 +155,13 @@ test('today and yesterday say in one line each where the points went; small part
   const midnight = Date.UTC(2026, 10, 11, 3), reset = NOW + DAY, role = (r: string, kind?: string) => toCall({ ...record('acc', 'm', { input: 1, totalTokens: 1 }, 1, r), kind }, RATES)!.role;
   assert.deepEqual([role('main', 'conversation'), role('main', 'heartbeat'), role('crew'), role('heartbeat', 'heartbeat')], ['main', 'auto', 'compactor', 'other']);
   const at = (when: number, r: Call['role'], points: number): Call => ({ at: when, provider: 'acc', role: r, tokens: points * 1000, usd: 1 });
-  const calls = [at(midnight - 1, 'main', 6), at(midnight - 1, 'auto', 4), at(midnight, 'main', 5), at(midnight, 'auto', 1.2), at(midnight, 'compactor', 6.4), at(NOW, 'subagent', 0.4), call(NOW, 'codex', 1, 1e6, 'subagent')];
+  const calls = [at(midnight - DAY - 1, 'auto', 1), at(midnight - 1, 'main', 6), at(midnight - 1, 'auto', 4), at(midnight, 'main', 5), at(midnight, 'auto', 1.2), at(midnight, 'compactor', 6.4), at(NOW, 'subagent', 0.4), call(NOW, 'codex', 1, 1e6, 'subagent')];
   const eco = analyzeQuota([row(midnight - DAY, 0, reset, 'w7d', 'acc'), row(NOW, 23, reset, 'w7d', 'acc')], calls, NOW, 1);
-  assert.deepEqual(pointLines(eco), ['Hoje: conversa 5 pontos, automáticos 1, memória 6 (12% da semana)', 'Ontem: conversa 6 pontos, automáticos 4 (10% da semana)']);
+  assert.deepEqual(pointLines(eco), ['Hoje: conversa 5 pontos, automáticos 1, memória 6 (12% da semana de acc)', 'Ontem: conversa 6 pontos, automáticos 4 (10% da semana de acc)']);
   assert.deepEqual(reportText({}, eco).split('\n').slice(0, 2), pointLines(eco));
   assert.deepEqual(pointLines(analyzeQuota([], calls, NOW, 1)), []);
+  const split = (first?: number) => pointLines(analyzeQuota([row(midnight - DAY, 0, reset, 'w7d', 'acc'), row(NOW, 23, reset, 'w7d', 'acc')], calls.filter(c => c.role !== 'auto').concat(first === undefined ? [] : at(first, 'auto', 0.1)), NOW, 1)).map(l => l.split(':')[0]);
+  assert.deepEqual([split(midnight - DAY - 1), split(midnight - 1), split(midnight + 1), split()], [['Hoje', 'Ontem'], ['Hoje'], [], []], 'a day that began before automatic turns were told apart would show them as his');
 });
 
 test('the weekly comparison splits the last 7 days and the 7 before by account and by role, with window edges counted once', () => {

@@ -119,7 +119,7 @@ export interface Week {
 /** Points of the week by who spent them. */
 export type Points = Record<RoleKey, number>;
 export interface Economy { now: number; since?: number;   usageMissing?: true; accounts: AccountEconomy[]; weeks: Week[];
-  /** Today and yesterday (Brasília) on the account that ran most of the conversation. */ points?: { provider: string; today: Points; yesterday: Points } }
+  /** Today and yesterday (Brasília) on the account that ran most of the conversation; a day that began before the ledger told automatic turns apart is left out. */ points?: { provider: string; today?: Points; yesterday?: Points } }
 
 interface Interval { from: number; to: number; points: number; resetAt: number }
 /** Points consumed between consecutive readings of one window; a reset (new reset time) or a drop starts a new period and counts nothing, never a negative amount. */
@@ -226,6 +226,7 @@ export function analyzeQuota(history: readonly QuotaRow[], calls: readonly Call[
   }
   const talk = (a: AccountEconomy) => slices[0]?.byAccount[a.provider]?.byRole.main.tokens ?? 0;
   const main = accounts.filter(a => a.tokensPerPoint && talk(a)).sort((a, b) => talk(b) - talk(a))[0], today = dayStart(now);
-  const points = main && { provider: main.provider, today: pointsBetween(calls, main, today, now + 1), yesterday: pointsBetween(calls, main, today - DAY_MS, today) };
+  const split = calls.reduce((first, c) => c.role === 'auto' ? Math.min(first, c.at) : first, Infinity), day = (from: number, to: number) => from >= split ? pointsBetween(calls, main!, from, to) : undefined;
+  const points = main && { provider: main.provider, today: day(today, now + 1), yesterday: day(today - DAY_MS, today) };
   return { now, since: history[0]?.fetchedAt, accounts, weeks: slices, ...points ? { points } : {} };
 }

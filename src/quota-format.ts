@@ -22,12 +22,13 @@ export function windowText(name: '5h' | '7d', w: QuotaWindowRow | undefined, now
   return `${name} ${used}% usado, renova ${resetText(w.resetAt, now, name === '7d')}`;
 }
 
-/** Where the points of the week went, one line for today and one for yesterday; a part under half a point is left out, and nothing is said without a history. */
+/** Where the points of the main account's week went, one line for today and one for yesterday; a part under half a point is left out, and nothing is said without a history. */
 export function pointLines({ points }: Pick<Economy, 'points'>): string[] {
-  const line = (day: string, p: Points) => {
+  const line = (day: string, p?: Points) => {
+    if (!p) return [];
     const parts = ([['conversa', p.main], ['automáticos', p.auto + p.other], ['memória', p.compactor], ['workers', p.subagent]] as const)
       .map(([name, n]) => ({ name, n: Math.round(n) })).filter(part => part.n);
-    return parts.length ? [`${day}: ${parts.map(({ name, n }, i) => `${name} ${n}${i ? '' : n === 1 ? ' ponto' : ' pontos'}`).join(', ')} (${parts.reduce((sum, part) => sum + part.n, 0)}% da semana)`] : [];
+    return parts.length ? [`${day}: ${parts.map(({ name, n }, i) => `${name} ${n}${i ? '' : n === 1 ? ' ponto' : ' pontos'}`).join(', ')} (${parts.reduce((sum, part) => sum + part.n, 0)}% da semana de ${points!.provider})`] : [];
   };
   return points ? [...line('Hoje', points.today), ...line('Ontem', points.yesterday)] : [];
 }
@@ -122,7 +123,7 @@ const windowRow = (name: string, w: WindowEconomy | undefined) => w
 export function reportText(state: unknown, economy: Economy, label: (id: string) => string = id => id): string {
   const { now } = economy;
   const lines = [...pointLines(economy), 'Cota por conta (leitura em cache, horário de Brasília):', ...accountLines(state, now, economy, label)];
-  lines.push('', `Histórico de cota: ${economy.since ? `desde ${brasiliaDayTime(economy.since)}` : 'ainda sem leituras'} (os pontos por tipo de turno só aparecem depois que a cota anda dentro de um mesmo período).`);
+  lines.push('', `Histórico de cota: ${economy.since ? `desde ${brasiliaDayTime(economy.since)}` : 'ainda sem leituras'} (os pontos por tipo de turno aparecem depois de um dia inteiro de registro).`);
   for (const a of economy.accounts) {
     if (a.plan === 'api-key' || (!a.w5h && !a.w7d)) continue;
     lines.push(`• ${label(a.provider)}`, `   ${windowRow('7d', a.w7d)}${a.tokensPerPoint ? ` · 1% = ${compactTokens(a.tokensPerPoint)} tokens` : ''}`, `   ${windowRow('5h', a.w5h)}`);
