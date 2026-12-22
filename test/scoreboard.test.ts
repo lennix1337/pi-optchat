@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { registerSlackBridge, SlackBridge } from '../src/slack-bridge.ts';
-import { isNudge, recordAnswer, recordInbound, SLACK_METRICS, slackWeek } from '../src/slack-metrics.ts';
+import { isNudge, recordAnswer, recordInbound, SLACK_METRICS, slackWeek, statusChase } from '../src/slack-metrics.ts';
 import { composeScoreboard, fetchBusiness, scanRuleViolations, WeeklyScoreboard, weekInputs } from '../src/scoreboard.ts';
 import { recordCorrection } from '../src/corrections.ts';
 import { withTempDir } from './support.ts';
@@ -20,6 +20,12 @@ test('"e aí" style chasing is a nudge; a real request is not', () => {
   for (const t of ['eai', 'Eai?', 'terminou?', 'acabou por aí', 'terminou essa lista aí?', 'já terminou?', 'sim, terminou o relatório?', 'acabou?', 'deu boa?', 'mas deu bom?', 'eai, deu certo? como anda',
     'n deu ainda? faz uma hora já', 'não deu ainda?', 'nada ainda?', 'tá pronto?', 'como estamos?', 'já fez a cópia?', 'fez?', 'fez o backup?', 'foi?', 'foi pro ar']) assert.ok(isNudge(t), t);
   for (const t of ['faz o deploy', 'foi mal, manda de novo', 'fez isso errado de novo, arruma', 'deu ruim no login', 'pronto, pode seguir com o resto', 'ainda falta o logo', 'arruma então', 'mudei a senha, testa agora']) assert.ok(!isNudge(t), t);
+});
+
+test('only a message with nothing in it but the chase is one the bridge may answer by itself', () => {
+  for (const t of ['eai', 'E aí?', 'terminou?', 'já terminou aí mano?', 'n deu ainda?', 'deu boa?', 'como estamos?', 'como tá', 'cadê?', 'tá pronto?', 'e aí, deu certo? como ficou']) assert.equal(statusChase(t), 'asks', t);
+  for (const t of ['terminou', 'deu certo', 'foi', 'pronto']) assert.equal(statusChase(t), 'maybe', `${t} may be his news`);
+  for (const t of ['como?', 'tá certo isso?', 'e aí, falta o quê pra abrir a loja?', 'como estamos de estoque?', 'cadê o contrato?', 'terminou o relatório?', 'não', 'fez isso errado', 'ok', '']) assert.equal(statusChase(t), undefined, t);
 });
 
 test('first-response time pairs each message with the first answer in its channel; text is never stored', withDir(dir => {
