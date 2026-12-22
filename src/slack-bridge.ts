@@ -18,6 +18,7 @@ import { readDay, recordRun, renderDay } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
 import { codexHomeLoginReader, type CodexLogins } from './codex-home-login.ts';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { missionBrief } from './mission-brief.ts';
 import { failoverReader, homeStatus, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
@@ -558,7 +559,7 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = channel ? undefined : remoteCommand(m.text);
+        const command = channel ? undefined : remoteCommand(m.text, this.commandState());
         if (!channel && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
@@ -739,7 +740,9 @@ export class SlackBridge {
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
   commandState(): CommandState {
     const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin } = this.options;
+    const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused,
+      ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();

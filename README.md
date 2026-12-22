@@ -610,6 +610,7 @@ Until: 2026-12-31
 Orders up to: 1840
 Scope: /srv/shop
 Numbers: `node /srv/shop/numbers.mjs`
+Brief: `node /srv/shop/numbers.mjs --short`
 
 ## Standing orders
 - At most $10 a day on ads (#1702)
@@ -622,6 +623,8 @@ Numbers: `node /srv/shop/numbers.mjs`
 ```
 
 The wake reads the goal, the output of the read-only `Numbers:` command, your standing orders, your open grants for `Scope`, the last results and the next tasks. It takes the first open task to its live result, writes one line under `Results`, and goes on to the next; with fewer than three open it adds tasks from what the numbers show. A new result line counts as a delivery, with or without a commit. `Orders up to` says which messages of yours are already in the list, so a limit you set on one task long ago does not come back from memory as a rule.
+
+`Brief:` prints the same for you. The Slack command `vendas`, or a short question such as `como estamos de vendas?` or `teve alguma compra?`, answers with its output at once, without a model turn and also while the agent works; a message that asks for work still goes to the agent.
 
 ## How it follows the recipe
 
