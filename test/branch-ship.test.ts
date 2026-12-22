@@ -247,7 +247,7 @@ test('Revisor passes the default or configured model to Pi with extension discov
 
 const reviewFallbackModels = [
   'openai-codex-account-2/gpt-6.2-sol', 'openai-codex/gpt-6.2-sol',
-  'anthropic-account-2/claude-sonnet-5-5', 'anthropic/claude-sonnet-5-5', 'agy/gemini-4-hydrogen-medium',
+  'anthropic-account-2/claude-sonnet-5-6', 'anthropic/claude-sonnet-5-6', 'agy/gemini-4-hydrogen-medium',
 ];
 
 for (const scenario of ['second approves', 'all fail', 'veto stops fallback'] as const) test(`Revisor fallback: ${scenario}`, t => {
