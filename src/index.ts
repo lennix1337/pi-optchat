@@ -1589,7 +1589,7 @@ export default function optchat(host: ExtensionAPI) {
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; questions.held(freeActions); void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; slack.holdReply(); questions.held(freeActions); void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {

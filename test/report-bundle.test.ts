@@ -31,6 +31,11 @@ test('a cap splits the pack in order, a solo report travels alone, and a bundle 
   assert.deepEqual(pack([reports[0], huge, reports[1]], 25).map(m => m.text.length), [10, 100, 10], 'a report over the cap goes whole, alone');
 });
 
+test('a claim check never shares its message: the bridge must see it to hold the unchecked reply', () => {
+  const check = { text: '[OptChat claim check] Verifique "12 caixas".' }, shell = { text: '[shell 7] done' }, worker = { text: '[aaaaaaaa] one' };
+  assert.deepEqual(pack([shell, check, worker]), [shell, check, worker]);
+});
+
 // external: Pi 1.5 can refuse a second send while an idle send is starting asynchronously.
 const fakePi = () => {
   const pi = { running: false, starting: false, delivered: [] as R[], lost: 0,

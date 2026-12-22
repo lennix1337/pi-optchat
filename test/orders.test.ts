@@ -898,3 +898,17 @@ test('card: one whose "parei no meio" Slack keeps refusing is forgotten after tw
   assert.deepEqual(readOrders(dir).cards, {});
   after.bridge.stop();
 });
+
+test('news that lands between a held reply and its check does not send the unchecked reply out', async t => {
+  const f = session(folder(t));
+  await f.order('quantas caixas tem no estoque?');
+  f.shell(BUILD);
+  f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+  f.bridge.holdReply();
+  f.bridge.sawReportNotice(shellEnd(BUILD));
+  f.bridge.sawReportNotice(CHECK);
+  assert.deepEqual(f.dm().map(p => p.text), []);
+  f.bridge.assistantSaid(says('São 11 caixas.')[0]!);
+  await f.bridge.runEnded([...says('São 12 caixas.'), seen(shellEnd(BUILD)), seen(CHECK), ...says('São 11 caixas.')]);
+  assert.deepEqual(f.dm().map(p => p.text), ['São 11 caixas.']);
+});

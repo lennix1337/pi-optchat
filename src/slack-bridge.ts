@@ -944,6 +944,9 @@ export class SlackBridge {
     this.claimJob(text, kind);
   }
 
+  /** The run's reply goes back to be checked: news that lands before the check must not send it out. */
+  holdReply(): void { this.replied = ''; }
+
   /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. */
   deliverReady(kind: MessageKind): void {
     const { answering, replied } = this;
