@@ -7,6 +7,7 @@ import { DELIVERY_RULE, previousWakeNote } from '../src/heartbeat.ts';
 import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, HEARTBEAT_PROMPT, Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, radarDigest, runRadar, runRadarFresh, NEW_WORK_NOTE, signalWakeText, wakeText, wakeTurn, type Beat, type WakeRecord } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { addCommitment, readCommitments } from '../src/commitments.ts';
+import type { UnansweredMessage } from '../src/obligations.ts';
 import type { Patrol } from '../src/patrol-divert.ts';
 import type { Triage } from '../src/wake-signals.ts';
 import type { ModelChoice } from '../src/compactor.ts';
@@ -27,7 +28,7 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
   triage = undefined as ((at: number) => Triage | undefined) | undefined, patrol = undefined as ((at: number) => Patrol | undefined) | undefined,
   heap = undefined as ((at: number) => number) | undefined, rss = undefined as ((at: number) => number) | undefined,
   pace = undefined as ((base: number) => number | undefined) | undefined,
-  wakeSweep = undefined as ((signal: AbortSignal) => Promise<readonly string[]>) | undefined } = {}) {
+  wakeSweep = undefined as ((signal: AbortSignal) => Promise<readonly string[]>) | undefined, obligations = undefined as (() => { messages: UnansweredMessage[] }) | undefined } = {}) {
   let now = 0, timer: { at: number; run: () => void } | undefined;
   const checks: number[] = [], woken: string[] = [], notes: string[] = [], checkRadars: (string | undefined)[] = [], wakeRadars: (string | undefined)[] = [], unchanged: boolean[] = [], choices: (ModelChoice | undefined)[] = [], beats: Beat[] = [];
   const beat = new Heartbeat({
@@ -38,7 +39,7 @@ function harness({ minutes = 30, wakes = 2, always = false, paused = () => false
     ...heap ? { heapMb: () => heap(now) } : {},
     ...rss ? { rssMb: () => rss(now) } : {},
     ...pace ? { pace } : {},
-    ...wakeSweep ? { wakeSweep } : {},
+    ...wakeSweep ? { wakeSweep } : {}, ...obligations ? { obligations } : {},
     setTimer: (run, ms) => { timer = { at: now + ms, run }; return timer; },
     clearTimer: handle => { if (timer === handle) timer = undefined; },
     check: async seen => { checks.push(now); checkRadars.push(seen); const v = verdicts.shift() ?? { wake: false, text: 'nothing to do' }; if (v instanceof Error) throw v; return v; },
@@ -289,7 +290,7 @@ test('wakes per day are capped; past the cap a WAKE is noted and checks go on at
   rmSync(h.dir, { recursive: true, force: true });
 });
 
-test('a quarter of the daily wakes is kept for signals, so a mission that woke all day does not leave him unanswered', async () => {
+test('a quarter of the daily wakes is kept for what is urgent, so a mission that woke all day does not leave him unanswered', async () => {
   let lastStop: string | undefined;
   const h = harness({ wakes: 4, minutes: 10, triage: () => ({ buildMinutes: 10, missions: '', lastRuns: {}, ...lastStop ? { lastStop } : {} }) });
   for (let n = 0; n < 4; n++) { h.beat.arm(); await h.advance(10 * MIN); }
@@ -299,6 +300,19 @@ test('a quarter of the daily wakes is kept for signals, so a mission that woke a
   assert.equal(h.beats.at(-1)?.trigger, 'signal', 'the urgent signal still wakes the agent');
   lastStop = 'error: disk full'; h.beat.arm(); await h.advance(10 * MIN);
   assert.equal(h.beats.length, 4, 'the total never passes the cap');
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+for (const wakeTriage of [true, false]) test(`a radar that moves on every tick does not use up the wakes kept for his message (${wakeTriage ? 'with' : 'without'} wakeTriage)`, async () => {
+  let reads = 0, messages: UnansweredMessage[] = [];
+  const h = harness({ wakes: 4, minutes: 10, always: !wakeTriage, obligations: () => ({ messages }),
+    radar: async () => `## Open PRs\n- o/dentai-mono #${++reads}: ready to merge\n`, ...wakeTriage ? { triage: () => triaged() } : {} });
+  for (let n = 0; n < 6; n++) { h.beat.arm(); await h.advance(10 * MIN); }
+  assert.equal(h.beats.length, 3, 'the news of a project counts as a scheduled wake');
+  messages = [{ channel: null, text: 'Cadê a página?', at: 0 }];
+  h.beat.arm(); await h.advance(10 * MIN);
+  assert.equal(h.beats.length, 4, 'his message still wakes the agent');
+  assert.match(JSON.stringify(h.beats.at(-1)?.obligations), /Cadê a página/);
   rmSync(h.dir, { recursive: true, force: true });
 });
 

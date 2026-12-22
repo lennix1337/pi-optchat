@@ -208,7 +208,7 @@ export default function optchat(host: ExtensionAPI) {
   let adoptedProfile = adopted?.profile;
 
   const canStartShell = () => { required(); if (stopping) throw new Error('Profile is closing'); };
-  const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells') };
+  const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells'), wake: () => runContext?.sourceRef === 'wake' };
   registerReapingBash(pi, longCommandMover(shells, shellSettings, () => active !== undefined && !stopping));
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
@@ -341,8 +341,8 @@ export default function optchat(host: ExtensionAPI) {
   let fault: string | undefined;
   /** Reports not yet in memory. `count`: how many subagent reports the text joins. `batch`: held while the rest of that spawn runs, not sent yet.
    * `steered`: last sent into a running turn, where Esc or a dequeue can clear it from Pi's queue unseen. `solo`: always sent as a message of
-   * its own. `members`: only on the transient bundle that carries several reports in one message; the reports stay here, each with its own receipt. */
-  let reports: { text: string; count?: number; batch?: string; steered?: boolean; sentAt?: number; runIds?: string[]; workerRecovery?: boolean; awaitingProcessing?: boolean; observed?: boolean; responded?: boolean; solo?: boolean; members?: Report[] }[] = [];
+   * its own. `fromWake`: from a shell a wake started, so the turn it starts runs under the wake's fence, whoever spoke last. `members`: only on the transient bundle that carries several reports in one message; the reports stay here, each with its own receipt. */
+  let reports: { text: string; count?: number; batch?: string; steered?: boolean; sentAt?: number; runIds?: string[]; workerRecovery?: boolean; awaitingProcessing?: boolean; observed?: boolean; responded?: boolean; solo?: boolean; fromWake?: boolean; members?: Report[] }[] = [];
   type Report = (typeof reports)[number];
   /** While every model the main agent could run on is out of quota, reports wait here instead of starting turns that would fail (see quota-hold.ts). */
   let outage: QuotaOutage<Report> | undefined;
@@ -433,7 +433,7 @@ export default function optchat(host: ExtensionAPI) {
     if (a) title.show(text => ctx.ui.setTitle(text), mainTitle(a.name, working, a.children.ids.length));
   };
   /** Journals written before batches held plain strings. */
-  const isPendingReport = (s: unknown): s is string | { text: string; count?: number; awaitingProcessing?: boolean } =>
+  const isPendingReport = (s: unknown): s is string | { text: string; count?: number; awaitingProcessing?: boolean; fromWake?: boolean } =>
     typeof s === 'string' || record(s) && typeof s.text === 'string' && (s.count === undefined || typeof s.count === 'number')
       && (s.awaitingProcessing === undefined || typeof s.awaitingProcessing === 'boolean');
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -503,8 +503,8 @@ export default function optchat(host: ExtensionAPI) {
     for (const report of items) report.sentAt = Date.now();
     if (reportDispatch) reportDispatch.pushAll(items); else for (const report of items) sendToPi(report, idle());
   };
-  /** A report that must not share its message: a wake waits on it by its text, or it is an instruction rather than news. */
-  const travelsAlone = (report: Report) => !!report.solo || !!report.awaitingProcessing || !!report.workerRecovery || report.batch !== undefined
+  /** A report that must not share its message: a wake waits on it by its text, its turn runs under a wake's fence, or it is an instruction rather than news. */
+  const travelsAlone = (report: Report) => !!report.solo || !!report.fromWake || !!report.awaitingProcessing || !!report.workerRecovery || report.batch !== undefined
     || !!report.runIds && !!heartbeat?.waking || wakeWorkers.hasReport(report.text);
   const packWaiting = (waiting: Report[]) => packReports(waiting, travelsAlone, (members, text, count): Report => ({ text, count, members }));
   const sendToPi = (report: Report, fromIdle: boolean) => {
@@ -519,7 +519,7 @@ export default function optchat(host: ExtensionAPI) {
     if (prompt) pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true, details: { count } }, { triggerTurn: true, deliverAs: 'steer' });
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };
-  const deliverReport = async (text: string, { once = false, count, runIds, workerRecovery, quiet = false }: { once?: boolean; count?: number; runIds?: string[]; workerRecovery?: boolean; quiet?: boolean } = {}) => {
+  const deliverReport = async (text: string, { once = false, count, runIds, workerRecovery, fromWake, quiet = false }: { once?: boolean; count?: number; runIds?: string[]; workerRecovery?: boolean; fromWake?: boolean; quiet?: boolean } = {}) => {
     if (once && (active?.memory.root.some(e => e.receipt === reportReceipt(text)) || reports.some(r => r.text === text))) return;
 
 
@@ -533,7 +533,7 @@ export default function optchat(host: ExtensionAPI) {
       wakeWorkers.queued(text, runIds);
       if (wakeWorkerContext) watchWakeWorkers(wakeWorkerContext);
     }
-    const report = { text, count, ...runIds ? { runIds } : {}, ...workerRecovery ? { workerRecovery } : {},
+    const report = { text, count, ...runIds ? { runIds } : {}, ...workerRecovery ? { workerRecovery } : {}, ...fromWake ? { fromWake } : {},
       ...wakeWorkers.hasReport(text) ? { awaitingProcessing: true } : {} };
     reports.push(report); saveReports();
     if (!stopping) sendReport(report);
@@ -887,7 +887,7 @@ export default function optchat(host: ExtensionAPI) {
         send: items => { if (active?.memory === memory && !stopping) dispatchReports(items.filter(item => reports.includes(item))); },
         setTimer: (run, ms) => setTimeout(run, Math.min(ms, 2 ** 31 - 1)).unref(),
         clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) });
-      const mapped = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count, awaitingProcessing: s.awaitingProcessing });
+      const mapped = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count, awaitingProcessing: s.awaitingProcessing, fromWake: s.fromWake });
       if (mapped.some(r => !r.awaitingProcessing)) {
         const loggedReports = new Set<string>();
         for (const e of memory.root) if (e.receipt) loggedReports.add(e.receipt);
@@ -933,7 +933,7 @@ export default function optchat(host: ExtensionAPI) {
       adoptedProfile = undefined;
       shells.setReporter(shellReporter({
         live: () => !stopping && active?.memory === memory,
-        main: (text, once, id) => deliverReport(text, { once, ...once && wakeWorkers.owns(id) ? { runIds: [id] } : {} }),
+        main: (text, once, job) => deliverReport(text, { once, fromWake: job.wake, ...once && wakeWorkers.owns(job.id) ? { runIds: [job.id] } : {} }),
         agent: (id, text) => children.shellNotice(id, text),
         failed: (what, job, error) => ctx.ui.notify(`Could not ${what} ${job.id}: ${errorText(error)}`, 'error'),
       }));
@@ -1204,10 +1204,11 @@ export default function optchat(host: ExtensionAPI) {
     pendingOperatorInput = undefined;
     if (!active) return;
     const vouched = operatorTurn || !('prompt' in event) ? undefined : slack.provenance(event.prompt, event.messageType);
+    const opening = event.messageType === 'user' ? event.prompt : textContent(event.message.content);
     const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
-      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
+      : heartbeat?.waking || reports.some(r => r.fromWake && r.text === opening) ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;

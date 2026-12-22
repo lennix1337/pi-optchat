@@ -175,7 +175,8 @@ function endlessSegment(input: string[], depth: number): boolean {
   return SERVERS.has(head) && sub !== 'build' || DEV_CLIS.has(head) && ENDLESS_WORDS.has(sub);
 }
 
-/** Whether `command` starts something that does not end by itself (a server, a watcher, a tunnel), so nothing should wait for its end. One that also kills what it started does end. */
+/** Whether `command` starts something that does not end by itself (a server, a watcher, a tunnel), so nothing should wait for its end. One that then kills what it started (or traps its exit to) does end; one that first kills the old server does not. */
 export function runsForever(command: string, depth = 0): boolean {
-  return !/\b(?:kill|pkill|taskkill|Stop-Process)\b/.test(command) && commandSegments(command).some(words => endlessSegment(words, depth));
+  const segments = commandSegments(command), at = segments.findLastIndex(words => endlessSegment(words, depth));
+  return at >= 0 && !segments.some((words, i) => (i > at || words[0] === 'trap') && /\b(?:kill|pkill|taskkill|Stop-Process)\b/.test(words.join(' ')));
 }

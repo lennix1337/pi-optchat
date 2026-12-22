@@ -10,6 +10,7 @@ import * as pinnedPi from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { readHeartbeat } from '../src/heartbeat.ts';
+import { RUN_CONTEXT } from '../src/run-policy.ts';
 import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { WORKER_DELIVERY_MS, WORKER_WAIT_MS } from '../src/wake-workers.ts';
@@ -216,18 +217,24 @@ test('a shell that outlives the wait closes the wake as usual, and its end arriv
 });
 
 for (const via of ['terminal', 'Slack'] as const) test(`the operator speaking on ${via} ends a wake that only waits for a shell, before his own turn`, { timeout: 60_000 }, async t => {
-  let command = '';
-  const w = await shellWake(t, last => isWake(last) ? { id: 'suite', shell: command } : last.includes('Cadê a página?') ? 'No ar.' : 'Testes rodando.');
-  command = w.untilEnd('suite'); w.start();
+  let command = '', build = '';
+  const w = await shellWake(t, last => isWake(last) ? { id: 'suite', shell: command } : last.includes('Cadê a página?') ? { id: 'build', shell: build } : 'Testes rodando.');
+  const context = () => (w.session.sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === RUN_CONTEXT) as { data?: { sourceRef?: string } } | undefined)?.data?.sourceRef ?? '';
+  command = w.untilEnd('suite'); build = w.untilEnd('build'); w.start();
   await w.until(w.held, 'the wake waits for the suite');
   if (via === 'terminal') await w.session.prompt('Cadê a página?'); else w.inbox.push({ seq: 1, ts: '1.0', thread: null, channel: 'D0TEST', text: 'Cadê a página?' });
   await w.until(() => w.calls.some(call => call.last.includes('Cadê a página?')) && w.session.isIdle, 'he is answered');
   const his = w.calls.find(call => call.last.includes('Cadê a página?'))!;
   assert.equal(his.ended, true, 'his turn is not a turn of the wake: the unattended fence is off');
   assert.equal(his.model, 'fixture', 'and runs on the main model');
+  assert.doesNotMatch(his.last, /continue the current work/, 'no work goes on behind his message');
   assert.equal(w.wake()?.reply, 'Testes rodando.');
+  w.end('build');
+  await w.until(() => w.calls.some(call => call.last.includes('build finished')) && w.session.isIdle, 'the end of his own shell is delivered');
+  assert.match(context(), via === 'terminal' ? /^terminal$/ : /^slack:/, 'what he asked for goes on as his');
   w.end('suite');
   await w.until(() => w.calls.some(call => call.last.includes('suite finished')) && w.session.isIdle, 'the end is delivered');
+  assert.equal(context(), 'wake', 'the work of the wake goes on behind its fence');
 });
 
 test('Esc ends a wake even while a shell it started runs', { timeout: 60_000 }, async t => {
