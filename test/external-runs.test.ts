@@ -491,8 +491,9 @@ test('ExternalRuns.refresh still discovers a new async run added in the same mti
   const root = mkdtempSync(join(tmpdir(), 'pi-subagents-async-same-tick-')), profile = mkdtempSync(join(tmpdir(), 'optchat-async-same-tick-'));
   try {
     writeRun(root, 'run-a', status({ runId: 'run-a', state: 'complete' }));
-    const runs = new ExternalRuns(profile, { root, throttleMs: 0 });
-    const beforeMtime = statSync(runs.paths.asyncDir).mtimeMs;
+    let beforeMtime = 0;
+    const runs = new ExternalRuns(profile, { root, throttleMs: 0, now: () => beforeMtime });
+    beforeMtime = statSync(runs.paths.asyncDir).mtimeMs;
     runs.refresh(true);
     assert.equal(runs.get('pi-run-a')?.state, 'completed');
     writeRun(root, 'run-b', status({ runId: 'run-b', state: 'running', endedAt: undefined }));
