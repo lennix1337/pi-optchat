@@ -218,12 +218,11 @@ async function snapshot(heap: v8.HeapInfo, deps: HeapDeps, allowInflation: boole
 
 export const heapReportTool = (optchat: () => OptChatSide | undefined) => ({
   name: 'heap_report', label: 'Heap report', exposure: 'deferred' as const, annotations: { readOnlyHint: true },
-  description: 'Memory and event-loop numbers of this Pi process, its session and OptChat memory: process.memoryUsage, V8 heap and space statistics, event-loop delay p50/p99/max since the last report plus the last stalls over 200 ms (time, blocked ms, and the garbage collection that overlapped it), exit listeners and active resources, session entry counts and file size, OptChat memory rows, live texts and caches. Linux native RSS breakdown, largest mappings (basenames only), and direct children (first comm word and RSS). The breakdown is approximate: heap and external sizes can overlap resident mappings. Counts and sizes only, no contents or paths. '
-    + 'gc:true forces a collection first (reports the pause and heap after it). snapshot:true writes a .heapsnapshot in this process, which can inflate RSS and may not return memory until restart; it summarizes the file in a child process and is refused when the heap is over 25% of V8\'s limit or free memory is under twice the heap. Never attach the V8 inspector to a live Pi: use this.',
+  description: 'Process, session, and OptChat memory/event-loop metrics: memoryUsage, V8 heap/spaces, event-loop p50/p99/max and >200ms stalls, active resources, session/memory/cache sizes, Linux RSS mappings (basenames) and direct children. Approximate; counts/sizes only, no contents or paths. gc:true forces GC first. snapshot:true writes a .heapsnapshot (can inflate RSS and may not return memory until restart), summarizes in a child process, and is refused if heap >25% of V8 limit or free RAM <2x heap. Never attach the V8 inspector to a live Pi: use this.',
   parameters: Type.Object({
-    gc: Type.Optional(Type.Boolean({ description: 'Force a garbage collection first and report the heap after it, with the pause.' })),
-    allowRssInflation: Type.Optional(Type.Boolean({ description: 'Take the snapshot even when it would push RSS past 1 GB (it is refused by default: the memory stays until restart).' })),
-    snapshot: Type.Optional(Type.Boolean({ description: 'Write a heap snapshot to the temp folder and summarize its top constructors; refused when the heap is large or memory is short.' })),
+    gc: Type.Optional(Type.Boolean({ description: 'Force GC first and report pause and post-GC heap.' })),
+    allowRssInflation: Type.Optional(Type.Boolean({ description: 'Allow snapshot even if RSS may exceed 1 GB (refused by default; memory stays until restart).' })),
+    snapshot: Type.Optional(Type.Boolean({ description: 'Write temp .heapsnapshot and summarize top constructors (refused if heap is large or RAM is low).' })),
   }, { additionalProperties: false }),
   async execute(_id: string, args: { gc?: boolean; snapshot?: boolean; allowRssInflation?: boolean }, _signal: AbortSignal | undefined, _update: unknown, ctx: { sessionManager?: SessionLike }) {
     const report = await heapReport(args, { session: ctx.sessionManager, optchat: optchat() });

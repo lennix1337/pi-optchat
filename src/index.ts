@@ -1673,7 +1673,7 @@ export default function optchat(host: ExtensionAPI) {
   };
   pi.registerTool({ ...crewTool(() => required().crew, () => ({ commitmentsDir: required().dir })), defaultActive: false });
   pi.registerTool({ name: 'spawn', label: 'Spawn background agents',
-    description: 'Start background subagents, returning IDs immediately. Use only when the user asks, or in manager mode for a worker: a task with `kind` must be a contract (lines Goal:, Acceptance:, Evidence:, Authority:) and gets its project\'s charter and memory instead of the chat. The result names the model of each worker (`kind` picks the tier in your own provider family and account; `model`, provider/model, overrides it with any account). Give each task the cwd of the project it works on, so the subagent starts there with that project\'s AGENTS.md. Each receives the current memory view and read-only zoom/date. Whether children may delegate further, and how many agents may run at once, is set per profile. Completion reports arrive automatically; never poll or sleep waiting for them.',
+    description: 'Start background subagents (returns IDs). Use when asked or in manager mode: `kind` requires a contract (Goal:, Acceptance:, Evidence:, Authority:) and loads project charter/memory instead of chat. Reports arrive automatically; never poll or sleep.',
     parameters: childToolSchemas.spawn,
     async execute(_id, args, signal, _update, ctx) {
       let runIds: string[] = [];

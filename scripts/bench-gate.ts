@@ -50,6 +50,15 @@ export function isMachineMetric(entry: { unit: string }): boolean {
   return MACHINE_UNITS.has(entry.unit);
 }
 
+/** Filters a MetricsMap down to deterministic shared metrics (excluding machine timing/memory units). */
+export function filterSharedMetrics(metrics: MetricsMap): MetricsMap {
+  const shared: MetricsMap = {};
+  for (const [metric, entry] of Object.entries(metrics)) {
+    if (!isMachineMetric(entry)) shared[metric] = entry;
+  }
+  return shared;
+}
+
 /** Splits a baseline into the committed part (sizes, counts) and the per-machine part (timings, memory). */
 export function splitBaseline(baseline: BaselineMap): { shared: BaselineMap; machine: BaselineMap } {
   const shared: BaselineMap = {};
@@ -285,6 +294,7 @@ function formatReport(compare: CompareResult): string {
 function main() {
   const args = process.argv.slice(2);
   const update = args.includes('--update');
+  const sharedOnly = args.includes('--shared-only');
   const runsArg = args.find(a => a.startsWith('--runs='))?.split('=')[1];
   const forcedRuns = runsArg ? Number(runsArg) : undefined;
   const filterArg = args.find(a => a.startsWith('--filter='))?.split('=')[1];
@@ -340,7 +350,8 @@ function main() {
     return;
   }
 
-  const comparison = compareMetrics(allMetrics, existingBaseline);
+  const metricsToCompare = sharedOnly ? filterSharedMetrics(allMetrics) : allMetrics;
+  const comparison = compareMetrics(metricsToCompare, existingBaseline);
   console.log(formatReport(comparison));
 
   if (!comparison.passed) {

@@ -64,6 +64,8 @@ jobs:
       - if: matrix.shard == 1
         run: npm run check
       - if: matrix.shard == 1
+        run: npm run bench:gate -- --filter=prefix-tools --shared-only --runs=1
+      - if: matrix.shard == 1
         run: npm run test:mjs
       - run: npm test -- --test-shard=${{ matrix.shard }}/3
       - if: matrix.shard == 2

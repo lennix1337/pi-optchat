@@ -439,7 +439,7 @@ const params = Type.Object({
   links: Type.Optional(Type.Object({
     prs: Type.Optional(Type.Array(Type.String())), runs: Type.Optional(Type.Array(Type.String())), reload: Type.Optional(Type.Boolean()), next: Type.Optional(Type.String()),
   }, { additionalProperties: false })),
-  probe: Type.Optional(Type.Object({ argv: Type.Array(Type.String()), cwd: Type.Optional(Type.String()), expect: Type.String(), every: Type.Optional(Type.Number()) }, { additionalProperties: false, description: 'expect: JS regex /i; every: minutes, default 30' })),
+  probe: Type.Optional(Type.Object({ argv: Type.Array(Type.String()), cwd: Type.Optional(Type.String()), expect: Type.String(), every: Type.Optional(Type.Number()) }, { additionalProperties: false, description: 'expect: /i regex; every: min (30)' })),
   all: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 type Params = { action: 'list' | 'add' | 'update'; id?: string; text?: string; source?: string; owner?: CommitmentOwner; status?: CommitmentStatus;
@@ -461,7 +461,7 @@ type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(
 export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   return {
     name: 'commitments', label: 'Commitments',
-    description: 'Promises: source is a message id or latest; done/dropped evidence: PR/commit URL or operator: "his words". Probe: read-only effect check. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
+    description: 'Promises: source=msg id/latest; done/dropped evidence=PR/commit URL or operator:"words"; links.prs=owner/repo#N; all=closed; ""/[] clear.',
     parameters: params,
     async execute(_id: string, args: Params) {
       const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();

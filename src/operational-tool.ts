@@ -45,7 +45,7 @@ function recordReply(file: string, update: OperationalUpdate) {
 export function operationalStateTool(current: () => { dir: string; memory: Memory }, flush: () => void) {
   return {
     name: 'operational_state', label: 'Operational state', exposure: 'deferred' as const,
-    description: 'Inspect or record objective, decisions, constraints, authorizations, changes and checks, apart from narrative summaries. sourceMessageId: an original memory message ID or "latest" (his last message). Authorizations/constraints must quote the entire non-imported user source exactly; this tool never grants permission. A change is not a verified check. Evidence must describe actual observations; label assertions self-reported. Supersede outdated entries. An authorization may carry a grant (scope: repo root or path glob; until: ISO time or done) covering only what the quoted words say; a newer overlapping grant for the same action replaces it.',
+    description: 'Inspect/record objective, decisions, constraints, authorizations, changes, checks. sourceMessageId: original memory message ID or "latest". Authorizations/constraints must quote the entire non-imported user source exactly; never grants permission. A change is not a verified check. Cite observed evidence (label assertions self-reported). Supersede outdated entries. Grants (scope: repo root/glob; until: ISO or done) cover only quoted words; newer overlapping grant replaces.',
     parameters: Type.Object({ update: Type.Optional(OperationalUpdateSchema) }, { additionalProperties: false }),
     async execute(_id: string, args: { update?: OperationalUpdate }) {
       const { dir, memory } = current(), file = join(dir, 'operational-state.json');

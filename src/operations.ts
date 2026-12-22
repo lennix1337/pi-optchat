@@ -233,7 +233,7 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
     for (const key of observed) if (key.startsWith(`${session}:`)) observed.delete(key);
   });
   pi.registerTool({ name: 'operation_state', label: 'Operation recovery',
-    description: 'Inspect uncertain tool outcomes after interruption. Resolve only after independent read-only observation; supply an evidence reference, never assume success or repeat the operation to check. This records an observation, not authorization or verified success.',
+    description: 'Inspect/resolve uncertain interrupted tool outcomes. Resolve only with independent read-only observation evidence; never assume success or repeat to check. Not authorization or verified success.',
     parameters: Type.Object({ id: Type.Optional(Type.String()), evidence: Type.Optional(Type.String({ maxLength: 1000 })) }, { additionalProperties: false }),
     async execute(_id, args) {
       const current = journal();

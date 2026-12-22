@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   buildUpdatedBaseline,
   compareMetrics,
+  filterSharedMetrics,
   median,
   normalizePluginOutput,
   splitBaseline,
@@ -111,4 +112,20 @@ test('timings and memory baseline per machine; sizes and counts stay shared', ()
   const result = compareMetrics({ 'a.ms': { value: 99, unit: 'ms', lowerIsBetter: true } }, shared);
   assert.equal(result.passed, true);
   assert.equal(result.added[0]?.metric, 'a.ms');
+});
+
+test('filterSharedMetrics keeps deterministic size/count metrics and excludes machine timings and memory', () => {
+  const filtered = filterSharedMetrics({
+    'prefix.extension_tools_bytes': { value: 20500, unit: 'bytes', lowerIsBetter: true },
+    'prefix.extension_tool_count': { value: 27, unit: 'count', lowerIsBetter: true },
+    'prefix.estimated_context_tokens': { value: 4700, unit: 'tokens', lowerIsBetter: true },
+    'context.memory_construction_ms': { value: 2.5, unit: 'ms', lowerIsBetter: true },
+    'memory.rss_mb': { value: 120, unit: 'MB', lowerIsBetter: true },
+    'memory.scan_rate': { value: 0.4, unit: 'ms/MB', lowerIsBetter: true },
+  });
+  assert.deepEqual(Object.keys(filtered), [
+    'prefix.extension_tools_bytes',
+    'prefix.extension_tool_count',
+    'prefix.estimated_context_tokens',
+  ]);
 });
