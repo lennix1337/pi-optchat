@@ -19,23 +19,23 @@ test('a brief view tells the whole history in at most 40 KB, with the newest mes
   let next = 0;
   for (const { at, n } of parts) { assert.equal(at, next, 'no gap and no overlap'); next = at + n; }
   assert.equal(next, 500);
-  assert.ok(parts.slice(-32).every(({ n }) => n === 1), 'the newest 32 are single messages');
+  assert.ok(parts.slice(-64).every(({ n }) => n === 1), 'the newest 64 are single messages');
   assert.ok(parts[0].n > 1, 'old messages share a line');
 }));
 
-test('between two multiples of 64 messages it only grows at its end, so the prompt cache keeps it', () => filled(320, async memory => {
+test('between two multiples of 32 messages it only grows at its end, so the prompt cache keeps it', () => filled(320, async memory => {
   await memory.settle(undefined, 'tree');
   let before = briefView(memory), chat = memory.view.length, rewrites = 0;
   for (let n = 321; n <= 520; n++) {
     say(memory, 1); await memory.settle(undefined, 'tree');
     const now = briefView(memory);
-    if (!now.startsWith(before.slice(0, -'\n</chat>'.length))) { rewrites++; assert.ok(n % 64 === 0 || memory.view.length < chat, `rewritten at ${n}`); }
+    if (!now.startsWith(before.slice(0, -'\n</chat>'.length))) { rewrites++; assert.ok(n % 32 === 0 || memory.view.length < chat, `rewritten at ${n}`); }
     before = now; chat = memory.view.length;
   }
-  assert.ok(rewrites >= 1 && rewrites <= 5, `${rewrites} rewrites in 200 messages`);
+  assert.ok(rewrites >= 1 && rewrites <= 7, `${rewrites} rewrites in 200 messages`);
 }));
 
-test('a long turn keeps a line for each of its own steps, past a multiple of 64 too', () => filled(300, async memory => {
+test('a long turn keeps a line for each of its own steps, past a multiple of 32 too', () => filled(300, async memory => {
   await memory.settle(undefined, 'tree');
   const before = briefView(memory);
   say(memory, 150); await memory.settle(undefined, 'tree');

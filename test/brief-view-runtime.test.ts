@@ -15,8 +15,7 @@ import { assistantMessage } from './messages.ts';
 import { isCompaction, removeDir } from './support.ts';
 
 const NOTICE = '[shell s1] ended: exit 0, the invented export is ready', HIS = '[Slack] and what did the sample shop decide?';
-/** A chat with 300 invented messages; `step` says whether the nth request is answered with one more tool call. */
-async function chat(t: TestContext, step: (n: number, api: pi.ExtensionAPI) => boolean) {
+async function chat(t: TestContext, callsTool: (request: number, api: pi.ExtensionAPI) => boolean) {
   const dir = mkdtempSync(join(tmpdir(), 'brief-view-runtime-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   createProfile('fixture'); const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
@@ -33,7 +32,7 @@ async function chat(t: TestContext, step: (n: number, api: pi.ExtensionAPI) => b
     streamSimple(model, context) {
       const compaction = isCompaction(context);
       if (!compaction) requests.push(structuredClone(context.messages.filter(m => m.role !== 'system')) as AgentMessage[]);
-      const n = requests.length, more = !compaction && step(n, api);
+      const n = requests.length, more = !compaction && callsTool(n, api);
       const message = { ...assistantMessage(more ? [{ type: 'toolCall', id: `zoom-${n}`, name: 'zoom', arguments: { id: n, n: 1 } }] : [{ type: 'text', text: 'Feito.' }], more ? 'toolUse' : 'stop'), provider: model.provider, model: model.id };
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => { stream.push({ type: 'done', reason: more ? 'toolUse' : 'stop', message }); stream.end(); });
