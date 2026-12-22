@@ -17,7 +17,9 @@ const monday = new Date(2026, 10, 2, 10, 0).getTime();
 
 test('"e aí" style chasing is a nudge; a real request is not', () => {
   for (const t of ['e aí?', 'E ai, como foi', 'cadê o PR', 'como tá o deploy?', 'alguma novidade?', 'status?', 'novidades']) assert.ok(isNudge(t), t);
-  for (const t of ['estado do banco', 'faz o merge do 39', 'como fazer o deploy amanhã? preciso que você prepare tudo, rode os testes e me mande o link do PR', 'statusbar quebrou']) assert.ok(!isNudge(t), t);
+  for (const t of ['eai', 'Eai?', 'terminou?', 'acabou por aí', 'terminou essa lista aí?', 'já terminou?', 'sim, terminou o relatório?', 'acabou?', 'deu boa?', 'mas deu bom?', 'eai, deu certo? como anda',
+    'n deu ainda? faz uma hora já', 'não deu ainda?', 'nada ainda?', 'tá pronto?', 'como estamos?', 'já fez a cópia?', 'fez?', 'fez o backup?', 'foi?', 'foi pro ar']) assert.ok(isNudge(t), t);
+  for (const t of ['faz o deploy', 'foi mal, manda de novo', 'fez isso errado de novo, arruma', 'deu ruim no login', 'pronto, pode seguir com o resto', 'ainda falta o logo', 'arruma então', 'mudei a senha, testa agora']) assert.ok(!isNudge(t), t);
 });
 
 test('first-response time pairs each message with the first answer in its channel; text is never stored', withDir(dir => {

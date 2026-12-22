@@ -195,7 +195,7 @@ test('task thread: the default opens once at 60s, the final stays in that thread
     await f.finish('Fila validada.');
     assert.deepEqual(f.posted, [
       { text: 'Comecei: Confira a fila e os testes.', threadTs: TASK_TS },
-      { text: 'Testes concluídos.', threadTs: TASK_TS },
+      { text: 'Testes concluídos.', threadTs: TASK_TS, broadcast: true },
     ]);
   } finally { f.close(); }
 });
@@ -235,10 +235,10 @@ test('task thread: slack_send follows the task, but explicit topics open and reu
     await f.finish('Feito.');
     assert.deepEqual(f.posted, [
       { text: 'Comecei: Confira a fila e os testes.', threadTs: TASK_TS },
-      { text: 'Fila lida.', threadTs: TASK_TS },
+      { text: 'Fila lida.', threadTs: TASK_TS, broadcast: true },
       { text: 'Relatório separado.', threadTs: null, broadcast: true },
       { text: 'Mais detalhes.', threadTs: TOPIC_TS, broadcast: true },
-      { text: 'Feito.', threadTs: TASK_TS },
+      { text: 'Feito.', threadTs: TASK_TS, broadcast: true },
     ]);
   } finally { f.close(); }
 });
@@ -261,14 +261,14 @@ for (const opening of [false, true]) {
       await f.finish('Feito.');
       assert.deepEqual(f.posted, [
         { text: 'Comecei: Confira a fila e os testes.', threadTs: TASK_TS },
-        { text: 'Recebido.', threadTs: TASK_TS },
-        { text: 'Feito.', threadTs: TASK_TS },
+        { text: 'Recebido.', threadTs: TASK_TS, broadcast: true },
+        { text: 'Feito.', threadTs: TASK_TS, broadcast: true },
       ]);
       f.inbox.push({ seq: 3, ts: '1793000000.000400', channel: 'D0TEST', text: 'Nova tarefa.', thread: TOPIC_TS });
       const next = await f.receive();
       f.start(); f.say(next);
       await f.finish('Nova resposta.');
-      assert.deepEqual(f.posted.at(-1), { text: 'Nova resposta.', threadTs: TOPIC_TS });
+      assert.deepEqual(f.posted.at(-1), { text: 'Nova resposta.', threadTs: TOPIC_TS, broadcast: true });
     } finally { f.close(); }
   });
 }
@@ -367,7 +367,7 @@ test('task thread: existing Slack threads are reused and stopping the bridge can
     f.start(); f.say(first);
     t.mock.timers.tick(5_000);
     await f.finish('Respondido.');
-    assert.deepEqual(f.posted, [{ text: 'Respondido.', threadTs: TOPIC_TS }]);
+    assert.deepEqual(f.posted, [{ text: 'Respondido.', threadTs: TOPIC_TS, broadcast: true }]);
 
     f.inbox.push({ seq: 2, ts: '1793000000.000300', channel: 'D0TEST', text: 'Mais uma tarefa.', thread: null });
     const second = await f.receive();
@@ -413,7 +413,7 @@ test('the final answer of a run that received a Slack message goes back to the D
     f.bridge.sawUserMessage(f.sent[0]!.text);
     await f.bridge.runEnded(replies('rodando', 'Tudo verde.'));
     const reply = f.requests.find(r => r.path === '/v1/slack/send');
-    assert.deepEqual(reply?.body, { text: 'Tudo verde.', threadTs: '4.0' });
+    assert.deepEqual(reply?.body, { text: 'Tudo verde.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -487,7 +487,7 @@ test('internal compaction blocks in a final answer are not relayed to the DM', a
     f.bridge.sawUserMessage(f.sent[0]!.text);
     await f.bridge.runEnded(replies('Tudo verde.\n\n<compaction-line>22/11 10:34 BRT: internal summary</compaction-line>'));
     const reply = f.requests.find(r => r.path === '/v1/slack/send');
-    assert.deepEqual(reply?.body, { text: 'Tudo verde.', threadTs: '4.0' });
+    assert.deepEqual(reply?.body, { text: 'Tudo verde.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -498,7 +498,7 @@ test('the answer sent during a hold also omits internal blocks', async () => {
     f.bridge.sawUserMessage(f.sent[0]!.text);
     f.bridge.assistantSaid(replies('Pronto.\n<compaction-line>internal</compaction-line>')[0]!);
     await f.bridge.answerDuringHold();
-    assert.deepEqual(f.requests.find(r => r.path === '/v1/slack/send')?.body, { text: 'Pronto.', threadTs: '4.0' });
+    assert.deepEqual(f.requests.find(r => r.path === '/v1/slack/send')?.body, { text: 'Pronto.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -1272,7 +1272,7 @@ test('progress posted with slack_send during a Slack-started run goes in the thr
     await f.bridge.runEnded(replies('Migração concluída.'));
     const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body);
     assert.deepEqual(sends, [
-      { text: 'Etapa 1 de 3 feita.', threadTs: '1793000000.000100' },
+      { text: 'Etapa 1 de 3 feita.', threadTs: '1793000000.000100', broadcast: true },
       { text: 'Migração concluída.', threadTs: '1793000000.000100', broadcast: true },
     ]);
   } finally { f.close(); }
@@ -2018,12 +2018,12 @@ test('a turn woken by the end of a background job the Slack run started answers 
     f.bridge.sawUserMessage(f.sent[0]!.text);
     f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
     await f.bridge.runEnded(replies('Enviei ao Neon, mando o veredito quando voltar.'));
-    assert.deepEqual(posts(f), [{ text: 'Enviei ao Neon, mando o veredito quando voltar.', threadTs: '4.0' }]);
+    assert.deepEqual(posts(f), [{ text: 'Enviei ao Neon, mando o veredito quando voltar.', threadTs: '4.0', broadcast: true }]);
 
     f.bridge.sawUserMessage(ended(SHELL_A));
     f.bridge.assistantSaid(replies('Veredito do Neon: aprovado.')[0]!);
     await f.bridge.runEnded(replies('Veredito do Neon: aprovado.'));
-    assert.deepEqual(posts(f).slice(1), [{ text: 'Veredito do Neon: aprovado.', threadTs: '4.0' }], 'the verdict reaches the thread the task came from');
+    assert.deepEqual(posts(f).slice(1), [{ text: 'Veredito do Neon: aprovado.', threadTs: '4.0', broadcast: true }], 'the verdict reaches the thread the task came from');
   } finally { f.close(); }
 });
 
@@ -2036,7 +2036,7 @@ test('a background shell that the bash tool moved to the background also answers
     await f.bridge.runEnded(replies('Rodando a suíte.'));
     f.bridge.sawUserMessage(ended(SHELL_A));
     await f.bridge.runEnded(replies('Suíte verde.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Suíte verde.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Suíte verde.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2056,7 +2056,7 @@ test('a job ending after another thread took over answers its own thread, and an
     await f.bridge.runEnded(replies('Resultado de B.'));
     f.bridge.sawUserMessage(ended(SHELL_A));
     await f.bridge.runEnded(replies('Resultado de A.'));
-    assert.deepEqual(posts(f).slice(2), [{ text: 'Resultado de B.', threadTs: '8.0' }, { text: 'Resultado de A.', threadTs: '4.0' }], 'out of order, each result goes to the thread that started its job');
+    assert.deepEqual(posts(f).slice(2), [{ text: 'Resultado de B.', threadTs: '8.0', broadcast: true }, { text: 'Resultado de A.', threadTs: '4.0', broadcast: true }], 'out of order, each result goes to the thread that started its job');
 
     f.bridge.sawUserMessage(ended('99999999-5507-42ca-a2e1-0dcb7ac99251'));
     await f.bridge.runEnded(replies('Shell de um wake.'));
@@ -2064,7 +2064,7 @@ test('a job ending after another thread took over answers its own thread, and an
   } finally { f.close(); }
 });
 
-test('a subagent report answers the Slack task that spawned it, and a job older than six hours no longer does', async () => {
+test('a subagent report answers the Slack task that spawned it, and a job older than two days no longer does', async () => {
   const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'consulta' }]);
   try {
     await f.bridge.poll();
@@ -2074,8 +2074,8 @@ test('a subagent report answers the Slack task that spawned it, and a job older 
     f.bridge.reportedJobs(envelope('3b809131', 'done'), ['3b809131']);
     f.bridge.sawUserMessage(envelope('3b809131', 'done'));
     await f.bridge.runEnded(replies('Relatório recebido.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Relatório recebido.', threadTs: '4.0' });
-    f.advance(7 * 60 * 60_000);
+    assert.deepEqual(posts(f).at(-1), { text: 'Relatório recebido.', threadTs: '4.0', broadcast: true });
+    f.advance(49 * 60 * 60_000);
     f.bridge.reportedJobs(envelope('4c91a242', 'done'), ['4c91a242']);
     f.bridge.sawUserMessage(envelope('4c91a242', 'done'));
     await f.bridge.runEnded(replies('Tarde demais.'));
@@ -2095,7 +2095,7 @@ test('a completion turn that the claim check re-asks posts only its last final r
     f.bridge.sawUserMessage(claimRetryText(['31/31']));
     f.bridge.assistantSaid(replies('API: 27 de 31 passaram.')[0]!);
     await f.bridge.runEnded(replies('API: 27 de 31 passaram.'));
-    assert.deepEqual(posts(f).slice(1), [{ text: 'API: 27 de 31 passaram.', threadTs: '4.0' }]);
+    assert.deepEqual(posts(f).slice(1), [{ text: 'API: 27 de 31 passaram.', threadTs: '4.0', broadcast: true }]);
   } finally { f.close(); }
 });
 
@@ -2115,7 +2115,7 @@ test('re-reading a job start does not move the job to another thread', async () 
     await f.bridge.runEnded(replies('Olhei.'));
     f.bridge.sawUserMessage(ended(SHELL_A));
     await f.bridge.runEnded(replies('Resultado de A.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de A.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de A.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2159,7 +2159,7 @@ test('a grouped report with an unlinked subagent goes to the DM, and two turns o
     f.bridge.reportedJobs(both, ['3b809131', '4c91a242']);
     f.bridge.sawUserMessage(both);
     await f.bridge.runEnded(replies('Os dois da thread.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Os dois da thread.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Os dois da thread.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2187,7 +2187,7 @@ test('a report quoted inside a subagent report names no other worker', async () 
     f.bridge.reportedJobs(quoted, ['3b809131']);
     f.bridge.sawUserMessage(quoted);
     await f.bridge.runEnded(replies('A feito.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'A feito.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'A feito.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2233,7 +2233,7 @@ test('two job ends from different threads in one turn answer in the DM, and the 
     f.bridge.sawReportNotice(ended(SHELL_A));
     f.bridge.sawReportNotice(ended('1c8e4d22-5507-42ca-a2e1-0dcb7ac99251'));
     await f.bridge.runEnded(replies('As duas de A.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'As duas de A.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'As duas de A.', threadTs: '4.0', broadcast: true });
 
     f.bridge.sawReportNotice(ended(SHELL_A));
     f.bridge.sawReportNotice(ended(SHELL_B));
@@ -2257,7 +2257,7 @@ test('a worker report without producer metadata is never sent to a thread, and m
     for (let i = 0; i < 120; i++) f.bridge.reportedJobs(`outro ${i}`, []);
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('Com metadados.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Com metadados.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Com metadados.', threadTs: '4.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2324,7 +2324,7 @@ test('a job a turn starts after its answer went to the DM still belongs to the t
     await f.bridge.runEnded(replies('B enviada, e A voltou.'));
     f.bridge.sawReportNotice(ended(SHELL_B));
     await f.bridge.runEnded(replies('Resultado de B.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de B.', threadTs: '8.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Resultado de B.', threadTs: '8.0', broadcast: true });
   } finally { f.close(); }
 });
 
@@ -2359,7 +2359,7 @@ test('a terminal shell ending while the run answers a thread sends the turn to t
     f.bridge.sawReportNotice('[neon-review] Message from subagent (still running): meio do caminho');
     f.bridge.sawUserMessage('Segue.');
     await f.bridge.runEnded(replies('Resposta A.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'Resposta A.', threadTs: '4.0' });
+    assert.deepEqual(posts(f).at(-1), { text: 'Resposta A.', threadTs: '4.0', broadcast: true });
     f.inbox.push({ seq: 2, ts: '9.0', thread: '4.0', text: 'e agora?' });
     await f.bridge.poll();
     f.bridge.sawUserMessage(f.sent.at(-1)!.text);
@@ -2417,7 +2417,7 @@ test('the task behind a turn keeps its jobs through job ends of other tasks, in 
     await f.bridge.runEnded(replies('B de novo, com A.'));
     f.bridge.sawReportNotice(ended(later[0]!));
     await f.bridge.runEnded(replies('Resultado do novo.'));
-    assert.deepEqual(posts(f).slice(-2), [{ text: 'B de novo, com A.', threadTs: null }, { text: 'Resultado do novo.', threadTs: '8.0' }], 'a Slack run keeps its jobs');
+    assert.deepEqual(posts(f).slice(-2), [{ text: 'B de novo, com A.', threadTs: null }, { text: 'Resultado do novo.', threadTs: '8.0', broadcast: true }], 'a Slack run keeps its jobs');
 
     const fresh = later[1]!, count = posts(f).length;
     f.bridge.sawReportNotice(ended(SHELL_A));
@@ -2452,12 +2452,12 @@ test('a final subagent report without metadata, or a group opening with a notice
     f.bridge.reportedJobs(only, ['3b809131']);
     f.bridge.sawReportNotice(only);
     await f.bridge.runEnded(replies('A de volta.'));
-    assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0' }, 'a notice-first group is routed by the producer metadata');
+    assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0', broadcast: true }, 'a notice-first group is routed by the producer metadata');
   } finally { f.close(); }
 });
 
-test('with mirrorJobs on, every worker report and shell end shows in the DM once, long ones cut; the operator and notices are not mirrored', async () => {
-  const f = fixture([], { mirrorJobs: () => true });
+test('with mirrorJobs on, every worker report and shell end no order asked for shows in #wakes once, long ones cut; the operator and notices are not mirrored', async () => {
+  const f = fixture([], { mirrorJobs: () => true }, ['wakes']);
   try {
     f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
     f.bridge.sawUserMessage(ended(SHELL_A));
@@ -2468,10 +2468,10 @@ test('with mirrorJobs on, every worker report and shell end shows in the DM once
     await new Promise(resolve => setImmediate(resolve));
     const texts = posts(f).map(p => (p as { text: string }).text);
     assert.equal(texts.length, 3);
-    assert.match(texts[0]!, /\[3b809131\] A feito/);
+    assert.equal(texts[0], '\u{1F916} *O agente terminou:* A feito');
     assert.match(texts[1]!, /^✅ \*Shell terminou\* em 12\.3s$/);
     assert.ok(texts[2]!.length < 4000 && /cortado/.test(texts[2]!));
-    assert.ok(posts(f).every(p => (p as { channel?: string | null }).channel == null && (p as { threadTs?: string | null }).threadTs == null));
+    assert.ok(posts(f).every(p => (p as { channel?: string }).channel === 'wakes' && (p as { threadTs?: string | null }).threadTs === null));
   } finally { f.close(); }
   const off = fixture();
   try {

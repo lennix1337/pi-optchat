@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, jobIdsOf, kindOf, type MessageKind } from './message-kind.ts';
-import { shellDigest } from './shell-digest.ts';
+import { shellDigest, shellOutcome, slackSafe } from './shell-digest.ts';
+import { endLine, KEEP_MS as FOLLOW_UP_MS, lostLine, quoted, readOrders, saveOrders, splitReports, workerPost, type Order, type OrderJob, type Orders } from './orders.ts';
+import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
@@ -63,7 +65,8 @@ const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os o
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
-type Origin = { thread: string | null; channel: string | null; id?: string; ts?: string; threaded?: boolean; startText?: string; opening?: Promise<string | null>; promptText?: string };
+type Origin = Order & { startText?: string; opening?: Promise<string | null>; promptText?: string };
+const orderOf = ({ thread, channel, id, ts, threaded, about }: Origin): Order => ({ thread, channel, id, ts, threaded, about });
 const REAL_CHANNEL = /^[CDG][A-Z0-9]{2,20}$/;
 
 const FILE_READS = 4;
@@ -77,8 +80,7 @@ const LONG_POLL_MS = 15_000;
 
 const HELD_MS = 1_000;
 const REPORTS_KEPT = 500;
-const MIRROR_CHARS = 3000;
-const FOLLOW_UP_MS = 6 * 60 * 60_000;
+const RECOVER_AFTER_MS = 60_000;
 const WORKERS_STARTED = /^Started: ([0-9a-f]{8}(?:, [0-9a-f]{8})*)\./;
 const TASK_THREAD_AFTER_MS = 60_000;
 
@@ -143,6 +145,8 @@ export function clipWords(text: string, max: number): string {
   const cut = text.slice(0, max - 1), space = cut.search(/\s\S*$/);
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}\u2026`;
 }
+const orderText = (text: string) => slackSafe(replyLead(scrubSecrets(text), 120).replace(/\s+/g, ' '));
+const sameOrder = (a: Order, b: Order) => a.channel === b.channel && a.thread === b.thread && a.ts === b.ts;
 /**
  * A final answer repeats a slack_send when both texts are equal apart from leading and trailing whitespace. Anything
  * else, even a near copy, still goes out: a fuzzy match could swallow a correction.
@@ -287,8 +291,15 @@ export class SlackBridge {
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
-  /** Background jobs (shell or subagent IDs) started by a run that answers Slack: the turn a job's end wakes answers there. */
-  private readonly jobs = new Map<string, { origin: Origin; at: number }>();
+  /** Background jobs (shell or subagent IDs) started by a run that answers Slack: the turn a job's end wakes answers there. Kept in `orders.json`. */
+  private orders: Orders = { jobs: {} };
+  private ordersDir: string | undefined;
+  /** What a starting shell is for, by tool call: its result names only the ID. */
+  private readonly starting = new Map<string, Pick<OrderJob, 'label' | 'quiet'>>();
+  /** The jobs of his orders whose end reached the current turn, each with the line he gets if the turn says nothing. */
+  private endings = new Map<string, string>();
+  /** When to look for the shells a restart killed: nobody reports their end. */
+  private recoverAt: number | undefined;
   /** The worker IDs each delivered report carries, from the producer: a report's text can quote other reports. */
   private readonly reported = new Map<string, string[]>();
   /** The destination a background job's end gave the current turn; a second end in the same turn from another task sends it to the DM. */
@@ -347,7 +358,7 @@ export class SlackBridge {
     thinking?: CommandState['thinking']; setThinking?: CommandState['setThinking']; proactivityPaused?: CommandState['proactivityPaused'];
     /** On (setting `slackEveryAnswer`, for a Pi nobody watches at a terminal): the final answer of every run, not only of Slack and wakes, goes to the DM. */
     everyAnswer?: () => boolean;
-    /** On: every worker report and shell end is also posted to the DM, so he sees what each agent said. */
+    /** On: every worker report and shell end is also posted, in the thread of its order or in #wakes, so he sees what each agent said. */
     mirrorJobs?: () => boolean;
     taskThreadAfterMs?: () => number | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
@@ -388,6 +399,7 @@ export class SlackBridge {
    */
   start(): void {
     this.stop();
+    this.recoverAt = this.options.now() + RECOVER_AFTER_MS;
     this.cycle(++this.generation);
   }
   private cycle(generation: number): void {
@@ -410,7 +422,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.answering = undefined; this.jobs.clear(); this.reported.clear(); this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.handoff = undefined; this.waking = false; this.running = false;
+    this.answering = undefined; this.orders = { jobs: {} }; this.ordersDir = undefined; this.starting.clear(); this.endings.clear(); this.reported.clear(); this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.handoff = undefined; this.waking = false; this.running = false;
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
@@ -421,7 +433,11 @@ export class SlackBridge {
   setWaiting(read: () => readonly (string | WaitingItem)[]): void { this.waiting = read; }
 
   /** Each tool call of the run: the App Home names the step, at most once per HOME_STEP_MS so Slack is not flooded. */
-  toolStarted(tool: string, args: unknown): void {
+  toolStarted(tool: string, args: unknown, callId = ''): void {
+    if (tool === 'shell_start') {
+      const { label, notify } = (args ?? {}) as { label?: unknown; notify?: unknown };
+      this.starting.set(callId, { ...(typeof label === 'string' ? { label: scrubSecrets(label) } : {}), ...(notify === 'none' || notify === 'failure' ? { quiet: true as const } : {}) });
+    }
     if (this.touched.length < 400) { try { this.touched.push(JSON.stringify(args ?? null).slice(0, 2000)); } catch {   } }
     if (!this.work) return;
     this.work.steps++;
@@ -433,15 +449,35 @@ export class SlackBridge {
   }
 
   /** The result of a tool call that starts a background shell or subagents: its jobs are remembered with the Slack task that asked for them. */
-  toolEnded(tool: string, result: string, details?: unknown): void {
-    const origin = this.answering && this.taskOrigin;
+  toolEnded(tool: string, result: string, details?: unknown, callId = ''): void {
+    const origin = this.answering && this.taskOrigin, about = this.starting.get(callId);
+    this.starting.delete(callId);
+    const { id, status } = (details ?? {}) as { id?: unknown; status?: unknown };
+    if (tool === 'self_reload' && status === 'requested') this.keep(orders => { orders.reload = origin && { order: orderOf(origin), at: this.options.now() }; });
     if (!origin) return;
-    const id = (details as { id?: unknown } | undefined)?.id;
     const ids = (tool === 'shell_start' || tool === 'bash' || tool === 'powershell') && typeof id === 'string' ? [id]
       : tool === 'spawn' ? WORKERS_STARTED.exec(result)?.[1]?.split(', ') ?? [] : [];
-    const now = this.options.now();
-    for (const [old, job] of this.jobs) if (now - job.at > FOLLOW_UP_MS) this.jobs.delete(old);
-    for (const job of ids) if (job && !this.jobs.has(job)) this.jobs.set(job, { origin, at: now });
+    const started = ids.filter(job => job && !this.job(job));
+    if (started.length) this.keep(orders => { for (const job of started) orders.jobs[job] = { order: origin, at: this.options.now(), ...about }; });
+  }
+
+  /** The profile's saved orders, read once per profile. */
+  private saved(): Orders {
+    const dir = this.owner()?.dir;
+    if (dir && dir !== this.ordersDir) { this.orders = readOrders(dir, this.options.now()); this.ordersDir = dir; }
+    return this.orders;
+  }
+  /** A change to the saved orders; a disk that refuses it costs only the memory across a restart. */
+  private keep(change: (orders: Orders) => void): void {
+    const orders = this.saved(), now = this.options.now();
+    change(orders);
+    for (const [id, job] of Object.entries(orders.jobs)) if (now - job.at > FOLLOW_UP_MS) delete orders.jobs[id];
+    if (this.ordersDir) try { saveOrders(this.ordersDir, { ...orders, jobs: Object.fromEntries(Object.entries(orders.jobs).map(([id, job]) => [id, { ...job, order: orderOf(job.order) }])) }); }
+    catch (error) { this.options.warn(`Slack orders not saved: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  private job(id: string): OrderJob | undefined {
+    const job = this.saved().jobs[id];
+    return job && this.options.now() - job.at <= FOLLOW_UP_MS ? job : undefined;
   }
 
   /** The report text about to reach the model, with the IDs of the workers it reports on. */
@@ -499,6 +535,7 @@ export class SlackBridge {
     if (!owner || this.polling || this.handoff || !this.options.accepting() || this.options.now() < this.offUntil) return 0;
     this.polling = true;
     try {
+      if (this.recoverAt !== undefined && !this.running && this.options.now() >= this.recoverAt) await this.recover();
       const seq = readSlackCursor(owner.dir);
       const wait = this.options.waitMs > 0 ? `&wait=${this.options.waitMs}` : '';
       const busy = owner.bot && this.running ? '&busy=1' : '';
@@ -608,7 +645,7 @@ export class SlackBridge {
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
     const thread = typeof m.thread === 'string' ? m.thread : null;
     const startsTask = !this.running && !channel && !thread && id?.startsWith('D') && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
-    return { thread, channel, ...(id ? { id, ts: m.ts } : {}), ...(startsTask ? { startText: m.text } : {}) };
+    return { thread, channel, about: orderText(m.text), ...(id ? { id, ts: m.ts } : {}), ...(startsTask ? { startText: m.text } : {}) };
   }
 
   /**
@@ -855,18 +892,63 @@ export class SlackBridge {
   sawReportNotice(text = ''): void {
     this.machineOnly = this.machineOnly ?? true;
     const kind = kindOf(text);
-    this.mirrorJob(text, kind);
     this.claimJob(text, kind);
   }
 
   private readonly mirrored = new Set<string>();
-  /** A worker report or shell end, posted to the DM as it arrived: nothing an agent says stays hidden in the terminal. */
-  private mirrorJob(text: string, kind: MessageKind): void {
-    if ((kind !== 'worker' && kind !== 'shell') || !this.options.mirrorJobs?.() || this.mirrored.has(text)) return;
+  /**
+   * A worker report or shell end, posted as it arrived: in the thread of the order behind it, else in #wakes. The DM itself
+   * gets only an agent's words, and only without a #wakes; a shell with no title that went well says nothing he can use, so it stays in #wakes.
+   */
+  private mirrorJob(text: string, job: OrderJob | undefined, line: string | undefined): void {
+    if (!this.options.mirrorJobs?.() || this.mirrored.has(text)) return;
     this.mirrored.add(text);
     if (this.mirrored.size > REPORTS_KEPT) this.mirrored.delete(this.mirrored.values().next().value!);
-    const body = kind === 'shell' ? shellDigest(text) : `\u{1F916} ${text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text}`;
-    void this.publish(body, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
+    const shell = kindOf(text) === 'shell' ? shellOutcome(text) : undefined;
+    const order = !shell || line && (shell.label ?? job?.label ?? shell.state === 'failed') ? job?.order : undefined;
+    const thread = order && (order.thread ?? order.ts);
+    if (order && thread) order.threaded = true;
+    const post = shell ? thread ? line! : shellDigest(text) : workerPost(text);
+    void this.machinePost(post, thread ?? null, thread ? order!.channel : WAKE_LOG_CHANNEL)
+      .catch(error => { if (thread || !refused(error)) throw error; return shell ? undefined : this.machinePost(post, null, null); })
+      .catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
+  }
+
+  /** A line of the machinery itself: it is not something Jarvis said, so no answer count and no daily summary sees it. */
+  private async machinePost(text: string, threadTs: string | null, channel: string | null): Promise<{ ts?: string; channel?: string }> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    return await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}) }) as { ts?: string; channel?: string };
+  }
+
+  /** The lines of the jobs that ended in a turn that said nothing. A job that went well waits while its order has another one running: that end closes both. */
+  private closingLines(endings: ReadonlyMap<string, string>): { order: Order; line: string }[] {
+    const jobs = Object.values(this.saved().jobs);
+    return [...endings].flatMap(([id, line]) => {
+      const order = this.job(id)?.order;
+      if (!order || !line.startsWith('❌') && jobs.some(job => !job.ended && !job.quiet && sameOrder(job.order, order))) return [];
+      return [{ order, line: `${line}${quoted(order)}` }];
+    });
+  }
+
+  /** Once per start: a shell the restart killed reports nothing, so its order hears it here. */
+  private async recover(): Promise<void> {
+    const live = this.readWork().workers;
+    if (!live) return;
+    const since = this.recoverAt! - RECOVER_AFTER_MS;
+    this.recoverAt = undefined;
+    const lost = Object.entries(this.saved().jobs).filter(([id, job]) => id.length > 8 && !job.ended && !job.quiet && job.at < since && !live.some(worker => worker.id === id)).map(([, job]) => job);
+    if (!lost.length) return;
+    this.keep(() => { for (const job of lost) job.ended = this.options.now(); });
+    for (const job of lost) await this.answer(job.order, lostLine(job), false);
+  }
+
+  /** The run Pi continues after a self reload: it still works for the order that asked for the reload. */
+  reloadResumed(): void {
+    const { reload } = this.saved();
+    if (!reload) return;
+    this.keep(orders => { delete orders.reload; });
+    if (!this.answering && this.options.now() - reload.at <= RESUME_WINDOW_MS) this.answering = this.taskOrigin = this.slackStarted = reload.order;
   }
 
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
@@ -887,7 +969,6 @@ export class SlackBridge {
     this.machineOnly = (this.machineOnly ?? true) && fromMachine(kind);
     if (kind === 'claim-check') return;
     if (kind === 'whatsapp') this.whatsapp = true;
-    this.mirrorJob(text, kind);
     this.claimJob(text, kind);
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
@@ -915,10 +996,14 @@ export class SlackBridge {
   private claimJob(text: string, kind: MessageKind): void {
     const reported = this.reported.get(text);
     if (!reported && kind !== 'shell' && kind !== 'worker') return;
-    const now = this.options.now();
     const named = jobIdsOf(text, kind);
+    for (const part of splitReports(text, reported ?? named)) {
+      const job = part.id ? this.job(part.id) : undefined, line = endLine(part.text, job?.label);
+      if (job && line) this.endings.set(part.id!, line);
+      this.mirrorJob(part.text, job, line);
+    }
     const ids = reported ?? (kind === 'worker' ? named.filter(id => /^[0-9a-f]{8}$/.test(id)).map(() => 'unlinked') : named);
-    const bound = ids.flatMap(id => { const job = this.jobs.get(id); return job && now - job.at <= FOLLOW_UP_MS ? [job.origin] : []; });
+    const bound = ids.flatMap((id): Origin[] => { const job = this.job(id); return job ? [job.order] : []; });
     const [first] = bound;
     const slackRun = this.answering ? this.slackStarted : undefined;
     if (slackRun) {
@@ -933,8 +1018,8 @@ export class SlackBridge {
       return;
     }
     const sameTask = bound.length === ids.length && bound.every(o => o.channel === first.channel && o.thread === first.thread);
-    const { thread, channel, ts, opening, threaded } = first;
-    const next: Origin = sameTask && !this.foreignEnd ? { thread, channel, ...(ts ? { ts } : {}), ...(opening ? { opening } : {}), ...(threaded ? { threaded } : {}) } : { thread: null, channel: null };
+    const { thread, channel, ts, opening, threaded, about } = first;
+    const next: Origin = sameTask && !this.foreignEnd ? { thread, channel, ts, opening, threaded, about } : { thread: null, channel: null };
     const held = this.claimed && this.answering === this.claimed ? this.claimed : undefined;
     if (!held) { this.answering = this.claimed = next; this.taskOrigin = sameTask && !this.foreignEnd ? next : undefined; return; }
     if (held.thread !== next.thread || held.channel !== next.channel) { this.answering = this.claimed = { thread: null, channel: null }; this.taskOrigin = undefined; }
@@ -946,10 +1031,7 @@ export class SlackBridge {
     this.taskThreadTimer = setTimeout(() => {
       this.taskThreadTimer = undefined;
       if (!this.running || this.answering !== origin) return;
-      const scrubbed = scrubSecrets(startText);
-      const summary = replyLead(scrubbed, 120).replace(/\s+/g, ' ');
-      const plain = summary.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-      origin.opening = this.publish(`Comecei: ${plain || 'tarefa com anexo'}`, ts, null).then(() => ts, error => {
+      origin.opening = this.publish(`Comecei: ${origin.about || 'tarefa com anexo'}`, ts, null).then(() => ts, error => {
         this.options.warn(`Slack task start not confirmed: ${error instanceof Error ? error.message : String(error)}`);
         return null;
       });
@@ -993,14 +1075,19 @@ export class SlackBridge {
     if (text) this.replied = text;
   }
 
+  /** His message goes from 👀 to ✅: it was answered. */
+  private markDone({ id, ts }: Origin): void {
+    const owner = this.owner();
+    if (owner && id && ts) { this.react(owner, id, ts, SEEN, true); this.react(owner, id, ts, DONE); }
+  }
+
   private async answer(answering: Origin, text: string, closing: boolean): Promise<void> {
     try {
       const parent = answering.opening ? await this.waitForTaskStart(answering.opening) : answering.thread;
-      const legacyProgress = answering.threaded && parent === null;
-      await this.publish(text, legacyProgress ? answering.ts ?? null : parent ?? null, answering.channel, legacyProgress ? { broadcast: true } : {});
+      const underOrder = answering.threaded && parent === null, thread = underOrder ? answering.ts ?? null : parent ?? null;
+      await this.publish(text, thread, answering.channel, underOrder || thread && answering.channel === null ? { broadcast: true } : {});
       this.answered(answering.channel);
-      const owner = this.owner();
-      if (closing && owner && answering.id && answering.ts) { this.react(owner, answering.id, answering.ts, SEEN, true); this.react(owner, answering.id, answering.ts, DONE); }
+      if (closing) this.markDone(answering);
     }
     catch (error) {
       const warning = closing ? 'Slack final answer not sent' : 'Slack reply not sent';
@@ -1042,6 +1129,9 @@ export class SlackBridge {
     this.machineOnly = undefined; this.continuationOnly = undefined;
     this.answering = undefined; this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.waking = false; this.whatsapp = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
     this.running = false;
+    const endings = this.endings;
+    this.endings = new Map();
+    if (endings.size) this.keep(() => { for (const id of endings.keys()) { const job = this.job(id); if (job) job.ended = this.options.now(); } });
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined;
     const steps = this.work?.steps ?? 0, work = this.work, owner = this.owner();
@@ -1053,7 +1143,7 @@ export class SlackBridge {
     this.home(`\u2705 *Livre* desde ${clock(this.options.now())}${steps ? ` · último trabalho: ${steps} passo${steps === 1 ? '' : 's'}` : ''}${last ? `\n\u00daltima resposta: ${replyLead(last)}` : ''}`);
     if (answering) {
       if (abortCause === 'context-over-budget-missing-summaries') { await this.answer(answering, CONTEXT_ABORT, true); return; }
-      if (last && (last === delivered || sameAnswer(sentToOrigin, last))) return;
+      if (last && (last === delivered || sameAnswer(sentToOrigin, last))) { this.markDone(answering); return; }
       let reply = last;
       if (!reply) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
@@ -1068,8 +1158,11 @@ export class SlackBridge {
           reply = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      const fallback = failure(messages, this.options.restarting?.()) || (machineOnly ? '' : EMPTY_RUN);
+      const told = sentToOrigin || delivered;
+      const fallback = failure(messages, this.options.restarting?.()) || (machineOnly || told ? '' : EMPTY_RUN);
       if (reply || fallback) await this.answer(answering, reply || fallback, true);
+      else if (!told) for (const { order, line } of this.closingLines(endings)) await this.answer(order, line, false);
+      else this.markDone(answering);
       return;
     }
     if (!waking) {
@@ -1201,7 +1294,7 @@ export class SlackBridge {
     const choices = options.choices ? { choices: options.choices } : {};
     if (!topic || !owner) {
       const thread = await this.progressThread(channel);
-      const broadcast = options.broadcast && !thread && sameChannel ? true : undefined;
+      const broadcast = options.broadcast && (thread ? channel === null : sameChannel) ? true : undefined;
       const sent = await this.publish(text, thread, channel, broadcast ? { ...choices, broadcast } : choices);
       return { ...sent, thread: thread ?? sent.ts };
     }
@@ -1349,11 +1442,12 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     const text = promptText(message);
     if (text !== undefined) bridge.sawUserMessage(text, message);
     else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice(textContent(message.content, false));
+    else if (message.role === 'custom' && message.customType === RELOAD_RESUME) bridge.reloadResumed();
     else bridge.assistantSaid(message);
   });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));
-  pi.on('tool_execution_start', event => bridge.toolStarted(event.toolName, event.args));
-  pi.on('tool_execution_end', event => bridge.toolEnded(event.toolName, textContent(event.result?.content, false), event.result?.details));
+  pi.on('tool_execution_start', event => bridge.toolStarted(event.toolName, event.args, event.toolCallId));
+  pi.on('tool_execution_end', event => bridge.toolEnded(event.toolName, textContent(event.result?.content, false), event.result?.details, event.toolCallId));
   pi.on('agent_end', event => { if (!options.deferEnd) return bridge.runEnded(event.messages); });
   pi.registerTool({
     name: 'slack_send', label: 'Message the operator on Slack', exposure: 'deferred', defaultActive: false,

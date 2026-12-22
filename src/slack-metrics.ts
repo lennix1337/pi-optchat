@@ -14,8 +14,11 @@ const KEEP_MS = 35 * 86_400_000;
 type Entry = { at: number; kind: 'in' | 'out'; channel: string | null; nudge?: true };
 
 
-const NUDGE = /^(?:e\s+a[ií]|cad[eê]|como\s+(?:t[aá]|est[aá]|anda|ficou)|(?:alguma\s+)?novidades?|status|e\s+ent[aã]o)(?![\p{L}\p{N}])/iu;
-export const isNudge = (text: string) => { const t = text.trim(); return t.length <= 60 && NUDGE.test(t); };
+const LEAD = String.raw`(?:(?:e\s*a[ií]|e|da[ií]|sim|ok|mas|j[aá])[\s,]+)*`, END = String.raw`(?![\p{L}\p{N}])`;
+const NUDGE = new RegExp(String.raw`^${LEAD}(?:e\s*a[ií]|cad[eê]|como\s+(?:t[aá]|est[aá]|estamos|anda|ficou)|(?:alguma\s+)?novidades?|status|e\s+ent[aã]o|terminou|acabou|deu\s+(?:boa|bom|certo)|n(?:[aã]o)?\s+deu\s+ainda|nada\s+ainda|t[aá]\s+pronto)${END}`, 'iu');
+const DONE_YET = new RegExp(String.raw`^${LEAD}(?:fez|foi(?!\s+mal))${END}`, 'iu');
+/** He is chasing something: "eai?", "terminou?", "já fez a cópia?". A short "fez" or "foi" counts; in a longer text it does only as a question. */
+export const isNudge = (text: string) => { const t = text.trim(); return t.length <= 60 && (NUDGE.test(t) || DONE_YET.test(t) && (t.includes('?') || t.split(/\s+/).length <= 4)); };
 
 const unansweredCache = new Map<string, { stamp: string; items: UnansweredMessage[] }>();
 
