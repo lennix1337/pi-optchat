@@ -144,8 +144,12 @@ export class TaskStore {
   private searchPage(cursor: string | null, limit: number, filter: TaskListFilter): TaskPage {
     this.checkLimit(limit);
     if (cursor !== null && (typeof cursor !== 'string' || !cursor.length)) throw new TypeError('Invalid task cursor');
-    const clauses = ['t.profile = ?', '(? IS NULL OR t.id > ?)'];
-    const params: (string | number | null)[] = [this.profileId, cursor, cursor];
+    const clauses = ['t.profile = ?'];
+    const params: (string | number)[] = [this.profileId];
+    if (cursor !== null) {
+      clauses.push('t.id > ?');
+      params.push(cursor);
+    }
     if (filter?.status !== undefined) {
       const list = Array.isArray(filter.status) ? filter.status : [filter.status];
       if (list.length < 1 || list.length > TASK_STATUSES.size || !list.every(status => typeof status === 'string' && TASK_STATUSES.has(status))) {
@@ -159,7 +163,7 @@ export class TaskStore {
         throw new TypeError('Invalid search query');
       }
       const needle = filter.q.trim().toLowerCase();
-      clauses.push(`(instr(lower(t.id), ?) > 0 OR instr(lower(json_extract(t.snapshot, '$.title')), ?) > 0 OR EXISTS (SELECT 1 FROM events e WHERE e.profile = t.profile AND json_extract(e.payload, '$.operation') = 'create' AND json_extract(e.payload, '$.event.taskId') = t.id AND instr(lower(json_extract(e.payload, '$.event.channelId')), ?) > 0))`);
+      clauses.push(`(instr(lower(t.id), ?) > 0 OR instr(lower(json_extract(t.snapshot, '$.title')), ?) > 0 OR EXISTS (SELECT 1 FROM events e WHERE e.profile = t.profile AND json_extract(e.payload, '$.operation') = 'create' AND json_extract(e.payload, '$.event.taskId') = +t.id AND instr(lower(json_extract(e.payload, '$.event.channelId')), ?) > 0))`);
       params.push(needle, needle, needle);
     }
     params.push(limit + 1);
