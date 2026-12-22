@@ -60,10 +60,11 @@ test('cota lists each account from the cached pi-multi-account state, including 
   assert.match((await run('cota', state({ failover: () => ({}) }))).text, /sem leitura de cota/);
 });
 
-test('cota adds the API-equivalent US$ per 1% when the profile has the history to know it', async () => {
-  const economy = { now: NOW, accounts: [{ provider: 'anthropic-account-2', w7d: { intervals: 2, points: 4, tokens: 10, usd: 10, unpricedTokens: 0, usdPerPoint: 2.5, fullWindowUsd: 250 } }], weeks: [] };
-  assert.match((await run('cota', state({ economy: () => economy }))).text, /anthropic-account-2: 5h 42% usado, renova 16:00 · 1% = US\$2\.50 \(7d\)/);
-  assert.doesNotMatch((await run('cota', state({ economy: () => undefined }))).text, /1% = /);
+test('cota opens with where the points of today and yesterday went, when the profile has the history to know it', async () => {
+  const none = { main: 0, auto: 0, compactor: 0, subagent: 0, other: 0 };
+  const economy = { now: NOW, accounts: [], weeks: [], points: { provider: 'anthropic-account-2', today: { ...none, main: 1.1 }, yesterday: { ...none, main: 6, auto: 4, compactor: 10, subagent: 5 } } };
+  assert.match((await run('cota', state({ economy: () => economy }))).text, /^\*Cota\* \(leitura em cache\):\nHoje: conversa 1 ponto \(1% da semana\)\nOntem: conversa 6 pontos, automáticos 4, memória 10, workers 5 \(25% da semana\)\n• /);
+  assert.doesNotMatch((await run('cota', state({ economy: () => undefined }))).text, /Hoje|Ontem/);
 });
 
 test('status and modelo name the selected model, i.e. the account, and the last switch', async () => {

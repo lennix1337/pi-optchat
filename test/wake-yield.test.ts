@@ -5,33 +5,40 @@ import { wakeYield } from '../src/wake-yield.ts';
 const event = (timestamp: string, body: object) => JSON.stringify({ timestamp, ...body });
 const heartbeat = (time: string) => event(time, { type: 'custom_message', content: '[OptChat heartbeat] check' });
 const assistant = (time: string, model: string, content: object[] = []) => event(time, { type: 'message', message: { role: 'assistant', model, content } });
+const call = (id: string, name: string, args: object) => ({ type: 'toolCall', id, name, arguments: args });
+const result = (time: string, toolCallId: string, isError = false) => event(time, { type: 'message', message: { role: 'toolResult', toolCallId, isError } });
 const at = (minute: string) => `2026-01-01T12:${minute}:00Z`;
 
 test('splits wakes at heartbeats and real human messages, and counts deliveries', () => {
   const jsonl = [
     heartbeat(at('00')),
-    assistant(at('01'), 'model-a', [{ type: 'toolCall', name: 'bash', arguments: { command: 'node scripts/ship.mjs -m fix' } }]),
+    assistant(at('01'), 'model-a', [call('1', 'bash', { command: 'node scripts/ship.mjs -m fix' })]), result(at('01'), '1'),
     heartbeat(at('02')),
     assistant(at('03'), 'model-b'),
     heartbeat(at('04')),
     assistant(at('05'), 'model-a'),
     event(at('06'), { type: 'message', message: { role: 'user', content: 'hello' } }),
-    assistant(at('07'), 'model-c', [{ type: 'toolCall', name: 'spawn', arguments: {} }]),
+    assistant(at('07'), 'model-c', [call('2', 'bash', { command: 'git commit -m x' })]), result(at('07'), '2'),
   ].join('\n');
-  const result = wakeYield(jsonl, Date.parse(at('00')), Date.parse(at('59')));
-  assert.deepEqual(result.wakes.map(w => [w.start, w.messages, w.models, w.delivered]), [
+  const { wakes, summary } = wakeYield(jsonl, Date.parse(at('00')), Date.parse(at('59')));
+  assert.deepEqual(wakes.map(w => [w.start, w.messages, w.models, w.delivered]), [
     [at('00'), 1, ['model-a'], true], [at('02'), 1, ['model-b'], false], [at('04'), 1, ['model-a'], false],
   ]);
-  assert.deepEqual(result.summary, { wakes: 3, delivered: 1, without: 2, messagesWithout: 2, messages: 3 });
+  assert.deepEqual(summary, { wakes: 3, delivered: 1, without: 2, messagesWithout: 2, messages: 3 });
 });
 
-test('recognizes crew actions and applies the window to wake start', () => {
-  const jsonl = [heartbeat(at('00')), assistant(at('01'), 'a'), heartbeat(at('02')),
-    assistant(at('03'), 'b', [{ type: 'toolCall', name: 'crew', arguments: { action: 'accept' } }]),
-    heartbeat(at('04')), assistant(at('05'), 'b', [{ type: 'toolCall', name: 'crew', arguments: { action: 'spawn' } }]),
-    heartbeat(at('06')), assistant(at('07'), 'b', [{ type: 'toolCall', name: 'spawn', arguments: {} }]),
-    heartbeat(at('08')), assistant(at('09'), 'b', [{ type: 'toolCall', name: 'crew', arguments: { action: 'status' } }]),
-  ].join('\n');
-  const { wakes } = wakeYield(jsonl, Date.parse(at('02')), Date.parse(at('09')));
-  assert.deepEqual(wakes.map(w => w.delivered), [true, true, true, false]);
+test('applies the window to the wake start', () => {
+  const jsonl = [heartbeat(at('00')), assistant(at('01'), 'a'), heartbeat(at('02')), assistant(at('03'), 'b')].join('\n');
+  assert.deepEqual(wakeYield(jsonl, Date.parse(at('02')), Date.parse(at('09'))).wakes.map(w => w.start), [at('02')]);
+});
+
+test('a wake delivered when something was left done without error; opening a worker, sending a message or reading is not that', () => {
+  const delivered = (name: string, args: object, isError = false) =>
+    wakeYield([heartbeat(at('00')), assistant(at('01'), 'a', [call('1', name, args)]), result(at('02'), '1', isError)].join('\n'), 0).wakes[0]!.delivered;
+  for (const command of ['git add -A && git commit -m "x"', 'git -C /srv/demo commit -m x', 'gh pr create --draft', 'gh pr merge 7', 'npm publish', 'npx wrangler pages deploy dist', 'vercel deploy --prod', 'python3 publica_video.py',
+    'printf "- [x] demo page" >> mission.md']) assert.ok(delivered('bash', { command }), command);
+  assert.ok(delivered('crew', { action: 'accept' }));
+  assert.ok(delivered('edit', { path: '/p/mission.md', edits: [{ oldText: '- [ ] demo', newText: '- [x] demo' }] }));
+  assert.ok(!delivered('bash', { command: 'git commit -m x' }, true), 'the commit failed');
+  for (const [name, args] of [['spawn', { tasks: ['git commit'] }], ['crew', { action: 'spawn' }], ['slack_send', { text: 'pronto' }], ['bash', { command: 'git log --oneline && cat mission.md' }], ['edit', { path: 'notes.md', edits: [] }]] as const) assert.ok(!delivered(name, args), name);
 });

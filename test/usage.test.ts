@@ -169,6 +169,21 @@ test('conversation backfill distinguishes subagent role and explicit zero-output
   } finally { removeDir(dir); }
 });
 
+test('a main call is saved by who opened its turn, also when the session arrives in slices', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-turn-owner-'));
+  try {
+    const main = SessionManager.inMemory(), ledger = new UsageLedger(dir), usage = { ...emptyUsage(), input: 5, totalTokens: 5 };
+    const says = (content: string) => main.appendMessage({ role: 'user', content, timestamp: Date.now() });
+    const answers = (stopReason: 'toolUse' | 'stop') => { main.appendMessage({ role: 'assistant', content: [], api: 'anthropic-messages', provider: 'anthropic', model: 'model-a', stopReason, timestamp: Date.now(), usage }); ledger.backfill(main.getEntries(), main.getSessionId()); };
+    says('[Slack] arruma o site'); answers('toolUse');
+    main.appendCustomMessageEntry('optchat-report', '[shell 7] done', true); answers('stop');
+    main.appendCustomMessageEntry('gitwatch', '[gitwatch] CI red', true); answers('toolUse');
+    says('[Slack] espera'); answers('stop');
+    ledger.backfill(main.getEntries(), main.getSessionId(), 'subagent', 'child-1');
+    assert.deepEqual(ledger.entries.map(entry => entry.kind), ['conversation', 'conversation', 'heartbeat', 'conversation']);
+  } finally { removeDir(dir); }
+});
+
 test('Pi forks preserve usage identity instead of charging inherited messages twice', () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-fork-usage-'));
   try {

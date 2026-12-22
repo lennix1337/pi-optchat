@@ -12,7 +12,7 @@ export function quotaCommandText(dir: string | undefined, now: number, cacheFile
 
 export function registerQuotaCommand(pi: ExtensionAPI, dir: () => string | undefined, cacheFile = QUOTA_FILE): void {
   pi.registerCommand('cota', {
-    description: 'Quota of every model account: % used and when each window resets (Brasília time), US$ per 1% and the week against the one before (cached reading, no model call)',
+    description: 'Quota of every model account: % used and when each window resets (Brasília time), the points of today and yesterday by kind of turn, and the week against the one before (cached reading, no model call)',
     handler: async (_args, ctx) => { ctx.ui.notify(quotaCommandText(dir(), Date.now(), cacheFile), 'info'); },
   });
 }

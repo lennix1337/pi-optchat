@@ -35,7 +35,7 @@ for (const file of sessionFiles(root)) {
     to.total += from.total; to.machine += from.machine;
   }
 }
-console.log(`Window: ${new Date(start).toISOString()} to ${new Date(end).toISOString()} (assistant messages; nearest preceding trigger)`);
+console.log(`Window: ${new Date(start).toISOString()} to ${new Date(end).toISOString()} (assistant messages, by who opened the turn)`);
 console.log('Model\thuman\tmachine\theartbeat\tworker\tunknown\ttotal');
 let opus = { total: 0, machine: 0 };
 for (const [model, counts] of [...models].sort(([a], [b]) => a.localeCompare(b))) {

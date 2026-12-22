@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTrigger, tallySession } from '../src/machine-turn-share.ts';
+import { classifyTrigger, tallySession, turnOwner } from '../src/machine-turn-share.ts';
 
 test('classifies user and custom messages, with heartbeat before machine type', () => {
   for (const text of ['[gitwatch] PR', '[optchat-reload-resume] go', '[shell 1] done', '[OptChat claim check] hi']) {
@@ -45,4 +45,22 @@ test('counts machine turns after the cut for every model, so a move to another m
   ];
   const result = tallySession(events.map(e => JSON.stringify(e)).join('\n'), 0, Date.parse('2026-01-01T02:00:00Z'));
   assert.deepEqual([...result.machineAfter], [['claude-sonnet-5', 2]]);
+});
+
+const says = (content: string) => ({ type: 'message', message: { role: 'user', content } });
+const notice = (content: string) => ({ type: 'custom_message', customType: 'optchat-report', content });
+const answers = (stopReason: string) => ({ type: 'message', message: { role: 'assistant', stopReason } });
+const owners = (events: object[]) => { const track = turnOwner(); return events.map(e => track(e)).filter((_, i) => (events[i] as { message?: { role?: string } }).message?.role === 'assistant').map(({ owner, turn }) => `${turn} ${owner}`); };
+
+test('the message that opens a turn owns it: a notice in the middle changes nothing, and his own message takes the rest', () => {
+  assert.deepEqual(owners([says('[Slack] arruma o site'), answers('toolUse'), notice('[shell 7] done'), answers('toolUse'), answers('stop'), notice('[shell 8] done'), answers('stop')]),
+    ['1 human', '1 human', '1 human', '2 machine'], 'after the final answer a notice opens an automatic turn');
+  assert.deepEqual(owners([{ type: 'custom_message', customType: 'gitwatch', content: '[gitwatch] CI red' }, answers('toolUse'), says('[Slack] espera'), answers('stop')]), ['1 machine', '1 human']);
+  assert.deepEqual(owners([{ type: 'message', message: { role: 'system', content: '' } }, notice('[OptChat heartbeat] wake'), answers('stop')]), ['1 heartbeat'], 'a system entry before the opener owns nothing');
+});
+
+test('a watched group that arrives as a user message is not the operator; his own chats are', () => {
+  assert.equal(classifyTrigger(says('[WhatsApp watch: demo group] new message')), 'machine');
+  assert.equal(classifyTrigger(says('[WhatsApp] oi')), 'human');
+  assert.equal(classifyTrigger(says('arruma o site')), 'human');
 });

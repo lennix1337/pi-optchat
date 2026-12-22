@@ -5,7 +5,7 @@ import { localDate, PRS, type PrSeen, type Post, type ReportOwner } from './slac
 import { weeklyCostLine } from './cost-delivery.ts';
 import { logBackgroundFailure } from './exec-log.ts';
 import { slackWeek, type SlackWeek } from './slack-metrics.ts';
-import { correctionsWeek } from './corrections.ts';
+import { frictionText, frictionTotal, frictionWeek } from './corrections.ts';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ export type ScoreInputs = {
   /** Wake councils decided this week and how many the debate changed ("Mudou: sim"); undefined without a record. */
   council?: { changed: number; total: number };
   from: number; to: number; slack: SlackWeek;
-  corrections: { count: number; recordingSince?: number };
+  friction: ReturnType<typeof frictionWeek>;
   ruleViolations?: number;
   business?: Business;
   commitments?: { stuck: number; overdue: number };
@@ -45,9 +45,9 @@ const minutes = (ms: number) => {
 const day = (at: number) => new Date(at).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit' });
 
 const partial = (recordingSince: number, from: number) => recordingSince > from ? ` · registro só desde ${day(recordingSince)}` : '';
-const correctionsLine = ({ count, recordingSince }: ScoreInputs['corrections'], from: number) => recordingSince === undefined
-  ? '• Correções do operador: não medidas ainda (o registro começa com a próxima correção)'
-  : `• Possíveis correções do operador: *${count}* (cada uma recebeu lembrete de virar teste ou regra)${partial(recordingSince, from)}`;
+const frictionLine = ({ friction, slack, from }: ScoreInputs) => friction.recordingSince === undefined
+  ? '• Atrito: não medido ainda (o registro começa quando você cobrar, repetir ou corrigir)'
+  : `• Atrito: *${frictionTotal(friction)}* de ${slack.received} mensagens suas (${frictionText(friction)})${partial(friction.recordingSince, from)}`;
 
 
 function councilWeek(dir: string, from: number, to: number): ScoreInputs['council'] {
@@ -58,16 +58,14 @@ function councilWeek(dir: string, from: number, to: number): ScoreInputs['counci
   return rows.length ? { changed: rows.filter(r => r?.changed === true).length, total: rows.length } : undefined;
 }
 
-export function composeScoreboard({ from, to, slack, corrections, ruleViolations, business, commitments, routing, merged, predictions, council }: ScoreInputs): string {
+export function composeScoreboard(inputs: ScoreInputs): string {
+  const { from, to, slack, ruleViolations, business, commitments, routing, merged, predictions, council } = inputs;
   const lines = [`📊 *Placar Jarvis* · semana ${day(from)}–${day(to - 1)}`];
-  if (slack.recordingSince === undefined) lines.push('• "E aí?" e primeira resposta no Slack: não medidos ainda (o registro começa com a próxima mensagem do operador)');
-  else {
-    lines.push(`• "E aí?" do operador no Slack: *${slack.nudges}* (meta 0)${partial(slack.recordingSince, from)}`);
-    lines.push(slack.medianMs === undefined
+  if (slack.recordingSince === undefined) lines.push('• Primeira resposta no Slack: não medida ainda (o registro começa com a próxima mensagem do operador)');
+  else lines.push((slack.medianMs === undefined
     ? `• Primeira resposta no Slack: sem pares mensagem→resposta registrados (${slack.received} recebidas)`
-    : `• Primeira resposta no Slack: mediana *${minutes(slack.medianMs)}*, pior ${minutes(slack.worstMs!)} (${slack.answered} de ${slack.received} respondidas${slack.waiting ? `, ${slack.waiting} sem resposta` : ''})`);
-  }
-  lines.push(correctionsLine(corrections, from));
+    : `• Primeira resposta no Slack: mediana *${minutes(slack.medianMs)}*, pior ${minutes(slack.worstMs!)} (${slack.answered} de ${slack.received} respondidas${slack.waiting ? `, ${slack.waiting} sem resposta` : ''})`) + partial(slack.recordingSince, from));
+  lines.push(frictionLine(inputs));
   lines.push(ruleViolations === undefined ? '• Regras violadas (7d): não medido' : `• Regras violadas (7d): *${ruleViolations}* candidatos (meta 0; detectores aproximados)`);
   lines.push(predictions?.total ? `• Previsões acertadas (7d): *${predictions.hits}* de *${predictions.total}*` : '• Previsões acertadas (7d): não medido');
   lines.push(council ? `• Conselho do wake (7d): mudou minha decisão em *${council.changed}* de *${council.total}*` : '• Conselho do wake (7d): não medido');
@@ -106,7 +104,7 @@ export function weekInputs(dir: string, now: number, saved: Saved,
   const before = saved.routing;
   const delta = routing && before && before.since === routing.since && routing.woke >= before.woke && routing.quiet >= before.quiet
     ? { woke: routing.woke - before.woke, quiet: routing.quiet - before.quiet } : undefined;
-  return { inputs: { predictions: predictionWeek(dir, from, now), council: councilWeek(dir, from, now), from, to: now, slack: slackWeek(dir, from), corrections: correctionsWeek(dir, from), ruleViolations, commitments, routing: delta, merged }, routing };
+  return { inputs: { predictions: predictionWeek(dir, from, now), council: councilWeek(dir, from, now), from, to: now, slack: slackWeek(dir, from), friction: frictionWeek(dir, from), ruleViolations, commitments, routing: delta, merged }, routing };
 }
 
 /** Traction of the configured product from public endpoints: npm downloads of the last week, GitHub stars and, when the search API answers, open and weekly-closed issues. Undefined when npm or the repo read fails. */

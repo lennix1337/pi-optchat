@@ -1,14 +1,12 @@
 import { brasiliaDayTime } from './pc-health.ts';
 import { routeBlock } from './quota-health.ts';
 import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
-import { ROLE_KEYS, type AccountEconomy, type Economy, type RoleKey, type Spend, type WindowEconomy } from './quota-economy.ts';
+import { dayOf, ROLE_KEYS, type AccountEconomy, type Economy, type Points, type RoleKey, type Spend, type WindowEconomy } from './quota-economy.ts';
 import { paceText } from './quota-pace.ts';
 import { safeIdentifier } from './diagnostic-metadata.ts';
 import { asRecord } from './record.ts';
 
 
-const BRASILIA_MS = 3 * 3_600_000;
-const dayOf = (at: number) => new Date(at - BRASILIA_MS).toISOString().slice(0, 10);
 /** A reset time: the clock alone when it falls on the same Brasília day as `now` (and `always` is off), else `dd/mm HH:MM`. */
 export function resetText(at: number, now: number, always = false): string {
   return !always && dayOf(at) === dayOf(now) ? brasiliaDayTime(at).slice(6) : brasiliaDayTime(at);
@@ -24,10 +22,14 @@ export function windowText(name: '5h' | '7d', w: QuotaWindowRow | undefined, now
   return `${name} ${used}% usado, renova ${resetText(w.resetAt, now, name === '7d')}`;
 }
 
-/** What one 1% of the account's windows costs at API prices, when known. */
-export function economyText(a: AccountEconomy | undefined): string | undefined {
-  const parts = ([['7d', a?.w7d], ['5h', a?.w5h]] as const).flatMap(([name, w]) => w?.usdPerPoint !== undefined ? [`${usd(w.usdPerPoint)} (${name})`] : []);
-  return parts.length ? `1% = ${parts.join(', ')}` : undefined;
+/** Where the points of the week went, one line for today and one for yesterday; a part under half a point is left out, and nothing is said without a history. */
+export function pointLines({ points }: Pick<Economy, 'points'>): string[] {
+  const line = (day: string, p: Points) => {
+    const parts = ([['conversa', p.main], ['automáticos', p.auto + p.other], ['memória', p.compactor], ['workers', p.subagent]] as const)
+      .map(([name, n]) => ({ name, n: Math.round(n) })).filter(part => part.n);
+    return parts.length ? [`${day}: ${parts.map(({ name, n }, i) => `${name} ${n}${i ? '' : n === 1 ? ' ponto' : ' pontos'}`).join(', ')} (${parts.reduce((sum, part) => sum + part.n, 0)}% da semana)`] : [];
+  };
+  return points ? [...line('Hoje', points.today), ...line('Ontem', points.yesterday)] : [];
 }
 
 /** The credential kind pi-multi-account recorded for `id` (`oauth` or `api_key`), or undefined when unknown. */
@@ -62,8 +64,7 @@ export function accountText(id: string, state: unknown, now: number, economy?: A
   if (until) parts.push(`*esgotada até ${resetText(until, now, true)}*`);
   else if (usage.serviceable === false && typeof usage.fetchedAt === 'number') parts.push(`*sem acesso na última leitura* (${brasiliaDayTime(usage.fetchedAt)})`);
   if (!until && economy?.pace) parts.push(paceText(economy.pace));
-  const worth = economyText(economy);
-  return [...parts, ...worth ? [worth] : []].join(' · ');
+  return parts.join(' · ');
 }
 
 /** The ids of every account in the cache (a reading, cooldown, invalidation or auth type), sorted; unsafe ids never reach a message. */
@@ -89,7 +90,7 @@ export function accountLines(state: unknown, now: number, economy?: Economy, lab
   });
 }
 
-const ROLE_LABEL: Record<RoleKey, string> = { main: 'main', subagent: 'subagent', compactor: 'compactor', other: 'outros' };
+const ROLE_LABEL: Record<RoleKey, string> = { main: 'main', subagent: 'subagent', compactor: 'compactor', other: 'outros', auto: 'automático' };
 const spendText = (s: Spend) => `${usd(s.usd)}${s.unpricedTokens ? ` +${compactTokens(s.unpricedTokens)} tokens sem preço` : ''}`;
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${Math.round(n * 10) / 10}`;
 
@@ -114,17 +115,17 @@ export function weeklyLines(economy: Economy, label: (id: string) => string = id
 }
 
 const windowRow = (name: string, w: WindowEconomy | undefined) => w
-  ? `${name}: ${signed(w.points)} pts em ${w.intervals} leituras · ${compactTokens(w.tokens)} tokens · ${w.usdPerPoint !== undefined ? `${usd(w.usdPerPoint)} por 1% → janela cheia ${usd(w.fullWindowUsd!)}` : w.points > 0 && w.unpricedTokens ? `sem preço para ${compactTokens(w.unpricedTokens)} tokens (${compactTokens(w.tokensPerPoint!)} tokens por 1%)` : 'sem pontos consumidos ainda'}`
+  ? `${name}: ${signed(w.points)} pts em ${w.intervals} leituras · ${compactTokens(w.tokens)} tokens${w.points > 0 ? '' : ' · sem pontos consumidos ainda'}`
   : `${name}: sem leituras suficientes ainda`;
 
 /** The full report for `scripts/quota-report.mjs` and the terminal `/cota`: every account's quota, its economy and the weekly comparison. */
 export function reportText(state: unknown, economy: Economy, label: (id: string) => string = id => id): string {
   const { now } = economy;
-  const lines = ['Cota por conta (leitura em cache, horário de Brasília):', ...accountLines(state, now, economy, label)];
-  lines.push('', `Histórico de cota: ${economy.since ? `desde ${brasiliaDayTime(economy.since)}` : 'ainda sem leituras'} (os valores por 1% só aparecem depois que a cota anda dentro de um mesmo período).`);
+  const lines = [...pointLines(economy), 'Cota por conta (leitura em cache, horário de Brasília):', ...accountLines(state, now, economy, label)];
+  lines.push('', `Histórico de cota: ${economy.since ? `desde ${brasiliaDayTime(economy.since)}` : 'ainda sem leituras'} (os pontos por tipo de turno só aparecem depois que a cota anda dentro de um mesmo período).`);
   for (const a of economy.accounts) {
     if (a.plan === 'api-key' || (!a.w5h && !a.w7d)) continue;
-    lines.push(`• ${label(a.provider)}`, `   ${windowRow('7d', a.w7d)}`, `   ${windowRow('5h', a.w5h)}`);
+    lines.push(`• ${label(a.provider)}`, `   ${windowRow('7d', a.w7d)}${a.tokensPerPoint ? ` · 1% = ${compactTokens(a.tokensPerPoint)} tokens` : ''}`, `   ${windowRow('5h', a.w5h)}`);
   }
   if (economy.usageMissing) lines.push('', 'Gasto em US$ e tokens: o agregado de uso do perfil ainda não existe (o amostrador o cria no próximo ciclo de 5 minutos).');
   else for (const week of economy.weeks) {

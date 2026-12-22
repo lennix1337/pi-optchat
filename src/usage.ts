@@ -7,6 +7,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { record } from './cache.ts';
 import { appendJson } from './store.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
+import { isAutomatic, turnOwner, type SessionEvent } from './machine-turn-share.ts';
 import { USAGE_INDEX_SCHEMA as SCHEMA, usageAmounts as amounts } from './usage-index-schema.ts';
 
 export type UsageRole = 'main' | 'subagent' | 'compactor' | 'import' | 'advisor' | 'heartbeat' | 'crew';
@@ -51,7 +52,7 @@ function measured(value: Latency): Latency | undefined {
 }
 const stopOutcome = (value: AssistantMessage['stopReason']): UsageOutcome | undefined => outcomes.includes(value as UsageOutcome) ? value as UsageOutcome : undefined;
 type MessageEntry = Extract<SessionEntry, { type: 'message' }>;
-function backfilledMessage(entry: MessageEntry, session: string, role: 'main' | 'subagent', runId?: string, latency?: Latency): UsageEntry | undefined {
+function backfilledMessage(entry: MessageEntry, session: string, role: 'main' | 'subagent', runId?: string, latency?: Latency, automatic = false): UsageEntry | undefined {
   const { message } = entry;
   if ((message.role !== 'assistant' && message.role !== 'toolResult') || !message.usage) return;
   const failed = message.role === 'assistant' && (message.stopReason === 'error' || message.stopReason === 'aborted');
@@ -59,7 +60,7 @@ function backfilledMessage(entry: MessageEntry, session: string, role: 'main' | 
   return { id: `entry:${entry.id}:${entry.timestamp}`, date: new Date(message.timestamp).toISOString(), role, session, runId,
     provider: message.role === 'assistant' ? message.provider : undefined,
     model: message.role === 'assistant' ? message.model : 'tool-usage-model-unavailable', usage: message.usage,
-    kind: role === 'subagent' ? 'subagent' : 'conversation', ...(outcome ? { outcome } : {}), ...(failed ? { failed: true } : {}),
+    kind: role === 'subagent' ? 'subagent' : automatic ? 'heartbeat' : 'conversation', ...(outcome ? { outcome } : {}), ...(failed ? { failed: true } : {}),
     ...(latency ? { latency } : {}) };
 }
 function backfilledOverhead(entry: SessionEntry, session: string, role: 'main' | 'subagent', runId?: string): UsageEntry | undefined {
@@ -438,6 +439,7 @@ export class UsageLedger {
   private rejected = 0;
   private readonly notes: string[] = [];
   private readonly cursors = new Map<string, number>();
+  private readonly owners = new Map<string, ReturnType<typeof turnOwner>>();
   private readonly timings = new PendingTimings();
   private readonly file: string;
   private readonly index: UsageIndex;
@@ -485,12 +487,16 @@ export class UsageLedger {
   }
   /** Records the measured latency of the assistant message created at `timestamp`; invalid parts are dropped. */
   timing(timestamp: number, latency: Latency) { this.timings.set(timestamp, latency); }
+  /** Records what a session spent since the last call. A main call in a turn the operator did not write in is saved as `kind: 'heartbeat'`, his as `conversation`. */
   backfill(entries: SessionEntry[], session: string, role: 'main' | 'subagent' = 'main', runId?: string) {
     const cursorKey = `${session}:${runId ?? ''}`;
     const cursor = this.cursors.get(cursorKey) ?? 0, found: UsageEntry[] = [];
+    const track = this.owners.get(cursorKey) ?? turnOwner();
+    this.owners.set(cursorKey, track);
     for (const entry of entries.slice(cursor <= entries.length ? cursor : 0)) {
+      const automatic = isAutomatic(track(entry as SessionEvent).owner);
       // external: Pi forks preserve entry IDs and timestamps.
-      const usage = entry.type === 'message' ? backfilledMessage(entry, session, role, runId, this.timings.take(entry)) : backfilledOverhead(entry, session, role, runId);
+      const usage = entry.type === 'message' ? backfilledMessage(entry, session, role, runId, this.timings.take(entry), automatic) : backfilledOverhead(entry, session, role, runId);
       if (usage) found.push(usage);
     }
     this.addAll(found);

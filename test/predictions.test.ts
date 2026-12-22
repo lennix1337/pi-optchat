@@ -25,7 +25,7 @@ test('morning summary shows completed predictions only', () => {
   assert.doesNotMatch(composeSummary({ day: [], waiting: [], prs: [], approvals: 0 }), /Você ia pedir/);
 });
 test('scoreboard displays prediction accuracy or not measured', () => {
-  const base = { from: 0, to: 1, slack: { received: 0, answered: 0, waiting: 0, nudges: 0 }, corrections: { count: 0 }, merged: { green: 0, other: 0 } };
+  const base = { from: 0, to: 1, slack: { received: 0, answered: 0, waiting: 0, nudges: 0 }, friction: { cobrou: 0, corrigiu: 0, repetiu: 0 }, merged: { green: 0, other: 0 } };
   assert.match(composeScoreboard({ ...base, predictions: { hits: 2, total: 3 } }), /Previsões acertadas \(7d\): \*2\* de \*3\*/);
   assert.match(composeScoreboard(base), /Previsões acertadas \(7d\): não medido/);
 });

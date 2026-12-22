@@ -7,23 +7,31 @@ import { readJsonOr } from './store.ts';
 import { asRecord } from './record.ts';
 
 /**
- * What one percent of an account's quota is worth in API prices. The quota history says how many points each window consumed
- * between two readings; usage.jsonl says what the calls on that provider in the same interval would cost at API prices. A call
- * recorded with cost 0 (subscription models) is priced from Pi's model registry (`models-store.json`); a model the registry
- * has no price for stays unpriced, and its tokens are reported instead of a made-up dollar figure.
+ * Where an account's quota goes. The quota history says how many points each window consumed between two readings; usage.jsonl
+ * says how many tokens the calls on that provider took in the same interval, and what they would cost at API prices. A point of
+ * the week follows the tokens, a Haiku one counting a fifth (r2 0.94 on unseen 12-hour steps, 08-22/12/2026), not the API
+ * price (0.29). A call recorded with cost 0 (subscription models) is priced from Pi's model registry (`models-store.json`); a
+ * model the registry has no price for stays unpriced, and its tokens are reported instead of a made-up dollar figure.
  */
 export const DAY_MS = 86_400_000;
 export const WEEK_MS = 7 * DAY_MS;
+const BRASILIA_MS = 3 * 3_600_000;
+/** The Brasília day `at` falls on, `YYYY-MM-DD`, and its midnight. */
+export const dayOf = (at: number) => new Date(at - BRASILIA_MS).toISOString().slice(0, 10);
+export const dayStart = (at: number) => Math.floor((at - BRASILIA_MS) / DAY_MS) * DAY_MS + BRASILIA_MS;
 /** Two readings belong to one quota period when their reset times differ by less than this (the providers' reset stamp jitters). */
 export const SAME_PERIOD_MS = 5 * 60_000;
 
-export type RoleKey = 'main' | 'subagent' | 'compactor' | 'other';
-export const ROLE_KEYS: readonly RoleKey[] = ['main', 'subagent', 'compactor', 'other'];
+/** `auto`: the main model in a turn the operator did not write in. */
+export type RoleKey = 'main' | 'subagent' | 'compactor' | 'other' | 'auto';
+export const ROLE_KEYS: readonly RoleKey[] = ['main', 'subagent', 'compactor', 'other', 'auto'];
 export interface Call {
   at: number; provider: string;   role: RoleKey; tokens: number;
+  /** Tokens as the subscription quota counts them; `tokens` when absent. */ weighted?: number;
   /** API-equivalent US$; undefined when no price is known. */ usd?: number;
   /** A bucket of the usage aggregate stands for several calls, some of them maybe unpriced. */ calls?: number; unpricedTokens?: number;
 }
+export const weightedOf = (call: Call) => call.weighted ?? call.tokens;
 const unpricedOf = (call: Call) => call.unpricedTokens ?? (call.usd === undefined ? call.tokens : 0);
 export interface Spend { calls: number; tokens: number; usd: number; unpricedTokens: number }
 export interface Rates { input: number; output: number; cacheRead: number; cacheWrite: number; tiers?: { inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }[] }
@@ -31,7 +39,9 @@ export interface Rates { input: number; output: number; cacheRead: number; cache
 export type RateTable = Map<string, Rates>;
 
 export const baseProvider = (provider: string) => provider.replace(/-account-\d+$/, '');
-export const roleKey = (role: unknown): RoleKey => role === 'main' || role === 'subagent' || role === 'compactor' ? role : 'other';
+/** `crew` is the workers' own memory. */
+export const roleKey = (role: unknown): RoleKey => role === 'crew' ? 'compactor' : role === 'main' || role === 'subagent' || role === 'compactor' ? role : 'other';
+const HAIKU_WEIGHT = 0.2;
 const emptySpend = (): Spend => ({ calls: 0, tokens: 0, usd: 0, unpricedTokens: 0 });
 const addSpend = (to: Spend, call: Call) => {
   to.calls += call.calls ?? 1; to.tokens += call.tokens; to.unpricedTokens += unpricedOf(call); to.usd += call.usd ?? 0;
@@ -82,7 +92,7 @@ export function toCall(entry: unknown, rates: RateTable): Call | undefined {
   if (nonnegative(recorded) && recorded > 0) usd = recorded;
   else if (!parts) usd = 0;
   else { const r = rates.get(`${baseProvider(provider)}/${String(e.model)}`); if (r) usd = priced(usage, r); }
-  return { at, provider, role: roleKey(e.role), tokens, usd };
+  return { at, provider, role: e.role === 'main' && e.kind === 'heartbeat' ? 'auto' : roleKey(e.role), tokens, weighted: String(e.model).includes('haiku') ? Math.round(tokens * HAIKU_WEIGHT) : tokens, usd };
 }
 
 export interface WindowEconomy {
@@ -93,13 +103,9 @@ export interface WindowEconomy {
   tokens: number;
   usd: number;
   unpricedTokens: number;
-  /** US$ per 1% of the window; undefined while no point was consumed or some of the tokens have no price. */
-  usdPerPoint?: number;
-  tokensPerPoint?: number;
-  /** API-equivalent of a whole window: 100 x usdPerPoint. */
-  fullWindowUsd?: number;
 }
 export interface AccountEconomy { provider: string; plan?: string; w5h?: WindowEconomy; w7d?: WindowEconomy;
+  /** Weighted tokens behind 1% of the week, from the quota period (of 10 points or more, when there is one) with the most of them: use of the account outside this profile only lowers it. */ tokensPerPoint?: number;
   /** Where the 7-day meter will be at its reset at the recent burn rate (quota-pace.ts); set by `loadEconomy`. */ pace?: PaceForecast }
 export interface WeekAccount { spend: Spend; byRole: Record<RoleKey, Spend>; points7d: number; points5h: number }
 export interface Week {
@@ -110,9 +116,12 @@ export interface Week {
   /** Calls the usage log records without a provider (session overhead). */
   unattributed: Spend;
 }
-export interface Economy { now: number; since?: number;   usageMissing?: true; accounts: AccountEconomy[]; weeks: Week[] }
+/** Points of the week by who spent them. */
+export type Points = Record<RoleKey, number>;
+export interface Economy { now: number; since?: number;   usageMissing?: true; accounts: AccountEconomy[]; weeks: Week[];
+  /** Today and yesterday (Brasília) on the account that ran most of the conversation. */ points?: { provider: string; today: Points; yesterday: Points } }
 
-interface Interval { from: number; to: number; points: number }
+interface Interval { from: number; to: number; points: number; resetAt: number }
 /** Points consumed between consecutive readings of one window; a reset (new reset time) or a drop starts a new period and counts nothing, never a negative amount. */
 export function intervalsOf(rows: readonly QuotaRow[], key: 'w5h' | 'w7d'): Interval[] {
   const out: Interval[] = [];
@@ -120,7 +129,7 @@ export function intervalsOf(rows: readonly QuotaRow[], key: 'w5h' | 'w7d'): Inte
   for (const row of rows) {
     const w = row[key], p = prev?.[key];
     if (w && p && prev && Math.abs(w.resetAt - p.resetAt) < SAME_PERIOD_MS && w.used >= p.used && row.fetchedAt > prev.fetchedAt)
-      out.push({ from: prev.fetchedAt, to: row.fetchedAt, points: w.used - p.used });
+      out.push({ from: prev.fetchedAt, to: row.fetchedAt, points: w.used - p.used, resetAt: w.resetAt });
     prev = w ? row : undefined;
   }
   return out;
@@ -129,19 +138,20 @@ export function intervalsOf(rows: readonly QuotaRow[], key: 'w5h' | 'w7d'): Inte
 
 class Ledger {
   readonly at: number[] = [];
-  readonly tokens = [0]; readonly usd = [0]; readonly unpriced = [0]; readonly calls: Call[];
+  readonly tokens = [0]; readonly weighted = [0]; readonly usd = [0]; readonly unpriced = [0]; readonly calls: Call[];
   constructor(calls: Call[]) {
     this.calls = calls;
     for (const c of calls) {
       this.at.push(c.at);
       this.tokens.push(this.tokens.at(-1)! + c.tokens);
+      this.weighted.push(this.weighted.at(-1)! + weightedOf(c));
       this.usd.push(this.usd.at(-1)! + (c.usd ?? 0));
       this.unpriced.push(this.unpriced.at(-1)! + unpricedOf(c));
     }
   }
 
   private upTo(t: number) { let lo = 0, hi = this.at.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (this.at[mid]! <= t) lo = mid + 1; else hi = mid; } return lo; }
-  between(from: number, to: number) { const a = this.upTo(from), b = this.upTo(to); return { tokens: this.tokens[b]! - this.tokens[a]!, usd: this.usd[b]! - this.usd[a]!, unpricedTokens: this.unpriced[b]! - this.unpriced[a]! }; }
+  between(from: number, to: number) { const a = this.upTo(from), b = this.upTo(to); return { tokens: this.tokens[b]! - this.tokens[a]!, weighted: this.weighted[b]! - this.weighted[a]!, usd: this.usd[b]! - this.usd[a]!, unpricedTokens: this.unpriced[b]! - this.unpriced[a]! }; }
 }
 
 function windowEconomy(intervals: readonly Interval[], ledger: Ledger | undefined): WindowEconomy | undefined {
@@ -152,16 +162,32 @@ function windowEconomy(intervals: readonly Interval[], ledger: Ledger | undefine
     const s = ledger?.between(i.from, i.to);
     if (s) { sum.tokens += s.tokens; sum.usd += s.usd; sum.unpricedTokens += s.unpricedTokens; }
   }
-  if (sum.points > 0 && sum.tokens > 0) {
-    sum.tokensPerPoint = sum.tokens / sum.points;
-    if (sum.unpricedTokens === 0) { sum.usdPerPoint = sum.usd / sum.points; sum.fullWindowUsd = sum.usdPerPoint * 100; }
-  }
   return sum;
 }
 
+const MIN_PERIOD_POINTS = 10;
+function pointRate(intervals: readonly Interval[], ledger: Ledger | undefined): number | undefined {
+  const periods: { resetAt: number; points: number; weighted: number }[] = [], all = { points: 0, weighted: 0 };
+  for (const i of intervals) {
+    let period = periods.at(-1);
+    if (!period || Math.abs(period.resetAt - i.resetAt) >= SAME_PERIOD_MS) periods.push(period = { resetAt: i.resetAt, points: 0, weighted: 0 });
+    const weighted = ledger?.between(i.from, i.to).weighted ?? 0;
+    for (const sum of [period, all]) { sum.points += i.points; sum.weighted += weighted; }
+  }
+  const known = periods.filter(p => p.points >= MIN_PERIOD_POINTS);
+  return Math.max(0, ...(known.length ? known : [all]).map(p => p.points ? p.weighted / p.points : 0)) || undefined;
+}
+
+/** The points each kind of turn took on one account from `from` until `to` (exclusive). */
+export function pointsBetween(calls: readonly Call[], { provider, tokensPerPoint }: AccountEconomy, from: number, to: number): Points {
+  const points = Object.fromEntries(ROLE_KEYS.map(k => [k, 0])) as Points;
+  if (tokensPerPoint) for (const c of calls) if (c.provider === provider && c.at >= from && c.at < to) points[c.role] += weightedOf(c) / tokensPerPoint;
+  return points;
+}
+
 /**
- * The quota economy from the history rows and the priced calls: per account and window the US$ and tokens per 1%, and the last
- * `weeks` weeks (newest first) by account and by role. Pure: the files are read by the caller.
+ * The quota economy from the history rows and the priced calls: per account the tokens per 1% of the week, the points of today
+ * and yesterday by kind of turn, and the last `weeks` weeks (newest first) by account and by role. Pure: the files are read by the caller.
  */
 export function analyzeQuota(history: readonly QuotaRow[], calls: readonly Call[], now: number, weeks = 2, providers: readonly string[] = []): Economy {
   const rows = new Map<string, QuotaRow[]>();
@@ -175,7 +201,7 @@ export function analyzeQuota(history: readonly QuotaRow[], calls: readonly Call[
 
   const accounts = ids.map((id): AccountEconomy => {
     const plan = [...rows.get(id) ?? []].reverse().find(r => r.plan)?.plan, i = intervals.get(id)!, ledger = ledgers.get(id);
-    return { provider: id, ...plan ? { plan } : {}, w5h: windowEconomy(i.w5h, ledger), w7d: windowEconomy(i.w7d, ledger) };
+    return { provider: id, ...plan ? { plan } : {}, w5h: windowEconomy(i.w5h, ledger), w7d: windowEconomy(i.w7d, ledger), tokensPerPoint: pointRate(i.w7d, ledger) };
   });
 
   const slices: Week[] = [];
@@ -198,5 +224,8 @@ export function analyzeQuota(history: readonly QuotaRow[], calls: readonly Call[
     }
     slices.push(week);
   }
-  return { now, since: history[0]?.fetchedAt, accounts, weeks: slices };
+  const talk = (a: AccountEconomy) => slices[0]?.byAccount[a.provider]?.byRole.main.tokens ?? 0;
+  const main = accounts.filter(a => a.tokensPerPoint && talk(a)).sort((a, b) => talk(b) - talk(a))[0], today = dayStart(now);
+  const points = main && { provider: main.provider, today: pointsBetween(calls, main, today, now + 1), yesterday: pointsBetween(calls, main, today - DAY_MS, today) };
+  return { now, since: history[0]?.fetchedAt, accounts, weeks: slices, ...points ? { points } : {} };
 }

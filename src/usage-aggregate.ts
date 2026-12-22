@@ -1,12 +1,12 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite, readJsonOr } from './store.ts';
-import { DAY_MS, readRates, roleKey, ROLE_KEYS, toCall, type Call, type RateTable } from './quota-economy.ts';
+import { DAY_MS, readRates, ROLE_KEYS, toCall, weightedOf, type Call, type RateTable } from './quota-economy.ts';
 
 /**
  * usage.jsonl is hundreds of MB, so nothing that answers a command may read it. Instead the 5-minute sampler folds the bytes
  * that are new since the last round into a small per-minute aggregate of the profile (provider x role: calls, tokens, US$,
- * tokens without a price), and `cota`, `/cota` and the morning summary read only that. A bucket stands for its minute, so a
+ * tokens without a price, tokens as the quota weighs them), and `cota`, `/cota` and the morning summary read only that. A bucket stands for its minute, so a
  * quota interval is cut to the nearest minute: far below the minutes a reading interval spans.
  */
 export const USAGE_AGGREGATE_FILE = 'usage-by-minute.json';
@@ -17,9 +17,10 @@ const CHUNK = 1 << 20;
 const DATE = '"date":"', ISO_DATE = /^\d{4}-\d\d-\d\dT/;
 
 
-type Bucket = [number, number, number, number, number, number, number];
+type Bucket = [number, number, number, number, number, number, number, number];
+const VERSION = 2;
 export interface UsageAggregate {
-  version: 1;
+  version: typeof VERSION;
   /** Byte offset in usage.jsonl up to which the lines are folded in (just after a newline). */
   offset: number;
   /** The aggregate holds every call at or after this time; an earlier one was never read or was pruned. */
@@ -28,21 +29,21 @@ export interface UsageAggregate {
   buckets: Bucket[];
 }
 
-const isBucket = (b: unknown): b is Bucket => Array.isArray(b) && b.length === 7 && b.every(Number.isFinite);
+const isBucket = (b: unknown): b is Bucket => Array.isArray(b) && b.length === 8 && b.every(Number.isFinite);
 /** The profile's aggregate, or undefined when it is missing, unreadable or of another version. One small JSON file. */
 export function readUsageAggregate(dir: string, file = USAGE_AGGREGATE_FILE): UsageAggregate | undefined {
   const data = readJsonOr<Partial<UsageAggregate> | null>(join(dir, file), null);
-  if (!data || data.version !== 1 || !Number.isFinite(data.offset) || !Number.isFinite(data.from) || !Array.isArray(data.providers) || !Array.isArray(data.buckets)) return undefined;
+  if (!data || data.version !== VERSION || !Number.isFinite(data.offset) || !Number.isFinite(data.from) || !Array.isArray(data.providers) || !Array.isArray(data.buckets)) return undefined;
   const { providers } = data as UsageAggregate;
   if (!providers.every(p => typeof p === 'string')) return undefined;
   const buckets = data.buckets.filter((b): b is Bucket => isBucket(b) && Number.isInteger(b[1]) && b[1] >= 0 && b[1] < providers.length && Number.isInteger(b[2]) && b[2] >= 0 && b[2] < ROLE_KEYS.length);
-  return { version: 1, offset: data.offset!, from: data.from!, providers, buckets };
+  return { version: VERSION, offset: data.offset!, from: data.from!, providers, buckets };
 }
 
 /** The buckets as calls (one per bucket), oldest first, each placed in the middle of its minute. */
 export function aggregateCalls(aggregate: UsageAggregate): Call[] {
-  return aggregate.buckets.map(([minute, p, r, n, tokens, usd, unpriced]): Call =>
-    ({ at: minute * MINUTE + MINUTE / 2, provider: aggregate.providers[p]!, role: ROLE_KEYS[r]!, tokens, usd, calls: n, unpricedTokens: unpriced })).sort((a, b) => a.at - b.at);
+  return aggregate.buckets.map(([minute, p, r, n, tokens, usd, unpriced, weighted]): Call =>
+    ({ at: minute * MINUTE + MINUTE / 2, provider: aggregate.providers[p]!, role: ROLE_KEYS[r]!, tokens, weighted, usd, calls: n, unpricedTokens: unpriced })).sort((a, b) => a.at - b.at);
 }
 
 export interface Scan { calls: Call[];   end: number; bytesRead: number }
@@ -131,7 +132,7 @@ export interface AggregateOptions {
 }
 export interface AggregateResult { aggregate: UsageAggregate; bytesRead: number }
 
-const emptyAggregate = (offset: number, from: number): UsageAggregate => ({ version: 1, offset, from, providers: [], buckets: [] });
+const emptyAggregate = (offset: number, from: number): UsageAggregate => ({ version: VERSION, offset, from, providers: [], buckets: [] });
 
 /**
  * Folds what usage.jsonl gained since the last round into the profile's aggregate: only the new bytes are read (the first round,
@@ -153,15 +154,15 @@ export async function updateUsageAggregate({ dir, now = Date.now(), usageFile = 
   for (const call of scan.calls) {
     let p = providers.indexOf(call.provider);
     if (p < 0) p = providers.push(call.provider) - 1;
-    const probe: Bucket = [Math.floor(call.at / MINUTE), p, ROLE_KEYS.indexOf(roleKey(call.role)), 0, 0, 0, 0];
+    const probe: Bucket = [Math.floor(call.at / MINUTE), p, ROLE_KEYS.indexOf(call.role), 0, 0, 0, 0, 0];
     const bucket = index.get(key(probe)) ?? probe;
     index.set(key(bucket), bucket);
     bucket[3] += call.calls ?? 1; bucket[4] += call.tokens;
-    bucket[5] += call.usd ?? 0; bucket[6] += call.usd === undefined ? call.tokens : 0;
+    bucket[5] += call.usd ?? 0; bucket[6] += call.usd === undefined ? call.tokens : 0; bucket[7] += weightedOf(call);
   }
   const coveredFrom = Math.max(aggregate.from, from);
   const buckets = [...index.values()].filter(b => (b[0] + 1) * MINUTE > coveredFrom).sort((a, b) => a[0] - b[0]);
-  const next: UsageAggregate = { version: 1, offset: scan.end, from: coveredFrom, providers, buckets };
+  const next: UsageAggregate = { version: VERSION, offset: scan.end, from: coveredFrom, providers, buckets };
   const changed = !kept || scan.calls.length > 0 || scan.end !== kept.offset || buckets.length !== aggregate.buckets.length;
   if (write && changed) atomicWrite(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify(next));
   return { aggregate: next, bytesRead: scan.bytesRead };
