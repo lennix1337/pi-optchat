@@ -75,10 +75,14 @@ export function commandSegments(command: string): string[][] {
   return segments;
 }
 
+const unwrapped = (words: string[]) => {
+  let at = 0;
+  while (at < words.length && (/^\w+=/.test(words[at]) || PREFIX_WRAPPERS.has(baseName(words[at])))) at++;
+  return words.slice(at);
+};
 
 function segmentReason(input: string[], depth: number): string | undefined {
-  let words = input;
-  while (words.length && (/^\w+=/.test(words[0]) || PREFIX_WRAPPERS.has(baseName(words[0])))) words = words.slice(1);
+  const words = unwrapped(input);
   if (!words.length) return undefined;
   const head = baseName(words[0]).replace(/^[({]+/, '');
   if (head === 'timeout') {
@@ -135,4 +139,43 @@ export function longCommandReason(command: string, timeoutSeconds?: number, dept
     if (reason !== undefined) return reason;
   }
   return undefined;
+}
+
+const ENDLESS_WORDS = new Set(['dev', 'start', 'serve', 'server', 'watch', 'preview', 'storybook', 'tunnel', 'port-forward']);
+const SERVERS = new Set(['vite', 'serve', 'nodemon', 'http-server', 'live-server', 'json-server', 'ngrok', 'cloudflared', 'uvicorn', 'gunicorn']);
+const DEV_CLIS = new Set(['next', 'nuxt', 'astro', 'gatsby', 'wrangler', 'vercel', 'netlify', 'ng', 'webpack', 'expo', 'storybook', 'hugo', 'mkdocs', 'flask', 'rails', 'cargo', 'dotnet', 'tsx', 'kubectl']);
+const SCRIPT_RUNNERS = new Set(['node', 'tsx', 'deno', 'python', 'python3', 'py']);
+const VALUE_FLAGS = new Set(['--prefix', '--filter', '--dir', '--cwd', '--workspace', '-C', '-w', '-f']);
+
+const namesWork = (words: string[]) => words.some(word => PACKAGE_SCRIPT_WORDS.has(word) && !ENDLESS_WORDS.has(word));
+const endlessScript = (name: string) => {
+  const words = name.split(/[:._-]+/);
+  return words.includes('watch') || words.some(word => ENDLESS_WORDS.has(word)) && !namesWork(words);
+};
+const serverFile = (name: string) => {
+  const words = name.split(/[._-]+/);
+  return (words.includes('server') || words.includes('serve')) && !namesWork(words);
+};
+
+function endlessSegment(input: string[], depth: number): boolean {
+  const [first = '', ...args] = unwrapped(input), head = baseName(first).replace(/^[({]+/, '');
+  if (NPX.has(head)) return endlessSegment(args.slice(args.findIndex(arg => !arg.startsWith('-'))), depth);
+  if (['timeout', 'gh', 'git'].includes(head) || args.some(arg => PROBE_FLAGS.has(arg))) return false;
+  if (SHELLS.has(head)) {
+    const at = args.findIndex(arg => SHELL_COMMAND_FLAGS.has(arg.toLowerCase()));
+    return at >= 0 && depth < MAX_SHELL_DEPTH && runsForever(args.slice(at + 1).join(' '), depth + 1);
+  }
+  const plain = args.filter((arg, i) => !arg.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? '')), sub = plain[0]?.toLowerCase() ?? '';
+  if (args.some(arg => /^--watch(?:All)?$/.test(arg)) || head === 'tsc' && args.includes('-w')) return true;
+  if (['tail', 'journalctl'].includes(head) || ['docker', 'kubectl'].includes(head) && plain.includes('logs')) return args.some(arg => /^(?:-\w*[fF]\w*|--follow)$/.test(arg));
+  if (head === 'ssh') return args.some(arg => /^-\w*N/.test(arg));
+  if (head === 'docker') return sub === 'compose' && plain[1] === 'up' && !args.some(arg => arg === '-d' || arg === '--detach');
+  if (NPM_LIKE.has(head)) { const at = plain.findIndex(word => word === 'run' || word === 'run-script'); return endlessScript(plain[at + 1] ?? ''); }
+  if (SCRIPT_RUNNERS.has(head) && (args.includes('http.server') || serverFile(baseName(plain[0] ?? '')))) return true;
+  return SERVERS.has(head) && sub !== 'build' || DEV_CLIS.has(head) && ENDLESS_WORDS.has(sub);
+}
+
+/** Whether `command` starts something that does not end by itself (a server, a watcher, a tunnel), so nothing should wait for its end. One that also kills what it started does end. */
+export function runsForever(command: string, depth = 0): boolean {
+  return !/\b(?:kill|pkill|taskkill|Stop-Process)\b/.test(command) && commandSegments(command).some(words => endlessSegment(words, depth));
 }

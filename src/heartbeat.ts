@@ -336,6 +336,8 @@ export interface HeartbeatDeps {
 }
 
 export const SWEEP_MS = 25_000;
+/** The part of the daily wakes only a signal may use: scheduled, build and mission wakes stop before it, so what is urgent still wakes the agent. */
+export const SIGNAL_SHARE = 1 / 4;
 const DAY = 24 * 60 * 60_000, KEPT_CHECKS = 48, KEPT_WAKES = 48, KEPT_WAKE_DAYS = 7, REPLY_MAX = 300;
 const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX - 1)}…` : reply;
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
@@ -544,6 +546,8 @@ export class Heartbeat {
   /** The chat settled: if a wake's turn was running, record how it went (once; later settles are the operator's turns). */
   /** True between a wake and the end of the run it started. */
   get waking() { return this.open !== undefined; }
+  /** When the wake that has not settled yet began. */
+  get wokeAt() { return this.open; }
   turnSettled(summary: WakeSummary) {
     if (this.open === undefined) return;
     const reply = boundedReply(summary.reply), saved = this.saved();
@@ -719,10 +723,11 @@ export class Heartbeat {
       this.deps.note(`Heartbeat could not read wake refusals: ${error instanceof Error ? error.message : String(error)}`);
       this.arm(); return;
     }
-    const recent = this.saved().wakes.filter(wake => at - wake < DAY), cap = this.deps.maxWakes();
-    if (recent.length >= cap) {
-      this.deps.note(`Heartbeat would wake the agent (${beat.text}) but already used ${cap} wake${cap === 1 ? '' : 's'} in 24 h.`);
-      this.save({ verdict: 'WAKE', text: `${beat.text} (not woken: ${cap} wakes in 24 h)` }); this.arm(); return;
+    const recent = this.saved().wakes.filter(wake => at - wake < DAY), cap = this.deps.maxWakes(), kept = beat.trigger === 'signal' ? 0 : Math.floor(cap * SIGNAL_SHARE);
+    if (recent.length >= cap - kept) {
+      const used = Math.min(recent.length, cap);
+      this.deps.note(`Heartbeat would wake the agent (${beat.text}) but already used ${used} wake${used === 1 ? '' : 's'} in 24 h${used < cap ? ` (${cap - used} kept for urgent signals)` : ''}.`);
+      this.save({ verdict: 'WAKE', text: `${beat.text} (not woken: ${used} wakes in 24 h)` }); this.arm(); return;
     }
 
     if (this.deps.wakeSweep) {

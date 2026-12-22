@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LONG_COMMAND_SECONDS, commandSegments, longCommandReason } from '../src/long-commands.ts';
+import { LONG_COMMAND_SECONDS, commandSegments, longCommandReason, runsForever } from '../src/long-commands.ts';
 
 
 
@@ -88,4 +88,14 @@ test('a near-miss name is not a long subcommand', () => {
 test('a command split by pipes, lists and newlines is classified per simple command', () => {
   assert.deepEqual(commandSegments('cd repo && npm  test | tail -2\nls "a b" ; echo x'), [['cd', 'repo'], ['npm', 'test'], ['tail', '-2'], ['ls', 'a b'], ['echo', 'x']]);
   assert.match(longCommandReason('ls && npm test') ?? '', /npm test/);
+});
+
+test('a server, a watcher or a tunnel does not end by itself; a suite, a build or a render does', () => {
+  for (const command of ['npm run dev', 'cd app && npm start', 'pnpm dev', 'npm --prefix app run start:prod > dev.log 2>&1', 'npm run test:watch', 'npx vite', 'npx next dev -p 3001', 'npx wrangler dev', 'PORT=3000 node server.mjs',
+    'npx tsc -w', 'node --test --watch', 'cargo watch -x test', 'python -m http.server 8000', 'docker compose up', 'docker compose logs -f web', 'tail -f /tmp/x.log', 'cloudflared tunnel --url http://localhost:3000', 'ssh -N -L 5432:db:5432 host',
+    'bash -lc "npm run dev"', 'rtk npm run dev'])
+    assert.equal(runsForever(command), true, command);
+  for (const command of ['npm test', 'npm run build', 'npm run build:dev', 'npm run test:server', 'npm install serve', 'npx vite build', 'npx playwright test', 'npx remotion render', 'node render.mjs', 'gh run watch 40194703121 --exit-status', 'gh pr checks 685 --watch',
+    'docker compose up -d', 'timeout 60 npm run dev', 'npm run dev & PID=$!; sleep 5; npm test; kill $PID', 'vite --version', 'grep -rn "npm run dev" docs', 'git commit -m "start the server"', 'cd server && npm test', 'rg dev src && npm test', 'node scripts/watch-ci.mjs 12', 'node test/server.test.mjs', 'python tests/test_server.py', 'until [ -f done ]; do sleep 1; done'])
+    assert.equal(runsForever(command), false, command);
 });

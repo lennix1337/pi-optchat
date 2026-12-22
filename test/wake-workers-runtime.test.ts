@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,8 +9,10 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import * as pinnedPi from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
-import { textContent } from '../src/transcript.ts';
+import { readHeartbeat } from '../src/heartbeat.ts';
+import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
+import { WORKER_DELIVERY_MS, WORKER_WAIT_MS } from '../src/wake-workers.ts';
 import { isCompaction, removeDir } from './support.ts';
 
 const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
@@ -127,4 +129,133 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
     removeDir(dir);
   }
+});
+
+type Reply = string | { shell: string; id: string };
+async function shellWake(t: TestContext, say: (last: string) => Reply | Promise<Reply>) {
+  const dir = mkdtempSync(join(tmpdir(), 'wake-shells-')), previous = process.env.OPTCHAT_HOME, file = (name: string) => join(dir, name).replaceAll('\\', '/');
+  process.env.OPTCHAT_HOME = dir;
+  const timer = globalThis.setTimeout, clock = Date.now, flags: string[] = [], posts: string[] = [], inbox: object[] = [], calls: { last: string; model: string; ended: boolean }[] = [], errors: string[] = [];
+  let late = 0, fire: (() => void) | undefined, deadline: { run: () => void; delay: number } | undefined;
+  t.mock.method(Date, 'now', () => clock() + late);
+  t.mock.method(globalThis, 'setTimeout', ((fn: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    if (String(fn).includes('wakeWorkers.expire')) { deadline = { run: () => fn(...args), delay: delay ?? 0 }; return timer(() => {}, 60_000).unref(); }
+    if (delay === 60_000 && !fire) { fire = () => fn(...args); return timer(() => {}, 60_000).unref(); }
+    return timer(fn, delay, ...args);
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input)), body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.origin !== 'http://127.0.0.1:38123') throw new Error('external fetch forbidden');
+    if (url.pathname === '/v1/slack/send' && body.channel === 'wakes') posts.push(body.text);
+    return Response.json(url.pathname === '/v1/slack/inbox' ? { messages: inbox.splice(0) } : { parts: 1, ts: '1.1', channel: 'D1' });
+  });
+  const until = async (ready: () => boolean, what: string) => {
+    for (const end = clock() + 20_000; !ready();) { if (clock() > end) assert.fail(`timed out: ${what}\n${calls.map(call => call.last.slice(-200)).join('\n---\n')}\n${errors.join('\n')}`); await new Promise(resolve => timer(resolve, 10)); }
+  };
+  createProfile('fixture'); const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
+  writeFileSync(join(profile, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'fixture', endpoint: 'http://127.0.0.1:38123', token: 'synthetic' }));
+  saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1, compactor: choice, subagent: choice, wakeModel: { ...choice, model: 'wake' } });
+  const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
+  const wake = () => readHeartbeat(profile).wakeLog.at(-1);
+  runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
+    models: ['fixture', 'wake'].map(id => ({ id, name: id, reasoning: false, input: ['text'] as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),
+    streamSimple(model, context, options) {
+      const stream = createAssistantMessageEventStream(), base = { role: 'assistant' as const, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage: emptyUsage() };
+      options?.signal?.addEventListener('abort', () => { stream.push({ type: 'error', reason: 'aborted', error: { ...base, content: [], stopReason: 'aborted' } }); stream.end(); }, { once: true });
+      const last = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1).map(m => withoutFullChat(textContent(m.content)).split('</chat>').at(-1)!.trim()).join('\n');
+      if (!isCompaction(context)) calls.push({ last, model: model.id, ended: wake()?.endedAt !== undefined });
+      void Promise.resolve(isCompaction(context) ? 'ok' : say(last)).then(reply => {
+        const content: AssistantMessage['content'] = [typeof reply === 'string' ? { type: 'text', text: reply } : { type: 'toolCall', id: reply.id, name: 'shell_start', arguments: { command: reply.shell } }];
+        const stopReason = typeof reply === 'string' ? 'stop' : 'toolUse';
+        stream.push({ type: 'done', reason: stopReason, message: { ...base, content, stopReason } }); stream.end();
+      });
+      return stream;
+    } });
+  const settingsManager = pi.SettingsManager.inMemory({ packages: [], compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' });
+  const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
+    disabledBuiltinExtensions: ['mcp', 'codemode'], extensionFactories: [optchat] });
+  await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+  const session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['shell_start'] })).session;
+  await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} } });
+  t.after(async () => {
+    for (const name of flags) writeFileSync(name, '');
+    await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose();
+    if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
+    removeDir(dir);
+  });
+  await session.prompt('Initialize synthetic session.');
+  return { session, calls, posts, inbox, until, wake, deadline: () => deadline?.delay,
+    start: () => { assert.ok(fire, 'the heartbeat is armed'); fire(); },
+    overdue: (ms: number) => { assert.ok(deadline, 'the wake waits with a deadline'); late += ms; deadline.run(); },
+    held: () => session.isIdle && wake()?.outcome === 'running' && deadline !== undefined,
+    untilEnd: (name: string) => { flags.push(file(name)); return `until [ -f '${file(name)}' ]; do sleep 0.1; done; echo ${name} finished`; },
+    end: (name: string) => writeFileSync(file(name), '') };
+}
+const isWake = (last: string) => last.includes('You have been idle for'), isNudge = (last: string) => last.includes('This wake is about to end');
+
+test('a wake that started a server ends with its own report instead of waiting for it', { timeout: 60_000 }, async t => {
+  const w = await shellWake(t, last => isWake(last) ? { id: 'server', shell: 'tail -f /dev/null' } : isNudge(last) ? 'Nada mais.' : 'Página conferida.');
+  w.start();
+  await w.until(() => w.wake()?.outcome === 'done' && w.session.isIdle, 'the wake settles while the server runs');
+  assert.equal(w.deadline(), undefined);
+});
+
+test('a shell that outlives the wait closes the wake as usual, and its end arrives later as a notice', { timeout: 60_000 }, async t => {
+  let command = '';
+  const w = await shellWake(t, last => isWake(last) ? { id: 'render', shell: command } : isNudge(last) ? 'Nada mais.' : 'Renderizando.');
+  command = w.untilEnd('render'); w.start();
+  await w.until(w.held, 'the wake waits for the render');
+  w.overdue(WORKER_WAIT_MS);
+  await w.until(() => w.wake()?.outcome === 'done' && w.session.isIdle, 'the wake settles without the render');
+  assert.ok(w.calls.some(call => isNudge(call.last)), 'it goes on to its next work first');
+  assert.equal(w.calls.some(call => call.last.includes('Worker continuation not verified')), false);
+  assert.equal(w.wake()?.tools, 1, 'a held turn is counted once');
+  assert.doesNotMatch(w.wake()?.reply ?? '', /não verificada/); assert.doesNotMatch(w.posts.join('\n'), /não verificada/);
+  w.end('render');
+  await w.until(() => w.calls.some(call => call.last.includes('render finished')) && w.session.isIdle, 'the end is delivered');
+});
+
+for (const via of ['terminal', 'Slack'] as const) test(`the operator speaking on ${via} ends a wake that only waits for a shell, before his own turn`, { timeout: 60_000 }, async t => {
+  let command = '';
+  const w = await shellWake(t, last => isWake(last) ? { id: 'suite', shell: command } : last.includes('Cadê a página?') ? 'No ar.' : 'Testes rodando.');
+  command = w.untilEnd('suite'); w.start();
+  await w.until(w.held, 'the wake waits for the suite');
+  if (via === 'terminal') await w.session.prompt('Cadê a página?'); else w.inbox.push({ seq: 1, ts: '1.0', thread: null, channel: 'D0TEST', text: 'Cadê a página?' });
+  await w.until(() => w.calls.some(call => call.last.includes('Cadê a página?')) && w.session.isIdle, 'he is answered');
+  const his = w.calls.find(call => call.last.includes('Cadê a página?'))!;
+  assert.equal(his.ended, true, 'his turn is not a turn of the wake: the unattended fence is off');
+  assert.equal(his.model, 'fixture', 'and runs on the main model');
+  assert.equal(w.wake()?.reply, 'Testes rodando.');
+  w.end('suite');
+  await w.until(() => w.calls.some(call => call.last.includes('suite finished')) && w.session.isIdle, 'the end is delivered');
+});
+
+test('Esc ends a wake even while a shell it started runs', { timeout: 60_000 }, async t => {
+  let command = '', thinking = false;
+  const w = await shellWake(t, last => isWake(last) ? { id: 'suite', shell: command } : last.includes('started. Inspect') ? new Promise<Reply>(() => { thinking = true; }) : 'Pronto.');
+  command = w.untilEnd('suite'); w.start();
+  await w.until(() => thinking, 'the wake goes on after the shell started');
+  await w.session.abort();
+  await w.until(() => w.wake()?.endedAt !== undefined, 'the wake ends');
+  assert.equal(w.wake()?.outcome, 'interrupted');
+});
+
+test('a shell that ends during a long step of the resumed wake is not taken for a lost report', { timeout: 60_000 }, async t => {
+  let release!: () => void, busy = false, started = 0, suite = '', build = '';
+  const step = new Promise<void>(resolve => { release = resolve; });
+  const w = await shellWake(t, async last => {
+    if (isWake(last)) return { id: 'suite', shell: suite };
+    if (last.includes('started. Inspect')) return ++started === 1 ? { id: 'build', shell: build } : 'Rodando.';
+    if (last.includes('Last output:\nsuite finished')) { busy = true; await step; return 'Testes ok.'; }
+    return last.includes('Last output:\nbuild finished') ? 'Build ok.' : isNudge(last) ? 'Nada mais.' : 'Rodando.';
+  });
+  suite = w.untilEnd('suite'); build = w.untilEnd('build'); w.start();
+  await w.until(w.held, 'the wake waits for both');
+  w.end('suite'); await w.until(() => busy, 'the suite resumes the wake');
+  w.end('build'); await w.until(() => (w.deadline() ?? Infinity) <= WORKER_DELIVERY_MS, 'the build report is queued behind the step');
+  w.overdue(WORKER_DELIVERY_MS); release();
+  await w.until(() => w.wake()?.outcome === 'done' && w.session.isIdle, 'the wake settles');
+  assert.ok(w.calls.some(call => call.last.includes('Last output:\nbuild finished')), 'the report reached the model after the step');
+  assert.equal(w.calls.some(call => call.last.includes('Worker continuation not verified')), false);
+  assert.doesNotMatch(w.wake()?.reply ?? '', /não verificada/);
 });

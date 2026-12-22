@@ -289,6 +289,19 @@ test('wakes per day are capped; past the cap a WAKE is noted and checks go on at
   rmSync(h.dir, { recursive: true, force: true });
 });
 
+test('a quarter of the daily wakes is kept for signals, so a mission that woke all day does not leave him unanswered', async () => {
+  let lastStop: string | undefined;
+  const h = harness({ wakes: 4, minutes: 10, triage: () => ({ buildMinutes: 10, missions: '', lastRuns: {}, ...lastStop ? { lastStop } : {} }) });
+  for (let n = 0; n < 4; n++) { h.beat.arm(); await h.advance(10 * MIN); }
+  assert.deepEqual(h.beats.map(beat => beat.trigger), ['build', 'build', 'build']);
+  assert.match(h.notes.join('\n'), /3 wakes in 24 h.*1 kept for urgent signals/);
+  lastStop = 'error: socket closed'; await h.advance(10 * MIN);
+  assert.equal(h.beats.at(-1)?.trigger, 'signal', 'the urgent signal still wakes the agent');
+  lastStop = 'error: disk full'; h.beat.arm(); await h.advance(10 * MIN);
+  assert.equal(h.beats.length, 4, 'the total never passes the cap');
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
 test('the daily count survives a reload', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'beat-'));
   const first = harness({ dir, wakes: 1, verdicts: [{ wake: true, text: 'a' }] });

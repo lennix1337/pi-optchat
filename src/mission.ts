@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HeartbeatPlan, WakeSummary } from './heartbeat.ts';
+import { getShellConfig } from '@earendil-works/pi-coding-agent';
+import { runRadar, type HeartbeatPlan, type WakeSummary } from './heartbeat.ts';
 import { parseQueue } from './heartbeat-queue.ts';
 import { formatObligations, type Obligation } from './obligations.ts';
 import { activeGrants, grantCovers, scopeCovers, type OperationalState } from './operational-state.ts';
@@ -69,16 +70,18 @@ export interface MissionWake {
   numbers?: string; grants?: readonly string[]; obligations?: readonly Obligation[];
   /** What moved in the projects; it interrupts the mission only when something is broken. */
   signals?: string;
+  /** The cheap check that woke it, when one did, and the step it named. */
+  check?: { model: string; suggests: string };
 }
 
 const list = (items: readonly string[]) => items.map(item => `- ${item}`).join('\n');
 const block = (title: string, items: readonly string[]) => items.length ? `\n${title}\n${list(items)}\n` : '';
 
 /** The whole prompt of a wake while a mission is on: it replaces the job list, the candidate scoring and the project-signal prompt. */
-export function missionWakeText({ path, mission, idleMinutes, plan, numbers, grants = [], obligations = [], signals }: MissionWake): string {
+export function missionWakeText({ path, mission, idleMinutes, plan, numbers, grants = [], obligations = [], signals, check }: MissionWake): string {
   const { goal, until, ordersUpTo, orders, open, blocked, results } = mission;
   const shown = open.slice(0, 5);
-  return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. This wake works on his mission. ${path} is its plan and its log.
+  return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. This wake works on his mission. ${path} is its plan and its log.${check?.suggests ? `\nA cheap check (${check.model}) woke you and suggests: ${check.suggests}\nDo that first only when he asked for it or something in production is broken; otherwise the tasks below come first.` : ''}
 
 Goal: ${goal}${until ? ` (until ${until})` : ''}
 ${numbers ? `\nNumbers, read just now:\n${numbers}\n` : ''}${block(`His standing orders for it. This list is complete${ordersUpTo ? ` up to message ${ordersUpTo}: an earlier order about this mission that is not here was for one occasion or was replaced, so it does not hold you back, whatever the memory says. A newer order of his wins over the list` : '; a newer order of his wins over it'}.`, orders)}${block('What he has granted for it:', grants)}${block('Last results:', results.slice(-6))}${block(`Open tasks, in order${open.length > shown.length ? ` (first ${shown.length} of ${open.length})` : ''}:`, shown)}${block('Blocked (take one back when its reason is gone):', blocked.slice(0, 5))}
@@ -97,9 +100,10 @@ ${list(plan.never)}
 End with a short report: what changed for the goal, with links. When nothing changed, end with no text.`;
 }
 
-/** Counts each result line written since the wake began as something it delivered, next to its commits. */
+/** Counts each result line written since the wake began as something it delivered, next to its commits. A line that takes the place of an old one with the same date and time is that one edited. */
 export function creditResults(summary: WakeSummary, before: readonly string[], after: readonly string[]): WakeSummary {
-  const old = new Set(before), fresh = after.filter(line => !old.has(line));
+  const stamp = (line: string) => line.split(/\s+/, 2).join(' '), old = new Set(before), kept = new Set(after);
+  const edited = new Set(before.filter(line => !kept.has(line)).map(stamp)), fresh = after.filter(line => !old.has(line) && !edited.has(stamp(line)));
   return fresh.length ? { ...summary, commits: [...summary.commits, ...fresh.map(line => `result ${line.slice(0, 160)}`)], deliveries: (summary.deliveries ?? summary.commits.length) + fresh.length } : summary;
 }
 
@@ -115,4 +119,11 @@ export function missionRetry(mission: Mission, path: string, delivered: boolean)
 export function missionNote(dir: string, now: number): string {
   const mission = readMission(dir, now), path = missionFile(dir);
   return `${mission ? `Your mission, which every automatic turn works on: ${mission.goal} Plan, his standing orders and results: ${path}.` : 'You have no mission: automatic turns look for work on their own.'} When the user states an objective, a priority or a limit for your automatic turns, or changes one, write it to ${path} in the same turn: it is what those turns read. Its form: lines \`Goal:\`, \`Until: YYYY-MM-DD\`, \`Orders up to: <message id>\`, \`Scope: <folder>\`, \`Numbers: <read-only command>\`, then \`## Standing orders\` (his limits still in force, each with its message id; remove one he lifts), \`## Tasks\` (\`- [ ] task; done when …\`, first is next) and \`## Results\`.`;
+}
+
+/** The output of the mission's `Numbers:` command, or one line that says why there is none. */
+export async function readNumbers(command: string): Promise<string> {
+  // external: On Windows the first bash of PATH can be the WSL launcher, which does not know C:/ paths.
+  try { return await runRadar([getShellConfig().shell, '-c', command], { what: 'Numbers' }); }
+  catch (error) { return `Numbers unavailable: ${error instanceof Error ? error.message.split('\n', 1)[0] : String(error)}`; }
 }
