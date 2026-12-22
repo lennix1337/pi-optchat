@@ -360,7 +360,7 @@ export async function sessionShares(root: string, now: number): Promise<Pick<Sum
   try { await scan(root); } catch { return {}; }
   return {
     opusMachineShare: total ? `Opus em avisos de máquina: ${machine}/${total} (${Number((100 * machine / total).toFixed(1))}%) — meta: perto de 0 depois do #447` : undefined,
-    wakeWithoutDelivery: wakes ? `Wakes sem entrega: ${without}/${wakes} (${Math.round(100 * without / wakes)}%) — um wake sem PR/commit/spawn conta como vazio` : undefined,
+    wakeWithoutDelivery: wakes ? `Wakes sem entrega: ${without}/${wakes} (${Math.round(100 * without / wakes)}%) — um wake sem PR/commit conta como vazio` : undefined,
   };
 }
 

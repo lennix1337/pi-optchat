@@ -1,25 +1,39 @@
-import { classifyTrigger } from './machine-turn-share.ts';
+import { classifyTrigger, textOf } from './machine-turn-share.ts';
 
-type ToolCall = { type?: string; name?: string; arguments?: { command?: string; action?: string } };
-export type WakeEvent = { type?: string; customType?: string; content?: string | { type?: string; text?: string }[]; timestamp?: string; message?: { role?: string; model?: string; content?: string | ToolCall[] } };
+type ToolCall = { type?: string; id?: string; name?: string; arguments?: { command?: unknown; code?: unknown; path?: unknown; action?: unknown } };
+export type WakeEvent = { type?: string; customType?: string; content?: string | { type?: string; text?: string }[]; timestamp?: string; message?: { role?: string; model?: string; content?: string | ToolCall[]; toolCallId?: string; isError?: boolean } };
 export type Wake = { start: string; messages: number; models: string[]; delivered: boolean };
 export type WakeYieldSummary = { wakes: number; delivered: number; without: number; messagesWithout: number; messages: number };
 export type WakeYieldResult = { wakes: Wake[]; summary: WakeYieldSummary };
 export type WakeYieldAccumulator = { push(event: WakeEvent): void; finish(): WakeYieldResult };
 
-function delivers(content: string | ToolCall[] | undefined): boolean {
-  if (!Array.isArray(content)) return false;
-  return content.some(call => call.type === 'toolCall' && (
-    (call.name === 'bash' && typeof call.arguments?.command === 'string' && /ship\.mjs|gh\s+pr\s+create|gh\s+pr\s+merge|git\s+commit/.test(call.arguments.command)) ||
-    call.name === 'spawn' || (call.name === 'crew' && ['accept', 'spawn'].includes(call.arguments?.action ?? ''))
-  ));
+const PUBLISHES = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b|\bnode\b[^\n;&|]*\bship\.mjs\b(?![^\n]*--(?:dry-run|help)\b)|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+release\s+create\b|\bnpm\s+publish\b|\bwrangler\b[^\n|;]*\bdeploy\b|\bvercel\b[^\n|;]*--prod|\bpublica[\w-]*\.(?:py|sh|mjs)\b/;
+const RESULT = /- \[x\]|## Results|- \d\d\/\d\d /;
+const REFUSED = /^(?:rc: [12]|status: (?:refused|failed))\s*$/m;
+
+function delivers({ name, arguments: args = {} }: ToolCall): boolean {
+  if (name === 'crew') return args.action === 'accept';
+  const script = String(args.command ?? args.code ?? ''), written = name === 'edit' || name === 'write' ? JSON.stringify(args) : script;
+  return PUBLISHES.test(script) || written.includes('mission.md') && RESULT.test(written);
+}
+
+/** Follows one session and answers, event by event, whether something was just left done: a commit, a PR, a release, a deploy, a worker's change accepted, or a task or result line of the mission, in a call that ended without error and printed no `rc: 1` or `rc: 2` of ship, whose exit code a pipe hides. Opening a worker is not a result. */
+export function deliveries(): (event: WakeEvent) => boolean {
+  const pending = new Set<string>();
+  return ({ message }) => {
+    if (message?.role === 'toolResult') return pending.delete(message.toolCallId ?? '') && !message.isError && !REFUSED.test(textOf(message.content));
+    if (message?.role === 'assistant' && Array.isArray(message.content)) for (const call of message.content) if (call.type === 'toolCall' && call.id && delivers(call)) pending.add(call.id);
+    return false;
+  };
 }
 
 export function createWakeYield(start: number, end = Infinity): WakeYieldAccumulator {
   const wakes: Wake[] = [];
+  const delivered = deliveries();
   let current: Wake | undefined;
   return {
     push(event: WakeEvent): void {
+      if (delivered(event) && current) current.delivered = true;
       const time = Date.parse(event.timestamp ?? '');
       if (event.type === 'custom_message' && classifyTrigger(event) === 'heartbeat') {
         current = undefined;
@@ -33,7 +47,6 @@ export function createWakeYield(start: number, end = Infinity): WakeYieldAccumul
         current.messages++;
         const model = event.message.model || '(unknown model)';
         if (!current.models.includes(model)) current.models.push(model);
-        current.delivered ||= delivers(event.message.content);
       }
     },
     finish(): WakeYieldResult {

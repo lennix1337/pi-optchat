@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tallyScoreboard, classifyIntervention, scoreboardLine } from '../src/intervention-scoreboard.ts';
+import { tallyScoreboard, scoreboardLine } from '../src/intervention-scoreboard.ts';
 
 const entry = (timestamp: string, text: string) => ({ type: 'message', timestamp, message: { role: 'user', content: [{ type: 'text', text }] } });
 const session = (entries: ReturnType<typeof entry>[], name = 'demo') => [{ type: 'custom', customType: 'optchat.profile', data: { name } }, ...entries];
@@ -23,16 +23,13 @@ test('counts only operator messages in OptChat and merged PRs in Brasilia calend
   const result = tallyScoreboard([...sessions, session([entry('2026-11-20T12:00:00Z', 'outro perfil')], 'other')], prs, now, 'demo');
   assert.equal(result.days.length, 7);
   assert.deepEqual(result.days.at(-1), { date: '2026-11-20', interventions: 3, mergedPRs: 1, perPR: 3 });
-  assert.deepEqual(result.week, { interventions: 4, mergedPRs: 2, perPR: 2, kinds: { corrections: 1, approvals: 1, questions: 1, other: 1 } });
+  assert.deepEqual(result.week, { interventions: 4, mergedPRs: 2, perPR: 2, friction: { cobrou: 0, corrigiu: 2, repetiu: 0 } });
+  assert.match(scoreboardLine(result), /atrito: cobrou 0, corrigiu 2, repetiu 0\./);
   assert.match(scoreboardLine(result), /hoje.*3.*1.*3/);
   assert.match(scoreboardLine(result), /ontem 1 intervenções \/ 1 PRs \(1 por PR\)/);
 });
 
-test('simple classification has precedence and zero PRs are undefined, not zero', () => {
-  assert.equal(classifyIntervention('Não, por que fez isso?'), 'corrections');
-  assert.equal(classifyIntervention('Sim, pode seguir'), 'approvals');
-  assert.equal(classifyIntervention('Por que parou'), 'questions');
-  assert.equal(classifyIntervention('Faça o relatório'), 'other');
+test('zero PRs are undefined, not zero', () => {
   const result = tallyScoreboard([session([entry('2026-11-20T12:00:00Z', 'Faça')])], [], Date.parse('2026-11-20T15:00:00Z'), 'demo');
   assert.equal(result.week.perPR, null);
   assert.match(scoreboardLine(result), /sem PR/i);

@@ -36,7 +36,7 @@ for (const file of sessionFiles(root)) {
     to.total += from.total; to.machine += from.machine;
   }
 }
-console.log(`Window: ${new Date(start).toISOString()} to ${new Date(end).toISOString()} (assistant messages; nearest preceding trigger)`);
+console.log(`Window: ${new Date(start).toISOString()} to ${new Date(end).toISOString()} (assistant messages, by who opened the turn)`);
 console.log('Model\thuman\tmachine\theartbeat\tworker\tunknown\ttotal');
 let opus = { total: 0, machine: 0 };
 for (const [model, counts] of [...models].sort(([a], [b]) => a.localeCompare(b))) {
@@ -47,5 +47,5 @@ for (const [model, counts] of [...models].sort(([a], [b]) => a.localeCompare(b))
 const share = ({ machine, total }) => `${machine}/${total} (${total ? (100 * machine / total).toFixed(1) + '%' : 'n/a'})`;
 console.log(`Opus machine share: ${share(opus)}; ${cut === undefined ? 'before/after: specify --since ISO' : `before ${new Date(cut).toISOString()}: ${share(before)}; after: ${share(after)}`}`);
 if (cut !== undefined) console.log(`Machine turns after cut by model: ${[...machineAfter].map(([m, n]) => `${m} ${n}`).join(', ') || 'none'}`);
-console.log('\nRequests to Claude (21M re-read tokens = 1 point of a week)\nwindow\ttrigger\tturns\trequests\tper turn\tcontext\tre-read\tpoints\twith zoom');
+console.log('\nRequests to Claude (for points of quota: scripts/regua.mjs)\nwindow\ttrigger\tturns\trequests\tper turn\tcontext\tre-read\twith zoom');
 for (const window of ['before', 'after']) for (const [trigger, load] of Object.entries(loads[window])) console.log(loadLine(cut === undefined ? 'all' : window, trigger, load));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { quotaCommandText } from '../src/quota-command.ts';
@@ -31,6 +31,19 @@ test('calls fold into per-minute buckets by provider and role, with unpriced tok
   assert.deepEqual(pick('acc', 'subagent').map(c => [c.calls, c.usd]), [[1, 4]]);
   assert.deepEqual(pick('other', 'main').map(c => [c.tokens, c.usd, c.unpricedTokens]), [[100, 0, 100]], 'no recorded cost and no price: tokens only');
   assert.deepEqual(readUsageAggregate(dir), aggregate, 'saved and read back as written');
+});
+
+test('automatic turns and the quota weight of Haiku reach the aggregate; the old version is rebuilt once and then only the new bytes are read', async t => {
+  const dir = tmp(t), file = join(dir, 'usage.jsonl');
+  writeFileSync(file, line(NOW - 1000, 1, { kind: 'conversation' }) + line(NOW - 900, 1, { kind: 'heartbeat' }) + line(NOW - 800, 1, { role: 'compactor', model: 'claude-haiku-5-5' }));
+  const old = JSON.stringify({ version: 1, offset: statSync(file).size, from: 0, providers: ['acc'], buckets: [[1, 0, 0, 1, 1, 1, 0]] });
+  writeFileSync(join(dir, USAGE_AGGREGATE_FILE), old);
+  assert.ok((await updateUsageAggregate({ dir, now: NOW, ratesFile: NO_RATES, write: false })));
+  assert.equal(readFileSync(join(dir, USAGE_AGGREGATE_FILE), 'utf8'), old, 'write: false leaves the file alone');
+  assert.deepEqual(aggregateCalls((await update(dir))!.aggregate).map(c => [c.role, c.tokens, c.weighted]), [['main', 100, 100], ['auto', 100, 100], ['compactor', 100, 20]]);
+  const grown = line(NOW - 500, 1);
+  appendFileSync(file, grown);
+  assert.equal((await update(dir))!.bytesRead, Buffer.byteLength(grown));
 });
 
 test('a round reads only the bytes usage.jsonl gained, counts nothing twice and writes nothing when nothing changed', async t => {
@@ -78,7 +91,7 @@ test('a log that was replaced by a shorter one is read again from its tail, and 
 
 test('the commands never open usage.jsonl: they answer from the profile aggregate even with a huge or unreadable log', async t => {
   const dir = tmp(t), file = join(dir, 'usage.jsonl'), cacheFile = join(dir, 'cache.json');
-  let text = '';
+  let text = line(NOW - DAY, 0.0001, { kind: 'heartbeat' });
   for (let i = 0; i < 40_000; i++) text += line(NOW - 3 * HOUR + i * 200, 0.0001);
   text += line(NOW - 90 * MINUTE, 8);
   writeFileSync(file, text);
@@ -90,8 +103,8 @@ test('the commands never open usage.jsonl: they answer from the profile aggregat
   rmSync(file); mkdirSync(file);
   const economy = loadEconomy({ dir, now: NOW, cacheFile, weeks: 1 });
   assert.equal(economy.usageMissing, undefined);
-  assert.ok((economy.accounts.find(a => a.provider === 'acc')?.w7d?.usdPerPoint ?? 0) > 0.1, 'US$ per 1% from the aggregate');
-  assert.match(quotaCommandText(dir, NOW, cacheFile), /1% = US\$/);
+  assert.ok(economy.accounts.find(a => a.provider === 'acc')?.tokensPerPoint, 'the rate comes from the aggregate');
+  assert.match(quotaCommandText(dir, NOW, cacheFile), /^Hoje: conversa \d+ pontos/);
   assert.ok(cachedEconomy(() => dir, 5 * MINUTE, 1, () => NOW, { cacheFile })()?.accounts.length);
   assert.match(reportText({}, loadEconomy({ dir, now: NOW, cacheFile })), /• acc: US\$/);
 });
@@ -110,11 +123,11 @@ test('without an aggregate yet the commands say so instead of showing zeros, and
 test('a damaged aggregate is ignored and rebuilt from the tail of the log', async t => {
   const dir = tmp(t);
   writeFileSync(join(dir, 'usage.jsonl'), line(NOW - 1000, 1));
-  for (const bad of ['{torn', '{"version":2}', JSON.stringify({ version: 1, offset: 'x', from: 0, providers: [], buckets: [] }), 'null']) {
+  for (const bad of ['{torn', '{"version":1}', JSON.stringify({ version: 2, offset: 'x', from: 0, providers: [], buckets: [] }), 'null']) {
     writeFileSync(join(dir, USAGE_AGGREGATE_FILE), bad);
     assert.equal(readUsageAggregate(dir), undefined, bad);
   }
-  writeFileSync(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify({ version: 1, offset: 0, from: 0, providers: ['a'], buckets: [[1, 0, 0, 1, 1, 1, 0], [1, 7, 0, 1, 1, 1, 0], [1, 0, 'x', 1, 1, 1, 0]] }));
+  writeFileSync(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify({ version: 2, offset: 0, from: 0, providers: ['a'], buckets: [[1, 0, 0, 1, 1, 1, 0, 1], [1, 7, 0, 1, 1, 1, 0, 1], [1, 0, 'x', 1, 1, 1, 0, 1]] }));
   assert.equal(readUsageAggregate(dir)?.buckets.length, 1, 'buckets pointing nowhere are dropped');
   const rebuilt = (await updateUsageAggregate({ dir, now: NOW, ratesFile: NO_RATES, rebuild: true }))!;
   assert.deepEqual(aggregateCalls(rebuilt.aggregate).map(c => c.usd), [1]);

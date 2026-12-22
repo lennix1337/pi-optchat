@@ -67,7 +67,7 @@ It runs inside ordinary Pi, without a Pi runtime fork or separate launcher.
 | **Commitments** | Promises to the operator and what waits on him, shown every turn until closed with evidence; linked PRs, worker runs and reloads write their own progress. |
 | **Machine and situation sense** | Samples CPU and memory per process owner, attributes load to the trees OptChat started, lowers only those when the PC is saturated and you are at the keyboard, and alerts once per episode (`machine` tool). At turn start, a short situation block appears only when something changed: a reboot or crash, Docker stopped, an account crossing 50/80/95/100% of quota with its reset time, GitHub unreachable. |
 | **Morning brief** | At 07:00 a DM of at most 900 characters: the sales from the [mission](#mission)'s `Numbers:` command, what became of your last requests, and at most one recent decision, with its buttons when it has ready answers. Production, PC and quotas appear only when something is broken. The compactor model writes it; a text that is too long, forgets the decision or has a number the records do not is thrown away, and after two tries you get the money line and counts. The full summary stays in `morning-full.md`, which the agent reads when you ask for more. |
-| **Quota tracking** | Every 5 minutes, from the existing quota cache (no extra provider calls), each account's 5 h and 7 d use and reset time go to `quota-history.jsonl`; `/cota`, the Slack `cota` command and the full morning summary show them in local time with the API-equivalent cost per 1% and a week-over-week comparison, read from an incremental per-minute aggregate instead of the full usage log. |
+| **Quota tracking** | Every 5 minutes, from the existing quota cache (no extra provider calls), each account's 5 h and 7 d use and reset time go to `quota-history.jsonl`; `/cota`, the Slack `cota` command and the full morning summary show them in local time with a week-over-week comparison, read from an incremental per-minute aggregate instead of the full usage log. |
 | **Native Windows** | Named-pipe profile locks and connected windows, Windows-safe storage, and Pi 1.2 runtime compatibility tests alongside the offline suite. No WSL required. |
 
 This remains a **TypeScript Pi extension**; OptMem is the separate Rust companion. Provider requests consume your existing credentials and quota. Recovery is conservative, not exactly-once execution, a sandbox, or a guarantee against process crashes.
@@ -101,7 +101,9 @@ Repair reads a snapshot without opening the live compaction scheduler or rewriti
 
 ## Machine-triggered model turns
 
-`node scripts/machine-turn-share.mjs [--hours N] [--since ISO]` counts assistant messages by model and nearest trigger in local Pi sessions, including the Opus machine share before and after an optional cut, and for each trigger what its requests to Claude read: turns, requests, mean context, re-read tokens, points of a week's quota and requests that zoomed.
+`node scripts/machine-turn-share.mjs [--hours N] [--since ISO]` counts assistant messages by model and by who opened the turn in local Pi sessions, including the Opus machine share before and after an optional cut, and for each opener what its requests to Claude read: turns, requests, mean context, re-read tokens and requests that zoomed.
+
+`node --experimental-transform-types scripts/regua.mjs [--days 14] [--since YYYY-MM-DD]` says whether a change worked: one row per Brasília day, read-only and without a model, and with `--since` the full days before and after pooled with their margins. **Points** are percent of the account's week taken by his conversation, automatic turns, memory and workers, next to what the meter really moved; when the sum and the meter drift apart, do not trust the split. **Friction** is his messages that chase, correct or repeat, from the words he typed (on 138 messages labelled by hand after the patterns were frozen: precision 0.90, recall 0.69, so it reads low; compare it only with itself). **Useful** automatic turns ended with a commit, a PR, a release, a deploy, an accepted worker or a mission result. Points of today and yesterday on the main account also open `/cota` and the Slack `cota`, from the first whole day recorded by kind of turn.
 
 ## Production host check
 
@@ -156,7 +158,7 @@ If that profile is open in another Pi, `pi -p` joins it like a connected window:
 | `/optchat agents model` | Subagent model and effort for this profile, picked the same way. |
 | `/optchat usage` | Token usage and cost estimates. |
 | `/optchat-health` | Production, PC and cached model quota; requires a configured assistant profile. [Boundaries and validation](docs/health.md). |
-| `/cota` | Each account's quota use and when each window resets (Brasília time), US$ per 1% and the week against the one before, from the cache; never calls a model or switches accounts. |
+| `/cota` | Each account's quota use and when each window resets (Brasília time), the week against the one before, from the cache; never calls a model or switches accounts. |
 | `/tools` | Tools the model can reach, by package, their declaration size, and which ones the instructions never name. |
 | `/optchat-perf` | Numeric diagnostics; `payload on/off` toggles payload byte measurements (no model call). |
 | `/optchat retry-summary <start>+<size>` | Explicitly retry one policy-blocked summary with the current compactor; never retries the main request or changes providers. |

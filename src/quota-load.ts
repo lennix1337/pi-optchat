@@ -28,7 +28,7 @@ export function loadEconomy({ dir, now = Date.now(), weeks = 2, cacheFile = QUOT
 
 /**
  * `loadEconomy` at most once per `ttlMs`, as the aggregate only changes every five minutes. A failed read gives `undefined`
- * (the quota lines then simply carry no US$ per 1%), never an error in the command.
+ * (the quota then simply shows no points by kind of turn), never an error in the command.
  */
 export function cachedEconomy(dir: () => string | undefined, ttlMs = 5 * 60_000, weeks = 1, now: () => number = Date.now, files: Partial<EconomyFiles> = {}): () => Economy | undefined {
   let kept: { dir: string; at: number; value: Economy | undefined } | undefined;

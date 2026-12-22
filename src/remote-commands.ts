@@ -1,6 +1,6 @@
 import { brasiliaDayTime } from './pc-health.ts';
 import { accounts, readQuotaState } from './quota-health.ts';
-import { accountLines, authTag, authTypeOf, resetText } from './quota-format.ts';
+import { accountLines, authTag, authTypeOf, pointLines, resetText } from './quota-format.ts';
 import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
 import type { Economy } from './quota-economy.ts';
 import { paceText, type PaceForecast } from './quota-pace.ts';
@@ -29,7 +29,7 @@ export interface CommandState {
   select(model: ModelRef): Promise<boolean>;
   /** Stops the run in progress, as Esc does in the terminal; false when nothing was running. */
   abort?(): boolean;
-  /** The quota economy (US$ per 1%), when the profile keeps a quota history; read-only and cached by the caller. */
+  /** The quota economy (points by kind of turn, pace), when the profile keeps a quota history; read-only and cached by the caller. */
   economy?(): Economy | undefined;
   /** The thinking level and the levels the selected model accepts, as `/thinking` in the terminal. */
   thinking?(): { level: string; levels: readonly string[] } | undefined;
@@ -117,7 +117,7 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: state => ({ text: !state.abort ? 'Não consigo parar daqui nesta sessão.' : state.abort() ? '\u23f9 Parei o trabalho em andamento. Mande a próxima instrução quando quiser.' : 'Nada rodando agora; não havia o que parar.' }),
   },
   { name: 'vendas', aliases: ['anuncios', 'anúncios'], summary: 'vendas e anúncios agora', available: state => !!state.sales, run: async state => ({ text: await state.sales!() }) },
-  { name: 'cota', aliases: ['cotas', 'quota'], summary: 'cota de cada conta (leitura em cache)', run: state => ({ text: ['*Cota* (leitura em cache):', ...quotaLines(state)].join('\n') }) },
+  { name: 'cota', aliases: ['cotas', 'quota'], summary: 'cota de cada conta (leitura em cache)', run: state => ({ text: ['*Cota* (leitura em cache):', ...pointLines(state.economy?.() ?? {}), ...quotaLines(state)].join('\n') }) },
   {
     name: 'modelo', aliases: ['model'], summary: 'modelo em uso; *modelo sonnet* troca (outra conta pede aprovação)',
     run: (state, arg) => arg ? changeModel(state, arg) : { text: withSwitch(state, [modelLine(state)]) },

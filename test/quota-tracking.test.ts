@@ -7,7 +7,7 @@ import { QUOTA_HISTORY_FILE, quotaHistoryReadBytes, quotaWindows, readQuotaHisto
 import { analyzeQuota, baseProvider, intervalsOf, readRates, roleKey, toCall, WEEK_MS, type Call, type RateTable } from '../src/quota-economy.ts';
 import { cachedEconomy, loadEconomy, sampleQuotaRound } from '../src/quota-load.ts';
 import { aggregateCalls, readUsageAggregate, scanTail, updateUsageAggregate, USAGE_AGGREGATE_FILE } from '../src/usage-aggregate.ts';
-import { accountLines, accountText, reportText, resetText, weeklyLines, windowText } from '../src/quota-format.ts';
+import { accountLines, accountText, pointLines, reportText, resetText, weeklyLines, windowText } from '../src/quota-format.ts';
 import { quotaCommandText } from '../src/quota-command.ts';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -89,7 +89,7 @@ test('percentage points add up inside one period; a reset or a drop starts a new
 
 const call = (at: number, provider: string, usd: number | undefined, tokens = 1000, role = 'main'): Call => ({ at, provider, role: roleKey(role), tokens, usd });
 
-test('US$ and tokens are the calls of that provider inside the consumed intervals, per 1% and for a whole window', () => {
+test('US$ and tokens are the calls of that provider inside the consumed intervals', () => {
   const reset = NOW + 3 * DAY, rows = [row(1000, 10, reset, 'w7d', 'acc'), row(2000, 12, reset, 'w7d', 'acc'), row(3000, 20, reset + WEEK_MS, 'w7d', 'acc'), row(4000, 21, reset + WEEK_MS, 'w7d', 'acc')];
   const calls = [call(500, 'acc', 99), call(1500, 'acc', 4), call(1600, 'other', 50), call(2500, 'acc', 99), call(3500, 'acc', 1, 500), call(2000, 'acc', 2, 200)];
   const { accounts } = analyzeQuota(rows, calls, 5000, 1);
@@ -97,16 +97,14 @@ test('US$ and tokens are the calls of that provider inside the consumed interval
   assert.equal(w.points, 3, '10→12 and 20→21; the reset between 12 and 20 counts nothing');
   assert.equal(w.usd, 4 + 2 + 1, 'calls at 1500 and 2000 (interval one, end inclusive) and 3500; 2500 falls in the reset gap, 1600 is another account');
   assert.equal(w.tokens, 1000 + 200 + 500);
-  assert.ok(Math.abs(w.usdPerPoint! - 7 / 3) < 1e-12);
-  assert.ok(Math.abs(w.fullWindowUsd! - 700 / 3) < 1e-9);
 });
 
-test('a flat window (a spent account at 100%) has no US$ per 1%, never NaN or Infinity', () => {
+test('a flat window (a spent account at 100%) has no rate, never NaN or Infinity', () => {
   const reset = NOW + DAY, rows = [row(1000, 100, reset, 'w7d', 'codex'), row(2000, 100, reset, 'w7d', 'codex'), row(3000, 100, reset, 'w7d', 'codex')];
-  const w = analyzeQuota(rows, [call(1500, 'codex', 3)], 5000, 1).accounts[0]!.w7d!;
-  assert.equal(w.points, 0);
-  assert.equal(w.usdPerPoint, undefined);
-  assert.equal(w.fullWindowUsd, undefined);
+  const eco = analyzeQuota(rows, [call(1500, 'codex', 3)], 5000, 1);
+  assert.equal(eco.accounts[0]!.w7d!.points, 0);
+  assert.equal(eco.accounts[0]!.tokensPerPoint, undefined);
+  assert.equal(eco.points, undefined);
   assert.match(reportText({}, analyzeQuota(rows, [], 5000, 1)), /sem pontos consumidos ainda/);
 });
 
@@ -142,13 +140,28 @@ test('a call recorded at cost 0 is priced from the model registry; a model the r
   assert.equal(toCall({ date: 'nope', usage: { input: 1 } }, RATES), undefined);
 });
 
-test('unpriced tokens keep US$ per 1% unknown and report tokens per 1% instead of a made-up figure', () => {
-  const reset = NOW + DAY, rows = [row(1000, 0, reset, 'w7d', 'codex'), row(2000, 5, reset, 'w7d', 'codex')];
-  const w = analyzeQuota(rows, [call(1500, 'codex', undefined, 5000), call(1600, 'codex', 1, 1000)], 5000, 1).accounts[0]!.w7d!;
-  assert.equal(w.usdPerPoint, undefined);
-  assert.equal(w.unpricedTokens, 5000);
-  assert.equal(w.tokensPerPoint, 6000 / 5);
-  assert.match(reportText({ usageByProvider: { codex: {} } }, analyzeQuota(rows, [call(1500, 'codex', undefined, 5000)], 5000, 1)), /sem preço para 5k tokens \(1k tokens por 1%\)/);
+test('1% of the week is the tokens of the period least mixed with outside use, Haiku at a fifth; a short history gives the plain ratio', () => {
+  const [one, two] = [NOW + DAY, NOW + DAY + WEEK_MS], rows = [row(1000, 0, one, 'w7d', 'acc'), row(2000, 100, one, 'w7d', 'acc'), row(3000, 0, two, 'w7d', 'acc'), row(4000, 50, two, 'w7d', 'acc')];
+  const spent = [call(1500, 'acc', 1, 3e6), call(3500, 'acc', 1, 900e6), { ...call(3600, 'acc', 1, 500e6), weighted: 100e6 }];
+  const eco = analyzeQuota(rows, spent, 5000, 1);
+  assert.equal(eco.accounts[0]!.tokensPerPoint, 20e6, 'the week the account was used elsewhere says nothing');
+  assert.match(reportText({}, eco), /7d: \+150 pts em 2 leituras · 1\.4B tokens · 1% = 20\.0M tokens/);
+  assert.equal(analyzeQuota([row(1000, 0, one, 'w7d', 'acc'), row(2000, 5, one, 'w7d', 'acc')], [call(1500, 'acc', undefined, 6000)], 5000, 1).accounts[0]!.tokensPerPoint, 1200);
+  assert.equal(toCall(record('anthropic', 'claude-haiku-5-5', { input: 1000 }), RATES)!.weighted, 200);
+  assert.equal(toCall(record('anthropic', 'claude-opus-5-5', { input: 1000 }), RATES)!.weighted, 1000);
+});
+
+test('today and yesterday say in one line each where the points went; small parts are left out and no history says nothing', () => {
+  const midnight = Date.UTC(2026, 10, 11, 3), reset = NOW + DAY, role = (r: string, kind?: string) => toCall({ ...record('acc', 'm', { input: 1, totalTokens: 1 }, 1, r), kind }, RATES)!.role;
+  assert.deepEqual([role('main', 'conversation'), role('main', 'heartbeat'), role('crew'), role('heartbeat', 'heartbeat')], ['main', 'auto', 'compactor', 'other']);
+  const at = (when: number, r: Call['role'], points: number): Call => ({ at: when, provider: 'acc', role: r, tokens: points * 1000, usd: 1 });
+  const calls = [at(midnight - DAY - 1, 'auto', 1), at(midnight - 1, 'main', 6), at(midnight - 1, 'auto', 4), at(midnight, 'main', 5), at(midnight, 'auto', 1.2), at(midnight, 'compactor', 6.4), at(NOW, 'subagent', 0.4), call(NOW, 'codex', 1, 1e6, 'subagent')];
+  const eco = analyzeQuota([row(midnight - DAY, 0, reset, 'w7d', 'acc'), row(NOW, 23, reset, 'w7d', 'acc')], calls, NOW, 1);
+  assert.deepEqual(pointLines(eco), ['Hoje: conversa 5 pontos, automáticos 1, memória 6 (12% da semana de acc)', 'Ontem: conversa 6 pontos, automáticos 4 (10% da semana de acc)']);
+  assert.deepEqual(reportText({}, eco).split('\n').slice(0, 2), pointLines(eco));
+  assert.deepEqual(pointLines(analyzeQuota([], calls, NOW, 1)), []);
+  const split = (first?: number) => pointLines(analyzeQuota([row(midnight - DAY, 0, reset, 'w7d', 'acc'), row(NOW, 23, reset, 'w7d', 'acc')], calls.filter(c => c.role !== 'auto').concat(first === undefined ? [] : at(first, 'auto', 0.1)), NOW, 1)).map(l => l.split(':')[0]);
+  assert.deepEqual([split(midnight - DAY - 1), split(midnight - 1), split(midnight + 1), split()], [['Hoje', 'Ontem'], ['Hoje'], [], []], 'a day that began before automatic turns were told apart would show them as his');
 });
 
 test('the weekly comparison splits the last 7 days and the 7 before by account and by role, with window edges counted once', () => {
@@ -162,7 +175,7 @@ test('the weekly comparison splits the last 7 days and the 7 before by account a
   const rows = [row(NOW - 3 * DAY, 10, NOW + DAY, 'w7d', 'acc'), row(NOW - 2 * DAY, 18, NOW + DAY, 'w7d', 'acc'), row(NOW - WEEK_MS - 3 * DAY, 1, NOW - 6 * DAY, 'w7d', 'acc'), row(NOW - WEEK_MS - 2 * DAY, 4, NOW - 6 * DAY, 'w7d', 'acc')];
   const [last, before] = analyzeQuota(rows, calls, NOW, 2).weeks;
   assert.equal(last!.byAccount.acc!.spend.usd, 18);
-  assert.deepEqual(Object.fromEntries(Object.entries(last!.byAccount.acc!.byRole).map(([k, v]) => [k, v.usd])), { main: 10, subagent: 5, compactor: 2, other: 1 }, 'advisor counts under other');
+  assert.deepEqual(Object.fromEntries(Object.entries(last!.byAccount.acc!.byRole).map(([k, v]) => [k, v.usd])), { main: 10, subagent: 5, compactor: 2, other: 1, auto: 0 }, 'advisor counts under other');
   assert.equal(last!.byAccount.acc!.points7d, 8);
   assert.equal(before!.byAccount.acc!.spend.usd, 120);
   assert.equal(before!.byAccount.acc!.points7d, 3);
@@ -219,8 +232,6 @@ test('each account line shows both windows with resets, API key and no-data acco
   assert.equal(accountText('cooldown', state, NOW), 'sem medição de cota · *esgotada até 11/11 11:00*');
   assert.deepEqual(accountLines(state, NOW).map(l => l.split(':')[0]), ['• anthropic', '• anthropic-account-2', '• cooldown', '• empty', '• openai-codex']);
   assert.deepEqual(accountLines({}, NOW), ['sem leitura de cota (o pi-multi-account ainda não mediu nenhuma conta)']);
-  const reset = NOW + DAY, eco = analyzeQuota([row(1000, 0, reset, 'w7d', 'anthropic-account-2'), row(2000, 4, reset, 'w7d', 'anthropic-account-2')], [call(1500, 'anthropic-account-2', 10)], NOW, 1);
-  assert.match(accountLines(state, NOW, eco).find(l => l.includes('anthropic-account-2'))!, /19% usado, renova 17\/11 09:00 · 1% = US\$2\.50 \(7d\)$/);
 });
 
 test('the report and the terminal /cota print every cached account with the same lines, plus history, window economy and weeks', async t => {
@@ -232,8 +243,8 @@ test('the report and the terminal /cota print every cached account with the same
   await updateUsageAggregate({ dir, now: NOW, ratesFile: join(dir, 'none.json') });
   const text = quotaCommandText(dir, NOW, cacheFile);
   assert.match(text, /• anthropic: API key, sem limite de cota/);
-  assert.match(text, /• anthropic-account-2: 5h 5% usado, renova 12:00 · 7d 19% usado, renova 17\/11 09:00 · projeção: 99% no reset · 1% = US\$2\.00 \(7d\)/);
-  assert.match(text, /7d: \+4 pts em 1 leituras · 10 tokens · US\$2\.00 por 1% → janela cheia US\$200\.00/);
+  assert.match(text, /• anthropic-account-2: 5h 5% usado, renova 12:00 · 7d 19% usado, renova 17\/11 09:00 · projeção: 99% no reset$/m);
+  assert.match(text, /7d: \+4 pts em 1 leituras · 10 tokens · 1% = 3 tokens/);
   assert.match(text, /Semana mais recente/);
   assert.match(text, /• anthropic-account-2: US\$8\.00 · 10 tokens · 1 chamadas · cota 7d \+4 pts, 5h \+0 pts · main US\$8\.00/);
   assert.match(text, /Histórico de cota: desde 11\/11 07:00/);

@@ -503,7 +503,7 @@ test('self-work-under-pacing sees parallel direct calls and delegation wrappers'
 });
 
 test('scoreboard displays measured candidates and distinguishes unavailable scans', () => {
- const inputs = { from: 0, to: 86400000, slack: { received: 0, answered: 0, nudges: 0, waiting: 0 }, corrections: { count: 0 }, merged: { green: 0, other: 0 } };
+ const inputs = { from: 0, to: 86400000, slack: { received: 0, answered: 0, nudges: 0, waiting: 0 }, friction: { cobrou: 0, corrigiu: 0, repetiu: 0 }, merged: { green: 0, other: 0 } };
  assert.match(composeScoreboard({ ...inputs, ruleViolations: 3 }), /Regras violadas \(7d\): \*3\* candidatos/);
  assert.match(composeScoreboard(inputs), /Regras violadas \(7d\): não medido/);
 });

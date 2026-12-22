@@ -176,8 +176,8 @@ test('the full summary reports wakes without delivery across sessions only for a
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
   const heartbeat = { type: 'custom_message', timestamp: new Date(now - 1000).toISOString(), content: '[OptChat heartbeat] check' };
-  const delivery = { type: 'message', timestamp: new Date(now - 500).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', name: 'spawn', arguments: {} }] } };
-  const jsonl = (...events: object[]) => events.map(e => JSON.stringify(e)).join('\n');
+  const delivery = [{ role: 'assistant', content: [{ type: 'toolCall', id: '1', name: 'bash', arguments: { command: 'git commit -m x' } }] }, { role: 'toolResult', toolCallId: '1', isError: false }].map(message => ({ type: 'message', timestamp: new Date(now - 500).toISOString(), message }));
+  const jsonl = (...events: object[]) => events.flat().map(e => JSON.stringify(e)).join('\n');
   const writeWithMtime = (path: string, content: string) => {
     writeFileSync(path, content);
     utimesSync(path, new Date(now), new Date(now));
@@ -193,7 +193,7 @@ test('the full summary reports wakes without delivery across sessions only for a
       await new DailySummary(() => ({ dir, name: 'p' }), r.post, prs, () => 0, { now: () => now, canPost: () => true, sessionsDir, interventionScoreboard: async () => 'Intervenções: fixture', request: async () => { throw new Error('offline'); }, gh: async () => { throw new Error('offline'); } }).maybePost();
       return full(dir);
     };
-    assert.match(await post(), /Wakes sem entrega: 1\/3 \(33%\) — um wake sem PR\/commit\/spawn conta como vazio/);
+    assert.match(await post(), /Wakes sem entrega: 1\/3 \(33%\) — um wake sem PR\/commit conta como vazio/);
     writeWithMtime(b, '{invalid');
     assert.doesNotMatch(await post(), /Wakes sem entrega/);
     writeWithMtime(a, ''); writeWithMtime(b, '');
@@ -292,7 +292,7 @@ test('sessionShares counts recent events in a file whose mtime is older than 24h
 
     const result = await sessionShares(sessionsDir, now);
     assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
-    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit/spawn conta como vazio');
+    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit conta como vazio');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -485,6 +485,6 @@ test('sessionShares parses each non-empty line once and matches tallySession + w
 
     assert.equal(parseCalls, expectedNonEmptyLines, 'JSON.parse must be called once per non-empty line');
     assert.equal(actual.opusMachineShare, `Opus em avisos de máquina: ${expectedMachine}/${expectedTotal} (${Number((100 * expectedMachine / expectedTotal).toFixed(1))}%) — meta: perto de 0 depois do #447`);
-    assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit/spawn conta como vazio`);
+    assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit conta como vazio`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
