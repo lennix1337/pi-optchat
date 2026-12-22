@@ -9,7 +9,7 @@ const SHELL_END = /^\[shell [^\]]+\]/;
 const WORKER = /^\[(?:[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
 const SHELL_END_ID = /^\[shell ([^\]]+)\]/;
 const WORKER_ID = /^\[(?:([0-9a-f]{8})\] |([\w-]+)\] Message from subagent)/;
-const WORKER_HEAD = /^\[[\w-]+\] ((?:Message from subagent(?: \(still running\))?|Connected agent message): )?/;
+const WORKER_HEAD = /^\[[\w-]+\] ((?:Message from subagent(?: \(still running\))?|Connected agent message|Watcher): )?/;
 const MACHINE = /^\[(?:OptChat[\] ]|gitwatch\]|optchat-reload-resume\])/;
 const MACHINE_TYPES = ['gitwatch', 'optchat-reload-resume'];
 

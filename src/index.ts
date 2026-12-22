@@ -41,7 +41,6 @@ import { QUOTA_FILE, quotaPlan, readQuotaState, routeBlock } from './quota-healt
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
-import { jobIdsOf } from './message-kind.ts';
 import { knownProviders, pickWakeRoute, queryLocalTriage } from './wake-route.ts';
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
@@ -514,8 +513,7 @@ export default function optchat(host: ExtensionAPI) {
       bundles.set(text, report.members);
       for (const key of [...bundles.keys()].slice(0, -BUNDLES_KEPT)) bundles.delete(key);
     }
-    const workers = (report.members ?? [report]).flatMap(carried => carried.runIds?.length ? carried.runIds : [jobIdsOf(carried.text, 'shell')[0] ?? 'unlinked']);
-    if (report.members || report.runIds) slack.reportedJobs(text, workers);
+    if (report.members || report.runIds) slack.reportedJobs(text, report.members ?? [report]);
     if (prompt) pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true, details: { count } }, { triggerTurn: true, deliverAs: 'steer' });
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };

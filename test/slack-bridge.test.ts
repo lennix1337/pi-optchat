@@ -1964,12 +1964,12 @@ test('a subagent report answers the Slack task that spawned it, and a job older 
     f.bridge.sawUserMessage(f.sent[0]!.text);
     f.bridge.toolEnded('spawn', 'Started: 3b809131, 4c91a242. Models: 3b809131 on haiku, 4c91a242 on haiku. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('Delegado.'));
-    f.bridge.reportedJobs(envelope('3b809131', 'done'), ['3b809131']);
+    f.bridge.reportedJobs(envelope('3b809131', 'done'), [{ text: envelope('3b809131', 'done'), runIds: ['3b809131'] }]);
     f.bridge.sawUserMessage(envelope('3b809131', 'done'));
     await f.bridge.runEnded(replies('Relatório recebido.'));
     assert.deepEqual(posts(f).at(-1), { text: 'Relatório recebido.', threadTs: '4.0', broadcast: true });
     f.advance(49 * 60 * 60_000);
-    f.bridge.reportedJobs(envelope('4c91a242', 'done'), ['4c91a242']);
+    f.bridge.reportedJobs(envelope('4c91a242', 'done'), [{ text: envelope('4c91a242', 'done'), runIds: ['4c91a242'] }]);
     f.bridge.sawUserMessage(envelope('4c91a242', 'done'));
     await f.bridge.runEnded(replies('Tarde demais.'));
     assert.equal(posts(f).length, 2);
@@ -2024,7 +2024,7 @@ test('a grouped report of subagents from two threads goes to the DM, not to one 
     f.bridge.toolEnded('spawn', 'Started: 4c91a242. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('B delegada.'));
     const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
-    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    f.bridge.reportedJobs(group, [{ text: group, runIds: ['3b809131', '4c91a242'] }]);
     f.bridge.sawUserMessage(group);
     await f.bridge.runEnded(replies('A e B prontos.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A e B prontos.', threadTs: null });
@@ -2039,7 +2039,7 @@ test('a grouped report with an unlinked subagent goes to the DM, and two turns o
     f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('A delegada.'));
     const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('aaaaaaaa', 'de fora')}`;
-    f.bridge.reportedJobs(group, ['3b809131', 'aaaaaaaa']);
+    f.bridge.reportedJobs(group, [{ text: group, runIds: ['3b809131', 'aaaaaaaa'] }]);
     f.bridge.sawUserMessage(group);
     await f.bridge.runEnded(replies('Dois relatórios.'));
     assert.deepEqual(posts(f).at(-1), { text: 'Dois relatórios.', threadTs: null }, 'a report no Slack task owns keeps the group out of the thread');
@@ -2049,7 +2049,7 @@ test('a grouped report with an unlinked subagent goes to the DM, and two turns o
     f.bridge.toolEnded('spawn', 'Started: 4c91a242. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('Segunda delegada.'));
     const both = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
-    f.bridge.reportedJobs(both, ['3b809131', '4c91a242']);
+    f.bridge.reportedJobs(both, [{ text: both, runIds: ['3b809131', '4c91a242'] }]);
     f.bridge.sawUserMessage(both);
     await f.bridge.runEnded(replies('Os dois da thread.'));
     assert.deepEqual(posts(f).at(-1), { text: 'Os dois da thread.', threadTs: '4.0', broadcast: true });
@@ -2077,7 +2077,7 @@ test('a report quoted inside a subagent report names no other worker', async () 
     f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('A delegada.'));
     const quoted = envelope('3b809131', `relatório colado:\n${envelope('deadbeef', 'de outro job')}\n[feedface] linha de log`);
-    f.bridge.reportedJobs(quoted, ['3b809131']);
+    f.bridge.reportedJobs(quoted, [{ text: quoted, runIds: ['3b809131'] }]);
     f.bridge.sawUserMessage(quoted);
     await f.bridge.runEnded(replies('A feito.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A feito.', threadTs: '4.0', broadcast: true });
@@ -2146,7 +2146,7 @@ test('a worker report without producer metadata is never sent to a thread, and m
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('Sem metadados.'));
     assert.deepEqual(posts(f).map(p => (p as { text: string }).text), ['A delegada.']);
-    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    f.bridge.reportedJobs(group, [{ text: group, runIds: ['3b809131', '4c91a242'] }]);
     for (let i = 0; i < 120; i++) f.bridge.reportedJobs(`outro ${i}`, []);
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('Com metadados.'));
@@ -2196,7 +2196,7 @@ test('a grouped report with a member that has no worker ID goes to the DM', asyn
     f.bridge.toolEnded('spawn', 'Started: 3b809131. Reports will arrive automatically.');
     await f.bridge.runEnded(replies('A delegada.'));
     const group = `${envelope('3b809131', 'A feito')}\n\n[quota] aviso`;
-    f.bridge.reportedJobs(group, ['3b809131', 'unlinked']);
+    f.bridge.reportedJobs(group, [{ text: envelope('3b809131', 'A feito'), runIds: ['3b809131'] }, { text: '[quota] aviso' }]);
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('Grupo misto.'));
     assert.deepEqual(posts(f).at(-1), { text: 'Grupo misto.', threadTs: null });
@@ -2237,7 +2237,7 @@ test('a grouped report with jobs of threads A and B, when A is already answered,
     await f.bridge.poll();
     f.bridge.sawUserMessage(f.sent.at(-1)!.text);
     const group = `${envelope('3b809131', 'A feito')}\n\n${envelope('4c91a242', 'B feito')}`;
-    f.bridge.reportedJobs(group, ['3b809131', '4c91a242']);
+    f.bridge.reportedJobs(group, [{ text: group, runIds: ['3b809131', '4c91a242'] }]);
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('A e B.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A e B.', threadTs: null });
@@ -2337,12 +2337,12 @@ test('a final subagent report without metadata, or a group opening with a notice
     assert.deepEqual(posts(f).at(-1), { text: 'B, com um relatório de A sem metadados.', threadTs: null });
 
     const group = `[quota] pausa\n\n${envelope('3b809131', 'A feito')}`;
-    f.bridge.reportedJobs(group, ['unlinked', '3b809131']);
+    f.bridge.reportedJobs(group, [{ text: '[quota] pausa' }, { text: envelope('3b809131', 'A feito'), runIds: ['3b809131'] }]);
     f.bridge.sawReportNotice(group);
     await f.bridge.runEnded(replies('Aviso e A.'));
     assert.deepEqual(posts(f).at(-1), { text: 'Aviso e A.', threadTs: null });
     const only = `[quota] pausa\n\n${envelope('3b809131', 'A de novo')}`;
-    f.bridge.reportedJobs(only, ['3b809131']);
+    f.bridge.reportedJobs(only, [{ text: only, runIds: ['3b809131'] }]);
     f.bridge.sawReportNotice(only);
     await f.bridge.runEnded(replies('A de volta.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0', broadcast: true }, 'a notice-first group is routed by the producer metadata');

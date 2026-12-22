@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { kindOf, workerWords } from './message-kind.ts';
+import { jobIdsOf, kindOf, workerWords } from './message-kind.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { slackSafe, shellOutcome } from './shell-digest.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
@@ -13,8 +13,8 @@ export const KEEP_MS = 48 * 60 * 60_000;
 
 /** Where he wrote an order, and its first words. */
 export interface Order { thread: string | null; channel: string | null; id?: string; ts?: string; threaded?: boolean; about?: string }
-/** A shell or subagent an order started. `ended`: he was told; `quiet`: a shell asked not to report every end. */
-export interface OrderJob { order: Order; at: number; label?: string; quiet?: true; ended?: number }
+/** A shell or subagent an order started. `end`: it ended, and the line that says so until an answer of his covers it; `ended`: he was told; `quiet`: a shell asked not to report every end. */
+export interface OrderJob { order: Order; at: number; label?: string; quiet?: true; end?: string; ended?: number }
 /** A card on Slack that is not closed for good, by its order's `ts`. `waiting`: the run ended, jobs of the order did not; `end`: its last text, until Slack takes it. */
 export interface SavedCard { channel: string; ts: string; order: Order; since: number; waiting?: true; end?: string }
 /** The order the chat works on, as one post that changes in place. `live`: its run has begun; `ended`: and is over; `extra`: what he wrote meanwhile; `at`: where the post is, once Slack took it. */
@@ -28,32 +28,34 @@ export function readOrders(dir: string): Orders {
 }
 export const saveOrders = (dir: string, orders: Orders): void => atomicWrite(join(dir, ORDERS), JSON.stringify(orders));
 
-/** The reports of one message, apart: the producer's IDs, in order, say where each begins. An alert folded with its shell's end leaves the end. */
-export function splitReports(text: string, ids: readonly string[]): { id?: string; text: string }[] {
-  const starts: { id: string; at: number }[] = [];
-  for (const id of ids) {
-    const head = new RegExp(`(?:^|\\n\\n)\\[(?:shell )?${id}\\]`, 'g');
-    head.lastIndex = starts.at(-1)?.at ?? 0;
-    const found = head.exec(text);
-    if (found) starts.push({ id, at: found.index + (found[0].startsWith('\n') ? 2 : 0) });
+/** A report as its producer sent it; `runIds`: the workers whose final words it carries. */
+export interface Reported { text: string; runIds?: readonly string[] }
+/** One report: the job it names, `linked` when that job has ended (or raised an alert) and its text is not just a message about it. */
+export interface ReportPart { text: string; id?: string; linked: boolean }
+/** Reads a report on its own: the workers of one spawn come apart, and an alert folded with its shell's end leaves the end. */
+export function readReport({ text, runIds = [] }: Reported): ReportPart[] {
+  if (runIds.length > 1) {
+    const starts: number[] = [];
+    for (const id of runIds) starts.push(text.startsWith(`[${id}] `) ? 0 : text.indexOf(`\n\n[${id}] `, starts.at(-1)) + 2);
+    return runIds.map((id, i) => ({ id, linked: true, text: text.slice(starts[i], starts[i + 1] && starts[i + 1]! - 2) }));
   }
-  if (!starts.length) return [{ text }];
-  return starts.map(({ id, at }, i) => {
-    const part = text.slice(at, starts[i + 1] ? starts[i + 1]!.at - 2 : undefined), end = part.lastIndexOf(`\n\n[shell ${id}] `);
-    return { id, text: end < 0 ? part : part.slice(end + 2) };
-  });
+  const [shell] = jobIdsOf(text, 'shell'), end = shell ? text.lastIndexOf(`\n\n[shell ${shell}] `) : -1, id = runIds[0] ?? shell;
+  return [{ id: id ?? jobIdsOf(text, 'worker')[0], linked: id !== undefined, text: end < 0 ? text : text.slice(end + 2) }];
 }
 
 const spoken = (ran: string) => ran.replace(/(\d+)m/, '$1 min').replace(/(\d+)(?:\.\d+)?s/, '$1 s');
 const oneLine = (text: string, max: number) => { const flat = text.replace(/\s+/g, ' ').trim(); return slackSafe(flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat); };
 const titled = (label: string | undefined) => label ? `*${oneLine(scrubSecrets(label), 80)}*` : 'o que rodava em segundo plano';
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-/** The order a line is about, quoted at its end. */
-export const quoted = (order: Order) => order.about ? ` (pedido: “${order.about}”)` : '';
+const quoted = (order: Order) => order.about ? ` (pedido: “${order.about}”)` : '';
 
+const WORKER_FAILED = /^\s*(?:Task error|Launch failed|failed):/;
 /** A background job's end as one line for the phone, never its command; undefined for news that is not an end (an alert, a worker's note). */
 export function endLine(text: string, label?: string): string | undefined {
-  if (kindOf(text) !== 'shell') return workerWords(text).note ? undefined : '🤖 *O agente* terminou';
+  if (kindOf(text) !== 'shell') {
+    const { note, body } = workerWords(text);
+    return note ? undefined : WORKER_FAILED.test(body) ? '❌ *O agente* parou com erro' : '🤖 *O agente* terminou';
+  }
   const shell = shellOutcome(text), what = titled(shell.label ?? label), ran = shell.ran ? ` ${shell.state === 'stopped' ? 'depois de' : 'em'} ${spoken(shell.ran)}` : '';
   if (shell.alert !== undefined) return undefined;
   if (shell.state === 'stopped') return `⏹️ ${capital(what)} foi parado${ran}`;
@@ -61,14 +63,32 @@ export function endLine(text: string, label?: string): string | undefined {
   const last = shell.output.findLast(line => line.trim());
   return `❌ ${capital(what)} falhou${ran}${last ? `: ${oneLine(scrubSecrets(last), 160)}` : ''}`;
 }
-/** What he reads for a shell the restart killed: nobody else will report its end. */
-export const lostLine = (job: OrderJob) => `⏹️ ${capital(titled(job.label))} parou no meio: o Pi reiniciou. Manda de novo se ainda precisar${quoted(job.order)}`;
+const CUT = 'o Pi reiniciou. Manda de novo se ainda precisar';
+/** The end of a shell the restart killed: nobody else will report it. */
+export const lostLine = (job: OrderJob) => `⏹️ ${capital(titled(job.label))} parou no meio: ${CUT}`;
+/** The ends of an order's jobs he was not told yet. */
+export const owed = ({ jobs }: Orders, order: Order): [string, OrderJob][] => Object.entries(jobs).filter(([, job]) => job.end && !job.ended && sameOrder(job.order, order));
+/** A shell with no title that went well: no news once he has an answer, or a line that says more. */
+export const plainEnd = (end: string) => end.startsWith('✅ O que');
+/** An end worth a post of its own: a failure, a shell with a title, one the restart killed. Any other waits for the order's last job. */
+export const worthTelling = (end: string) => /^(?:❌|✅ \*)/.test(end) || end.endsWith(CUT);
+/** Those ends as one post. `cut`: the restart stopped the order's own run too. */
+export function endsPost(order: Order, jobs: readonly OrderJob[], cut = false): string {
+  const named = jobs.filter(job => !plainEnd(job.end!)), lines = new Set((named.length ? named : jobs.slice(-1)).map(job => job.end!));
+  if (cut && ![...lines].some(line => line.endsWith(CUT))) lines.add(`⏹️ Parei no meio: ${CUT}`);
+  return `${[...lines].join('\n')}${quoted(order)}`;
+}
+/** How an order stands by the ends that no answer covered. */
+export function endedAs({ jobs }: Orders, order: Order): Outcome {
+  const ends = Object.values(jobs).flatMap(job => job.end && sameOrder(job.order, order) ? [job.end] : []);
+  return ends.some(end => end.startsWith('❌')) ? 'failed' : ends.some(end => end.startsWith('⏹️')) ? 'interrupted' : 'done';
+}
 
 const REPORT_CHARS = 3000;
 /** A worker's report as he reads it: one line that says what it is and how it ended, then its own words. */
 export function workerPost(text: string): string {
   const { note, body: words } = workerWords(withoutFullChat(text)), body = words.trim();
-  const head = note ? 'Recado do agente' : /^Task error:/.test(body) ? 'O agente parou com erro' : 'O agente terminou';
+  const head = note ? 'Recado do agente' : WORKER_FAILED.test(body) ? 'O agente parou com erro' : 'O agente terminou';
   return `🤖 *${head}:* ${body.length > REPORT_CHARS ? `${body.slice(0, REPORT_CHARS)}\n… (cortado)` : body}`;
 }
 
@@ -96,12 +116,13 @@ export function plainStep(tool: string, args: unknown): string {
 const took = (ms: number) => { const s = Math.floor(ms / 1000), m = Math.floor(s / 60); return s < 60 ? `${s} s` : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
 const several = (n: number, one: string) => n ? [`${n} ${one}${n === 1 ? '' : 's'}`] : [];
 /** What an order still has running, by title; what has none is counted, never shown as a command. */
-export function openJobs(orders: Orders, order: Order, except: ReadonlyMap<string, unknown> = new Map()): string {
-  const open = Object.entries(orders.jobs).filter(([id, job]) => !job.ended && !job.quiet && !except.has(id) && sameOrder(job.order, order));
+export function openJobs(orders: Orders, order: Order): string {
+  const open = Object.entries(orders.jobs).filter(([, job]) => !job.ended && !job.end && !job.quiet && sameOrder(job.order, order));
   const named = open.flatMap(([, job]) => job.label ? [oneLine(job.label, 50)] : []), agents = open.filter(([id]) => id.length === 8).length;
   return [...named.slice(0, 3), ...several(named.length - Math.min(named.length, 3), 'outro'), ...several(open.length - named.length - agents, 'comando'), ...several(agents, 'agente')].join(', ');
 }
-export const sameOrder = (a: Order, b: Order): boolean => a.channel === b.channel && a.thread === b.thread && a.ts === b.ts;
+export const orderKey = ({ channel, thread, ts }: Order) => [channel, thread, ts].join(' ');
+export const sameOrder = (a: Order, b: Order): boolean => orderKey(a) === orderKey(b);
 
 /** The open card: at most five short lines. Without a `step` the order still waits for its turn. */
 export function openCard({ order, since, now, step, jobs, extra }: { order: Order; since: number; now: number; step?: string; jobs: string; extra: readonly string[] }): string {
@@ -117,5 +138,3 @@ export function closedCard(how: Outcome, { order, ms, jobs }: { order: Order; ms
   const head = how === 'restart' ? '⏹️ *Interrompido* pelo reinício do Pi' : how === 'failed' ? `❌ *Falhou* depois de ${took(ms)}` : how === 'interrupted' ? `⏹️ *Interrompido* depois de ${took(ms)}` : `✅ *Respondido* em ${took(ms)}`;
   return `${head}${jobs ? `, falta terminar: ${jobs}` : ''} · ${order.about || 'seu pedido'}`;
 }
-/** What he reads for an order the restart cut and nothing took up again. */
-export const cutLine = (order: Order): string => `⏹️ Parei no meio: o Pi reiniciou. Manda de novo se ainda precisar${quoted(order)}`;
