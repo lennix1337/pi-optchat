@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { questionHold } from '../src/claim-check.ts';
 import { sendClaimGuard } from '../src/send-claim-guard.ts';
 
 const toolResult = (text: string) => ({ type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text }], timestamp: 0 } });
@@ -24,4 +25,28 @@ test('a claim the session output shows, a hedged one, and other tools pass', () 
 
 test('a merge the output never showed is refused on WhatsApp too', () => {
   assert.match(sendClaimGuard().check('whatsapp_send', { text: 'O #23 foi mesclado.' }, () => [] as never) ?? '', /"#23 mesclado"/);
+});
+
+test('a DM asking for free work is refused once in the run, and never again with the same words', () => {
+  const questions = questionHold(), guard = sendClaimGuard(questions), branch = () => [] as never;
+  const text = 'A tela nova passou nos testes. Abro o PR da tela nova?';
+  const refusal = guard.check('slack_send', { text, choices: ['Sim', 'Não'] }, branch) ?? '';
+  assert.match(refusal, /^Não enviado: .*"Abro o PR da tela nova\?".*Faça agora e conte o que fez.*deploy em produção.*preço.*anúncio.*Repetir o mesmo texto envia/);
+  assert.equal(guard.check('slack_send', { text }, branch), undefined);
+  assert.equal(guard.check('slack_send', { text: 'Posso abrir o PR da tela nova?' }, branch), undefined, 'other words, same run');
+  assert.deepEqual(questions.fresh(text), [], 'the final answer of the run is not held for it either');
+  questions.runEnded();
+  assert.equal(guard.check('slack_send', { text }, branch), undefined, 'same words, later run');
+});
+
+test('a DM with no question, one about what is his, and WhatsApp are not held for asking', () => {
+  const guard = sendClaimGuard(), branch = () => [] as never;
+  for (const text of ['A tela nova passou nos testes.', 'Ligo as 4 campanhas?', 'Faço o deploy da #30?']) assert.equal(guard.check('slack_send', { text }, branch), undefined, text);
+  assert.equal(guard.check('whatsapp_send', { text: 'Abro o PR da tela nova?' }, branch), undefined);
+});
+
+test('a DM with an unbacked claim and a free question gets both reasons in one refusal', () => {
+  const guard = sendClaimGuard(), branch = () => [] as never, text = 'O site está no ar. Abro o PR da tela nova?';
+  assert.match(guard.check('slack_send', { text }, branch) ?? '', /"no ar"[\s\S]*"Abro o PR da tela nova\?"/);
+  assert.equal(guard.check('slack_send', { text }, branch), undefined);
 });

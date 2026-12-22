@@ -145,10 +145,46 @@ export const UNCHECKED_ADMISSION = /\b(?:(?:ainda\s+)?n[ãa]o\s+(?:confirmei|ver
 /** A phrase in quotes is cited, not admitted (describing a check fired it). */
 export const withoutQuotes = (s: string): string => s.replace(/"[^"]*"|“[^”]*”|'[^']*'/gu, '');
 
-export const FREE_ACTION = /\b(?:(?:posso|pode|quer que eu|rodo|devo)\b[^?\n]{0,80}\b(?:merge\w*|push\w*|recarreg\w*|reload\w*|reinici\w*|restart\w*|public\w*|publish\w*|pr)|recarrego|reload|reinicio|restart)\b[^?\n]{0,60}\?/iu;
+const phrase = (...alternatives: string[]) => `(?<![\\p{L}\\p{N}_-])(?:${alternatives.join('|')})(?![\\p{L}\\p{N}_])`;
+const ASKS = new RegExp(phrase(String.raw`posso|devo|quer(?:es)?\s+que\s+eu`,
+  String.raw`(?<!(?<!\p{L})(?:[oa]|um|n[oa]|d[oa]|ao|cada|pr[óo]ximo|[úu]ltimo|esse|este)\s)(?:mesclo|merg(?:ei|e)?o|publico|abro|subo|troco|rodo|(?:re)?fa[çc]o|recarrego|reinicio|marco|sigo|continuo|(?:re)?gero|regenero|implemento|corrijo|aplico|investigo|mudo|deixo|crio|removo|atualizo|instalo|testo|valido|ajusto|come[çc]o|fecho|passo|coloco|ponho|empurro|monto|confiro|escrevo|delego|reverto|retomo|adapto|analiso)`), 'iu');
+const OPEN_OR_CHOICE = new RegExp(String.raw`(?:^|[:,;–—-])\s*(?:e\s+|ent[ãa]o\s+)?(?:como|onde|(?:(?:por|em|n?o|com|para)\s+)+qu[eê])(?!\p{L})|${phrase('ou|quais|qual|quem|quant[oa]s?')}`, 'iu');
+const HIS = new RegExp(String.raw`\$|\/\s?dia(?!\p{L})|\S@\S|--(?:force|admin|allow-rules|no-verify|skip-review)|` + phrase(
+  String.raw`pre[çc]os?|or[çc]amentos?|verbas?|tetos?|d[óo]lares|por\s+dia|(?<!sem\s)(?:pag(?:[oa]s?|ar|ue|amentos?)|gast(?:os?|ar|e))|cr[ée]ditos?|compr(?:[oae]|ar)|assin(?:[oe]|ar|aturas?)|cobr(?:o|ar)|(?<!por\s)cobran[çc]as?`,
+  String.raw`an[úu]ncios?|ads|campanhas?|conjuntos?|eventos?|criativos?|pixels?|convers(?:[ãa]o|[õo]es)|tr[áa]fego|paus(?:[oe]|ar)`,
+  String.raw`(?<!(?:recarreg\p{L}*|reload|reinici\p{L}*)[^?]*\spara\s)(?:(?:re)?lig(?:o|ar|ue)|(?:re)?ativ(?:[oe]|ar)|habilit(?:[oe]|ar))|libero|posso\s+liberar`,
+  String.raw`deploy\p{L}*|produ[çc][ãa]o|prod|(?:coloco|colocar|subo|subir)\s[^?]*\sno\s+ar`,
+  String.raw`apag\p{L}*|delet\p{L}*|exclu\p{L}*|descart\p{L}*|limp(?:[oe]|ar|eza)|drop`,
+  String.raw`senhas?|tokens?|chaves?|credencia\p{L}*|secrets?|segredos?|logins?|entr(?:o|ar)\s+n[oa]|suas?\s+contas?|cart[ãa]o|termos|acessos?|permiss\p{L}*`,
+  String.raw`clientes?|grupos?|mensage\p{L}*|(?<!te\s)(?:mand|envi|encaminh|convid|pergunt)(?:[oe]|ar)(?!\s+[oa]s?\s+(?:branch|commit|PR)s?(?!\p{L}))|respond\p{L}*|avis(?:e|ar)|fal(?:[oe]|ar)\s+com`,
+  String.raw`force|for[çc](?:[oe]|ar)|mesmo\s+(?:assim|com)|ignorando|vermelh[oa]s?|autoriz\p{L}*|com\s+voc[êe]\s+\p{L}+ndo|processos?`), 'iu');
+const OWN_SUBJECT = /(?<!\p{L})[oa]s?\s+(?!(?:duas|dois|tr[êe]s|\d)(?![\p{L}\d.]))[\p{L}\d]|#\d/iu;
+const POINTS_BACK = new RegExp(phrase('isso|isto'), 'iu');
 
+/**
+ * Questions that ask leave for work already the agent's (22/12: the check that named merge, push and reload caught 10 of the 188 questions of 11 days).
+ * Left out: open questions, choices, and whatever touches what stays his (HIS: money, prices and ads, turning on, deploys, deletion,
+ * credentials, other people, passing over a check). One with no subject of its own ("Mesclo?", "Faço isso agora?") is judged, and
+ * returned, with the two sentences before it.
+ */
 export function freeActionQuestions(reply: string): string[] {
-  return sentences(withoutQuotes(reply)).filter(s => FREE_ACTION.test(s));
+  if (!reply.includes('?')) return [];
+  return sentences(withoutQuotes(reply)).flatMap((s, i, all) => {
+    if (!/\?[\s*_)\]]*$/u.test(s) || !ASKS.test(s) || OPEN_OR_CHOICE.test(s)) return [];
+    const asked = POINTS_BACK.test(s) || !OWN_SUBJECT.test(s) ? all.slice(Math.max(0, i - 2), i + 1).join(' ') : s;
+    return HIS.test(asked) ? [] : [asked];
+  });
+}
+
+/** Holds a free question once: one hold per run whatever the words, and never the same words again in this session. */
+export function questionHold() {
+  const asked = new Set<string>();
+  let spent = false;
+  return {
+    fresh: (text: string) => spent ? [] : freeActionQuestions(text).filter(q => !asked.has(q)),
+    held(questions: readonly string[]) { for (const q of questions) { asked.add(q); spent = true; } },
+    runEnded() { spent = false; },
+  };
 }
 
 export function uncheckedAdmissions(reply: string): string[] {
@@ -190,7 +226,7 @@ export function claimRetryText(claims: readonly string[], admissions: readonly s
   if (admissions.length) parts.push(`Your reply admits not having checked: ${admissions.map(a => `"${a}"`).join(' ')} You always have a way to check (operator, 18/11): make the tool call for each one now, in this round. Writing "not verified" again without a call is not an answer; keep it only for what needs something only the operator holds, and name that thing.`);
   if (causes.length) parts.push(`Your reply gives up on a cause: ${causes.map(a => `"${a}"`).join(' ')} Take one more cheap step before sending (read the failing log, run the narrowest test, diff against the last good state) and report what it showed, or ship the diagnostic that would answer it.`);
   if (utc.length) parts.push(`Your reply gives a time in UTC: ${utc.map(a => `"${a}"`).join(' ')} The operator reads Brasília time (UTC-3): convert every time and write it as HH:MM, without Z.`);
-  if (freeActions.length) parts.push(`Your reply asks permission for a free action: ${freeActions.map(a => `"${a}"`).join(' ')} Do the action now (it is free) or drop the question. Ask permission only for the operator's reserved actions: production deploy, spending, messages to third parties, account or credential changes, force-push, destructive data deletion, or stopping processes that are not yours or are in use by someone else.`);
+  if (freeActions.length) parts.push(`Your reply asks permission: ${freeActions.map(a => `"${a}"`).join(' ')} The operator's order is the approval for what it names, and these are free without one: Git, pull requests, merges with green checks, fixes, tests, drafts, his own pages and the next step of a task he already gave. Do the action now and report it as done, or drop the question; do not ask again in other words. Only this stays his: production deploy of a client system, spending, prices, ads, messages to other people, account or credential changes, force-push, deleting what cannot be recovered, or stopping processes that are not yours or are in use by someone else. If your question is about one of these, send it as it is.`);
   if (promises.length) parts.push(`Your reply promises later work with nothing in this run to keep it: ${promises.map(a => `"${a}"`).join(' ')} The run ends with this reply, so do it now and keep working until it is done: a request with no deadline is for now, never a commitment with a due time. Only if it waits on an outside event (a build or CI still running, the operator's own test) or the operator asked for later, start the background job that delivers it or record it with the commitments tool (due + probe), then say that; otherwise drop the promise.`);
   if (claims.length || admissions.length || causes.length || utc.length) parts.push('Before it reaches the operator, check each one with a read-only tool (test run, gh, curl, git log) and correct the reply' +
     (admissions.length ? '' : '. Make the checking call now, in this round; "not verified" is kept only for what needs something only the operator holds, naming that thing') +
