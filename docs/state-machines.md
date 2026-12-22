@@ -371,6 +371,7 @@ Findings:
 ## 29. PR watch, morning summary, scoreboard — `src/slack-reports.ts:79,163,219`
 
 Per day: `slack-daily.json` holds the day already claimed; the claim is written *before* posting (a crash must not post twice).
+The brief goes out first; the full summary is written to `morning-full.md` after it, so a slow or failed source never holds the brief.
 PR watch keeps `slack-prs.json` (`sig`, `seen`), with cleanup after `PR_KEEP_MS`. Three intervals, cleared on shutdown.
 Findings:
 - P3 (catalogued). At-most-once by design: a post that fails after the claim is not retried that day. A warning is logged

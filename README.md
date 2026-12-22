@@ -65,7 +65,8 @@ It runs inside ordinary Pi, without a Pi runtime fork or separate launcher.
 | **Crew (manager mode)** | Off by default. The main agent decides, plans and reviews; `spawn` with a `kind` (`code`, `mechanical`, `hard`, `plan`) starts a worker on that tier of the main model's own family, so it spends the same quota. Each worker gets a contract plus its project's charter, capped memory and run tree from the `crew` store, not the whole chat; briefs share a fixed cacheable prefix with the contract last, `tell` resumes a finished worker, and a reminder appears after N execution calls in one turn. When an account's quota runs out, workers and reports on it pause and wait instead of failing one after another. [Settings](#settings) |
 | **Commitments** | Promises to the operator and what waits on him, shown every turn until closed with evidence; linked PRs, worker runs and reloads write their own progress. |
 | **Machine and situation sense** | Samples CPU and memory per process owner, attributes load to the trees OptChat started, lowers only those when the PC is saturated and you are at the keyboard, and alerts once per episode (`machine` tool). At turn start, a short situation block appears only when something changed: a reboot or crash, Docker stopped, an account crossing 50/80/95/100% of quota with its reset time, GitHub unreachable. |
-| **Quota tracking** | Every 5 minutes, from the existing quota cache (no extra provider calls), each account's 5 h and 7 d use and reset time go to `quota-history.jsonl`; `/cota`, the Slack `cota` command and the 07:00 summary show them in local time with the API-equivalent cost per 1% and a week-over-week comparison, read from an incremental per-minute aggregate instead of the full usage log. |
+| **Morning brief** | At 07:00 a DM of at most 900 characters: the sales from the [mission](#mission)'s `Numbers:` command, what became of your last requests, and at most one recent decision, with its buttons when it has ready answers. Production, PC and quotas appear only when something is broken. The compactor model writes it; a text that is too long or has a number the records do not is thrown away, and after two tries you get the money line and counts. The full summary stays in `morning-full.md`, which the agent reads when you ask for more. |
+| **Quota tracking** | Every 5 minutes, from the existing quota cache (no extra provider calls), each account's 5 h and 7 d use and reset time go to `quota-history.jsonl`; `/cota`, the Slack `cota` command and the full morning summary show them in local time with the API-equivalent cost per 1% and a week-over-week comparison, read from an incremental per-minute aggregate instead of the full usage log. |
 | **Native Windows** | Named-pipe profile locks and connected windows, Windows-safe storage, and Pi 1.2 runtime compatibility tests alongside the offline suite. No WSL required. |
 
 This remains a **TypeScript Pi extension**; OptMem is the separate Rust companion. Provider requests consume your existing credentials and quota. Recovery is conservative, not exactly-once execution, a sandbox, or a guarantee against process crashes.
@@ -190,10 +191,10 @@ The `ideas` tool keeps an append-only `ideas.jsonl` board in the profile directo
 
 - `add`: record a proposed idea (`title` <= 120 chars, measurable `why` <= 300 chars, `repo` as `owner/name` or `""`, `effort` `S`/`M`/`L`).
 - `list`: list ideas with stable per-day `#N` numbers, optionally filtered by `status` or `day`.
-- `approve`: approve a day's numbered proposals (`day` + `numbers`, e.g. `[1, 4, 7]`) as picked from the morning DM.
+- `approve`: approve a day's numbered proposals (`day` + `numbers`, e.g. `[1, 4, 7]`) as picked from the full morning summary.
 - `update`: transition an idea by `id` (`proposed`, `approved`, `doing`, `done`, `dropped`) with optional `worker`, `pr`, and `note`; `doing` requires `worker` and `done` requires a GitHub PR or commit URL in `pr`.
 
-When enabled in the profile's `config.json`, the morning DM includes **Ideias de ontem** (yesterday's proposed ideas capped at 30, plus active/done/stale counts) and the heartbeat receives the board state with WAKE triggers for approved ideas not yet dispatched, `doing` ideas silent past `staleHours`, and days below `dailyTarget` between 08:00 and 22:00 local time:
+When enabled in the profile's `config.json`, the full morning summary (`morning-full.md`) includes **Ideias de ontem** (yesterday's proposed ideas capped at 30, plus active/done/stale counts) and the heartbeat receives the board state with WAKE triggers for approved ideas not yet dispatched, `doing` ideas silent past `staleHours`, and days below `dailyTarget` between 08:00 and 22:00 local time:
 
 ```json
 "ideas": {
@@ -574,6 +575,7 @@ Profile data lives in `~/.optchat/profiles/<name>/` (override the root with `OPT
 | `AGENTS.md` | Profile instructions |
 | `SELF.md` | What the agent knows about itself (its accounts, logins, machines and duties), kept by the agent; 6 KB at most |
 | `mission.md` | What the automatic turns work on until it is reached (see [Mission](#mission)) |
+| `morning-full.md` | Today's 07:00 brief as it was sent and the full summary behind it |
 | `config.json` | Compactor and subagent models, their per-provider fallbacks, settings |
 | `pending-inputs.json`, `pending-reports.json` | Recovery journals |
 | `runs/` | Subagent sessions and run metadata |
