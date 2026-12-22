@@ -76,6 +76,13 @@ test('only a recent decision is a decision, and only what is broken now is broke
   assert.match((await briefFacts(dir, NOW, NIGHT)).broken[1]!, /^🔴 Cota: .*esgotadas; a primeira volta 10\/12 09:00/u);
 }));
 
+test('of two recent decisions he is asked the one that is due first', () => withTempDir('brief-', async dir => {
+  const waits = (text: string, hours: number) => addCommitment(dir, { text, source: '1', owner: 'operator', due: new Date(NOW + hours * HOUR).toISOString() }, NOW - HOUR);
+  waits('Aprovar a arte da campanha', 5);
+  waits('Escolher o nome do curso', 5 * 24);
+  assert.equal((await briefFacts(dir, NOW, NIGHT)).decision?.text, 'Aprovar a arte da campanha');
+}));
+
 test('unreadable commitments leave the counts out, not the brief', () => withTempDir('brief-', async dir => {
   writeFileSync(join(dir, 'commitments.json'), '{');
   assert.equal((await briefFacts(dir, NOW, NIGHT)).done, 0);
@@ -106,7 +113,11 @@ test('a text goes out only when it is short, opens with the money and has no num
   assert.match(briefProblem(`${GOOD}\n- a\n- b\n- c`, f)!, /bullets/);
   assert.match(briefProblem(`${GOOD}\nPosso seguir?`, f)!, /question/, 'nothing waits on him, so nothing is asked');
   assert.match(briefProblem('**Tudo certo.**\n- A foto da capa foi trocada.', f)!, /money/);
-  assert.equal(briefProblem(`${GOOD}\nReligo o anúncio?`, facts({ decision: { text: 'Religar' } })), undefined);
+  const asks = facts({ decision: { text: 'Religar' } });
+  assert.equal(briefProblem(`${GOOD}\nReligo o anúncio?`, asks), undefined);
+  assert.match(briefProblem(GOOD, asks)!, /<decision>/, 'what waits on him is always asked');
+  assert.match(briefProblem(`${GOOD}\nReligo o anúncio? Hoje?`, asks)!, /<decision>/);
+  assert.match(briefProblem(' ', facts({ numbers: undefined }))!, /empty/);
 });
 
 test('the model gets a second chance after a bad text, an error or a hang; then the version without a model goes out', async () => {

@@ -289,23 +289,25 @@ export class DailySummary {
     const canPost = this.options.canPost ?? ((o: ReportOwner) => existsSync(join(o.dir, 'assistant.json')));
     if (!owner || !canPost(owner) || minutes < hh! * 60 + mm! || local.getHours() >= (this.options.until ?? 12)) return false;
     if (this.scanning) return false;
-    const today = localDate(now), file = join(owner.dir, DAILY);
-    try { if ((JSON.parse(readFileSync(file, 'utf8')) as { date?: string }).date === today) return false; } catch {   }
+    const today = localDate(now), file = join(owner.dir, DAILY), claimed = () => readJsonOr<{ date?: string }>(file, {}).date === today;
+    if (claimed()) return false;
     this.scanning = true;
     try {
-      atomicWrite(file, JSON.stringify({ date: today }));
       const source = this.options.brief?.(), facts = await briefFacts(owner.dir, now, source?.chat, this.approvals());
-      const brief = await writeBrief(facts, source?.ask), choices = facts.decision?.choices;
+      const brief = await writeBrief(facts, source?.ask), choices = facts.decision?.choices, record = join(owner.dir, FULL_BRIEF_FILE), read = `# ${today}\n\nThe brief he got:\n\n${brief}\n`;
+      if (this.owner()?.dir !== owner.dir || claimed()) return false;
+      atomicWrite(file, JSON.stringify({ date: today }));
       const sent = await this.post(brief, null, `brief:${today}`, choices && choices.length > 1 && brief.includes('?') ? choices : undefined);
       const ts = (sent as { ts?: unknown } | undefined)?.ts;
       atomicWrite(file, JSON.stringify({ date: today, sentAt: (this.options.now ?? Date.now)(), ...(typeof ts === 'string' ? { ts } : {}) }));
+      atomicWrite(record, read);
       const remote = await assistantInputs(owner, today, this.options.request ?? defaultRequest);
       const github = await githubInputs(this.options.gh ?? defaultGh, now);
       const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
       const shares = await sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now);
       const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
         approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) });
-      atomicWrite(join(owner.dir, FULL_BRIEF_FILE), `# ${today}\n\nThe brief he got:\n\n${brief}\n\nThe full summary, which he did not get:\n\n${full}\n`);
+      atomicWrite(record, `${read}\nThe full summary, which he did not get:\n\n${full}\n`);
       return true;
     } finally { this.scanning = false; }
   }

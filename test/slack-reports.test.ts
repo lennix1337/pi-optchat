@@ -99,7 +99,10 @@ test('the morning brief posts once a day between 07:00 and noon; work done, what
     assert.deepEqual(readDay(dir, now - 86_400_000).map(e => e.line), ['Corrigi o EPERM do teste']);
     const r = recorder();
     const paths: string[] = [];
+    let early: string | undefined;
+    writeFileSync(join(dir, 'morning-full.md'), '# 2026-10-28\n\nontem');
     const request = async (_o: unknown, path: string, body?: unknown) => {
+      early ??= full(dir);
       paths.push(`${path}${body ? ' POST' : ''}`);
       if (path === '/v1/briefing') return { localDate: body ? '2026-10-29' : '2026-10-28', sources: [{ sourceId: 'pessoal:mail', state: 'partial' }],
         items: [{ section: 'agenda', title: 'Reunião 10h', urgency: 'normal' }, { section: 'messages', title: 'VISITA 30/10', urgency: 'urgent' }, { section: 'messages', title: 'newsletter', urgency: 'low' }] };
@@ -118,8 +121,9 @@ test('the morning brief posts once a day between 07:00 and noon; work done, what
     assert.equal(record.ts, '1793.1', "and Slack's message id");
     assert.deepEqual(paths, ['/v1/briefing', '/v1/briefing POST', '/v1/tasks?limit=50'], "yesterday's briefing is refreshed first");
     assert.deepEqual(r.posts, [{ text: '☀️ Bom dia.\n• Nas últimas 24 horas: 1 esperando você\nNão consegui resumir a noite agora: manda *resumo* que eu mostro.', channel: null, topic: 'brief:2026-10-29' }], 'he gets the short text, with no tick for what is fine');
+    assert.equal(early, `# 2026-10-29\n\nThe brief he got:\n\n${r.posts[0]!.text}\n`, 'he may answer before the slow sources are read');
     const text = full(dir);
-    assert.ok(text.includes(r.posts[0]!.text), 'the file opens with what he read');
+    assert.ok(text.startsWith(early.trimEnd()), 'the file opens with what he read');
     for (const part of ['#harness (1)', 'Corrigi o EPERM do teste', '1 aprovação(ões) pendente(s)', 'Pergunta minha: Qual conta usar?', 'Reunião 10h', 'VISITA 30/10', 'pessoal:mail partial', '*Pode dar problema hoje*', '*Este PC*\n\u2022 \u2705 PC: disco C: \u00b7 122 GB livres de 1023 GB', '❌ CI vermelha há 5 h: <https://github.com/o/pi-optchat/pull/9|pi-optchat#9> Quebrado'])
       assert.ok(text.includes(part), `missing ${part}`);
     assert.ok(!text.includes('newsletter') && !text.includes('Aprovação pendente'));
@@ -402,7 +406,25 @@ test('a decision with ready answers goes out with its buttons, and only when the
       return r.posts;
     };
     assert.deepEqual(await morning('**Nada vendido.**\nReligo o anúncio?'), [{ text: '☀️ Bom dia. **Nada vendido.**\nReligo o anúncio?', channel: null, topic: 'brief:2026-10-29', choices: ['Religa', 'Espera'] }]);
-    assert.equal((await morning('**Nada vendido.**'))[0]!.choices, undefined);
+    const [silent] = await morning('**Nada vendido.**');
+    assert.match(silent!.text, /1 esperando você/, 'a text that forgets the decision never goes out');
+    assert.equal(silent!.choices, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a reload while the brief is written leaves the day to the next session, and only one of two sessions posts', async () => {
+  const dir = temp(), now = new Date(2026, 9, 29, 7, 1).getTime(), r = recorder(), offline = async () => { throw new Error('offline'); };
+  try {
+    const session = (during: () => unknown = () => {}) => {
+      let owner: { dir: string; name: string } | undefined = { dir, name: 'p' };
+      return { stop: () => { owner = undefined; }, daily: new DailySummary(() => owner, r.post, new PrWatch(() => undefined, r.post), () => 0, { now: () => now, canPost: () => true, sessionsDir: join(dir, 'none'), interventionScoreboard: async () => '', request: offline, gh: offline,
+        brief: () => ({ chat: { root: [], isHidden: () => false }, ask: async () => { await during(); return '**Tudo certo.**'; } }) }) };
+    };
+    const reloaded = session(() => reloaded.stop());
+    assert.equal(await reloaded.daily.maybePost(), false);
+    assert.deepEqual([r.posts.length, existsSync(join(dir, 'slack-daily.json'))], [0, false]);
+    assert.equal(await session(() => session().daily.maybePost()).daily.maybePost(), false, 'the other one was faster');
+    assert.equal(r.posts.length, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

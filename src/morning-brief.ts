@@ -16,7 +16,7 @@ import { textContent } from './transcript.ts';
 
 /** The most the operator reads at 07:00; everything else is in the full summary, one question away. */
 export const BRIEF_MAX = 900;
-/** Today's brief and, under it, the full summary: what the agent opens when he asks about the brief or wants more. */
+/** The latest brief and, under it, the full summary: what the agent opens when he asks about the brief or wants more. */
 export const FULL_BRIEF_FILE = 'morning-full.md';
 /** How long each of the model's two tries may take. */
 export const BRIEF_TIMEOUT_MS = 20_000;
@@ -37,7 +37,7 @@ export interface BriefFacts {
   done: number;
   stuck: number;
   approvals: number;
-  /** The one thing that waits on him, only while it is recent. */
+  /** The most urgent thing that waits on him, only while it is recent. */
   decision?: WaitingItem;
   /** Red lines of production, this PC and the quotas; empty when all is well. */
   broken: string[];
@@ -71,7 +71,7 @@ export async function briefFacts(dir: string, now: number, chat: Chat = { root: 
   const story = storyOf(chat, now), since = story.findLast(said => said.his)?.at;
   let items: Commitment[] = [];
   try { items = readCommitments(dir); } catch {   }
-  const decision = stillWaiting(waitingItems(items.filter(item => now - Date.parse(item.createdAt) < 2 * DAY_MS), now), readWatch(dir)).at(-1);
+  const decision = stillWaiting(waitingItems(items.filter(item => now - Date.parse(item.createdAt) < 2 * DAY_MS), now), readWatch(dir))[0];
   const red = (file?: string) => healthLines(readHealth(dir, file), now).filter(line => line.startsWith('🔴'));
   return { now, ...numbers ? { numbers } : {}, story, ...since === undefined ? {} : { since }, results: mission?.results.slice(-6) ?? [], approvals,
     done: items.filter(item => item.status === 'done' && Date.parse(item.updatedAt) >= (since ?? now - DAY_MS)).length, stuck: summaryLines(items, now).attention.length,
@@ -131,12 +131,13 @@ const invented = (text: string, source: string) => [...new Set(CHECKED.flatMap(k
 
 /** Why a text of the model cannot go out, or undefined when it can. Its numbers must be in the facts, cents aside: an amount as an amount, a count of sales as a count of sales. */
 export function briefProblem(text: string, facts: BriefFacts): string | undefined {
-  const wrong = invented(text, factsText(facts)), length = GREETING.length + text.length;
+  if (!text.trim()) return 'it is empty';
+  const wrong = invented(text, factsText(facts)), length = GREETING.length + text.length, asks = (text.match(/\?/g) ?? []).length;
   if (length > BRIEF_MAX) return `it has ${length} characters and the limit is ${BRIEF_MAX}`;
   if (/#\d{5,}/.test(text)) return 'it shows an internal id';
   if (wrong.length) return `these numbers are not in the input: ${wrong.join(', ')}`;
   if ((text.match(/^\s*[-•*] /gm) ?? []).length > BULLETS) return `it has more than ${BULLETS} bullets`;
-  if ((text.match(/\?/g) ?? []).length > (facts.decision ? 1 : 0)) return facts.decision ? 'it asks more than one question' : 'it asks a question and nothing waits on him';
+  if (asks !== (facts.decision ? 1 : 0)) return facts.decision ? 'it must end with exactly one question, the one in <decision>' : 'it asks a question and nothing waits on him';
   if (facts.numbers && !/^\*\*?[^*\n]*(?:R\$|vend)/i.test(text)) return 'it does not open with the money in bold';
   return undefined;
 }
@@ -175,5 +176,5 @@ export function briefWriter(registry: ModelRegistry, choice: ModelChoice, usage:
 /** What every turn is told about the brief: the agent did not write it and does not see it in the chat. Empty before the first one. */
 export function briefNote(dir: string): string {
   const file = join(dir, FULL_BRIEF_FILE);
-  return existsSync(file) ? `Every morning at 07:00 he gets a short brief in his DM, which another call writes and which is not in your memory. ${file} holds today's: the brief as he read it and the full summary behind it (what closed, production, PC, quotas, PRs, agenda, costs). Read it when he answers something you did not ask, asks about the brief or wants more.` : '';
+  return existsSync(file) ? `Every morning at 07:00 he gets a short brief in his DM, which another call writes and which is not in your memory. ${file} holds the latest, with its date on the first line: the brief as he read it and the full summary behind it (what closed, production, PC, quotas, PRs, agenda, costs). Read it when he answers something you did not ask, asks about the brief or wants more.` : '';
 }
