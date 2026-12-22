@@ -35,7 +35,6 @@ test('his last words skip notices, what other agents wrote and hidden messages',
 });
 
 type Options = { answer?: string | (() => Promise<string>); run?: (command: string, args: string[]) => Promise<Buffer>; input?: string[]; found?: boolean; limitMs?: number };
-/** `registerLook` on a fake model that answers `answer`, and an ffmpeg that sees a 12 s vertical video with no cut speech. */
 function looker(dir: string, options: Options = {}) {
   const calls: { systemPrompt: string; content: { type: string; text?: string; mimeType?: string }[] }[] = [], answer = options.answer ?? 'OK';
   const { pi, fire } = hookedPi();

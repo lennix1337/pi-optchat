@@ -70,14 +70,12 @@ export function lastWords(root: readonly Entry[], hidden: (i: number) => boolean
 }
 
 const inputOf = (event: { input?: object }) => (event.input ?? {}) as { files?: unknown; text?: unknown };
-/** The files of a `slack_send` that he will see rather than read. */
 const mediaOf = (event: { toolName: string; input?: object }): string[] => {
   const files = event.toolName === 'slack_send' ? inputOf(event).files : undefined;
   return Array.isArray(files) ? files.filter((file): file is string => typeof file === 'string' && MEDIA.test(extname(file).toLowerCase())) : [];
 };
 const picture = (data: string, mimeType: string): ImageContent => ({ type: 'image', data, mimeType });
 
-/** What can be seen and measured of one file; undefined when neither can. */
 async function measure(path: string, bytes: Buffer, run: Run, signal: AbortSignal): Promise<{ fact: string; image?: ImageContent } | undefined> {
   const type = extname(path).toLowerCase();
   if (type === '.pdf') return { fact: pdfFact(bytes) };
@@ -96,7 +94,6 @@ async function measure(path: string, bytes: Buffer, run: Run, signal: AbortSigna
   return { fact: `vídeo ${size?.width}x${size?.height}, ${Math.round(seconds)} s; ${sound}`, image: picture(sheet.toString('base64'), 'image/jpeg') };
 }
 
-/** One call over all the new files of a send; the defects he would send back, none for OK. */
 async function look(files: { path: string; bytes: Buffer }[], text: string, owner: LookOwner, registry: ModelRegistry, run: Run, signal: AbortSignal): Promise<string[]> {
   const seen = (await Promise.all(files.map(async file => ({ name: basename(file.path), ...await measure(file.path, file.bytes, run, signal) })))).filter(file => file.fact);
   if (!seen.length) throw new Error('nothing to look at');
