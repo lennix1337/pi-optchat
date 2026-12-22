@@ -9,7 +9,7 @@ import { createAssistantServer } from '../assistant/src/http/server.ts';
 import { classify, registerWorkTracker, WorkTracker } from '../src/work-tracker.ts';
 import { budgetNote } from '../src/slack-policy.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
-import { hookedPi } from './support.ts';
+import { hookedPi, writeAreas } from './support.ts';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
 import type { ShellJob } from '../src/shells.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -19,6 +19,7 @@ const answer = (text: string, stopReason = 'stop') => [{ role: 'assistant', cont
 
 async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'work-tracker-'));
+  writeAreas(dir);
   const store = new TaskStore(join(dir, 'db'), 'p');
   const server = createAssistantServer({ store, token: 'secret', profileId: 'p' });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -59,7 +60,7 @@ test('the project rides on the channel: a project Slack channel at once, a run a
     f.tracker.runEnded([{ role: 'assistant', content: [{ type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }, ...answer('Arrumei.')] as unknown as AgentMessage[]);
     await f.tracker.idle();
     const channels = f.store.events(0, 100).map(e => e.event.channelId);
-    assert.deepEqual(channels, ['Slack #dentai \u00b7 dentai', 'Slack #dentai \u00b7 dentai', 'Slack #dentai \u00b7 dentai', 'OptChat', 'OptChat', 'OptChat \u00b7 harness']);
+    assert.deepEqual(channels, ['Slack #dentai \u00b7 Dara', 'Slack #dentai \u00b7 Dara', 'Slack #dentai \u00b7 Dara', 'OptChat', 'OptChat', 'OptChat \u00b7 Forja']);
   } finally { await f.close(); }
 });
 

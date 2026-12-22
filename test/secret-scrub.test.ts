@@ -7,6 +7,7 @@ import { scrubSecrets } from '../src/secret-scrub.ts';
 import { Memory, type Compression } from '../src/memory.ts';
 import { FileStore } from '../src/store.ts';
 import { Crew } from '../src/crew.ts';
+import { writeAreas } from './support.ts';
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-scrub-'));
@@ -112,20 +113,21 @@ test('FileStore.append scrubs echo entries directly', async () => {
 
 test('Crew scrubs specialist memory writes, proposals, and worker run digests', async () => {
   await withTempDir(async dir => {
-    const crew = new Crew(dir);
+    writeAreas(dir);
+    const crew = new Crew(join(dir, 'crew'));
     const sk = 'sk-proj-AbCdEf123456GhIjKl789012MnOpQr345678StUvWx';
     const akia = 'AKIAIOSFODNN7EXAMPLE';
     const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
     const commit = 'a3f5b8c9d1e2f4a6b7c8d9e0f1a2b3c4d5e6f7a8';
 
     crew.propose('harness', 'run-1', `Keep ${sk} out; commit ${commit}`);
-    const pendingRaw = readFileSync(join(dir, 'pending.json'), 'utf8');
+    const pendingRaw = readFileSync(join(crew.dir, 'pending.json'), 'utf8');
     assert.doesNotMatch(pendingRaw, new RegExp(sk));
     assert.match(pendingRaw, /\[segredo:api_key\]/);
     assert.match(pendingRaw, new RegExp(commit));
 
     crew.write('harness', 'memory', `AWS=${akia}\nCommit=${commit}\n`);
-    const memoryMd = readFileSync(join(dir, 'harness', 'memory.md'), 'utf8');
+    const memoryMd = readFileSync(join(crew.dir, 'harness', 'memory.md'), 'utf8');
     assert.doesNotMatch(memoryMd, new RegExp(akia));
     assert.match(memoryMd, /\[segredo:aws\]/);
     assert.match(memoryMd, new RegExp(commit));
