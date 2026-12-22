@@ -67,10 +67,21 @@ test('one blip is not an outage; the second failure alerts once, staying down is
   const down = advance(state, bad, T0 + 300_000);
   assert.deepEqual(down.map(t => [t.kind, t.text]), [['down', '🔴 API DentAI com problema às 19:05: HTTP 502 (2 checagens seguidas)']]);
   assert.deepEqual(advance(state, bad, T0 + 600_000), [], 'still down: no repeat');
-  assert.deepEqual(healthLines(state), ['🔴 API DentAI: HTTP 502 desde 19:05']);
+  assert.deepEqual(healthLines(state, T0), ['🔴 API DentAI: HTTP 502 desde 19:05']);
   const up = advance(state, good, T0 + 900_000);
   assert.deepEqual(up.map(t => [t.kind, t.text]), [['recovered', '✅ API DentAI voltou às 19:15 (fora desde 19:05; 120 ms)']]);
-  assert.deepEqual(healthLines(state), ['✅ API DentAI (120 ms)']);
+  assert.deepEqual(healthLines(state, T0), ['✅ API DentAI (120 ms)']);
+});
+
+test('a reading nobody repeated for 36 hours is shown as old, neither healthy nor broken', () => {
+  const state: HealthState = {}, HOUR = 3_600_000;
+  const round = (at: number) => advance(state, new Map([['PC: disco X:', { ok: true, ms: 0, detail: '80 GB livres' }], ['PC: backup', { ok: false, ms: 0, problem: 'não roda' }]]), at);
+  round(T0); round(T0 + HOUR);
+  assert.deepEqual(healthLines(state, T0 + 30 * HOUR), ['✅ PC: disco X: · 80 GB livres', '🔴 PC: backup: não roda desde 20:00']);
+  assert.deepEqual(healthLines(state, T0 + 40 * HOUR), ['⚪ PC: disco X:: sem leitura desde 30/10 20:00', '⚪ PC: backup: sem leitura desde 30/10 20:00']);
+  for (let at = T0 + HOUR; at <= T0 + 40 * HOUR; at += HOUR) round(at);
+  assert.deepEqual(healthLines(state, T0 + 40 * HOUR), ['✅ PC: disco X: · 80 GB livres', '🔴 PC: backup: não roda desde 20:00'], 'a long outage still measured stays red');
+  assert.deepEqual(healthLines({ 'PC: disco C:': { failures: 0, down: false, since: T0, ms: 0, lastOk: T0 } }, T0 + 40 * HOUR), ['⚪ PC: disco C:: sem leitura desde 30/10 19:00'], 'a state saved before the reading time existed');
 });
 
 test('a round probes in parallel, keeps state per profile and feeds the 07:00 summary', async () => {
@@ -79,7 +90,7 @@ test('a round probes in parallel, keeps state per profile and feeds the 07:00 su
     const bodies: Record<string, string> = { [api.url]: API_OK, [web.url]: WEB_OK, [us.url]: US_OK };
     const health = new ProdHealth({ probes: [api, web, us], fetcher: async url => ({ status: 200, body: bodies[url]! }), now: () => T0 });
     assert.deepEqual(await health.round(dir), []);
-    const lines = healthLines(readHealth(dir));
+    const lines = healthLines(readHealth(dir), T0);
     assert.deepEqual(lines, ['✅ API DentAI (0 ms)', '✅ Site dentai.com.br (0 ms) · build 9781524f', '✅ Site usdentai.com (0 ms)']);
     assert.match(composeSummary({ day: [], waiting: [], prs: [], approvals: 0, health: lines }), /\*Produção agora\*\n• ✅ API DentAI \(0 ms\)\n• ✅ Site dentai\.com\.br/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

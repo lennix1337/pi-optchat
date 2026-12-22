@@ -9,7 +9,7 @@ import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
-import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, freeActionQuestions, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
+import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
 import { homeShell, workerHome } from './home-dashboard.ts';
 import { registerWorkTracker } from './work-tracker.ts';
@@ -20,6 +20,7 @@ import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
 import { logSent, registerSlackReports } from './slack-reports.ts';
+import { briefNote, briefWriter } from './morning-brief.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { cachedEconomy } from './quota-load.ts';
 import { readQuotaHistory } from './quota-history.ts';
@@ -33,13 +34,12 @@ import { hostname } from 'node:os';
 import { getCurrentSystemMessage, getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
 import { DEFER, Memory } from './memory.ts';
 import { automaticTurn, briefView, viewUpTo } from './brief-view.ts';
 import { fromMachine, kindOf } from './message-kind.ts';
 import { Focus } from './focus.ts';
-import { atomicWrite, readJsonOr, storeFor } from './store.ts';
-import { QUOTA_FILE, quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
+import { atomicWrite, storeFor } from './store.ts';
+import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
@@ -265,7 +265,8 @@ export default function optchat(host: ExtensionAPI) {
   registerConfigProtectGuard(pi);
   registerCauseClaimGuard(pi);
   registerAttachmentGuard(pi);
-  registerSendClaimGuard(pi);
+  const questions = questionHold();
+  registerSendClaimGuard(pi, questions);
   registerPackagePiiGuard(pi);
   const grantFor = (effect: import('./autonomy.ts').Effect, allowPaid = false) => {
     const profile = active;
@@ -1141,7 +1142,8 @@ export default function optchat(host: ExtensionAPI) {
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
-  registerSlackReports(pi, slackOwner, (text, channel, topic) => slack.post(text, channel, topic), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined);
+  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined,
+    registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) });
 
   registerQuotaCommand(pi, () => slackOwner()?.dir);
   registerProdHealth(pi, () => { const owner = slackOwner(); return owner ? { ...owner, prodHealth: active?.config.prodHealth } : undefined; }, (text, channel) => slack.post(text, channel), text => deliverReport(text, { once: true }));
@@ -1252,6 +1254,7 @@ export default function optchat(host: ExtensionAPI) {
     const lessons = dreamLessons.get();
     const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
+    if (!bot && briefNote(a.dir)) event.systemPromptOptions.sections.instructions += `\n\n${briefNote(a.dir)}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
     if (skills) event.systemPromptOptions.sections.skills = skills;
     prompt = event.systemPrompt;
@@ -1578,7 +1581,7 @@ export default function optchat(host: ExtensionAPI) {
     const admissions = read ? uncheckedAdmissions(finalText(messages)) : [];
     const causes = read ? abandonedCauses(finalText(messages)) : [];
     const utc = read ? utcTimes(finalText(messages)) : [];
-    const freeActions = read ? freeActionQuestions(finalText(messages)) : [];
+    const freeActions = read && !slack.whatsapp ? questions.fresh(finalText(messages)) : [];
     const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
     const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
@@ -1587,7 +1590,7 @@ export default function optchat(host: ExtensionAPI) {
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; questions.held(freeActions); void deliverReport(retry); }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {
@@ -1595,7 +1598,7 @@ export default function optchat(host: ExtensionAPI) {
       if (active) await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model after the wake: ${errorText(error)}`, 'error'));
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
-      claimRetried = false;
+      claimRetried = false; questions.runEnded();
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
