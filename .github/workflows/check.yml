@@ -90,7 +90,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     # The suite took 4m11s of a ~5-min job (PR #94), the slowest leg before every merge; shards keep each leg under the 10-min step limit (shard 1 grew 6.7 -> 8.9 min, then hit it on main 31cd9e71).
-    # Three shards still took 3-6.5 min on the suite step (main 45887dff); six halve the slowest leg.
+    # Three shards still took 3-6.5 min on the suite step (main 45887dff); six split the files finer; a slow file still runs whole in one shard.
     # A hang (PR #81, 26 min, log lost) must fail fast.
     timeout-minutes: 20
     strategy:
