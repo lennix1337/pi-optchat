@@ -209,6 +209,7 @@ export class SlackRelay {
   private readonly receipts: boolean;
   /** Starts at construction: right after a service restart the open session has not polled yet, not gone away. */
   private lastRead: number;
+  private lastPolledAt: number | null = null;
   private poster: SlackPoster | undefined;
   private pending: Promise<unknown> = Promise.resolve();
   private retryTimer: NodeJS.Timeout | undefined;
@@ -382,10 +383,17 @@ export class SlackRelay {
 
   /** Messages after `seq`, oldest first. Reading marks a reader as present. */
   after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
-    this.lastRead = this.now();
+    const now = this.now();
+    this.lastRead = now;
+    this.lastPolledAt = now;
     const [filter, args] = inboxFilter(scope);
     const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
     return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}) }));
+  }
+
+  /** Whether a Pi extension reader has polled this relay within the grace window. */
+  isReaderActive(now = this.now()): boolean {
+    return this.lastPolledAt !== null && now - this.lastPolledAt <= READER_GRACE_MS;
   }
 
   /** Settles the running dispatch pass (tests, shutdown). */

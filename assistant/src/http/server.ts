@@ -13,6 +13,7 @@ import type { ArtifactRegistry } from '../artifacts/registry.ts';
 import type { VoiceProvider } from '../voice.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
 import { securityHeaders, WebChannel, type PromptSource } from '../channels/web.ts';
+import { SessionControlsStore, type HomeUpdateInput } from '../channels/session-controls.ts';
 import type { SetupComponent } from '../setup.ts';
 import type { InspectionSource } from '../channels/inspection.ts';
 import { authenticate } from './auth.ts';
@@ -68,7 +69,7 @@ const threadTs = (value: unknown) => value === null || typeof value === 'string'
 
 const sendChoices = (v: unknown) => Array.isArray(v) && v.length >= CHOICE_MIN && v.length <= CHOICE_MAX && v.every(c => boundedText(CHOICE_LABEL_MAX)(c)) && new Set(v).size === v.length;
 
-async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, profileId: string, bot?: string, coordinator?: SlackBridge['relay']): Promise<void> {
+async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, slack: SlackBridge, profileId: string, bot?: string, coordinator?: SlackBridge['relay'], sessionControls?: SessionControlsStore): Promise<void> {
   if (req.method === 'POST' && url.pathname === '/v1/slack/handoff' && slack.bots) {
     query(url, []);
     const body = await readBody(req);
@@ -121,6 +122,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, []);
     const body = await readBody(req);
     shape(body, typeof extra.shape === 'function' ? extra.shape(body) : extra.shape);
+    if (url.pathname === '/v1/slack/home' && bot === undefined) sessionControls?.update(body as HomeUpdateInput);
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     try { send(res, 200, (await (extra.write ? slack.relay.record(extra.write, body, () => extra.run(slack.poster!, body as Record<string, any>, slack)) : extra.run(slack.poster, body as Record<string, any>, slack))) ?? { ok: true }); }
     catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
@@ -146,11 +148,20 @@ const homeSettings = (v: unknown) => {
     && (s.levels === undefined || (Array.isArray(s.levels) && s.levels.length <= 7 && s.levels.every(level)));
 };
 
+const compactionState = (v: unknown) => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const c = v as Record<string, unknown>;
+  return Object.keys(c).every(k => ['state', 'message', 'updatedAt'].includes(k))
+    && ['idle', 'running', 'ok', 'error'].includes(c.state as string)
+    && (c.message === undefined || (typeof c.message === 'string' && c.message.length <= 300))
+    && typeof c.updatedAt === 'number' && Number.isFinite(c.updatedAt);
+};
+
 const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge) => Promise<unknown> }> = {
   '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(HOME_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
-  '/v1/slack/home': { shape: body => ({ text: boundedText(HOME_MAX), ...optionalFields(body, { working: (v: unknown) => typeof v === 'boolean', approval: messageTs, choices: homeChoices, fold: (v: unknown) => v === 'more' || v === 'less', settings: homeSettings, graph: validHomeGraph, ci: (v: unknown) => ['none', 'green', 'red', 'pending', 'unknown'].includes(v as string), production: (v: unknown) => !!v && typeof v === 'object' && ['green', 'red', 'unknown'].includes((v as any).level) && typeof (v as any).detail === 'string' && (v as any).detail.length <= 200, team: (v: unknown) => Array.isArray(v) && v.length <= 30 && v.every(line => typeof line === 'string' && line.length <= 400) }) }), write: 'home',
+  '/v1/slack/home': { shape: body => ({ text: boundedText(HOME_MAX), ...optionalFields(body, { working: (v: unknown) => typeof v === 'boolean', approval: messageTs, choices: homeChoices, fold: (v: unknown) => v === 'more' || v === 'less', settings: homeSettings, compaction: compactionState, graph: validHomeGraph, ci: (v: unknown) => ['none', 'green', 'red', 'pending', 'unknown'].includes(v as string), production: (v: unknown) => !!v && typeof v === 'object' && ['green', 'red', 'unknown'].includes((v as any).level) && typeof (v as any).detail === 'string' && (v as any).detail.length <= 200, team: (v: unknown) => Array.isArray(v) && v.length <= 30 && v.every(line => typeof line === 'string' && line.length <= 400) }) }), write: 'home',
     run: (p, b) => p.publishHome(b.text, { working: b.working === true, ...(messageTs(b.approval) ? { approval: b.approval } : {}), ...(b.choices ? { choices: b.choices } : {}), ...(b.fold ? { fold: b.fold } : {}), ...(b.settings ? { settings: b.settings } : {}), ...(b.team ? { team: b.team } : {}), ...(b.ci ? { ci: b.ci } : {}), ...(b.production ? { production: b.production } : {}), ...(b.graph ? { graph: b.graph } : {}) }) },
   '/v1/slack/upload': { shape: body => ({ path: boundedText(500), ...optionalFields(body, { channel: (v: unknown) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(v), threadTs: messageTs }) }), write: 'upload', run: (p, b) => p.upload(b.path, { ...(b.channel ? { channel: b.channel } : {}), ...(b.threadTs ? { threadTs: b.threadTs } : {}) }) },
   '/v1/slack/download': {
@@ -160,8 +171,8 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
 };
 
 const fleetStatus = (profileId: string, slack: SlackBridge | undefined) => ({ coordinator: profileId, bots: slack?.bots?.status() ?? [] });
-type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined };
-async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, web: WebChannel | null, { briefings, slack, executor, journal, events }: OptionalRoutes): Promise<void> {
+type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined; sessionControls?: SessionControlsStore | undefined };
+async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, web: WebChannel | null, { briefings, slack, executor, journal, events, sessionControls }: OptionalRoutes): Promise<void> {
   try {
     if (!isAllowedRemote(req.socket.remoteAddress)) { send(res, 403, { error: 'Forbidden' }); return; }
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -188,7 +199,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const latest = kind === 'weekly' ? await briefings.latestWeekly!() : await briefings.latest();
       send(res, latest ? 200 : 404, latest ?? { error: 'Not found' }); return;
     }
-    if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack, profileId); return; }
+    if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack, profileId, undefined, undefined, sessionControls); return; }
     if (req.method === 'GET' && url.pathname === '/v1/fleet') { query(url, []); send(res, 200, fleetStatus(profileId, slack)); return; }
     if (req.method === 'GET' && url.pathname === '/v1/executor' && executor) { query(url, []); send(res, 200, executor()); return; }
     if (journal && url.pathname === '/v1/signals' && (req.method === 'GET' || req.method === 'POST')) {
@@ -267,10 +278,10 @@ export type AssistantServerOptions = OptionalRoutes & {
   setup?: () => SetupComponent[]; artifacts?: ArtifactRegistry; voice?: VoiceProvider; prompt?: PromptSource; inspection?: InspectionSource; journal?: JournalApi; onError?: ErrorObserver;
 };
 
-export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
+export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, sessionControls = new SessionControlsStore({ relay: slack?.relay }), onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
   if (!text(token) || !text(profileId) || !store.matchesProfile(profileId) || (artifacts && !artifacts.matchesProfile(profileId))) throw new TypeError('Invalid server binding');
-  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack) }) : null;
-  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, channel, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
+  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack), sessionControls }) : null;
+  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, channel, { briefings, slack, executor, journal, events, sessionControls }).catch(error => { reportError(onError, error); res.destroy(); }); });
   server.requestTimeout = 15_000;
   server.headersTimeout = 15_000;
   server.keepAliveTimeout = 10_000; // external: Node's default 5-second timeout can cause ECONNRESET for stalled clients.

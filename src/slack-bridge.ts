@@ -63,6 +63,9 @@ const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] `
 export type SlackOwner = { dir: string; name: string; bot?: boolean };
 export type RunAbortCause = 'context-over-budget-missing-summaries';
 const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
+const CONTEXT_ABORT_CHOICES = ['Compactar', 'Status'] as const;
+const OVERFLOW_CHOICE = /^Sobre "⚠️ O contexto passou do limite e faltam resumos\.[^"]*":\s*(compactar|status)\s*$/i;
+export type CompactionStatus = { state: 'idle' | 'running' | 'ok' | 'error'; message?: string; updatedAt: number };
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
@@ -401,7 +404,9 @@ export class SlackBridge {
     /** A voice note he sent, as text (src/transcribe.ts). */
     transcribe: (path: string) => Promise<string>;
     /** Remote OAuth login coordinator for headless re-authentication via Slack DM. */
-    remoteLogin?: RemoteLoginManager };
+    remoteLogin?: RemoteLoginManager;
+    /** Settles pending memory summaries and refreshes the rendered memory view without a model turn. */
+    compact?: CommandState['compact'] };
   /** First line of the App Home: what the agent is doing now. */
   private activity = '\u2705 *Livre*';
   /** The current run as the App Home shows it: since when, from where, what was asked, its latest step and how many. */
@@ -415,6 +420,7 @@ export class SlackBridge {
   private readonly loginNotices = new Map<string, { at: number; notifiedAt: number }>();
   /** The Home's Ver tudo: every PR, commitment and job instead of the first few; Ver menos folds them again. */
   private expanded = false;
+  private compaction: CompactionStatus | undefined;
 
   constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'>, private readonly owner: () => SlackOwner | undefined,
     options: Partial<SlackBridge['options']> = {}) {
@@ -629,7 +635,10 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = channel ? undefined : remoteCommand(m.text, this.commandState());
+        const overflowChoice = OVERFLOW_CHOICE.exec(m.text)?.[1];
+        const command = overflowChoice
+          ? remoteCommand(overflowChoice, this.commandState())
+          : channel ? undefined : remoteCommand(m.text, this.commandState());
         if (!channel && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
@@ -649,8 +658,8 @@ export class SlackBridge {
           }
         }
         if (command) {
-
-          try { await this.command(command); }
+          const replyTo = overflowChoice ? { channel, thread: typeof m.thread === 'string' ? m.thread : null } : undefined;
+          try { await this.command(command, replyTo); }
           catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           continue;
@@ -779,7 +788,7 @@ export class SlackBridge {
 
 
     const old = { text: `${clipWords(text, 2900 - status.length)}${status}`.slice(0, 3000) };
-    this.publishHome(owner, { text: full, working: !!this.work, team, ci, production, graph: homeGraph(work, this.work ? 'trabalhando' : 'livre'), ...(approval ? { approval } : {}), ...(choices.length ? { choices } : {}), ...(fold ? { fold } : {}), ...(settings ? { settings } : {}) }, old);
+    this.publishHome(owner, { text: full, working: !!this.work, team, ci, production, graph: homeGraph(work, this.work ? 'trabalhando' : 'livre'), ...(approval ? { approval } : {}), ...(choices.length ? { choices } : {}), ...(fold ? { fold } : {}), ...(settings ? { settings } : {}), ...(this.compaction ? { compaction: this.compaction } : {}) }, old);
   }
 
   /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command. */
@@ -821,11 +830,12 @@ export class SlackBridge {
 
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
   commandState(): CommandState {
-    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin } = this.options;
+    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin, compact } = this.options;
     const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity, failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
       ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg) } : {}),
+      ...(compact ? { compact: () => this.runCompactCommand(compact) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
       if (!owner) return 'Perfil indisponível.';
@@ -915,13 +925,30 @@ export class SlackBridge {
     });
   }
 
+  private async runCompactCommand(compact: NonNullable<CommandState['compact']>): Promise<string> {
+    this.compaction = { state: 'running', message: 'Compactando resumos da memória…', updatedAt: this.options.now() };
+    this.home(this.homeText || this.activity);
+    try {
+      const text = await compact();
+      const failed = /^(?:⚠️|Não consigo|Perfil indisponível|Compactação)/.test(text);
+      this.compaction = { state: failed ? 'error' : 'ok', message: text.slice(0, 300), updatedAt: this.options.now() };
+      this.home(this.homeText || this.activity);
+      return text;
+    } catch (error) {
+      const text = `⚠️ Falha ao compactar a memória: ${error instanceof Error ? error.message : String(error)}`;
+      this.compaction = { state: 'error', message: text.slice(0, 300), updatedAt: this.options.now() };
+      this.home(this.homeText || this.activity);
+      return text;
+    }
+  }
+
   /** Answers a remote command in the DM; an effect it asks to confirm goes out as an approval post first. */
-  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>): Promise<void> {
+  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, replyTo?: { channel: string | null; thread: string | null }): Promise<void> {
     const result = await command.run(this.commandState(), arg);
     if (!result.confirm) {
-      await this.send(result.text, null, null, result.choices ? { choices: result.choices } : {});
-      this.answered(null);
-      this.refreshHome();
+      await this.send(result.text, replyTo?.thread ?? null, replyTo?.channel ?? null, result.choices ? { choices: result.choices } : {});
+      this.answered(replyTo?.channel ?? null);
+      this.home(this.homeText || this.activity);
       return;
     }
     const { summary, apply } = result.confirm;
@@ -1255,13 +1282,13 @@ export class SlackBridge {
   }
 
   /** Posts what he is waiting for; false when Slack did not take it. */
-  private async answer(answering: Origin, text: string, closing: boolean, after?: Promise<void>): Promise<boolean> {
+  private async answer(answering: Origin, text: string, closing: boolean, after?: Promise<void>, choices?: readonly string[]): Promise<boolean> {
     try {
       const dir = this.owner()?.dir;
       if (after) await after;
       if (this.owner()?.dir !== dir) throw new Error('Slack profile changed before delivery.');
       const underOrder = answering.threaded && answering.thread === null, thread = underOrder ? answering.ts ?? null : answering.thread;
-      await this.publish(text, thread, answering.channel, underOrder || thread && answering.channel === null ? { broadcast: true } : {});
+      await this.publish(text, thread, answering.channel, { ...(underOrder || thread && answering.channel === null ? { broadcast: true } : {}), ...(choices ? { choices } : {}) });
       this.answered(answering.channel);
       if (closing) this.markDone(answering);
       return true;
@@ -1275,7 +1302,8 @@ export class SlackBridge {
 
   async answerDuringHold(abortCause?: RunAbortCause): Promise<void> {
     if (!this.answering) return;
-    if (abortCause || this.replied || this.woken || this.sentToOrigin && !this.broke) await this.finishOrder(abortCause ? CONTEXT_ABORT : '');
+    const choices = abortCause === 'context-over-budget-missing-summaries' ? CONTEXT_ABORT_CHOICES : undefined;
+    if (abortCause || this.replied || this.woken || this.sentToOrigin && !this.broke) await this.finishOrder(abortCause ? CONTEXT_ABORT : '', choices);
     else this.stalled ??= this.answering;
   }
 
@@ -1308,9 +1336,9 @@ export class SlackBridge {
   }
 
   /** The run goes on without the order it answered: he gets what it has for him, or the `notice` that nothing more comes, and the card closes. */
-  private async finishOrder(notice: string): Promise<void> {
+  private async finishOrder(notice: string, choices?: readonly string[]): Promise<void> {
     const posted = this.cardPost, card = this.takeCard(), order = this.takeOrder(), how = await this.give(order, notice ? '' : order.replied, posted);
-    if (notice) await this.answer(order.answering, notice, true, posted);
+    if (notice) await this.answer(order.answering, notice, true, posted, choices);
     await this.closeCard(card, posted, notice ? 'failed' : how ?? endedAs(this.saved(), order.answering));
   }
 
@@ -1365,6 +1393,7 @@ export class SlackBridge {
       if (broke === RESTARTING) order.orders = [];
       const how = await this.give(order, said, posted);
       if (said) return failed && last ? 'failed' : how!;
+      const overflowChoices = abortCause === 'context-over-budget-missing-summaries' ? CONTEXT_ABORT_CHOICES : undefined;
       let notice = abortCause ? CONTEXT_ABORT : '';
       if (!notice) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
@@ -1380,7 +1409,7 @@ export class SlackBridge {
         }
       }
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
-      if (notice) { await this.answer(answering, whole(notice), true, posted); return 'failed'; }
+      if (notice) { await this.answer(answering, whole(notice), true, posted, overflowChoices); return 'failed'; }
       return how ?? 'done';
     }
     if (!waking) {
@@ -1616,7 +1645,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; repoChannels?: () => Record<string, string> | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; repoChannels?: () => Record<string, string> | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; compact?: CommandState['compact'] } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

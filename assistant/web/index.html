@@ -31,6 +31,29 @@
       <div class="page-heading"><div><h1 id="page-heading" tabindex="-1">Caixa de trabalho</h1><p id="profile" class="muted"></p></div><button id="refresh" type="button">Atualizar</button></div>
       <p id="workspace-note" class="muted"></p>
       <div class="connection"><span id="connection">Conectando…</span><span>Concluir não significa verificar.</span></div>
+      <section id="session-controls" class="session-controls" aria-label="Controles da sessão">
+        <div class="session-controls-row">
+          <div class="session-controls-fields">
+            <div class="session-control-field">
+              <label for="session-model">Modelo</label>
+              <select id="session-model" disabled><option value="">Indisponível</option></select>
+            </div>
+            <div class="session-control-field">
+              <label for="session-thinking">Thinking</label>
+              <select id="session-thinking" disabled><option value="">Indisponível</option></select>
+            </div>
+            <span id="session-controls-status" class="session-controls-status muted" role="status" aria-live="polite">Consultando sessão…</span>
+          </div>
+          <button id="session-compact" type="button" disabled>Compactar contexto</button>
+        </div>
+        <div id="session-confirm" class="session-confirm" hidden role="region" aria-label="Confirmação de troca de conta">
+          <p id="session-confirm-text"></p>
+          <div class="session-confirm-actions">
+            <button id="session-confirm-apply" type="button" class="primary">Confirmar troca de conta</button>
+            <button id="session-confirm-cancel" type="button">Cancelar</button>
+          </div>
+        </div>
+      </section>
       <nav id="workspace-nav" class="workspace-nav" aria-label="Áreas da caixa">
         <button type="button" data-view="tasks" aria-current="page">Tarefas</button>
         <button type="button" data-view="briefing">Resumo do dia</button>

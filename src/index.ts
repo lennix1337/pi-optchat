@@ -1118,8 +1118,31 @@ export default function optchat(host: ExtensionAPI) {
     view = undefined; focusView = undefined; viewEpoch++;
     return active.memory;
   });
+  let compacting: Promise<string> | undefined;
+  const compactMemory = (): Promise<string> => {
+    if (compacting) return compacting;
+    compacting = (async () => {
+      const a = active;
+      if (!a || !inPhase('open') || importing || pendingImport(a.dir)) return 'Perfil indisponível para compactação agora.';
+      try {
+        flush();
+        await a.memory.settle();
+      } catch (error) {
+        return `⚠️ Não consegui compactar a memória: ${oneLine(errorText(error))}. Os originais foram mantidos.`;
+      }
+      if (!a.memory.ready) {
+        const detail = a.memory.lastError ? ` (${oneLine(a.memory.lastError)})` : '';
+        return `⚠️ Não consegui concluir a compactação: ainda faltam resumos na memória${detail}. Os originais foram mantidos.`;
+      }
+      view = captureView(a.memory);
+      focusView = a.focus.render(a.memory);
+      viewEpoch++;
+      return '✅ Memória compactada e resumos atualizados. A sessão está pronta para continuar.';
+    })().finally(() => { compacting = undefined; });
+    return compacting;
+  };
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, compact: compactMemory, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       repoChannels: () => active?.config.slack?.repoChannels,

@@ -46,7 +46,7 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
     compactor: { provider: 'fixture', model: 'compact', thinking: 'off' } });
   const inbox: { seq: number; channel: string; channelName: string; ts: string; thread: string; text: string }[] = [];
   const queue = (seq: number, text: string) => inbox.push({ seq, channel: 'CH123', channelName: 'harness', ts: `${seq}.2`, thread: `${seq}.1`, text });
-  const sends: { text: string; channel: string; threadTs: string }[] = [];
+  const sends: { text: string; channel: string; threadTs: string; choices?: string[] }[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     assert.equal(url.origin, endpoint, 'the fake Slack transport forbids external requests');
@@ -119,4 +119,13 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
   assert.equal(sends[3]!.text, 'Resposta normal.');
   assert.deepEqual(errors, []);
   assert.equal(sends[0]!.text, '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.');
+  assert.deepEqual(sends[0]!.choices, ['Compactar', 'Status']);
+
+  const requestsBeforeCompact = requests.length;
+  queue(5, 'Sobre "⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.": Compactar');
+  await until(() => sends.length >= 5, 'compactar button tap did not answer');
+  assert.equal(requests.length, requestsBeforeCompact, 'tapping Compactar must not invoke a model turn');
+  assert.equal(sends[4]!.channel, 'harness');
+  assert.equal(sends[4]!.threadTs, '5.1');
+  assert.match(sends[4]!.text, /Não consegui concluir a compactação: ainda faltam resumos na memória/);
 });

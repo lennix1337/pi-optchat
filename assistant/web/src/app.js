@@ -38,6 +38,21 @@ let searchController;
 let searchLoading = false;
 let lastVisibleEligible = [];
 let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
+let sessionControls = null;
+let sessionControlPending = false;
+let pendingCrossAccountModel = null;
+let lastCompactionSignature = null;
+let sessionStatusOverride = null;
+
+const THINKING_LABELS = {
+  off: 'Desligado',
+  minimal: 'Mínimo',
+  low: 'Baixo',
+  medium: 'Médio',
+  high: 'Alto',
+  xhigh: 'Máximo',
+};
+const thinkingLabel = level => THINKING_LABELS[level] ?? level;
 
 const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
@@ -187,6 +202,7 @@ function signedOut() {
   clearTimeout(timer); clearTimeout(searchTimer); searchController?.abort(); searchController = undefined;
   state = undefined; csrf = undefined; prompts.clear(); selectedIds.clear();
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  sessionControls = null; sessionControlPending = false; pendingCrossAccountModel = null; lastCompactionSignature = null; sessionStatusOverride = null;
   setupGeneration++; initializedViews.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
@@ -205,6 +221,7 @@ function signedOut() {
   $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
   $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
+  renderSessionControls();
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -221,7 +238,9 @@ async function start(session) {
   $('#profile').textContent = `Perfil ${session.profileId} · serviço local`;
   selectedIds.clear();
   searchQuery = ''; searchResults = null; searchLoading = false; lastVisibleEligible = [];
+  sessionControls = null; sessionControlPending = false; pendingCrossAccountModel = null; lastCompactionSignature = null; sessionStatusOverride = null;
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
+  renderSessionControls();
   $('#create-form button').disabled = uncertain();
   if (uncertain()) showUncertainNotice();
   await sync(true);
@@ -246,6 +265,7 @@ async function sync(manual = false) {
     if (previousConnection === 'offline') announceStatus('Conexão restabelecida com o serviço local.', { politeness: 'polite' });
     else if (manual && previousConnection === 'online') announceStatus('Caixa atualizada.', { politeness: 'polite' });
     render();
+    void loadSessionControls();
     void drainQueue();
   } catch (error) {
     if (error.status === 401) { signedOut(); notice('Sessão encerrada. Entre novamente.'); }
@@ -1152,6 +1172,167 @@ async function showFleet(current = setupGeneration) {
   }));
   $('#fleet-status').textContent = `${fleet.bots.length} ${fleet.bots.length === 1 ? 'bot carregado' : 'bots carregados'}.`;
 }
+function syncSelectOptions(select, options, current, emptyLabel) {
+  if (!select) return;
+  const normalized = options.length ? options : [{ value: '', label: emptyLabel }];
+  const existing = [...select.options].map(option => `${option.value}\0${option.textContent}`).join('\n');
+  const next = normalized.map(option => `${option.value}\0${option.label}`).join('\n');
+  if (existing !== next) {
+    select.replaceChildren(...normalized.map(option => new Option(option.label, option.value)));
+  }
+  const target = current && normalized.some(option => option.value === current) ? current : normalized[0].value;
+  if (select.value !== target) select.value = target;
+}
+function renderSessionControls() {
+  const modelSelect = $('#session-model');
+  const thinkingSelect = $('#session-thinking');
+  const compactButton = $('#session-compact');
+  const statusEl = $('#session-controls-status');
+  const confirmBox = $('#session-confirm');
+  const confirmText = $('#session-confirm-text');
+  if (!modelSelect || !thinkingSelect || !compactButton || !statusEl || !confirmBox || !confirmText) return;
+  const snapshot = sessionControls;
+  const available = Boolean(snapshot?.available);
+  const models = snapshot?.models ?? [];
+  const levels = (snapshot?.levels ?? []).map(level => ({ value: level, label: thinkingLabel(level) }));
+  syncSelectOptions(modelSelect, models, snapshot?.model ?? '', available ? 'Nenhum modelo' : 'Indisponível');
+  syncSelectOptions(thinkingSelect, levels, snapshot?.level ?? '', available ? 'Indisponível' : 'Indisponível');
+  modelSelect.disabled = !available || !models.length || sessionControlPending;
+  thinkingSelect.disabled = !available || !levels.length || sessionControlPending;
+  const compacting = snapshot?.compaction?.state === 'running';
+  compactButton.disabled = !available || sessionControlPending || compacting;
+  compactButton.textContent = compacting ? 'Compactando…' : 'Compactar contexto';
+  statusEl.classList.remove('is-ok', 'is-error');
+  if (!snapshot) {
+    statusEl.textContent = 'Consultando sessão…';
+  } else if (!available) {
+    statusEl.textContent = snapshot.reason === 'slack_relay_disabled'
+      ? 'Controles indisponíveis · ponte Slack desativada'
+      : 'Controles indisponíveis · extensão Pi offline';
+  } else if (sessionStatusOverride) {
+    statusEl.textContent = sessionStatusOverride.text;
+    if (sessionStatusOverride.tone === 'ok') statusEl.classList.add('is-ok');
+    else if (sessionStatusOverride.tone === 'error') statusEl.classList.add('is-error');
+  } else if (compacting) {
+    statusEl.textContent = snapshot.compaction.message || 'Compactando contexto…';
+  } else if (snapshot.compaction?.state === 'ok' && snapshot.compaction.message) {
+    statusEl.textContent = snapshot.compaction.message;
+    statusEl.classList.add('is-ok');
+  } else if (snapshot.compaction?.state === 'error' && snapshot.compaction.message) {
+    statusEl.textContent = snapshot.compaction.message;
+    statusEl.classList.add('is-error');
+  } else {
+    statusEl.textContent = snapshot.working
+      ? 'Sessão trabalhando · mudanças aplicam no próximo turno'
+      : 'Sessão ativa · mesma conta aplica no próximo turno';
+  }
+  if (pendingCrossAccountModel && available) {
+    confirmText.textContent = pendingCrossAccountModel.message;
+    confirmBox.hidden = false;
+    $('#session-confirm-apply').disabled = sessionControlPending;
+    $('#session-confirm-cancel').disabled = sessionControlPending;
+  } else {
+    confirmBox.hidden = true;
+  }
+}
+async function loadSessionControls() {
+  if (!state) return;
+  try {
+    const next = await request('/web/api/session-controls');
+    if (!state) return;
+    const prevCompaction = sessionControls?.compaction?.state;
+    sessionControls = next;
+    const compaction = next?.compaction;
+    if (compaction && (compaction.state === 'ok' || compaction.state === 'error')) {
+      const signature = `${compaction.state}:${compaction.updatedAt ?? ''}:${compaction.message ?? ''}`;
+      if (lastCompactionSignature !== null && signature !== lastCompactionSignature && prevCompaction === 'running') {
+        sessionStatusOverride = null;
+        announceStatus(compaction.message || (compaction.state === 'ok' ? 'Contexto compactado.' : 'Falha ao compactar o contexto.'), {
+          politeness: compaction.state === 'error' ? 'assertive' : 'polite',
+        });
+      }
+      lastCompactionSignature = signature;
+    } else if (compaction?.state === 'running') {
+      lastCompactionSignature = `running:${compaction.updatedAt ?? ''}`;
+    }
+    if (!next?.available) pendingCrossAccountModel = null;
+    renderSessionControls();
+  } catch (error) {
+    if (error?.status === 401) { signedOut(); return; }
+    if (!sessionControls) {
+      sessionControls = { available: false, reason: 'pi_offline', model: null, models: [], level: null, levels: [], working: false, compaction: { state: 'idle', message: null, updatedAt: null }, updatedAt: null };
+      renderSessionControls();
+    }
+  }
+}
+async function sendSessionControl(payload) {
+  if (!state || sessionControlPending) return;
+  sessionControlPending = true;
+  sessionStatusOverride = null;
+  renderSessionControls();
+  try {
+    const result = await request('/web/api/session-controls', payload);
+    if (result.confirmationRequired) {
+      pendingCrossAccountModel = { model: result.model, message: result.message };
+      announceStatus(result.message, { politeness: 'polite' });
+      return;
+    }
+    pendingCrossAccountModel = null;
+    if (result.snapshot) sessionControls = result.snapshot;
+    let feedback = 'Comando enviado para a sessão.';
+    if (payload.action === 'model') {
+      feedback = result.crossAccount
+        ? 'Troca de conta enviada · confirme no Slack ou terminal.'
+        : 'Modelo atualizado · aplica no próximo turno.';
+    } else if (payload.action === 'thinking') {
+      feedback = `Thinking ajustado para ${thinkingLabel(payload.value)} · aplica no próximo turno.`;
+    } else if (payload.action === 'compact') {
+      feedback = 'Compactação solicitada à extensão Pi…';
+      lastCompactionSignature = `running:${result.snapshot?.compaction?.updatedAt ?? ''}`;
+    }
+    sessionStatusOverride = { text: feedback, tone: 'ok' };
+    announceStatus(feedback, { politeness: 'polite' });
+  } catch (error) {
+    if (error?.status === 401) { signedOut(); return; }
+    if (error?.status === 503) {
+      const reason = error?.body?.reason === 'slack_relay_disabled' ? 'slack_relay_disabled' : 'pi_offline';
+      sessionControls = { ...(sessionControls ?? { model: null, models: [], level: null, levels: [], working: false, compaction: { state: 'idle', message: null, updatedAt: null }, updatedAt: null }), available: false, reason };
+      pendingCrossAccountModel = null;
+      const msg = reason === 'slack_relay_disabled' ? 'Controles indisponíveis: ponte Slack desativada.' : 'Controles indisponíveis: extensão Pi offline.';
+      announceStatus(msg, { politeness: 'assertive' });
+    } else {
+      const msg = 'Não foi possível enviar o comando de sessão.';
+      sessionStatusOverride = { text: msg, tone: 'error' };
+      announceStatus(msg, { politeness: 'assertive' });
+    }
+  } finally {
+    sessionControlPending = false;
+    renderSessionControls();
+  }
+}
+$('#session-model').addEventListener('change', event => {
+  const value = event.target.value;
+  if (!value || value === sessionControls?.model) return;
+  void sendSessionControl({ action: 'model', value });
+});
+$('#session-thinking').addEventListener('change', event => {
+  const value = event.target.value;
+  if (!value || value === sessionControls?.level) return;
+  void sendSessionControl({ action: 'thinking', value });
+});
+$('#session-compact').addEventListener('click', () => {
+  void sendSessionControl({ action: 'compact' });
+});
+$('#session-confirm-apply').addEventListener('click', () => {
+  if (!pendingCrossAccountModel) return;
+  void sendSessionControl({ action: 'model', value: pendingCrossAccountModel.model, confirmCrossAccount: true });
+});
+$('#session-confirm-cancel').addEventListener('click', () => {
+  pendingCrossAccountModel = null;
+  sessionStatusOverride = { text: 'Troca de conta cancelada.', tone: 'muted' };
+  renderSessionControls();
+  announceStatus('Troca de conta cancelada.', { politeness: 'polite' });
+});
 $('#workspace-nav').addEventListener('click', event => {
   const button = event.target.closest('[data-view]'); if (!button) return;
   activateView(button.dataset.view);

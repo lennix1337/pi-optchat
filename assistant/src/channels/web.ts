@@ -15,6 +15,8 @@ import { ArtifactRoutes } from '../artifacts/preview.ts';
 import { authenticate } from '../http/auth.ts';
 import { remoteOrigins } from './origins.ts';
 import { unavailableVoice, voiceBodyLimit, type VoiceProvider } from '../voice.ts';
+import { SETTING_VALUE } from './slack-relay.ts';
+import { unavailableSessionControls, type SessionControlAction, type SessionControlsStore } from './session-controls.ts';
 import { BadRequest, Conflict, mutation, numberParam, query, readBody, send, shape, taskIdParam } from '../http/io.ts';
 
 /** Transitions a human may take from the panel; workers own working/needs_input/ready_for_review. */
@@ -98,8 +100,12 @@ type Options = {
   setup?: (() => SetupComponent[]) | undefined; origins?: readonly string[] | undefined;
   prompt?: PromptSource | undefined; briefings?: StoredBriefings | undefined; inspection?: InspectionSource | undefined;
   fleet?: (() => unknown) | undefined;
+  sessionControls?: SessionControlsStore | undefined;
 };
 const componentId = /^[a-z][a-z0-9-]{0,39}$/;
+const sessionControlAction = oneOf('model', 'thinking', 'compact');
+const thinkingLevel = (value: unknown) => typeof value === 'string' && /^[a-z]{2,8}$/.test(value);
+const modelSetting = (value: unknown) => typeof value === 'string' && SETTING_VALUE.test(value);
 
 /** Browser access is authenticated, but is never trusted-local-human approval authority. */
 export class WebChannel {
@@ -116,8 +122,10 @@ export class WebChannel {
   private readonly prompt: PromptSource | undefined;
   private readonly storedPanel: StoredPanel;
   private readonly fleet: (() => unknown) | undefined;
-  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, fleet }: Options) {
+  private readonly sessionControls: SessionControlsStore | undefined;
+  constructor({ store, token, profileId, artifacts, voice, now = Date.now, setup, origins = [], prompt, briefings, inspection, fleet, sessionControls }: Options) {
     this.fleet = fleet; this.voice = voice; this.prompt = prompt; this.storedPanel = new StoredPanel(profileId, briefings, inspection);
+    this.sessionControls = sessionControls;
     this.store = store; this.token = token; this.profileId = profileId; this.now = now; this.setup = setup;
     this.origins = remoteOrigins(origins);
     this.artifacts = artifacts ? new ArtifactRoutes(artifacts, now) : null;
@@ -255,15 +263,37 @@ export class WebChannel {
     }
     if (req.method === 'GET' && url.pathname === '/web/api/setup' && this.setup) { await this.setupStatus(res, url); return; }
     if (req.method === 'GET' && url.pathname === '/web/api/fleet' && this.fleet) { query(url, []); send(res, 200, this.fleet(), securityHeaders); return; }
+    if (req.method === 'GET' && url.pathname === '/web/api/session-controls') {
+      query(url, []);
+      send(res, 200, this.sessionControls?.read() ?? unavailableSessionControls('slack_relay_disabled'), securityHeaders); return;
+    }
     const asking = /^\/web\/api\/tasks\/([^/]+)\/prompt$/.exec(url.pathname);
     if (req.method === 'GET' && asking) { this.currentPrompt(res, url, taskIdParam(asking[1])); return; }
     const cancelling = /^\/web\/api\/requests\/([^/]+)\/cancel$/.exec(url.pathname);
-    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || url.pathname === '/web/api/tasks/bulk-transition' || match || cancelling)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
+    if (req.method !== 'POST' || !(url.pathname === '/web/api/tasks' || url.pathname === '/web/api/tasks/bulk-transition' || url.pathname === '/web/api/session-controls' || match || cancelling)) { send(res, 404, { error: 'Not found' }, securityHeaders); return; }
     query(url, []);
     const body = await readBody(req);
     const [currentId, currentSession] = this.current(req);
     if (currentId !== sessionId || currentSession !== session || req.headers['x-assistant-csrf'] !== session.csrf) {
       send(res, 401, { error: 'Unauthorized' }, securityHeaders); return;
+    }
+    if (url.pathname === '/web/api/session-controls') {
+      shape(body, { action: sessionControlAction, ...optionalFields(body, { value: text, confirmCrossAccount: (value: unknown) => typeof value === 'boolean' }) });
+      const input = body as { action: 'model' | 'thinking' | 'compact'; value?: string; confirmCrossAccount?: boolean };
+      let command: SessionControlAction;
+      if (input.action === 'model') {
+        if (!modelSetting(input.value)) throw new BadRequest();
+        command = { action: 'model', value: input.value!, ...(input.confirmCrossAccount !== undefined ? { confirmCrossAccount: input.confirmCrossAccount } : {}) };
+      } else if (input.action === 'thinking') {
+        if (!thinkingLevel(input.value) || input.confirmCrossAccount !== undefined) throw new BadRequest();
+        command = { action: 'thinking', value: input.value! };
+      } else {
+        if (input.value !== undefined || input.confirmCrossAccount !== undefined) throw new BadRequest();
+        command = { action: 'compact' };
+      }
+      if (!this.sessionControls) { send(res, 503, { error: 'slack_relay_disabled', available: false, reason: 'slack_relay_disabled' }, securityHeaders); return; }
+      const result = this.sessionControls.enqueue(command);
+      send(res, result.status, result.body, securityHeaders); return;
     }
     if (cancelling) {
       shape(body, optionalFields(body, { bodyHash }));

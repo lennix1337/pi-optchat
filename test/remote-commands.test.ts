@@ -230,3 +230,67 @@ test('homeStatus: the 7-day window carries the pace projection when the economy 
   assert.match(homeStatus(state({ failover: () => failover, economy: () => economy }), true), /5h 40% \(renova \d\d:\d\d\) · 7d 26% \(renova \d\d\/\d\d \d\d:\d\d · projeção: 50% no reset\)/);
   assert.doesNotMatch(homeStatus(state({ failover: () => failover }), true), /projeção/);
 });
+
+test('compactar and its aliases invoke compact without a model turn, or report unavailable when absent', async () => {
+  for (const text of ['compactar', 'compact', 'resumir', '/compactar', 'Jarvis compact']) {
+    assert.equal(remoteCommand(text)?.command.name, 'compactar', text);
+  }
+  assert.equal(remoteCommand('compactar agora'), undefined);
+  assert.match((await run('compactar')).text, /indisponível/i);
+  let calls = 0;
+  const s = state({ compact: async () => { calls++; return '✅ Memória compactada e resumos atualizados.'; } });
+  const res = await run('resumir', s);
+  assert.equal(calls, 1);
+  assert.equal(res.text, '✅ Memória compactada e resumos atualizados.');
+});
+
+test('SlackBridge attaches Compactar/Status choices on overflow hold and dispatches taps via remoteCommand without a model turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-overflow-choices-'));
+  try {
+    const sent: { path: string; body: Record<string, any> }[] = [];
+    const inbox: Record<string, unknown>[] = [];
+    const agentMessages: string[] = [];
+    let compactCalls = 0;
+    const bridge = new SlackBridge(
+      { sendUserMessage(text: string) { agentMessages.push(text); } },
+      () => ({ dir, name: 'fixture' }),
+      {
+        now: () => NOW,
+        model: () => 'anthropic-account-2/claude-sonnet-5-5',
+        models: () => MODELS,
+        failover: () => FAILOVER,
+        compact: async () => { compactCalls++; return '✅ Memória compactada.'; },
+        request: async (_owner, path, body) => {
+          if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.splice(0) };
+          sent.push({ path, body: body as Record<string, any> });
+          return { parts: 1, ts: '10.1', channel: 'C0HARNESS' };
+        },
+      },
+    );
+    bridge.sawUserMessage('[Slack #harness] Estourar contexto');
+    await bridge.answerDuringHold('context-over-budget-missing-summaries');
+    const overflowPost = sent.find(item => item.path === '/v1/slack/send');
+    assert.ok(overflowPost);
+    assert.equal(overflowPost!.body.text, '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.');
+    assert.deepEqual(overflowPost!.body.choices, ['Compactar', 'Status']);
+
+    inbox.push(
+      { seq: 1, channel: 'C0HARNESS', channelName: 'harness', ts: '11.2', thread: '11.1', text: 'Sobre "⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.": Compactar' },
+      { seq: 2, channel: 'C0HARNESS', channelName: 'harness', ts: '12.2', thread: '11.1', text: 'Sobre "⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.": Status' },
+    );
+    await bridge.poll();
+    assert.equal(compactCalls, 1);
+    assert.deepEqual(agentMessages, [], 'overflow choice button taps must not invoke a model turn');
+    const replies = sent.filter(item => item.path === '/v1/slack/send').slice(1);
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0]!.body.text, '✅ Memória compactada.');
+    assert.equal(replies[0]!.body.channel, 'harness');
+    assert.equal(replies[0]!.body.threadTs, '11.1');
+    assert.match(replies[1]!.body.text, /\*Modelo:\* anthropic-account-2\/claude-sonnet-5-5/);
+    const homes = sent.filter(item => item.path === '/v1/slack/home');
+    assert.ok(homes.some(item => item.body.compaction?.state === 'ok'), 'compaction completion is published to /v1/slack/home');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

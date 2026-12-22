@@ -43,6 +43,8 @@ export interface CommandState {
   sales?(): Promise<string>;
   /** Starts remote OAuth re-authentication for an account (without a model turn). */
   login?(arg: string): CommandResult | Promise<CommandResult>;
+  /** Settles pending memory summaries and refreshes the rendered memory view (without a model turn). */
+  compact?(): Promise<string>;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -139,6 +141,10 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
       });
       return { text: ['*Modelos disponíveis*:', ...lines.slice(0, MAX_LISTED)].join('\n') };
     },
+  },
+  {
+    name: 'compactar', aliases: ['compact', 'resumir'], summary: 'compacta resumos pendentes da memória para liberar contexto',
+    run: async state => ({ text: state.compact ? await state.compact() : 'Compactação remota indisponível nesta sessão.' }),
   },
   {
     name: 'login', aliases: ['relogin', 'auth'], summary: 'reconecta conta OAuth (ex: *login anthropic-account-2* ou *login claude 2*)',
