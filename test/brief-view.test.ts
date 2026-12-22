@@ -23,6 +23,20 @@ test('a brief view tells the whole history in at most 40 KB, with the newest mes
   assert.ok(parts[0].n > 1, 'old messages share a line');
 }));
 
+test('the newest 64 keep a line each also when the full view has just merged them', () => filled(500, memory => {
+  assert.ok(lines(memory.render()).slice(-64).some(({ n }) => n > 1), 'the full view merged some of them');
+  assert.ok(lines(briefView(memory)).slice(-64).every(({ n }) => n === 1));
+}, summary, 24_000));
+
+test('his last message keeps its own line up to 128 messages back, past the notices that came after it', () => filled(300, async memory => {
+  const alone = () => lines(briefView(memory)).some(({ at, n }) => at === 299 && n === 1), more = async (n: number) => {
+    for (let k = 0; k < n; k++) memory.append('talk', `step ${k} ${'about the sample shop '.repeat(12)}`, '2026-01-02T12:00:00.000Z');
+    memory.append('user', '[shell s1] ended: exit 0', '2026-01-02T12:00:00.000Z'); await memory.settle(undefined, 'tree');
+  };
+  await more(99); assert.ok(alone(), '100 back');
+  await more(99); assert.ok(!alone(), '200 back it is part of the older history');
+}));
+
 test('between two multiples of 32 messages it only grows at its end, so the prompt cache keeps it', () => filled(320, async memory => {
   await memory.settle(undefined, 'tree');
   let before = briefView(memory), chat = memory.view.length, rewrites = 0;
