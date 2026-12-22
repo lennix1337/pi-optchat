@@ -1,3 +1,4 @@
+import { dirname, resolve } from 'node:path';
 import type { WorkerKind } from './crew.ts';
 
 
@@ -27,30 +28,36 @@ export function workerBuiltins(builtins: Iterable<string>, { kind, mcp }: { kind
   return useMcp ? list : list.filter(name => name !== 'mcp');
 }
 
-/** The profile instructions' `## ` sections a worker keeps, by heading name (a heading's parenthesised dating note is ignored); the text before the first heading stays. */
-export const WORKER_SECTIONS = ['Global rules', 'Authority', 'Talking to the operator', 'Code changes'] as const;
+/** The `## ` sections only the manager acts on, by heading name without its number or parenthesised note. Any other section stays, so
+ *  a rule under a new heading is never lost in silence. */
+export const MANAGER_SECTIONS: readonly string[] = ['Workers', 'Deploys', 'Automatic turns', 'Daily retro', 'Tool routing', 'Durable instructions and tooling', 'Shared environment'];
 
-const heading = (line: string) => /^## (.*?)\s*(?:\(.*\))?\s*$/.exec(line)?.[1];
+const heading = (line: string) => /^## (?:\d+\.\s+)?(.*?)\s*(?:\(.*\))?\s*$/.exec(line)?.[1];
 
-/** The profile's instructions cut to `WORKER_SECTIONS`: no wakes, Slack, deploys, retro, delegation or compaction rules. */
-export function leanProfile(text: string) {
-  const kept: string[] = [];
+/** Instructions without `MANAGER_SECTIONS`; with `path`, a last line names what was left out and where to read it. */
+export function leanRules(text: string, path?: string) {
+  const kept: string[] = [], dropped: string[] = [];
   let keep = true;
   for (const line of text.split('\n')) {
-    const name = line.startsWith('## ') ? heading(line) ?? line.slice(3).trim() : undefined;
-    if (name !== undefined) keep = (WORKER_SECTIONS as readonly string[]).includes(name);
+    const name = heading(line);
+    if (name !== undefined) { keep = !MANAGER_SECTIONS.includes(name); if (!keep) dropped.push(name); }
     if (keep) kept.push(line);
   }
-  return kept.join('\n').trimEnd();
+  const lean = kept.join('\n').trimEnd();
+  return path && dropped.length ? `${lean}\n\nLeft out of this copy: ${dropped.join(', ')}. Read them in ${path} when the task touches them.` : lean;
 }
 
+/** The context files of a worker: only the user's global file, in Pi's agent directory, is cut; a repo's own file stays whole. */
+export const leanContext = <T extends { path: string; content: string }>(files: readonly T[], agentDir: string): T[] =>
+  files.map(file => resolve(dirname(file.path)) === resolve(agentDir) ? { ...file, content: leanRules(file.content, file.path) } : file);
 
-const SKILLS = new Set(['local-validation', 'systematic-debugging', 'verification-before-completion', 'writing-for-agents']);
-export const leanSkill = (name: string) => name.startsWith('ripwire-') || SKILLS.has(name);
+const SKILLS = new Set(['ripwire-router', 'local-validation', 'systematic-debugging', 'verification-before-completion', 'writing-for-agents']);
+export const leanSkill = (name: string) => SKILLS.has(name);
 
 export const WORKER = `You are a worker of OptChat, an AI agent that works for one user. OptChat gave you a contract: your first message holds your project's brief and
 the contract (Goal, Acceptance, Evidence, Authority). Do it yourself, with your tools, following the user's instructions at the end of this prompt: they say who
 the user is, how their files are organized and how they want work done. Stay inside the contract's authority. Your final reply is your report to OptChat.
+Send independent reads and searches together, in one command or as several tool calls in one message.
 OptChat may send you more messages, even while you work. zoom opens OptChat's memory read-only: use it only for an id your contract cites.
 
 Be aware of time. When your task is long, tell OptChat how far you are with tell_parent. Before you wait on something slow, such as CI, say so the same
