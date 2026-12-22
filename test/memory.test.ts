@@ -49,10 +49,11 @@ test('the compactor gets the local days of the messages it summarizes', async ()
   const dir = mkdtempSync(join(tmpdir(), 'optchat-days-')), seen: Compression[] = [];
   const memory = new Memory(dir, async input => { seen.push(input); return 'x'.repeat(300); }, () => {});
   try {
-    memory.append('user', 'a '.repeat(400), '2026-12-20T12:00:00.000Z');
-    memory.append('user', 'b '.repeat(400), '2026-12-21T12:00:00.000Z');
+    memory.append('user', 'a '.repeat(400), new Date(2026, 11, 20, 12).toISOString());
+    memory.append('user', 'b '.repeat(400), new Date(2026, 11, 21, 12).toISOString());
     await memory.settle(undefined, 'tree');
-    assert.deepEqual(seen.map(({ part, days }) => [part.l, ...days!]), [[0, '2026-12-20', '2026-12-20'], [0, '2026-12-21', '2026-12-21'], [1, '2026-12-20', '2026-12-21']]);
+    const [first, second] = [['2026-12-20', '2026-12-20'], ['2026-12-21', '2026-12-21']];
+    assert.deepEqual(seen.map(({ part, days }) => [part.l, days]), [[0, [first]], [0, [second]], [1, [first, second]]]);
   } finally { await memory.close(); removeDir(dir); }
 });
 

@@ -180,11 +180,12 @@ test('the task is the recipe\'s, with a 512-dash ruler for the size, and a merge
 });
 
 test('the task says on which days its messages were written, so a line never carries a guessed date', () => {
-  const leaf = task({ source: 'user: hi', part: { l: 0, i: 40 }, days: ['2026-12-21', '2026-12-21'] });
-  assert.match(leaf, /written on 2026-12-21\. /);
-  const merge = task({ source: '27/12 a\n28/12 b', part: { l: 3, i: 5 }, days: ['2026-12-20', '2026-12-21'] });
-  assert.match(merge, /written from 2026-12-20 to 2026-12-21\. .*correct/s);
-  assert.ok(merge.indexOf('written from') < merge.indexOf('<input>'));
+  const leaf = task({ source: 'user: hi', part: { l: 0, i: 40 }, days: [['2026-12-21', '2026-12-21']] });
+  assert.match(leaf, /written on 2026-12-21\./);
+  const merge = task({ source: '23/12 a\n28/12 b', part: { l: 3, i: 5 }, days: [['2026-12-20', '2026-12-22'], ['2026-12-24', '2026-12-24']] });
+  assert.match(merge, /first line's messages were written from 2026-12-20 to 2026-12-22; the second's, on 2026-12-24\./);
+  assert.match(merge, /Never guess which day of a range/);
+  assert.ok(merge.indexOf('were written') < merge.indexOf('<input>'));
 });
 
 test('an echo that replays memory or saved output is summarized as a lookup, never as an action taken now', () => {
