@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { runSync } from './sliced.ts';
@@ -122,6 +122,40 @@ export function atomicWrite(file: string, text: string | Uint8Array) {
   try { renameSync(temporary, file); } catch (error) { rmSync(temporary, { force: true }); throw error; }
   const parent = openSync(resolve(file, '..'), 'r');
   try { fsyncSync(parent); } finally { closeSync(parent); }
+}
+async function renameRetryingWindowsLocksAsync(temporary: string, file: string) {
+  const started = Date.now();
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try { await rename(temporary, file); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      const occupiedDir = code === 'EPERM' && await lstat(file).then(s => s.isDirectory(), () => false);
+      if (occupiedDir || !WINDOWS_LOCKS.has(code) || Date.now() - started >= RENAME_RETRY_MS) {
+        try { await rm(temporary, { force: true }); } catch {   }
+        throw error;
+      }
+      await new Promise<void>(resolve => setTimeout(resolve, wait));
+    }
+  }
+}
+export async function atomicWriteAsync(file: string, text: string | Uint8Array) {
+  const parentDir = resolve(file, '..');
+  await mkdir(parentDir, { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.tmp`;
+  // external: Windows cannot fsync read-only handles or open a directory for fsync.
+  const handle = await open(temporary, 'w+', 0o600);
+  try {
+    await handle.writeFile(text);
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+  if (process.platform === 'win32') { await renameRetryingWindowsLocksAsync(temporary, file); return; }
+  try { await rename(temporary, file); } catch (error) { await rm(temporary, { force: true }).catch(() => {}); throw error; }
+  const parent = await open(parentDir, 'r');
+  try { await parent.sync(); } finally { await parent.close(); }
 }
 const otherWriter = (file: string) => new Error(`Another process wrote ${file}. Close every other Pi on this profile and restart Pi; nothing was written.`);
 

@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { atomicWrite } from './store.ts';
 const exec = promisify(execFile);
 // external: Git auto gc counts loose objects rather than bytes.
@@ -12,17 +14,17 @@ const packing = new Map<string, Promise<void>>();
 
 export const packingRun = (directory: string) => packing.get(directory);
 
-function looseObjectsExceed(directory: string, limitBytes: number): boolean {
+export async function looseObjectsExceed(directory: string, limitBytes: number): Promise<boolean> {
   const objects = join(directory, '.git', 'objects');
   let subs: string[];
-  try { subs = readdirSync(objects); } catch { return false; }
+  try { subs = await readdir(objects); } catch { return false; }
   let total = 0;
   for (const sub of subs) {
     if (!/^[0-9a-f]{2}$/.test(sub)) continue;
     let files: string[];
-    try { files = readdirSync(join(objects, sub)); } catch { continue; }
+    try { files = await readdir(join(objects, sub)); } catch { continue; }
     for (const file of files) {
-      try { total += statSync(join(objects, sub, file)).size; } catch { continue; }
+      try { total += (await stat(join(objects, sub, file))).size; } catch { continue; }
       if (total > limitBytes) return true;
     }
   }
@@ -63,6 +65,35 @@ export async function checkpoint(directory: string, options: { background?: bool
   }
   // external: Git defaults to cruft packs from version 2.40.
 
-  const packed = looseObjectsExceed(directory, LOOSE_LIMIT_BYTES) ? pack(directory, git) : packing.get(directory);
+  const packed = await looseObjectsExceed(directory, LOOSE_LIMIT_BYTES) ? pack(directory, git) : packing.get(directory);
   if (!options.background) await packed;
+}
+
+export interface CheckpointCallbacks {
+  onDone?: (durationMs: number) => void;
+  onError?: (error: unknown) => void;
+}
+
+/** Serializes background checkpoints and coalesces queued turns per profile directory so rapid turns never build an unbounded queue. */
+export class CheckpointQueue {
+  private chain = Promise.resolve();
+  private readonly queued = new Map<string, CheckpointCallbacks>();
+  constructor(private readonly run: (directory: string) => Promise<void> = directory => checkpoint(directory, { background: true })) {}
+  schedule(directory: string, callbacks: CheckpointCallbacks = {}) {
+    const alreadyQueued = this.queued.has(directory);
+    this.queued.set(directory, callbacks);
+    if (alreadyQueued) return;
+    this.chain = this.chain.then(async () => {
+      const current = this.queued.get(directory);
+      this.queued.delete(directory);
+      const started = performance.now();
+      try {
+        await this.run(directory);
+        current?.onDone?.(performance.now() - started);
+      } catch (error) {
+        current?.onError?.(error);
+      }
+    });
+  }
+  drain(): Promise<void> { return this.chain; }
 }

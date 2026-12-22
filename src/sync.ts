@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { bytes, end, flat, start, type Memory, type Part } from './memory.ts';
 import { readOperationalState, renderOperationalContext } from './operational-state.ts';
-import { atomicWrite, envDir } from './store.ts';
+import { atomicWrite, atomicWriteAsync, envDir } from './store.ts';
 import { aiMemoryWriter, writeFinishedBlocks, type PageWriter } from './ai-memory.ts';
 
 
@@ -150,6 +150,8 @@ export class Sync {
   private timer?: ReturnType<typeof setTimeout>;
   private readonly notes = new Lane();
   private readonly pages = new Lane();
+  private statusRunning?: Promise<void>;
+  private statusDirty = false;
   private lastBody?: string;
   private readonly warned = new Set<string>();
   private readonly unsubscribe: () => void;
@@ -173,7 +175,7 @@ export class Sync {
   async now() {
     if (this.closed) return;
     clearTimeout(this.timer); this.timer = undefined;
-    if (this.options.status()) this.writeStatus();
+    if (this.options.status()) await this.writeStatus();
     await Promise.all([this.options.optmem() && this.sendBlocks(), this.options.aimemory?.() && this.writePages()]);
   }
   /** One at a time, in order, like OptMem notes; but a new sync starts at block 0, so enabling it imports the whole history. */
@@ -192,18 +194,28 @@ export class Sync {
     return renderStatus({ profile, memory, model: this.options.model(), operationalFile: join(dir, 'operational-state.json'), now });
   }
   private warnOnce(key: string, text: string) { if (!this.warned.has(key)) { this.warned.add(key); this.options.warn(text); } }
-  writeStatus() {
-    try {
-      const text = this.renderStatus();
+  writeStatus(): Promise<void> {
+    this.statusDirty = true;
+    if (this.statusRunning) return this.statusRunning;
+    this.statusRunning = this.drainStatus().finally(() => { this.statusRunning = undefined; });
+    return this.statusRunning;
+  }
+  private async drainStatus() {
+    while (this.statusDirty) {
+      this.statusDirty = false;
+      try {
+        const text = this.renderStatus();
 
-      const body = text.replace(/^Updated \S+/m, '');
-      if (body === this.lastBody) return;
-      atomicWrite(this.statusFile, text);
-      this.lastBody = body; this.warned.delete('status');
-    } catch (error) {
-      // external: Windows readers can transiently prevent file replacement.
-      const timer = setTimeout(() => this.schedule(), this.options.retryMs ?? RETRY_MS); timer.unref?.();
-      this.warnOnce('status', `OptChat could not write ${this.statusFile}: ${error instanceof Error ? error.message : String(error)}`);
+        const body = text.replace(/^Updated \S+/m, '');
+        if (body === this.lastBody) continue;
+        await atomicWriteAsync(this.statusFile, text);
+        this.lastBody = body; this.warned.delete('status');
+      } catch (error) {
+        // external: Windows readers can transiently prevent file replacement.
+        if (!this.closed) { const timer = setTimeout(() => this.schedule(), this.options.retryMs ?? RETRY_MS); timer.unref?.(); }
+        this.warnOnce('status', `OptChat could not write ${this.statusFile}: ${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
     }
   }
   /** One at a time, in order; a running send picks up blocks finished meanwhile. */
@@ -243,8 +255,9 @@ export class Sync {
   async close() {
     if (this.closed) return;
     this.unsubscribe(); clearTimeout(this.timer); this.timer = undefined;
-    if (this.options.status()) this.writeStatus();
     this.closed = true;
+    if (this.options.status()) await this.writeStatus();
+    else if (this.statusRunning) await this.statusRunning;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.all([this.notes.running, this.pages.running]), new Promise<void>(resolve => { timer = setTimeout(resolve, CLOSE_WAIT_MS); })]);
     clearTimeout(timer);

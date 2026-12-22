@@ -110,7 +110,7 @@ import { registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
 import { cleanClosedOnce, closedConflictsOf, misattributed } from './closed-conflicts.ts';
 import { retrySummary } from './summary-retry.ts';
-import { checkpoint } from './checkpoint.ts';
+import { checkpoint, CheckpointQueue } from './checkpoint.ts';
 import { registerStallPhases, spanHooks, spanned } from './loop-stalls.ts';
 import { memoryDirectory, pendingImport, prepareImport, runImport, discardImport } from './import/job.ts';
 import { chooseImport, showProgress } from './import/ui.ts';
@@ -373,7 +373,7 @@ export default function optchat(host: ExtensionAPI) {
   const bundled = new WeakMap<AgentMessage, Report[]>();
   /** Keep the original result for durable memory; `run` retains the bounded copy sent back to the model. */
   const fullToolResults = new WeakMap<AgentMessage, AgentMessage>();
-  let checkpoints = Promise.resolve();
+  const checkpoints = new CheckpointQueue();
   let importing = false;
   let stopping = false;
   /** Whether the profile is in one of `allowed` phases (src/profile-phase.ts): the one test every feature uses to ask if it may act on the open profile. */
@@ -784,15 +784,16 @@ export default function optchat(host: ExtensionAPI) {
     const handOff = reason === 'reload' && active !== undefined;
     if (handOff) handOffShells(shells, active!.name);
     else { await shells.close(); shells.setReporter(undefined); }
-    if (!active) return;
+    if (!active) { await checkpoints.drain(); return; }
     const old = active;
     try {
       await closeWindows?.(); closeWindows = undefined;
       await recovery;
       await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); for (const text of peerCopies.splice(0)) old.memory.append('work', text); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
-      await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await checkpoints;
+      await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await checkpoints.drain();
       await checkpoint(old.dir);
     } finally {
+      await checkpoints.drain();
       await old.crew.closeAll(); await old.memory.close(); old.usage.close(); await old.unlock(); active = undefined;
       run = []; previous = []; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
       records = undefined;
@@ -1611,10 +1612,10 @@ export default function optchat(host: ExtensionAPI) {
       const metrics = active.metrics, statusStarted = performance.now();
       void active.sync.now();
       metrics.record('status', performance.now() - statusStarted);
-      checkpoints = checkpoints.then(() => checkpoint(dir, { background: true })).catch(error => ctx.ui.notify(`Local checkpoint failed: ${errorText(error)}`, 'error'));
-      const checkpointStarted = performance.now();
-      await checkpoints;
-      metrics.record('checkpoint', performance.now() - checkpointStarted);
+      checkpoints.schedule(dir, {
+        onDone: ms => metrics.record('checkpoint', ms),
+        onError: error => { if (!stopping) try { ctx.ui.notify(`Local checkpoint failed: ${errorText(error)}`, 'error'); } catch {} },
+      });
     }
     active?.metrics.record('settled', performance.now() - settledStarted);
     rotateSessionWhenIdle(ctx);
@@ -1630,7 +1631,7 @@ export default function optchat(host: ExtensionAPI) {
       reportsBlockReload(reports, Date.now(), r => !!outage?.holds(r as Report)),
     ];
     return { profile: active.name, blocked: blockers.find((reason): reason is string => typeof reason === 'string') };
-  }, async () => { flush(); await checkpoints; await checkpoint(required().dir); }, async () => {
+  }, async () => { flush(); await checkpoints.drain(); await checkpoint(required().dir); }, async () => {
     const probe = await loadedCodeProbe().check();
     return probe.ok ? 'Loaded-code check after the reload: OK, the Pi runs every local package HEAD.' : `Loaded-code check after the reload: ${probe.problem}`;
   });
@@ -1775,7 +1776,7 @@ export default function optchat(host: ExtensionAPI) {
           const plan = await chooseImport(ctx, a.name, a.memory, `${a.config.compactor.provider}/${a.config.compactor.model} (${a.config.compactor.thinking})`, signal);
           if (!plan) return;
           signal.throwIfAborted();
-          flush(); a.inbox.recover(a.memory); await checkpoints; await a.memory.close('import'); closed = true;
+          flush(); a.inbox.recover(a.memory); await checkpoints.drain(); await a.memory.close('import'); closed = true;
           signal.throwIfAborted();
           job = prepareImport(a.dir, a.memory, plan.entries, plan.mode);
           if (!job) return;

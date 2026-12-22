@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChildProcess, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkpoint, packingRun } from '../src/checkpoint.ts';
+import { checkpoint, CheckpointQueue, looseObjectsExceed, packingRun } from '../src/checkpoint.ts';
 import { removeDir } from './support.ts';
 
 const tracked = (dir: string) => execFileSync('git', ['-C', dir, 'ls-files'], { encoding: 'utf8' }).trim().split('\n');
@@ -100,4 +100,60 @@ test('an incremental checkpoint spawns only add and commit, and a no-op checkpoi
     assert.ok(gitSpawns <= 2, `no-op checkpoint spawned ${gitSpawns} git processes (expected <= 2)`);
     assert.equal(execFileSync('git', ['-C', dir, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim(), '2', 'no-op checkpoint creates no extra commit');
   } finally { removeDir(dir); }
+});
+
+test('looseObjectsExceed scans .git/objects asynchronously without readdirSync or statSync', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-loose-async-'));
+  try {
+    mkdirSync(join(dir, '.git', 'objects', 'ab'), { recursive: true });
+    mkdirSync(join(dir, '.git', 'objects', 'cd'), { recursive: true });
+    writeFileSync(join(dir, '.git', 'objects', 'ab', '1234'), Buffer.alloc(600));
+    writeFileSync(join(dir, '.git', 'objects', 'cd', '5678'), Buffer.alloc(600));
+    const readdirSyncMock = t.mock.method(fs, 'readdirSync', () => { throw new Error('unexpected readdirSync'); });
+    const statSyncMock = t.mock.method(fs, 'statSync', () => { throw new Error('unexpected statSync'); });
+    assert.equal(await looseObjectsExceed(dir, 2_000), false);
+    assert.equal(await looseObjectsExceed(dir, 1_000), true);
+    assert.equal(readdirSyncMock.mock.callCount(), 0);
+    assert.equal(statSyncMock.mock.callCount(), 0);
+  } finally { removeDir(dir); }
+});
+
+test('CheckpointQueue coalesces rapid turns per profile directory, isolates errors, and drains on shutdown', async () => {
+  const started: string[] = [];
+  const durations: number[] = [];
+  const errors: string[] = [];
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const firstReady = new Promise<void>(resolve => { firstStarted = resolve; });
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let failOnce = true;
+
+  const queue = new CheckpointQueue(async dir => {
+    started.push(dir);
+    if (started.length === 1) {
+      firstStarted();
+      await firstGate;
+      if (failOnce) { failOnce = false; throw new Error('transient git failure'); }
+    }
+  });
+
+  queue.schedule('/profile/a', { onDone: ms => durations.push(ms), onError: e => errors.push(String(e)) });
+  await firstReady;
+  queue.schedule('/profile/a', { onDone: ms => durations.push(ms), onError: e => errors.push(String(e)) });
+  queue.schedule('/profile/a', { onDone: ms => durations.push(ms), onError: e => errors.push(String(e)) });
+  queue.schedule('/profile/b', { onDone: ms => durations.push(ms), onError: e => errors.push(String(e)) });
+  queue.schedule('/profile/a', { onDone: ms => durations.push(ms), onError: e => errors.push(String(e)) });
+
+  let drained = false;
+  const drainPromise = queue.drain().then(() => { drained = true; });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(drained, false, 'drain waits while checkpoints are still in flight');
+
+  releaseFirst();
+  await drainPromise;
+  assert.equal(drained, true);
+  assert.deepEqual(started, ['/profile/a', '/profile/a', '/profile/b']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /transient git failure/);
+  assert.equal(durations.length, 2);
 });

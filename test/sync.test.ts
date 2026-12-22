@@ -269,3 +269,35 @@ test('the ai-memory writer sends an authenticated memory_write_page call and sur
     await assert.rejects(write({ path: '../x.md', body: '# x', tags: [] }), /refused \.\.\/x\.md: "path escapes the wiki"/);
   } finally { server.close(); }
 });
+
+test('concurrent writeStatus calls serialize and coalesce onto one lane without temp file collisions', withDir(async dir => {
+  const memory = await memoryWith(dir, 2);
+  try {
+    const { s, warnings } = sync(dir, memory, { optmem: () => false });
+    const writes: Promise<void>[] = [];
+    for (let i = 0; i < 12; i++) {
+      memory.append('user', `burst-${i}`);
+      writes.push(s.writeStatus());
+    }
+    await Promise.all(writes);
+    assert.deepEqual(warnings, []);
+    const text = readFileSync(join(dir, 'status.md'), 'utf8');
+    assert.match(text, /\|user: burst-11/);
+    assert.equal(existsSync(`${join(dir, 'status.md')}.${process.pid}.tmp`), false);
+    await s.close();
+  } finally { await memory.close(); }
+}));
+
+test('Sync.close waits for an in-flight status write and flushes the latest status.md', withDir(async dir => {
+  const memory = await memoryWith(dir, 2);
+  try {
+    const { s, warnings } = sync(dir, memory, { optmem: () => false });
+    memory.append('user', 'before-close');
+    const inFlight = s.writeStatus();
+    memory.append('user', 'at-close');
+    await s.close();
+    await inFlight;
+    assert.deepEqual(warnings, []);
+    assert.match(readFileSync(join(dir, 'status.md'), 'utf8'), /\|user: at-close/);
+  } finally { await memory.close(); }
+}));
