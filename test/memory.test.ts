@@ -45,6 +45,17 @@ test('a newly visible cold summary is read once across unchanged renders', async
   } finally { await memory.close(); removeDir(dir); }
 });
 
+test('the compactor gets the local days of the messages it summarizes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-days-')), seen: Compression[] = [];
+  const memory = new Memory(dir, async input => { seen.push(input); return 'x'.repeat(300); }, () => {});
+  try {
+    memory.append('user', 'a '.repeat(400), '2026-12-20T12:00:00.000Z');
+    memory.append('user', 'b '.repeat(400), '2026-12-21T12:00:00.000Z');
+    await memory.settle(undefined, 'tree');
+    assert.deepEqual(seen.map(({ part, days }) => [part.l, ...days!]), [[0, '2026-12-20', '2026-12-20'], [0, '2026-12-21', '2026-12-21'], [1, '2026-12-20', '2026-12-21']]);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
 test('startup does not activate a summary whose source children are missing', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-incomplete-tree-')), warnings: string[] = [];
   const store = new FileStore(dir, text => warnings.push(text));

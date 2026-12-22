@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { FileStore, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
+import { FileStore, localDay, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
 import { runSliced, runSync, sortSteps } from './sliced.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { operatorWords } from './operator-words.ts';
@@ -38,7 +38,7 @@ export interface Part { l: number; i: number }
 export interface Summary extends Part { text: string; size: number; revised?: true }
 /** `part` is the node to build: a message's leaf, or the merge of its two halves. A tool result can carry the call it answers;
  * a call can carry its output once available, so its summary preserves what it found. */
-export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string }
+export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string; days?: [first: string, last: string] }
 export type Compressor = (input: Compression, signal: AbortSignal) => Promise<string>;
 const key = ({ l, i }: Part) => l * 2 ** 40 + i;
 const POLICY_REFUSAL = 'OPTCHAT_POLICY_REFUSAL' as const;
@@ -1194,6 +1194,7 @@ export class Memory {
     const call = part.l === 0 ? this.callOf(part.i) : undefined;
     let text = bytes(source) <= NODE ? source : (await this.compress({ context: this.compactionView(part), source: mergeSource, part,
       historical: this.hasOriginInRange(start(part), end(part)),
+      days: [localDay(new Date(this.root[start(part)].date)), localDay(new Date(this.root[end(part) - 1].date))],
       ...(result === undefined ? {} : { result: cap(result, RESULT) }),
       ...(call ? { call: { i: call.i, text: cap(`tool: ${call.text}`, 4000) } } : {}) }, signal)).trim();
 

@@ -39,12 +39,13 @@ export const reasoningFor = (model: Model<Api>, level: ThinkingLevel) => {
 const RULER = '-'.repeat(NODE);
 const label = (part: Part) => `${start(part)}+${2 ** part.l}`;
 /** The recipe's compaction task. A tool result also gets the call that produced it, plus its output. */
-export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string }, targetBytes?: number) {
-  const { source, part, result, call } = input;
+export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string; days?: [string, string] }, targetBytes?: number) {
+  const { source, part, result, call, days } = input;
 
   if (input.revise !== undefined) return `Compaction: rewrite line ${label(part)} without the closed conflicts in <closed>. Keep every other item, its kind tags,\nids, numbers and wording; drop only what cites them. Output only the line.\n<closed>\n${input.revise}\n</closed>\n`
     + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes.\n`) + `<input>\n${source}\n</input>`;
-  const sizeHint = `${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
+  const dated = days ? `These messages were written ${days[0] === days[1] ? `on ${days[0]}` : `from ${days[0]} to ${days[1]}`}. When the line says when they happened, use only these days,\nand correct a different one that a line in <input> starts with or gives them; keep dates the messages themselves mention, such as deadlines.\n` : '';
+  const sizeHint = `${dated}${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
   const callContext = call ? `\nThe call is in <call>: context, like <chat>.\n<call>\n${call.text}\n</call>` : '';
   if (!part.l) {
     const kind = /^(\w+): /.exec(source)?.[1];
