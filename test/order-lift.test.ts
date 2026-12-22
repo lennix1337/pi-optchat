@@ -1,12 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import optchat from '../src/index.ts';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { checkoutSlug } from '../src/checkout-slug.ts';
 import type { Repo } from '../src/autonomy.ts';
 import { grantCovers, orderGrantFor, readOperationalState, updateOperationalState, type OperationalUpdate } from '../src/operational-state.ts';
+import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
+import { budgetNote, MID_RUN } from '../src/slack-policy.ts';
+import { assistantMessage } from './messages.ts';
 import { withTempDir } from './support.ts';
 
 
@@ -96,6 +101,15 @@ test('a deploy with no recorded order is refused with the way to record the orde
   assert.match(refusal.reason, /record it with operational_state .*grant:\{action:"deploy"/);
 }));
 
+test('the refused call itself runs once the order he had given is recorded, as the refusal tells the agent to do', () => withTempDir('optchat-order-lift-', async directory => {
+  const s = session(directory, QUOTES);
+  waitsForOperator(await s.run('shell_start', DEPLOY));
+  waitsForOperator(await s.run('shell_start', DEPLOY));
+  s.order(ORDER);
+  assert.equal(await s.run('shell_start', DEPLOY), undefined, 'the same call, rerun');
+  assert.doesNotMatch(readFileSync(join(directory, 'autonomy-log.jsonl'), 'utf8'), /"outcome":"approved"/, 'a run under his order is reported, not counted as a tap on approve');
+}));
+
 test('"faz o merge mas não o deploy" lifts the merge and nothing else', () => withTempDir('optchat-order-lift-', async directory => {
   const s = session(directory, { '2': 'faz o merge mas não o deploy' });
   s.order({ ...ORDER, text: 'faz o merge mas não o deploy', sourceMessageId: '2' });
@@ -139,4 +153,41 @@ test("a checkout whose origin is the repository lifts its order for that reposit
   s.order({ ...ORDER, grant: { ...GRANT, scope: checkout } });
   assert.equal(await s.run('bash', 'gh pr merge 128 --repo tecnologia-ai/dentai --squash', 'C:/Users/me'), undefined, 'merged from another folder by slug');
   waitsForOperator(await s.run('bash', 'gh pr merge 129 --repo tecnologia-ai/other --squash', 'C:/Users/me'));
+}));
+
+test('an order typed in Slack lifts the deploy, though the bridge added its notes to the stored message', { timeout: 45_000 }, () => withTempDir('optchat-order-slack-', async dir => {
+  const saved = { home: process.env.OPTCHAT_HOME, gate: process.env.OPTCHAT_EFFECT_APPROVALS };
+  Object.assign(process.env, { OPTCHAT_HOME: dir, OPTCHAT_EFFECT_APPROVALS: 'risk' });
+  let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined;
+  try {
+    createProfile('fixture');
+    const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
+    saveConfig(profile, { ...loadConfig(profile), compactor: choice, subagent: choice });
+    writeFileSync(join(profile, 'autonomy.json'), JSON.stringify(LIVE_CONTRACT));
+    const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
+    runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
+      models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'] as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1_000 }],
+      streamSimple() {
+        const stream = createAssistantMessageEventStream(), message = assistantMessage([{ type: 'text', text: 'ok' }]);
+        queueMicrotask(() => { stream.push({ type: 'done', reason: 'stop', message }); stream.end(); });
+        return stream;
+      } });
+    const settingsManager = SettingsManager.inMemory({ packages: [], compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' });
+    const loader = new DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, extensionFactories: [optchat] });
+    await loader.reload();
+    const manager = SessionManager.inMemory(dir);
+    manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+    session = (await createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['operational_state'] })).session;
+    await session.bindExtensions({ onError: () => {} });
+    const runner = session.extensionRunner!, said = '[Slack] pode fazer o deploy do dentai';
+    await session.prompt(`${said}\n\n${budgetNote(100)}${MID_RUN}`);
+    const deploy = () => runner.emitToolCall({ type: 'tool_call', toolCallId: 'deploy', toolName: 'bash', input: { command: `cd ${dir.replaceAll('\\', '/')} && node scripts/deploy-site.mjs` } });
+    waitsForOperator(await deploy());
+    await runner.getToolDefinition('operational_state')!.execute('order', { update: { kind: 'authorization', text: said, sourceMessageId: 'latest', grant: { action: 'deploy', scope: dir, allow: true, until: 'done' } } }, undefined, undefined, runner.createContext() as never);
+    assert.equal(readOperationalState(join(profile, 'operational-state.json')).entries[0]?.text, said);
+    assert.equal(await deploy(), undefined, 'the recorded order runs the deploy');
+  } finally {
+    if (session) { await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
+    for (const [name, value] of [['OPTCHAT_HOME', saved.home], ['OPTCHAT_EFFECT_APPROVALS', saved.gate]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
 }));

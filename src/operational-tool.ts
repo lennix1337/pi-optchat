@@ -10,6 +10,7 @@ import { result } from './tools.ts';
 
 
 const MIN_FRAGMENT_CHARS = 12;
+const fragment = (part: string, whole: string) => part.length >= MIN_FRAGMENT_CHARS && whole.includes(part);
 
 function checkSource(memory: Memory, update: OperationalUpdate): OperationalUpdate {
   const latest = latestOperatorMessage(memory.root, i => memory.isHidden(i));
@@ -25,7 +26,7 @@ function checkSource(memory: Memory, update: OperationalUpdate): OperationalUpda
 
   const said = withoutBridgeNotes(source.text);
   const quoted = withoutTagCaseAndSpacing(update.text), his = withoutTagCaseAndSpacing(said.split(/\n\nEm resposta (?:a uma|à) thread/)[0]!);
-  if (!his || !quoted.includes(his) && !(quoted.length >= MIN_FRAGMENT_CHARS && his.includes(quoted)))
+  if (!his || quoted !== his && !fragment(his, quoted) && !fragment(quoted, his))
     throw new Error(`Authorization/constraint text must quote message ${source.i}, which reads ${JSON.stringify(said.slice(0, 200))}. Cite the message where he said it.`);
   return { ...update, text: said };
 }

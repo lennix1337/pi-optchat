@@ -206,6 +206,30 @@ test('a call another extension blocked never ran, so nothing stays uncertain', a
   assert.deepEqual(journal.pending(), []);
 });
 
+test('a timed-out deploy, payment or message is the same effect with another timeout or shell; a harmless command is free with a longer one', () => {
+  const timedOut = (command: string) => {
+    const journal = new OperationJournal(mkdtempSync(join(tmpdir(), 'operations-')));
+    journal.start('s', '1', 'bash', { command, timeout: 120 });
+    journal.finish('s', '1', true);
+    return journal;
+  };
+  for (const command of ['./deploy-prod.ps1', 'cd C:/projetos/dentai-mono && pwsh -NoProfile -File scripts/release/deploy-changed.ps1 -Commit abc', 'npx wrangler deploy | tail -5',
+    'curl -X POST https://api.stripe.com/v1/charges -d amount=100', 'sendmail person@example.com', 'psql -c "DROP TABLE t"']) {
+    const journal = timedOut(command);
+    for (const [tool, args] of [['bash', { timeout: 600 }], ['bash', {}], ['bash', { timeout: 120, full_output: true }], ['shell_start', { notify: 'none' }], ['powershell', {}], ['vault_run', { timeoutMs: 600_000, secrets: ['A'] }]] as const)
+      assert.match(journal.blockReason(tool, { command, ...args }) ?? '', /uncertain/, `${command} by ${tool} ${JSON.stringify(args)}`);
+  }
+  for (const command of ['npm test', 'rm -rf dist && npm run build', 'node scripts/report.mjs > out.txt', 'curl https://example.com/health', 'pwsh -File scripts/release/deploy-changed.ps1 -PlanOnly', 'git push'])
+    for (const tool of ['bash', 'shell_start']) assert.equal(timedOut(command).blockReason(tool, { command, timeout: 600 }), undefined, `${command} by ${tool}`);
+  assert.match(timedOut('./deploy.sh | tail -5; echo rc=${PIPESTATUS[0]}').blockReason('shell_start', { command: './deploy.sh | tail -5; echo rc=$?' }) ?? '', /uncertain/, 'the bash hook rewrote the first one');
+  const journal = timedOut('timeout 120 ./deploy.sh staging');
+  assert.match(journal.blockReason('bash', { command: 'timeout -k 5 600 ./deploy.sh staging' }) ?? '', /uncertain/, 'the limit written in the command is not the effect');
+  assert.equal(journal.blockReason('bash', { command: 'timeout 120 ./deploy.sh prod' }), undefined, 'another deploy is another effect');
+  assert.throws(() => journal.start('s', '2', 'shell_start', { command: './deploy.sh staging' }), /uncertain/);
+  journal.resolve('s:1', 'The release page still shows the old version');
+  assert.equal(journal.blockReason('shell_start', { command: './deploy.sh staging' }), undefined);
+});
+
 test('an interrupted call stays uncertain after its end event and stops counting after a day', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const journal = new OperationJournal(mkdtempSync(join(tmpdir(), 'operations-')));
