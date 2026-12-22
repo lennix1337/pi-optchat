@@ -58,13 +58,16 @@ function change(from: State, to: State, timestamp: number): { message?: SystemMe
     ...(toolsAdded.length ? { toolsAdded } : {}), ...(toolsRemoved.length ? { toolsRemoved } : {}), timestamp } };
 }
 
+const LARGE_CHANGE_CHARS = 12_000;
+
 /**
  * Keeps the request's leading system message, and with it the tool list before it, as it was when its cache entry was written.
  * Anthropic caches tools, then the system prompt, then messages: a tool enabled mid-session (web_enable, a goal's tools) or an
  * edited AGENTS.md otherwise rewrites the whole request, view included. Later changes go after the view instead, as the system
  * messages Pi sends natively (`tool_addition`, `tool_removal`, section updates): a change from earlier turns right after the
  * message that holds the view, a change during this turn where it happened, so every message sent before stays in place.
- * The head is rebuilt only when its entry is gone anyway (cold cache, another model) or the model has no such messages.
+ * The head is rebuilt when its entry is gone anyway (cold cache, another model), the model has no such messages, or a turn starts
+ * with over 12,000 characters of change: wakes never leave the cache cold, so for hours they carried a whole old prompt and its new sections.
  */
 export class StableHead {
   private base?: SavedHead;
@@ -93,7 +96,7 @@ export class StableHead {
     const anchor = rest.findIndex(holdsView);
     if (this.epoch !== options.epoch) {
       const turn = change(this.base, current, anchor >= 0 ? rest[anchor].timestamp : 0);
-      if (!turn) return reset();
+      if (!turn || JSON.stringify(turn.message ?? '').length > LARGE_CHANGE_CHARS) return reset();
       this.turn = turn.message; this.changes = []; this.last = current; this.epoch = options.epoch;
     } else {
       const step = change(this.last!, current, Math.max(0, ...rest.map(message => message.timestamp)));
