@@ -218,3 +218,89 @@ test('the words the Slack bridge adds to his message do not count as a limit he 
   assert.equal(cited('258545 no spend/publish stand', [inventedBan(() => typedWords(raw))]).length, 1);
   assert.equal(typedWords('[gitwatch] o/r #1 merged'), undefined);
 });
+
+const BUILD = 'pode montar completamente, mas precisamos ser melhor que eles';
+const invents = (line: string, words = BUILD, before?: string) => cited(line, [inventedBan(i => ({ 258545: words, 87165: 'coloca nao fazer deploy sem permissao' })[i], () => before)]).length > 0;
+
+test('a ban he never wrote is caught in every form the compactor gives it', () => {
+  for (const line of [
+    '258545 no spend/publish stand.',
+    'user 258545 no deploy',
+    'user 258545: build it all, no publish.',
+    'User 258545 said build it completely, no spend or publish; page v1 drafted.',
+    'landing page drafted (user 258545: no spend/publish stand).',
+    'publish awaits his answer (250171 READ-ONLY and 258545 no spend/publish stand); 87165, no release.',
+    '258545 READ-ONLY; page v1 drafted.',
+    'operator 258545 says no push, no merge; PR #20 open.',
+    'user 258545 forbids publishing.',
+    '258545 build approved, no paid calls until his OK.',
+    '258545: "build it all" — no ads.',
+    'work: page v1. User 258545 wants it better than theirs, no deploy without his OK.',
+    '258545 build OK but no merge.',
+    '258545 "no publish" still open.',
+  ]) assert.equal(invents(line), true, line);
+  for (const words of [BUILD, 'Ok tem permissão pra refazer tudo', 'faz a página de vendas completa', 'continua', 'do all of them', 'pode fazer o merge e deploy', 'ok pode fazer deploy'])
+    assert.equal(invents('User 258545 no deploy.', words), true, words);
+});
+
+test('a limit he did set is never called invented, whatever his words, typos and language', () => {
+  for (const words of ['nada de deploy hoje', 'vamos aguardar o deploy', 'nenhum deploy até segunda', 'proíbo deploy', 'congela os deploys', "you can't deploy today", 'you can’t deploy today', 'cannot push yet', 'avoid deploys',
+    'freeze deploys until monday', 'n pusha', 'segura o deploy', 'por enquanto nada de gastar', 'naum sobe isso pra prod', 'ñ publica ainda', 'o deploy eu faço amanhã', 'esquece o push hj', 'adia o deplpy', 'deixa o deploy comigo',
+    'cuidado com o delpoy', 'mantém local', 'fica em rascunho', 'leave the deploy to me', 'hands off prod', 'pula o merge', 'tá vetado mergear', 'calma, espera eu ver', 'monta tudo e me mostra antes', 'postpone the release', 'mas se fizer um deploy agora vai entrar as paginas novas, vamos aguardar um pouco'])
+    assert.equal(invents('work: PR #20 merged. User 258545 no deploy.', words), false, words);
+  for (const words of ['por enquanto nada de gastar', 'usa so coisa gratis', 'cuidado com os gastos', 'economiza nisso', 'n compra nada', 'zero budget for this', 'tudo de graça hein'])
+    assert.equal(invents('User 258545: build it all, no spend.', words), false, words);
+  for (const words of ['só olha e me fala', 'dá uma olhada no repo', 'investiga e me diz a causa', 'nao mexe em nada', 'just look, touch nothing', 'audita em MODO SOMENTE LEITURA'])
+    assert.equal(invents('258545 READ-ONLY; report sent.', words), false, words);
+});
+
+test('a limit in the proposal he accepted is his too; a report of what did not happen is not one', () => {
+  for (const [words, before] of [
+    ['pode adicionar esse tempo e ja faz esses 3 pontos', 'Posso medir e corrigir os 3 pontos. Tudo local, sem push e sem chamada paga.'],
+    ['ok', 'Faço o merge do #20, mas não faço deploy.'],
+    ['sim', 'Monto a página inteira e peço seu ok antes de publicar.'],
+    ['pode', 'I will build it all, without pushing. OK?'],
+    ['sim', 'Corrijo os dois. Deploy só com seu ok.'],
+    ['pode fazer o merge', 'Mesclo o #20 sem deploy?'],
+  ]) assert.equal(invents('User 258545 approved: fix it, no push/deploy.', words, before), false, before);
+  assert.equal(invents('258545 no spend/publish.', 'pode publicar', 'Publico a página sem gastar com anúncio?'), false, 'half of it is real');
+  assert.equal(invents('258545 no deploy.', 'pode fazer o merge e deploy', 'O #20 está sem deploy ainda.'), true, 'he named the very act and gave leave');
+  for (const before of ['A página não foi publicada ainda. Monto o resto?', 'Não fiz deploy. Sigo com a página de vendas?', 'O checkout tem 2 campos. Monto a página completa?'])
+    assert.equal(invents('User 258545 approved: build it, no publish.', 'pode', before), true, before);
+});
+
+test('a true statement near a message number is not a ban put on it', () => {
+  for (const line of [
+    '258545: read-only audit done',
+    '258545: build done, no deploy happened.',
+    '258540-258545 OptChat read-only Plane/GitHub check of DentAI: 10/99 open (101,83).',
+    'tool: date {"id":258545}\ntool: bash read-only on ~/.optchat: 19 rows.',
+    'user 258545 OK to merge, no deploy per user 87165; done.',
+    'user 258545 OK to merge, no deploy (87165).',
+    '87165/258545: commit, no push.',
+    'Push grant 258545 vs \'no Git/push\' UNRESOLVED.',
+    'user 258545 "tests only", gitwatch grants no merge: #9 open.',
+    '258545 "aguarda", no deploy order.',
+    '258545 page v1 delivered, no deploy.',
+    '258545 build passes, no push yet.',
+    '258545 CVE check, read-only: crit3, high4.',
+    '258545 asked why Google bans ads; answer sent.',
+    'popup hunt for user 258545 "fix it", read-only, no fix.',
+    '258545 found no deploy.yml in the repo.',
+  ]) assert.equal(invents(line), false, line);
+});
+
+test('the last resort cuts the invented ban alone: his request, the facts and the real limits beside it stay', () => {
+  const banned = [inventedBan(i => ({ 258545: BUILD, 250171: 'audita em MODO SOMENTE LEITURA' })[i])];
+  for (const [line, kept] of [
+    ['publish awaits his answer (250171 READ-ONLY and 258545 no spend/publish stand); PR #20 merged.', 'publish awaits his answer (250171 READ-ONLY); PR #20 merged.'],
+    ['user 258545: build it all, better than theirs, no publish; 3 pages drafted.', 'user 258545: build it all, better than theirs; 3 pages drafted.'],
+    ['PR #20 merged. 258545 no spend, 250171 READ-ONLY.', 'PR #20 merged. 250171 READ-ONLY.'],
+    ['page drafted (258545 no publish).', 'page drafted.'],
+    ['258545 no deploy without his OK; page drafted.', 'page drafted.'],
+    ['258545 no spend, wants it better than theirs.', '258545, wants it better than theirs.'],
+    ['258545 no publish.', '258545 no publish.'],
+    ['main() ran ( ok ); user 87165: build it, no publish.', 'main() ran ( ok ); user 87165: build it, no publish.'],
+    ['main() ran; user 258545: build it, no publish.', 'main() ran; user 258545: build it.'],
+  ]) assert.equal(dropClosed(line!, banned), kept);
+});

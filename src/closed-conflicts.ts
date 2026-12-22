@@ -5,8 +5,9 @@ import { readOperationalState } from './operational-state.ts';
 
 /** A conflict the operator already closed, which a memory line must stop citing. The compactor copies what the lines it merges
  * say, so one stale "UNRESOLVED" spreads to every line after it; an instruction alone did not stop that (31/10: 95 of 146 view
- * lines still cited the "no Git" rule the operator replaced at 87165). The compactor refuses such a line and asks again. */
-export interface ClosedConflict { id: string; say: string; cites: (segment: string) => boolean }
+ * lines still cited the "no Git" rule the operator replaced at 87165). The compactor refuses such a line and asks again. `cut` takes the claim
+ * alone out of a line, for a conflict whose item may hold other things worth keeping. */
+export interface ClosedConflict { id: string; say: string; cites: (segment: string) => boolean; cut?: (line: string) => string }
 
 
 interface ClosedRecord { id: string; match: string; with?: string; say: string }
@@ -97,22 +98,65 @@ export async function cleanClosedOnce(dir: string, memory: { revise(stale: (text
   return changed;
 }
 
-/** Last resort when the model keeps citing it: drop the parentheses, then the items, that do. Never returns an empty line. */
-export const dropClosed = (line: string, list: readonly ClosedConflict[]) => dropWhere(line, text => cited(text, list).length > 0);
+/** Last resort when the model keeps citing it: cut the claim alone when the conflict knows how, then drop the parentheses, then the items, that
+ * still cite it. Never returns an empty line. */
+export const dropClosed = (line: string, list: readonly ClosedConflict[]) =>
+  dropWhere(list.reduce((text, conflict) => conflict.cut?.(text) || text, line), text => cited(text, list).length > 0);
 
-const BAN = /(?<!\d)(\d{5,6})(?!\d)[^;.()\d]{0,40}?\b(?:read[- ]only|no (?:spend|publish|deploy|push|merge|release|paid|git|ads?)\b[\w/ -]{0,30}|forbids?|bans?|prohibits?)\b/gi;
-const LIMIT = /(?<!\p{L})(?:n[ãa]o|n|nunca|nem|jamais|sem|s[óo]|somente|apenas|leitura|par[ae]|pausa\w*|espera\w*|segura|deixa|ainda|depois|cancela\w*|evit\w*|proib\w*|not|no|never|don'?t|without|only|stop|wait|hold|pause|read)(?!\p{L})/iu;
-/** A line that says one of his messages forbids something, when the message holds no limiting word: an order that does not mention
- * deploys is not a "no deploy". 22/12: "pode montar completamente" was carried in 84 places as "258545 no spend/publish stand". */
-export function inventedBan(hisWords: (i: number) => string | undefined): ClosedConflict {
+const BAN = new RegExp(String.raw`(?<!\d|\d{5,6}(?:\s?[-–/,&+]\s?|\s(?:and|or|e)\s))(\d{5,6})(?!\d)([^;.()\d\n]{0,40}?)\b(?:`
+  + String.raw`((?:forbids?|bans?|prohibits?) (?:(?:any|all|the) )?[\w/-]+)|(read[- ]only|no (?:ACT)\b(?: (?:calls?|traffic|spend))?(?:\/[\w-]+|,? n?or (?:no )?(?:ACT)\b|,?(?: and)? no (?:ACT)\b)*)`
+    .replaceAll('ACT', 'spend|publish|deploy|push|merge|release|paid|git|ads?')
+  + String.raw`(?: (?:still )?(?:stands?|holds?|appl(?:y|ies)|remains?|allowed|permitted)\b)?(?: (?:for now|(?:until|unless|without|w\/o)\b[^;.,()\d\n]{0,60}))?)`, 'gi');
+const FACT = /\b(?:read[- ]only|vs|versus|against|despite|over|lifts?|ends?|replaces?|cancels?|done|did|was|were|has|had|got|ran|made|built|sent|wrote|found|shows?|pass(?:es)?|ready|green|live|status|progress|pending|waiting|(?!(?:allow|approv|ask|order|grant|authori[sz]|request|permitt|limit|scop)ed\b)\w+ed)\b/i;
+const CLAIM = /(?:^\s*|[,:+&/"'“”=—–-]\s*|\b(?:and|but|ok|allowed|approved|only|says?|said|wants?|asks?|asked|orders?|ordered|sets?|means)\s+)$/i;
+const BARE = /^[\s"'“”,:=—–-]*(?:(?:is|was|says?|said|asked|ordered|wants?|sets?|still|explicitly)\s+)?["'“”]?$/i;
+const ENDS = /^\s*(?:$|[;,)\]"'”]|\.(?!\w)|(?:and|or|but)\b)/i, SOURCE = /^["'”\]]?,?\s*(?:[([]|(?:per|by|from|por|since|see|as|under|via)\s)[^;.]{0,20}?\d{5,6}/i;
+const bansIn = (text: string) => [...text.matchAll(BAN)].map(({ 0: all, 1: id, 2: gap, 3: verb, 4: label, index }) => ({ id: id!, gap: gap!, ban: verb ?? label!, from: index, to: index + all.length, rest: text.slice(index + all.length) }))
+  .filter(({ gap, ban, rest }) => /^no/i.test(ban) ? CLAIM.test(gap) && !FACT.test(gap) && ENDS.test(rest) && !SOURCE.test(rest) : BARE.test(gap) && (!/^read/i.test(ban) || ENDS.test(rest) && !SOURCE.test(rest)));
+
+const LIMIT = /\b(?:na+o+|nn?|num|naum|noa|nops?|nope|nunca|nem|nada|nenhum\w*|jamais|sem|menos|exceto|so|soh|somente|apenas|leitura|par(?:a|e|em|ar|ado|ada)|paus\w*|esper\w*|aguard\w*|calma|aguent\w*|trav(?:a|e|ar)|segur(?:a|e|em|ar|ando)|deix\w*|ainda|depois|dps|antes|primeiro|amanha|enquanto|cancel\w*|suspen\w*|congel\w*|evit\w*|proib\w*|vet(?:o|a|ado|ar)|not|no|never|\w+n't|(?:ca|do|wo)nt|cannot|without|only|stop|wait|hold|pause|read|avoid\w*|fr[eo]ez\w*|frozen|skip|until|unless|before|first|later|leave|off|forbid\w*|banned|pera\w{0,2}|cuidado|careful|chega|basta|abort\w*|stand ?by|pergunt\w*|ask me|(?:by|with) me|comigo|quero (?:ver|aprovar)|mais tarde|semana que vem|next week)\b/;
+const ruledOut = (acts: string, also: string) => new RegExp(String.raw`\b(?:(?:sem|nada de|nenhum\w*|nem|without|never|(?:nao|not|won't|don't)(?! (?:fiz|fez|foi|foram|houve|ha|tem|teve|esta|estao|rodei|abri)\b)) (?:[\w-]+ ){0,2}(?:${acts})\w*(?<!ad[oa]s?|ed|ei|ou|xi)`
+  + String.raw`|(?:ok|aval|aprov\w*|autoriz\w*|confirm\w*|avis\w*|pergunt\w*|approv\w*|ask\w*) [^.;\n]{0,25}\b(?:antes de|before) (?:[\w-]+ ){0,2}(?:${acts})\w*|(?:${acts})\w* (?:so|somente|apenas|only) (?:com|depois|quando|after|with|when)|${also})\b`);
+const ACTS = [
+  { ban: /spend|paid|\bads?\b/i, denied: ruledOut(String.raw`gast|pag[ao]|custos?\b|cobranc|compra|spend|paid|pay|costs?\b`, String.raw`no (?:paid|spend\w*|cost)`),
+    said: /\b(?:gast\w*|gats\w*|pag(?:a|as|o|os|ar|ue|amentos?)|custo\w*|cust(?:a|ar|e)|cobr\w*|compr(?:a|as|ar|e)|dinheiro|grana|verba|saldo|orcamento|credito\w*|econom\w*|barat\w*|gratis|gratuit\w*|de graca|free|ads?|anunci\w*|campanha\w*|trafego|spen[dt]\w*|pay\w*|paid|buy\w*|cost\w*|money|budget)\b/ },
+  { ban: /deploy|publish|push|merge|release|git|prod/i, denied: ruledOut('push|deploy|merg|mescl|publi|releas|commit|subir|git', String.raw`no (?:push|deploy|merge|release|publish\w*)|(?:so|somente|apenas|only|tudo) (?:em )?(?:local\w*|rascunho|draft)`),
+    said: /\b(?:de?pl\w*|depo[iy](?!s\b)\w*|delpo\w*|p[uo]s[hs]\w*|puhs\w*|puxa\w*|merg\w*|mesc\w*|publi\w*|plubi\w*|pulbi\w*|rele?as\w*|relea?s\w*|lanc\w*|launch\w*|ship\w*|commit\w*|comit\w*|git\w*|prs?|pull|sub(?:ir|a|e|i|o|indo)|sob[ea]|no ar|go live|online|prod|producao|production|post(?:a|ar|e|ing)|local\w*|rascunho\w*|drafts?|privad\w*|private|staging|homolog\w*|preview|simul\w*|dry|sandbox)\b/ },
+  { ban: /read|forbid|ban|prohibit/i, denied: ruledOut('mex|alter|edit|toca|toco|mud|chang|touch|writ', String.raw`(?:so|somente|apenas|modo|only) (?:de |em )?(?:leitura|ler|read\w*)|read[- ]only`),
+    said: /\b(?:leitura|ler|le|leia|read\w*|olh\w*|ve|veja|ver|mostr\w*|mex\w*|alter\w*|edit\w*|toc(?:a|ar)|toque|mud\w*|analis\w*|audit\w*|investig\w*|verific\w*|confer\w*|chec\w*|revis\w*|explic\w*|pesquis\w*|diagnos\w*|valid\w*|relatorio\w*|touch\w*|chang\w*|modif\w*|writ\w*|look\w*|check\w*|review\w*|inspect\w*|analy\w*|report\w*)\b/ },
+];
+const PERMISSION = /\b(?:ok|okay|sim|yes|blz|beleza|isso|podem?|vai|bora|faz|fazer|faca|manda\w*|libera\w*|autoriz\w*|aprov\w*|ja|agora|tudo|todos?|os?|as?|e|ai|go|ahead|do|the|it|and|all|now|deploy\w*|merg\w*|mescl\w*|push\w*|publi\w*|releas\w*|commit\w*|gastar?|spend|subir?)\b/g;
+const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/’/g, "'").toLowerCase();
+
+/** A line that credits one of his messages with a ban ("258545 no spend/publish stand") that neither its words nor the talk it answers (`before`)
+ * holds: an order that does not mention deploys is not a "no deploy". 22/12: "pode montar completamente" was carried in 84 places that way.
+ * A false alarm erases a limit of his for good and a miss keeps a noisy label, so any doubt is silence: he mentions the act in whatever words, the
+ * proposal ruled it out, the line names another source, or the phrase tells what happened ("read-only audit", "no deploy happened"). */
+export function inventedBan(hisWords: (i: number) => string | undefined, before: (i: number) => string | undefined = () => undefined): ClosedConflict {
   let wrong: string[] = [];
+  const invented = (id: string, ban: string) => {
+    const words = plain(hisWords(Number(id)) ?? ''), acts = ACTS.filter(act => act.ban.test(ban)), mentioned = acts.filter(act => act.said.test(words));
+    if (!/\w/.test(words) || LIMIT.test(words)) return false;
+    const granted = !/\w/.test(words.replace(PERMISSION, '')), names = (ban.match(/deploy|merge|push|publi|release/gi) ?? []).map(act => act.toLowerCase());
+    if (mentioned.length && !(granted && names.length && names.every(act => words.includes(act)))) return false;
+    const proposal = before(Number(id));
+    return proposal === undefined ? !granted || mentioned.length > 0 : !acts.some(act => !mentioned.includes(act) && act.denied.test(plain(proposal)));
+  };
+  const found = (text: string) => bansIn(text).filter(({ id, ban }) => invented(id, ban));
   return {
     id: 'invented-ban',
     get say() { return wrong.map(id => `${id} holds no prohibition: its words are "${hisWords(Number(id))!.replace(/\s+/g, ' ').slice(0, 120)}". What he did not mention is not forbidden: drop the "read-only" or "no …" put on it.`).join('\n- '); },
     cites: segment => {
-      const found = [...segment.matchAll(BAN)].map(match => match[1]!).filter(id => { const words = hisWords(Number(id)); return words !== undefined && !LIMIT.test(words); });
-      if (found.length) wrong = [...new Set(found)];
-      return found.length > 0;
+      const ids = found(segment).map(claim => claim.id);
+      if (ids.length) wrong = [...new Set(ids)];
+      return ids.length > 0;
+    },
+    cut: line => {
+      const claims = found(line);
+      return !claims.length ? line : claims.reduceRight((text, { id, gap, from, to, rest }) => {
+        const alone = !/\p{L}{2}/u.test(gap) && /^\s*(?:$|[;.)]|,?\s*(?:and\s+)?(?:user\s+)?\d{5,6})/i.test(rest), head = text.slice(0, from);
+        return (alone ? `${head.replace(/(?:,|\s(?:and|e|or|&|\+))?\s*(?:\b(?:user|operator|operador)\s+)?$/i, '')} ` : head + id + gap.replace(/[\s,:—–-]+(?:but\s+|and\s+)?$/i, '')) + text.slice(to);
+      }, line).replace(/\s*\( +\)/g, '').replace(/\( +[,;]?\s*/g, '(').replace(/ +\)/g, ')').replace(/([;.])\s+[;.,](?=\s|$)/g, '$1').replace(/^\s*[;.,]\s*/, '').trimEnd();
     },
   };
 }

@@ -12,6 +12,7 @@ import { Memory } from '../src/memory.ts';
 import { createProfile, defaults, loadConfig, profilePath, saveConfig, type ProfileConfig } from '../src/profiles.ts';
 import { settingsPage } from '../src/settings-page.ts';
 import { SEARCH_DOC } from '../src/prompts.ts';
+import { LEAN_PROMPT, PROMPT } from '../src/recipe-prompt.ts';
 import { isCompaction, removeDir } from './support.ts';
 import { REPORT_TYPE, textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -25,7 +26,7 @@ async function until(condition: () => boolean) {
   while (!condition()) { if (Date.now() > deadline) throw new Error('Timed out'); await new Promise(r => setTimeout(r, 10)); }
 }
 
-async function fixture(dir: string, reply: (context: Context) => string = () => 'done') {
+async function fixture(dir: string, reply: (context: Context) => string | Promise<string> = () => 'done') {
   const releases = new Map<string, () => void>();
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
   runtime.registerProvider('fixture', {
@@ -33,10 +34,11 @@ async function fixture(dir: string, reply: (context: Context) => string = () => 
     models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
     streamSimple(m, context, options) {
       const stream = createAssistantMessageEventStream();
-      const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: reply(context) }], api: m.api, provider: m.provider, model: m.id,
+      const message: AssistantMessage = { role: 'assistant', content: [], api: m.api, provider: m.provider, model: m.id,
         timestamp: Date.now(), stopReason: 'stop', usage: emptyUsage() };
       const task = textContent(context.messages.find(x => x.role === 'user')?.content).split('Your task:\n').at(-1) ?? '';
       void (async () => {
+        message.content = [{ type: 'text', text: await reply(context) }];
         if (task.startsWith('hold') && context.messages.filter(x => x.role === 'user').length === 1) await new Promise<void>(resolve => { releases.set(task, resolve); options?.signal?.addEventListener('abort', () => resolve(), { once: true }); });
         stream.push({ type: 'done', reason: 'stop', message }); stream.end();
       })();
@@ -323,6 +325,52 @@ test('Memory search turned on and off in /optchat settings adds and removes the 
     await session.prompt('/optchat settings');
     await session.prompt('Again.');
     assert.deepEqual(search(turns.at(-1)!), [false, false, false]);
+  } finally {
+    if (session) { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
+    if (oldHome === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = oldHome;
+    removeDir(dir);
+  }
+});
+
+test('Compactor full prompt turned on during a run gives the next summary the compaction rules', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-full-'));
+  const oldHome = process.env.OPTCHAT_HOME;
+  process.env.OPTCHAT_HOME = dir;
+  const turns: string[] = [], compactions: string[] = [];
+  let finish!: () => void;
+  const switched = new Promise<void>(resolve => { finish = resolve; });
+  const { runtime } = await fixture(dir, async context => {
+    (isCompaction(context) ? compactions : turns).push(context.systemPrompt ?? textContent(context.messages.find(m => m.role === 'system')?.content));
+    if (isCompaction(context)) return 'summary';
+    await switched;
+    return 'results '.repeat(100);
+  });
+  let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined;
+  try {
+    createProfile('fixture');
+    saveConfig(profilePath('fixture'), { ...loadConfig(profilePath('fixture')), compactor: model, compactorFullPrompt: false });
+    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: 'off', retry: { enabled: false } });
+    const loader = new DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager,
+      noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, extensionFactories: [optchat] });
+    await loader.reload();
+    const manager = SessionManager.inMemory(dir);
+    manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+    session = (await createAgentSession({ modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['zoom'] })).session;
+    const custom = (async (factory: (tui: unknown, theme: Theme, keys: unknown, done: (result: undefined) => void) => Component) => {
+      const page = factory({ requestRender: () => {} }, plain, {}, () => {});
+      for (const key of [...Array<string>(11).fill('\x1b[B'), ' ', '\x1b']) page.handleInput?.(key);
+    }) as unknown as ExtensionUIContext['custom'];
+    await session.bindExtensions({ uiContext: { ...session.extensionRunner.getUIContext(), custom }, mode: 'tui' });
+    const run = session.prompt(`Hello. ${'details '.repeat(100)}`);
+    await until(() => turns.length > 0 && compactions.length > 0);
+    assert.deepEqual(compactions, [LEAN_PROMPT]);
+    assert.match(turns[0]!, /You are the agent of the OptChat profile "fixture", running in this process/, 'a profile is named after its owner, not after the agent');
+    await session.prompt('/optchat settings');
+    assert.equal(loadConfig(profilePath('fixture')).compactorFullPrompt, true);
+    finish(); await run;
+    await until(() => compactions.length > 1);
+    assert.ok(compactions[1]!.startsWith(PROMPT), 'the whole recipe prompt, compactions included');
+    assert.match(compactions[1]!, /running in this process/, 'and the rest of the turns\' prompt after it');
   } finally {
     if (session) { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
     if (oldHome === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = oldHome;
