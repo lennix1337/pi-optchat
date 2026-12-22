@@ -12,7 +12,7 @@ import { readCommitments, summaryLines, type Commitment } from './commitments.ts
 import { forecast, type PrOutlook } from './forecast.ts';
 import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { fixLines, readFixes } from './self-fix.ts';
-import { projectOfRepo } from './projects.ts';
+import { areaOfRepo, areasOf } from './projects.ts';
 import { appendRecent, atomicWrite, readJsonl, readJsonOr } from './store.ts';
 import { QUOTA_FILE, QUOTA_HEALTH_FILE, quotaRisks } from './quota-health.ts';
 import { WeeklyScoreboard } from './scoreboard.ts';
@@ -27,7 +27,7 @@ import { nightShiftDigest, readNightShiftLog, type NightShiftConfig } from './ni
 import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSummary } from './ideas.ts';
 
 /**
- * What the operator hears on Slack without asking, each in its project's channel: his PRs changing (CI green or red,
+ * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
  * merged, closed; one thread per PR), a short 07:00 DM (morning-brief.ts) with the full summary of the previous day in a file, and the
  * Monday scoreboard in #harness (scoreboard.ts).
  * Shell and subagent completions are mirrored to the DM by the bridge (SlackBridge.mirrorJob), not here.
@@ -164,10 +164,10 @@ export class PrWatch {
     const next: Record<string, PrSeen> = Object.fromEntries(Object.entries(known ?? {})
       .filter(([key, p]) => now - p.seen < PR_KEEP_MS && (byKey.has(key) || !p.sig.startsWith('OPEN:'))));
     let posted = 0;
-    const changes: PrChange[] = [];
+    const changes: PrChange[] = [], areas = areasOf(owner);
     for (const pr of nodes) {
-      const channel = projectOfRepo(pr.repository.name);
-      if (!channel) continue;
+      const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
+      if (!channel || prs === 'off') continue;
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
       const ci = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
       const sig = `${pr.state}:${ci}`;
