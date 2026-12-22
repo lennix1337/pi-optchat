@@ -98,6 +98,7 @@ import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
 import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
+import { withoutBridgeNotes } from './slack-policy.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
 import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
@@ -268,7 +269,7 @@ export default function optchat(host: ExtensionAPI) {
     if (!profile) return undefined;
     const said = (id: string) => {
       const source = /^(0|[1-9]\d*)$/.test(id) ? profile.memory.root[Number(id)] : undefined;
-      return source?.kind === 'user' && !source.origin ? source.text : undefined;
+      return source?.kind === 'user' && !source.origin ? withoutBridgeNotes(source.text) : undefined;
     };
     try { return orderGrantFor(readOperationalState(join(profile.dir, 'operational-state.json')), effect, said, Date.now(), undefined, allowPaid); }
     catch { return undefined;   }
