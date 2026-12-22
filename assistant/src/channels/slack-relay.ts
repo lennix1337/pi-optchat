@@ -54,6 +54,7 @@ const RETRYABLE_SLACK_ERRORS = new Set(['ratelimited', 'internal_error', 'servic
 /** Replaces an approval post with its decided text (no buttons), queued with the click that decided it. */
 export type RetireRequest = { channel: string; ts: string; text: string; blocks?: unknown[] };
 
+const SLACK_KEPT = 'CREATE TABLE IF NOT EXISTS slack_kept (channel TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, id))';
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
 const SLACK_RELAY_PROFILE_SEQ = 'CREATE INDEX IF NOT EXISTS slack_relay_profile_seq ON slack_relay(profile, seq)';
 
@@ -72,6 +73,7 @@ function pruneRelay(db: DatabaseSync, now: number): void {
   const acked = db.prepare('SELECT profile, seq FROM slack_acked').all() as { profile: string; seq: number }[];
   const remove = db.prepare('DELETE FROM slack_relay WHERE profile = ? AND seq <= ? AND julianday(received_at) < julianday(?)');
   for (const row of acked) remove.run(row.profile, row.seq, cutoff);
+  db.prepare('DELETE FROM slack_kept WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
 const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts';
@@ -139,13 +141,14 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
   const target = `CASE WHEN r.channel = ? THEN CASE WHEN r.profile IN (SELECT value FROM json_each(?)) THEN r.profile ELSE ? END
     ELSE COALESCE((SELECT value FROM json_each(?) WHERE key = r.channel), ?) END`;
   const targetArgs = [HANDOFF_CHANNEL, JSON.stringify([...bots]), main, JSON.stringify(Object.fromEntries(owners)), main];
-  const moved = `FROM slack_relay AS r WHERE r.profile <> ${target}`;
+  const moved = `FROM slack_relay AS r WHERE r.profile <> ${target} AND NOT EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = r.channel AND k.id = r.delivery)`;
   let migrated: Migrated = { dropped: 0, renamed: 0, lost: [], rebuilt: false };
   const reconciled = immediate(db, () => {
     const legacy = !db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'slack_assigned'").get();
     db.exec('CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY)');
     db.exec('CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY)');
     db.exec(SLACK_ACKED);
+    db.exec(SLACK_KEPT);
     const ownerJson = JSON.stringify(Object.fromEntries(owners));
     db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)').run(ownerJson);
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
@@ -181,7 +184,8 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
 function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
   if (!scope) return ['', []];
   const only = 'only' in scope;
-  return [` AND channel ${only ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))`, [JSON.stringify(only ? scope.only : scope.except)]];
+  return [only ? ' AND channel IN (SELECT value FROM json_each(?))'
+    : ' AND (channel NOT IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = slack_relay.channel AND k.id = slack_relay.delivery))', [JSON.stringify(only ? scope.only : scope.except)]];
 }
 
 function openedPath(fd: number): string | undefined {
@@ -227,6 +231,7 @@ export class SlackRelay {
         const now = this.now();
         ensureSeen(this.db, now, result.rebuilt);
         this.db.exec(SLACK_ACKED);
+        this.db.exec(SLACK_KEPT);
         this.db.exec(SLACK_RELAY_PROFILE_SEQ);
         pruneRelay(this.db, now);
         return result;
@@ -244,6 +249,18 @@ export class SlackRelay {
 
   /** The poster that delivers the outbox; optional, so intake works before a bot token is configured. Pending rows go out now. */
   attach(poster: SlackPoster): void { this.poster = poster; this.schedule(); }
+
+  private keep(channel: string, id: string): void { this.db.prepare('INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)').run(channel, id, this.now()); }
+
+  /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */
+  opened(channel: string, posts: readonly string[]): void { for (const ts of posts) this.keep(channel, ts); }
+
+  /** Whether an inbound message answers such a post (a reply in its thread, a tap on its buttons, an undo of such an answer); it is then kept from the bot. */
+  keeps(message: Pick<QueuedMessage, 'channel' | 'delivery' | 'ts'>, post: string | undefined): boolean {
+    if (!post || !this.db.prepare('SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?').get(message.channel, post)) return false;
+    for (const id of [message.delivery, message.ts]) this.keep(message.channel, id);
+    return true;
+  }
 
   /**
    * Queues an operator message. The message, its offline receipt and the `retire` update of the approval post it

@@ -428,8 +428,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       const fleet = startSlackFleet({ service: config, databasePath: relayPath, poster: posterOptions, warn: message => console.warn(message) });
       const bots = fleet?.bots;
       botProcesses = fleet;
-      const channels = bots && settings.channels ? Object.fromEntries(Object.entries(settings.channels).filter(([, channel]) => !bots.owners.has(channel))) : settings.channels;
-      const poster = new SlackPoster(bots ? { ...posterOptions, channels: channels ?? {} } : posterOptions);
+      const channels = settings.channels, poster = new SlackPoster(posterOptions);
       held = heldByFleet(relay, fleet, message => console.warn(message));
       poster.adopt(held);
       relay.attach(poster);

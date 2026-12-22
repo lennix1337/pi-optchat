@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { addCommitment } from '../src/commitments.ts';
 import { tallySession } from '../src/machine-turn-share.ts';
-import { projectOf, projectOfRun } from '../src/projects.ts';
+import { channelOfWork, projectOf, projectOfRun } from '../src/projects.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
 
@@ -20,6 +20,9 @@ test('projects come from projetos/<repo> paths, most mentioned first', () => {
   assert.equal(projectOf('C:\\projetos\\Genexus18MCP'), 'genexus18mcp');
   assert.equal(projectOf('cd C:/projetos/pi-optchat; cat C:/projetos/dotfiles/x; C:/projetos/dentai-mono'), 'harness');
   assert.equal(projectOf('C:/projetos/other-thing'), undefined);
+  const shop = 'cd ~/projetos/shop && npm test; ls ~/projetos/shop; cat ~/projetos/pi-optchat/x';
+  assert.equal(projectOf(shop), undefined, 'a passing mention does not name the work');
+  assert.equal(channelOfWork({ shop: 'stores' }, shop), 'stores');
   const run = [{ role: 'assistant', content: [
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/a.ts' } },
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },

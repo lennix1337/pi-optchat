@@ -14,7 +14,7 @@ import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
-import { delivers, projectOf, projectOfRepo, toolCalls } from './projects.ts';
+import { channelOfWork, delivers, projectOf, projectOfRepo, toolCalls } from './projects.ts';
 import { awayRecap } from './away-recap.ts';
 import { readDay, recordRun, renderDay } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
@@ -385,6 +385,7 @@ export class SlackBridge {
     /** On: every worker report and shell end is also posted, in the thread of its order or in #wakes, so he sees what each agent said. */
     mirrorJobs?: () => boolean;
     taskThreadAfterMs?: () => number | undefined;
+    repoChannels?: () => Record<string, string> | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
     /** Reports the model has not seen yet: a shell that ended before a restart can wait there for quota. */
@@ -1537,7 +1538,7 @@ export class SlackBridge {
    * so he sees every report without opening threads.
    */
   async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
-    const to = channel === 'dm' ? null : channel ?? this.workChannel(topic);
+    const named = channel ?? this.workChannel(topic), to = named === 'dm' ? null : named;
     const opts = { broadcast: true as const, ...(choices ? { choices } : {}) };
     let posted = to;
     let thread: string;
@@ -1545,7 +1546,7 @@ export class SlackBridge {
     catch (error) {
       if (to === null || !(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) throw error;
       posted = null;
-      ({ thread } = await this.post(`*#${to}* (canal recusado pelo Slack)\n${text}`, null, topic, opts));
+      ({ thread } = await this.post(`*#${to}* (esse canal não está configurado, então veio para cá)\n${text}`, null, topic, opts));
     }
     if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; await this.settle(this.takeEnds(), true); }
     for (const path of files) await this.attach(path, thread, posted);
@@ -1566,7 +1567,7 @@ export class SlackBridge {
 
   private workChannel(topic?: string): string | null {
     if (this.answering) return this.answering.channel;
-    return (topic ? projectOfRepo(topic) : undefined) ?? projectOf(...this.touched) ?? null;
+    return (topic ? projectOfRepo(topic) : undefined) ?? channelOfWork(this.options.repoChannels?.() ?? {}, ...this.touched) ?? null;
   }
 
   /** A post the agent wants to make (a final answer, a wake report, slack_send): always one whole message. */
@@ -1598,7 +1599,7 @@ export class SlackBridge {
       return result;
     }
     catch (error) {
-      if (error instanceof HttpError) throw new Error(error.status === 404 ? 'The assistant service has no Slack chat (no bot token configured).' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 && channel ? `Unknown Slack channel "${channel}": it is not in the service's slack.channels, or another bot owns it (post as that bot).` : `Slack send failed (HTTP ${error.status}).`);
+      if (error instanceof HttpError) throw new Error(error.status === 404 ? 'The assistant service has no Slack chat (no bot token configured).' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 && channel ? `Unknown Slack channel "${channel}": it is not in the service's slack.channels.` : `Slack send failed (HTTP ${error.status}).`);
       throw error;
     }
   }
@@ -1615,7 +1616,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; repoChannels?: () => Record<string, string> | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

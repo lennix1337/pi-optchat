@@ -40,7 +40,7 @@ export type SlackOptions = {
   now?: () => number; reviewLink: (taskId: string) => string;
 };
 
-const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'thread_broadcast', 'file_share', 'me_message']);
+const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
 
 export class SlackChannel {
   private readonly options: SlackOptions & { now: () => number };
@@ -189,7 +189,7 @@ export class SlackChannel {
     const outcome = this.enqueue(relay, { delivery, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: `Sobre "${lead}": ${label}` }, retire);
     if (outcome === 'duplicate') {
       const declined = [{ delivery, channel, ts: at, thread: thread ?? post }, `Esta pergunta já tem resposta (${label} não foi registrada). Para mudar, mande uma mensagem normal.`] as const;
-      this.options.bots?.declineSecondAnswer(...declined) ?? relay.declineSecondAnswer(...declined);
+      (relay.keeps(declined[0], thread ?? post) ? undefined : this.options.bots?.declineSecondAnswer(...declined)) ?? relay.declineSecondAnswer(...declined);
     }
     return { outcome };
   }
@@ -238,7 +238,10 @@ export class SlackChannel {
     return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), text }) };
   }
 
+  /** To the bot that owns the channel, unless it answers a post of the main profile; else to the main profile. */
   private enqueue(relay: SlackRelay, ...args: Parameters<SlackRelay['enqueue']>) {
+    const [message, retire] = args;
+    if (relay.keeps(message, message.thread ?? retire?.ts ?? message.undoTs)) return relay.enqueue(...args);
     return this.options.bots?.enqueue(...args) ?? relay.enqueue(...args);
   }
 
