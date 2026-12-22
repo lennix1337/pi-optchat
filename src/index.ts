@@ -100,10 +100,10 @@ import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
-import { latestOperatorMessage, operatorSaid, typedWords } from './operator-words.ts';
+import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
 import { registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
-import { cleanClosedOnce, closedConflictsOf, inventedBan, misattributed } from './closed-conflicts.ts';
+import { cleanClosedOnce, closedConflictsOf, misattributed } from './closed-conflicts.ts';
 import { retrySummary } from './summary-retry.ts';
 import { checkpoint } from './checkpoint.ts';
 import { registerStallPhases, spanHooks, spanned } from './loop-stalls.ts';
@@ -330,8 +330,8 @@ export default function optchat(host: ExtensionAPI) {
   const shared = () => {
     if (active && !active.config.compactorFullPrompt) return { systemPrompt: LEAN_PROMPT, lean: true };
     if (!active || !prompt) return undefined;
-    const on = new Set(pi.getActiveTools());
-    return { systemPrompt: stateless(promptFor(prompt, active.config)).prompt,
+    const on = new Set(pi.getActiveTools()), full = prompt.startsWith(TURN_PROMPT) ? PROMPT + prompt.slice(TURN_PROMPT.length) : prompt;
+    return { systemPrompt: stateless(promptFor(full, active.config)).prompt,
       tools: pi.getAllTools().filter(tool => on.has(tool.name)).map(({ name, description, parameters }) => ({ name, description, parameters })),
       ...(main ? { model: main } : {}) };
   };
@@ -816,8 +816,7 @@ export default function optchat(host: ExtensionAPI) {
       const listed = closedConflictsOf(dir, warning => ctx.ui.notify(warning, 'warning'));
       let opened: Memory | undefined;
       const credited = misattributed(i => opened?.root[i]?.kind);
-      const banned = inventedBan(i => { const node = opened?.root[i]; return node?.kind === 'user' ? typedWords(node.text) : undefined; });
-      const closed = () => [...listed(), credited, banned];
+      const closed = () => [...listed(), credited];
       const compress = createCompressor(ctx.modelRegistry, () => modelFor(config, 'compactor', main), (message, attribution) => {
         usage.compression(message, 'compactor', sessionId, attribution);
         status(ctx);
@@ -1235,7 +1234,7 @@ export default function optchat(host: ExtensionAPI) {
     const router = `${a.config.routerMode ? `\n\n${ROUTER_DOC}` : ''}${a.config.managerMode ? `\n\n${MANAGER_DOC}` : ''}`;
     event.systemPromptOptions.customPrompt = allowSearch(`${turnPrompt(a.config)}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
     const lessons = dreamLessons.get();
-    const self = renderSelf({ name: bot?.name ?? a.name, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
+    const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
     if (skills) event.systemPromptOptions.sections.skills = skills;
