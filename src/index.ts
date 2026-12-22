@@ -100,7 +100,7 @@ import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
-import { latestOperatorMessage, operatorSaid, typedWords } from './operator-words.ts';
+import { answeredBy, latestOperatorMessage, operatorSaid, typedWords } from './operator-words.ts';
 import { registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
 import { cleanClosedOnce, closedConflictsOf, inventedBan, misattributed } from './closed-conflicts.ts';
@@ -816,7 +816,7 @@ export default function optchat(host: ExtensionAPI) {
       const listed = closedConflictsOf(dir, warning => ctx.ui.notify(warning, 'warning'));
       let opened: Memory | undefined;
       const credited = misattributed(i => opened?.root[i]?.kind);
-      const banned = inventedBan(i => { const node = opened?.root[i]; return node?.kind === 'user' ? typedWords(node.text) : undefined; }, i => opened?.root.findLast((entry, at) => at < i && entry.kind === 'talk')?.text);
+      const banned = inventedBan(i => { const node = opened?.root[i]; return node?.kind === 'user' ? typedWords(node.text) : undefined; }, i => opened && answeredBy(opened.root, i));
       const closed = () => [...listed(), credited, banned];
       const compress = createCompressor(ctx.modelRegistry, () => modelFor(config, 'compactor', main), (message, attribution) => {
         usage.compression(message, 'compactor', sessionId, attribution);

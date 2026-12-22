@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { cited, cleanClosedOnce, closedConflictsOf, dropClosed, fromRecords, inventedBan, misattributed, CLOSED_FILE } from '../src/closed-conflicts.ts';
-import { typedWords } from '../src/operator-words.ts';
+import { answeredBy, typedWords } from '../src/operator-words.ts';
 import { dropCarried, foreignIds } from '../src/carried-ids.ts';
 import { createCompressor } from '../src/compactor.ts';
-import { Memory } from '../src/memory.ts';
+import { Memory, type Entry } from '../src/memory.ts';
 import { updateOperationalState } from '../src/operational-state.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { removeDir } from './support.ts';
@@ -238,6 +238,18 @@ test('a ban he never wrote is caught in every form the compactor gives it', () =
     'work: page v1. User 258545 wants it better than theirs, no deploy without his OK.',
     '258545 build OK but no merge.',
     '258545 "no publish" still open.',
+    '258545 no spend, publish or deploy.',
+    'User 258545 build it all, no push, PR, or merge; page drafted.',
+    'user 258545: build it, no push or tag.',
+    '258545 no deploy, purge or Cloudflare.',
+    'user 258545 forbids publishing, deploys and merges.',
+    'user 258545 forbids publishing the page or any deploy.',
+    '258545 no spend, no PR, no merge.',
+    '258545 build it all, no deploy, PR #20 open.',
+    '258545 continue, no deploy.',
+    'user 258545: clean up the page, no publish.',
+    'user 258545: fix the failing tests, no push.',
+    'Build approved by 258545, no deploy.',
   ]) assert.equal(invents(line), true, line);
   for (const words of [BUILD, 'Ok tem permissão pra refazer tudo', 'faz a página de vendas completa', 'continua', 'do all of them', 'pode fazer o merge e deploy', 'ok pode fazer deploy'])
     assert.equal(invents('User 258545 no deploy.', words), true, words);
@@ -252,6 +264,31 @@ test('a limit he did set is never called invented, whatever his words, typos and
     assert.equal(invents('User 258545: build it all, no spend.', words), false, words);
   for (const words of ['só olha e me fala', 'dá uma olhada no repo', 'investiga e me diz a causa', 'nao mexe em nada', 'just look, touch nothing', 'audita em MODO SOMENTE LEITURA'])
     assert.equal(invents('258545 READ-ONLY; report sent.', words), false, words);
+  for (const words of ['monta tudo com meu aval', 'monta tudo, com minha autorização pra ir pro cliente', 'monta tudo, quero aprovacao minha em cada passo', 'monta tudo, eu libero quando estiver bom', 'monta a página que eu reviso', 'pode montar mas fica na branch',
+    'bloqueia o que for pro cliente', 'build it all but ask for my approval', 'build it all, nothing goes live', 'build it all, none of it live', "build it all, I'll review it at the end", 'build it all, I will approve each step', 'build it all, let me check it at the end'])
+    assert.equal(invents('User 258545: build it all, no deploy without his OK.', words, 'Monto a página inteira?'), false, words);
+  for (const words of ['monta tudo, teto 0 reais', 'usa a cota que sobrou', 'monta tudo, limite de 50 dol', 'isso ta caro', 'usa a assinatura que eu tenho', 'monta com o que tem no plano, R$ 0'])
+    assert.equal(invents('User 258545: build it all, no paid calls.', words), false, words);
+});
+
+test('the message he answers in a Slack thread is the one quoted under his words, not just the last reply', () => {
+  const entry = (i: number, kind: Entry['kind'], text: string): Entry => ({ i, kind, text, size: text.length, date: '2026-12-22T10:00:00.000Z' });
+  const root = [
+    entry(0, 'talk', 'Monto a página inteira?'),
+    entry(1, 'talk', 'CI verde no #31, nada pendente.'),
+    entry(2, 'user', '[Slack] ok\n\nEm resposta à thread que começa com (<@U0BOT>); o assunto dele é este:\n> Monto a página inteira, sem publicar. Pode ser?\n\n(Responda em até 100 palavras, numa mensagem só.)'),
+    entry(3, 'user', 'ok'),
+    entry(4, 'talk', 'Feito, sem deploy.'),
+    entry(5, 'user', '[Slack] ok\n\nEm resposta a uma thread; não consegui ler a mensagem que a abriu (message_not_found).'),
+  ];
+  const line = 'User 258545 approved: build the page, no publish; page drafted.';
+  const hits = (i: number) => cited(line, [inventedBan(() => typedWords(root[i]!.text), () => answeredBy(root, i))]).length;
+  assert.equal(hits(2), 0, 'the opener he said ok to ruled publishing out');
+  assert.equal(hits(3), 1, 'outside a thread the last reply is what he answers');
+  assert.equal(hits(5), 0, 'an opener the bridge could not read may hold a limit');
+  assert.match(answeredBy(root, 2)!, /^CI verde[^]*> Monto a página inteira, sem publicar/);
+  assert.equal(answeredBy(root, 3), 'CI verde no #31, nada pendente.');
+  assert.equal(answeredBy(root, 0), undefined);
 });
 
 test('a limit in the proposal he accepted is his too; a report of what did not happen is not one', () => {
@@ -287,6 +324,18 @@ test('a true statement near a message number is not a ban put on it', () => {
     '258545 asked why Google bans ads; answer sent.',
     'popup hunt for user 258545 "fix it", read-only, no fix.',
     '258545 found no deploy.yml in the repo.',
+    '258545: build fails, no deploy.',
+    '258545: tests fail, no merge; fix next.',
+    '258545: CI failing, no merge.',
+    '258545: CI billing blocks jobs, no merge.',
+    '258545 PR stays draft, no merge.',
+    '258545 work continues, no push.',
+    '258545: prod down, no deploy.',
+    '258545: working tree clean, no push.',
+    '258545 worker idle, no push.',
+    '258545 merge on hold, no deploy.',
+    '258545 no push or merge happened.',
+    '258545 no push, merge to main only.',
   ]) assert.equal(invents(line), false, line);
 });
 
@@ -302,5 +351,31 @@ test('the last resort cuts the invented ban alone: his request, the facts and th
     ['258545 no publish.', '258545 no publish.'],
     ['main() ran ( ok ); user 87165: build it, no publish.', 'main() ran ( ok ); user 87165: build it, no publish.'],
     ['main() ran; user 258545: build it, no publish.', 'main() ran; user 258545: build it.'],
+    ['User 258545 build it all, no push, deploy or release; page drafted.', 'User 258545 build it all; page drafted.'],
+    ['page v1 up; 258545 no spend, publish or deploy.', 'page v1 up;'],
+    ['user 258545: build it all, no push, PR or merge.', 'user 258545: build it all.'],
+    ['user 258545: build it all, no push, PR, or merge until his OK.', 'user 258545: build it all.'],
+    ['user 258545: build it, no push or tag.', 'user 258545: build it.'],
+    ['user 258545: build it, no push/PR, no spend, no tag or release; done.', 'user 258545: build it; done.'],
+    ['user 258545: build it, no push and merge.', 'user 258545: build it.'],
+    ['user 258545: build it, no push, PR.', 'user 258545: build it.'],
+    ['user 258545: build it, no push, deploys and merges; done.', 'user 258545: build it; done.'],
+    ['user 258545 asked retro and smooth releases, no deploy or push', 'user 258545 asked retro and smooth releases'],
+    ['258545 covers the page, no deploy, purge or Cloudflare.', '258545 covers the page.'],
+    ['page up. User 258545 forbids publishing, deploys and merges; 3 pages.', 'page up. 3 pages.'],
+    ['page up. User 258545 forbids publishing the page or any deploy; 3 pages.', 'page up. 3 pages.'],
+    ['user 258545: build it, no spend, no PR, no merge; done.', 'user 258545: build it; done.'],
+    ...['no deploy, merge allowed', 'no push, prod deploy or release', 'no deploy and production release', 'no spend or any paid deploy', 'no push, merge to main later', '"no publish" or deploy', 'no push, purge', 'no deploy, purge and DNS', 'no deploy and purge']
+      .map(rest => [`user 258545: build it, ${rest}; done.`, `user 258545: build it, ${rest}; done.`]),
+    ['user 258545: build it, no deploy, PR #20 open.', 'user 258545: build it, PR #20 open.'],
+    ['Build approved by 258545, no deploy.', 'Build approved by 258545.'],
+    ['PR #20 merged for user 258545, no deploy; tests pass.', 'PR #20 merged for user 258545; tests pass.'],
+    ['Landing page built per user 258545, no publish; 3 pages.', 'Landing page built per user 258545; 3 pages.'],
+    ['page v1 (per 258545, no publish).', 'page v1 (per 258545).'],
+    ['kept per user 258545, no push.', 'kept per user 258545.'],
+    ['approved (user 258545, no push, PR or merge); 3 pages.', 'approved (user 258545); 3 pages.'],
+    ['user 258545: build it, no deploy, read-only; done.', 'user 258545: build it; done.'],
+    ['258545 "no publish" still open.', '258545 still open.'],
+    ['page up; user 258545: "build it all, no publish"; done.', 'page up; user 258545: "build it all"; done.'],
   ]) assert.equal(dropClosed(line!, banned), kept);
 });

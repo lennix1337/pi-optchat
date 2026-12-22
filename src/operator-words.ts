@@ -34,3 +34,7 @@ export function operatorSaid(root: readonly Entry[], quote: string, since: strin
 const ADDED = /\s*(?:\(Responda em até \d+ palavras|Em resposta à thread que começa|\(Arrived while you were working)[^]*$/;
 /** `operatorWords` without what the Slack bridge appends to the message: the length note, the quoted thread, the "arrived while working" note. */
 export const typedWords = (raw: string): string | undefined => operatorWords(raw)?.replace(ADDED, '');
+
+/** What message `i` answers: the last reply before it and, in a Slack thread, the opener the bridge quotes under his words. */
+export const answeredBy = (root: readonly Entry[], i: number): string | undefined =>
+  [root.findLast((entry, at) => at < i && entry.kind === 'talk')?.text, root[i]?.text.split('Em resposta à thread que começa')[1]].filter(Boolean).join('\n') || undefined;
