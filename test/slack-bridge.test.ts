@@ -1627,6 +1627,23 @@ test('long poll: a read the service held is followed at once; stop() ends the re
   } finally { f.close(); }
 });
 
+test('a message read just before stop() is not sent and stays in the inbox for the next Pi', async () => {
+  const inbox = [{ seq: 1, ts: '1793000000.000100', thread: null, channel: 'D0OWNER', text: 'veja https://lennix.slack.com/archives/C0GERAL/p1793000000123456' }];
+  const cancel = new AbortController();
+  const f = fixture(inbox, { request: async (_owner: unknown, path: string) => {
+    if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.filter(m => m.seq > Number(new URLSearchParams(path.split('?')[1]).get('after'))) };
+    if (path === '/v1/slack/react') return { ok: true };
+    cancel.abort();
+    return { user: 'U0ALICE', text: 'linkada' };
+  } });
+  try {
+    assert.equal(await f.bridge.poll(cancel.signal), 0, 'the read cancelled while the message was being prepared delivers nothing');
+    assert.equal(f.sent.length, 0);
+    assert.equal(await f.bridge.poll(), 1, 'the next read delivers the same message');
+    assert.match(f.sent[0]!.text, /veja https/);
+  } finally { f.close(); }
+});
+
 const WORK = { prs: [{ repo: 'lennix1337/pi-optchat', number: 13, title: 'Assistente', url: 'https://github.com/lennix1337/pi-optchat/pull/13', checks: 'verdes' as const }],
   commitments: [{ text: 'Revisar o #13', status: 'em aberto', url: 'https://github.com/lennix1337/pi-optchat/pull/13' }], jobs: ['bash-3 \u00b7 npm test'] };
 

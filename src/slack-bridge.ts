@@ -589,6 +589,7 @@ export class SlackBridge {
         }
         if (id) this.react(owner, id, m.ts, SEEN);
         const extras = await this.enrich(owner, m, id);
+        if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
         const text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.running ? MID_RUN : ''}`;
         this.threads.set(text, { ...this.inboundOrigin(m, channel, id), promptText: text });
         this.pi.sendUserMessage(text, { deliverAs: 'steer' });
