@@ -1,21 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pipeStatusRefusal } from '../src/pipe-status-guard.ts';
+import { withPipeStatus } from '../src/pipe-status-guard.ts';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
-for (const command of ['npm test 2>&1 | tail -5; echo rc=$?', 'make | grep -E "error"; echo "rc=$?"', 'cd x && node a.mjs | head -3 && echo rc=$?'])
-  test(`refuses ${command}`, () => assert.match(pipeStatusRefusal(command) ?? '', /PIPESTATUS/));
+for (const [command, fixed] of [
+  ['npm test 2>&1 | tail -5; echo rc=$?', 'npm test 2>&1 | tail -5; echo rc=${PIPESTATUS[0]}'],
+  ['make | grep -E "error"; echo "rc=$?"', 'make | grep -E "error"; echo "rc=${PIPESTATUS[0]}"'],
+  ['cd x && node a.mjs | head -3 && echo rc=$?', 'cd x && node a.mjs | head -3 && echo rc=${PIPESTATUS[0]}'],
+  ['a | tail -1; echo rc=$?; b | head; echo rc=$?', 'a | tail -1; echo rc=${PIPESTATUS[0]}; b | head; echo rc=${PIPESTATUS[0]}'],
+] as const) test(`reports the command's own status in ${command}`, () => assert.equal(withPipeStatus(command), fixed));
 
-for (const command of ['npm test 2>&1 | tail -5; echo rc=${PIPESTATUS[0]}', 'npm test; echo rc=$?', 'ls | head -3', 'git status | head -4 && node t.mjs > log 2>&1; echo rc=$?'])
-  test(`allows ${command}`, () => assert.equal(pipeStatusRefusal(command), undefined));
+for (const command of ['npm test 2>&1 | tail -5; echo rc=${PIPESTATUS[0]}', 'npm test; echo rc=$?', 'ls | head -3', "a | tail; echo 'rc=$?'", 'git status | head -4 && node t.mjs > log 2>&1; echo rc=$?'])
+  test(`leaves ${command}`, () => assert.equal(withPipeStatus(command), command));
 
-test('the bash tool_call hook blocks the tail-then-rc pattern before it runs', async () => {
+test('the bash tool_call hook fixes the command and lets it run', async () => {
   const hooks = new Map<string, (...args: any[]) => any>();
   registerEffectApprovals({ on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI, { enabled: false });
-  const call = (command: string) => hooks.get('tool_call')!({ toolName: 'bash', input: { command } }, { cwd: '/tmp', sessionManager: { getSessionId: () => 'test' } });
-  const blocked = await call('npm test | tail -3; echo rc=$?');
-  assert.equal(blocked.block, true);
-  assert.match(blocked.reason, /PIPESTATUS/);
-  assert.equal(await call('npm test | tail -3; echo rc=${PIPESTATUS[0]}'), undefined);
+  const input = { command: 'npm test | tail -3; echo rc=$?' };
+  assert.equal(await hooks.get('tool_call')!({ toolName: 'bash', input }, { cwd: '/tmp', sessionManager: { getSessionId: () => 'test' } }), undefined);
+  assert.equal(input.command, 'npm test | tail -3; echo rc=${PIPESTATUS[0]}');
 });

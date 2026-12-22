@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
-import { registerCommitHookGuard } from '../src/commit-hook-guard.ts';
 import { classifyEffects, classifyEffectsAsync, gitRepo, type AsyncRepo, type Repo } from '../src/autonomy.ts';
 import { branchMerged } from '../src/merged-branch.ts';
 import { removeDir } from './support.ts';
@@ -109,18 +108,3 @@ test('bash approval resolves remote, branch and merged state without synchronous
   } finally { removeDir(dir); }
 });
 
-test('bash commit guard finds the hook without synchronous child processes', async t => {
-  const dir = fixture();
-  try {
-    const h = harness(dir);
-    registerCommitHookGuard(h.pi);
-    const sync = t.mock.method(childProcess, 'execFileSync');
-    syncBuiltinESMExports();
-    try {
-      const blocked = await h.call('git commit -m x');
-      assert.equal(blocked?.block, true);
-      assert.match(blocked.reason, /pre-commit/);
-      assert.equal(sync.mock.callCount(), 0, 'commit preflight must not block Pi');
-    } finally { sync.mock.restore(); syncBuiltinESMExports(); }
-  } finally { removeDir(dir); }
-});

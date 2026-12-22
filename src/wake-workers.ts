@@ -28,6 +28,9 @@ export class WakeWorkers {
       this.adoptions.delete(run);
     }
   }
+  /** A background shell this wake started: its end continues the wake, like a worker's report. */
+  shell(id: string) { this.own(id); }
+  owns(id: string) { return this.owned.has(id); }
   /** `since`: when a finished run was resumed; a report it gave before that is not the one awaited now. */
   private own(run: string, since = -Infinity) {
     const report = [...this.reports].find(([, value]) => value.ids.includes(run) && value.at >= since);

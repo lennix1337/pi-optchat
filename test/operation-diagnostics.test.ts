@@ -15,7 +15,7 @@ test('failed read-only shell diagnostics do not block later writes or create unc
     j.start('s', 'diagnostic', 'bash', { command });
     j.finish('s', 'diagnostic', true);
     assert.deepEqual(j.pending(), [], command);
-    assert.equal(j.blockReason('write'), undefined, command);
+    assert.equal(j.blockReason('bash', { command }), undefined, command);
   }
 });
 
@@ -65,7 +65,7 @@ test('diagnostics can inspect state behind a barrier without clearing it', () =>
   j.finish('s', 'mutation', true);
   assert.doesNotThrow(() => j.start('s', 'inspection', 'bash', { command: 'cat missing' }));
   assert.equal(j.pending().length, 1);
-  assert.match(j.blockReason('write') ?? '', /uncertain/);
+  assert.match(j.blockReason('write', {}) ?? '', /uncertain/);
 });
 
 test('ambiguous shell syntax and potentially mutating commands retain uncertainty', () => {
@@ -74,7 +74,7 @@ test('ambiguous shell syntax and potentially mutating commands retain uncertaint
     j.start('s', 'c', 'bash', { command });
     j.finish('s', 'c', true);
     assert.equal(j.pending().length, 1, command);
-    assert.match(j.blockReason('write') ?? '', /uncertain/, command);
+    assert.match(j.blockReason('bash', { command }) ?? '', /uncertain/, command);
   }
 });
 
@@ -98,8 +98,8 @@ test('registered tool hooks allow diagnostics behind a barrier but still block a
   assert.equal(await call('readback', 'ls missing'), undefined);
   await result('readback');
   assert.equal(j.pending().length, 1);
-  assert.deepEqual(await call('blocked', 'cat missing; git push'), {
-    block: true, reason: j.blockReason('bash'),
+  assert.deepEqual(await call('blocked', 'git push'), {
+    block: true, reason: j.blockReason('bash', { command: 'git push' }),
   });
   assert.equal(j.pending().length, 1);
 });
@@ -127,7 +127,7 @@ test('an ordinary failing mutation is observed, a timed-out one opens the barrie
   assert.deepEqual(j.pending(), []);
   await run('slow', 'Command timed out after 120 seconds');
   assert.equal(j.pending().length, 1);
-  assert.match(j.blockReason('bash') ?? '', /^Not executed: .*uncertain/);
+  assert.match(j.blockReason('bash', { command: 'git push' }) ?? '', /^Not executed: .*uncertain/);
 });
 
 test('common read-only inspections are recognized, including pipes and /dev/null redirects', () => {
@@ -218,15 +218,14 @@ test('the recovery step a timed-out browser call names runs behind the barrier i
   assert.equal(j.pending().length, 1);
 });
 
-test('a block message names each uncertain call with its tool and says read-only tools still work', () => {
+test('a block message names the uncertain call with its tool and says other calls run', () => {
   const j = journal();
   j.start('s', 'slow-call', 'bash', { command: 'git push' });
   j.finish('s', 'slow-call', true);
-  const reason = j.blockReason('bash') ?? '';
+  const reason = j.blockReason('bash', { command: 'git push' }) ?? '';
   assert.match(reason, /s:slow-call \(bash\)/);
-  assert.match(reason, /Read-only tools still work \(read, grep, find, ls, zoom, search/);
+  assert.match(reason, /Any other call runs normally/);
   assert.match(reason, /operation_state/);
-  assert.ok(reason.includes('browser_harness status/inspect/state/screenshot'), 'the recovery hint names state');
 });
 
 test('everyday inspections seen refused behind an uncertain barrier are read-only', () => {

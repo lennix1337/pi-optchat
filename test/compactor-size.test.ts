@@ -7,6 +7,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Tool } f
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createCompressor, task, type Shared } from '../src/compactor.ts';
 import { SUMMARY_SIGNPOSTS, compaction, tooLong } from '../src/prompts.ts';
+import { LEAN_PROMPT } from '../src/recipe-prompt.ts';
 import { createHandoffSummarizer } from '../src/handoff.ts';
 import type { RunInfo } from '../src/runs.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -35,7 +36,7 @@ async function attempts(first: number, { source = 'user: ' + 'a long message '.r
       const request = context.messages.find(m => m.role === 'user')?.content;
       sentStep = Array.isArray(request) ? request.map(c => c.type === 'text' ? c.text : '').at(-1) ?? '' : request ?? '';
       const last = context.messages.at(-1);
-      if (stats) { stats.calls = calls + 1; stats.prefixes?.push(JSON.stringify([shared, context.messages[0]])); }
+      if (stats) { stats.calls = calls + 1; stats.prefixes?.push(JSON.stringify([shared, context.messages[0], { content: request }])); }
       sentRetry = context.messages.length > 1 && last?.role === 'user' && typeof last.content === 'string' ? last.content : '';
       const stream = createAssistantMessageEventStream();
       const end = calls < ends ? firstEnd ?? 'stop' : 'stop';
@@ -273,16 +274,20 @@ test('handoffs clamp the compactor\'s thinking level too', async () => {
 });
 
 
-async function promptSent(shared: Shared) {
+async function sent(shared: Shared) {
   const stats = { calls: 0, prefixes: [] as string[] };
   await attempts(1, { shared, stats, replies: ['x'.repeat(100)] });
-  return (JSON.parse(stats.prefixes[0]!) as [unknown, { content: string }])[1].content;
+  const [, system, user] = JSON.parse(stats.prefixes[0]!) as [unknown, { content: string }, { content: { text: string }[] }];
+  return { system: system.content, blocks: user.content.map(block => block.text) };
 }
 
-test('a compactor on another model than the turns leaves out the turns\' prompt when the shared one offers a lean one', async () => {
-  const full = 'FULL TURN PROMPT with project instructions and skills', lean = 'RECIPE ONLY';
-  assert.equal(await promptSent({ systemPrompt: full, lean, model: { provider: 'main', model: 'other' } }), lean);
-  assert.equal(await promptSent({ systemPrompt: full, model: { provider: 'main', model: 'other' } }), full, 'with no lean prompt offered, the shared one stays');
-  assert.equal(await promptSent({ systemPrompt: full, lean, model: { provider: 'optchat-test', model: 'compactor' } }), full,
-    'the same model reads the turns\' cache, so it keeps their prompt');
+test('a lean compaction carries its own prompt and the input only, whatever model the turns use', async () => {
+  for (const model of ['other', 'compactor']) {
+    const { system, blocks } = await sent({ systemPrompt: LEAN_PROMPT, lean: true, model: { provider: 'optchat-test', model } });
+    assert.equal(system, LEAN_PROMPT);
+    assert.equal(blocks.length, 1); assert.doesNotMatch(blocks[0]!, /<chat>\n/); assert.match(blocks[0]!, /<input>\nuser: a long message/);
+  }
+  const full = await sent({ systemPrompt: 'FULL TURN PROMPT', model: { provider: 'optchat-test', model: 'compactor' } });
+  assert.equal(full.system, 'FULL TURN PROMPT'); assert.match(full.blocks[0]!, /^<chat>/, 'the recipe default keeps the view');
 });
+

@@ -405,7 +405,7 @@ If `Compactor returned no text` or a stream interruption recurs, keep the matchi
 | Sync: OptMem notes | off | Sends each finished block of 64 messages to [OptMem](https://github.com/lennix1337/OptMem) by running its binary, `memo note` (`~/.optmem/memo.exe` on Windows, `~/.optmem/memo` elsewhere; `OPTCHAT_MEMO` overrides it), as `[optchat a-b k/n]` notes of at most 280 bytes cut from the block's summary, so `memo recall` finds this chat's history. Starts at the newest finished block. A cursor in the profile (`optmem-sync.json`) sends each note once, a note already in OptMem's log is not resent after a crash, and a failure warns once and retries every minute. |
 | Sync: ai-memory | off | Writes this chat to a local [ai-memory](https://github.com/akitaonrails/ai-memory) server (project `optchat`, workspace `default`) through its MCP endpoint (`AI_MEMORY_SERVER_URL`, default `http://127.0.0.1:49374`; token from `AI_MEMORY_AUTH_TOKEN` or the installer's `auth-token`): one page per finished block of 64 messages, `<profile>/blocks/<first>-<last>.md`, holding a lossy block summary plus dated, explicitly typed representations: original user text (or bounded excerpts with full-source SHA-256 and zoom references), imported origins, and generated summaries for other message kinds. Summary text is never presented as an exact user quotation. All content remains historical evidence, not authorization. Then `<profile>/status.md` follows each block. Starts at block 0, so turning it on imports the whole history. A cursor in the profile (`ai-memory-sync.json`) writes each block once; page paths are fixed, so a write cut off by a crash is redone in place. A failure warns once and retries every minute. |
 | Summary size tolerance | 512 bytes | The compactor targets 448 UTF-8 bytes for headroom below 512; a longer line up to this size is kept instead of retried. After five tries, the shortest complete line is kept even above this target, but must still be smaller than its source. Actual bytes count toward the view budget. |
-| Compactor full prompt | on | On: each compaction carries the turns' whole system prompt (the recipe, where it shares their cache). Off: a compactor on another model than the turns, which shares no cache with them, gets only OptChat's recipe prompt (about 4 KB instead of about 70 KB per call); the summary then no longer sees your AGENTS.md files, skills and instructions. |
+| Compactor full prompt | on | On: each compaction carries the turns' whole system prompt (the recipe, where it shares their cache). Off: each compaction gets only OptChat's recipe prompt and the messages it summarizes. For a compactor on another model than the turns, which shares no cache with them: about 4K tokens a call instead of 24K or more. |
 | Import: summaries at once | 8 | Summaries an import builds at once, 1–64. Higher is faster but less accurate and uses more provider capacity; chat always runs 8. |
 | Shell notices | every end | What the model hears when a background shell ends: every end, failures only (a non-zero exit or an error), or never. A `shell_start` call can set its own `notify`. Applies to shells started after the change. |
 | Turn refresh threshold | 30% | Move completed exchanges into memory and continue with a fresh context when a run reaches this share of the model window. 0% disables it. Applies from the next call. |
@@ -570,6 +570,8 @@ Profile data lives in `~/.optchat/profiles/<name>/` (override the root with `OPT
 | `active-memory.json`, `memories/<id>/` | After an import: pointer to the active `main/` and `tree/`. Older generations are kept. |
 | `imports/pending.json` | Resumable import state |
 | `AGENTS.md` | Profile instructions |
+| `SELF.md` | What the agent knows about itself (its accounts, logins, machines and duties), kept by the agent; 6 KB at most |
+| `mission.md` | What the automatic turns work on until it is reached (see [Mission](#mission)) |
 | `config.json` | Compactor and subagent models, their per-provider fallbacks, settings |
 | `pending-inputs.json`, `pending-reports.json` | Recovery journals |
 | `runs/` | Subagent sessions and run metadata |
@@ -591,11 +593,35 @@ To delete a profile, delete its folder. Your original Pi sessions are kept in Pi
 - **Profiles separate memory and instructions only.** Agents keep full filesystem access and share provider credentials.
 - **Tab title**: the terminal tab shows the profile and what it is doing: `π personal` while waiting for you, `● π personal` while the agent works, plus `· 2 agents` while subagents run. A connected window shows `↳ personal`, `● ↳ personal`, then `↳ personal · done` or `↳ personal · disconnected`. OptChat replaces Pi's default title and puts its own back when Pi resets it (new session, reload, rename).
 - **Use worktrees** when parallel agents edit the same repository; they share the filesystem.
-- **Instructions**: the main agent and subagents get Pi's usual global and repository `AGENTS.md` files and your skills, followed by the profile's `AGENTS.md`, which comes last and wins. OptChat replaces only Pi's opening prompt. Prompt templates work in the main session only.
+- **Instructions**: the main agent and subagents get Pi's usual global and repository `AGENTS.md` files and your skills, followed by the profile's `AGENTS.md`, which comes last and wins. OptChat replaces only Pi's opening prompt. Prompt templates work in the main session only. The main agent's instructions open with a live block, `You, right now` ([`src/self.ts`](src/self.ts)): the host it runs on, its model, its workers' models, the names of the pi-vault secrets it holds (never a value) and the profile's `SELF.md`.
 - **Images** you paste, or a tool returns, are kept in the profile's memory folder under `images/` (once each, shrunk to 2,048 px on the long side and about 1.5 MB with Pi's own resizer; smaller ones stay as they are). The log names each as `[image <hash>]`, and `zoom(id, 1)` returns a message's images with its text, so the agent can look again in a later turn. Summaries stay text. Imported conversations keep a text placeholder.
 - **Long runs**: Pi's auto-compaction is off for the main agent. Once the current run passes the **Turn refresh threshold** (30% of the model's context window by default), completed exchanges move into memory and the turn continues with a fresh window. The task and last whole tool exchange remain verbatim; earlier steps stay available through `zoom`. `OPTCHAT_REFRESH_AT` (a fraction, such as `0.3`; `0` disables refresh) overrides the profile setting. Subagents use Pi's own compaction at about the same point.
 - **Restarts**: unsent inputs are recovered into memory, and pending subagent reports are delivered. Interrupted subagents are not restarted.
 - **Prompt-template inputs** can be saved twice: expanded, and later in their original form as an unanswered input, because Pi expands them after the input journal records them. Skill commands (`/skill:name`) are matched back to their journaled input and don't have this problem. Plain text chat is unaffected.
+
+## Mission
+
+Without a mission, a wake looks for work. With a `mission.md` in the profile, every wake works on it, whatever started the wake (the schedule or a project signal), and its interval drops to 10 minutes while a task is open (the quota pace can stretch it). You state the objective in chat and the agent writes the file; you can also edit it.
+
+```md
+# Mission
+Goal: The shop pays for its own ads.
+Until: 2026-12-31
+Orders up to: 1840
+Scope: /srv/shop
+Numbers: `node /srv/shop/numbers.mjs`
+
+## Standing orders
+- At most $10 a day on ads (#1702)
+
+## Tasks
+- [ ] Shorten the checkout; done when the live form asks for two fields
+
+## Results
+- 22/12 12:05 page live, 13 carts before; read again on 23/12
+```
+
+The wake reads the goal, the output of the read-only `Numbers:` command, your standing orders, your open grants for `Scope`, the last results and the next tasks. It takes the first open task to its live result, writes one line under `Results`, and goes on to the next; with fewer than three open it adds tasks from what the numbers show. A new result line counts as a delivery, with or without a commit. `Orders up to` says which messages of yours are already in the list, so a limit you set on one task long ago does not come back from memory as a rule.
 
 ## How it follows the recipe
 
@@ -623,8 +649,10 @@ Where it still differs:
 9. **`zoom(id, 1)` answers under `id+1|`**, the line it opens, as the view would show it.
 10. **The system prompt and tools stay as their cache entry was written**: a tool enabled mid-session (`web_enable`, a goal's tools) or an edited `AGENTS.md` section is sent after the view as one of Pi's native system messages (`tool_addition`, `tool_removal`, section update) on models that take later system messages (Claude and the GPT-6 Codex models; on Codex an added tool is an anchored `additional_tools` item, and a withdrawn one makes Pi send the current tool list), instead of rewriting the whole request. The head is rebuilt when its entry is gone anyway (cold cache, another model) or a prompt change is not a section update.
 11. **A message that is only a skill block** (`/skill:retro` with no words after it) gets a hidden note after it saying the operator invoked that skill and the call is a turn (`src/skill-invocation.ts`). With the one prompt serving turns and compactions, such a turn was once answered with a memory line and no tool call.
-12. **Closed conflicts stay closed**: a profile's `closed-conflicts.json` lists conflicts the operator settled (`[{id, match, with?, say}]`, case-insensitive regexes an item of the line must hit), and an operational-state record replaced by a newer one closes its source id. A summary that still cites one gets `say` as feedback and is asked for again twice, then stripped of the citing parenthesis or item (`src/closed-conflicts.ts`). When the list changes, the lines shown in the view that cite it are rewritten once by the compactor and saved as revision records (`revised: true`), which win on load; the original messages and lower nodes are kept. `closed-conflicts.done` holds the ids already cleaned. Without this, a merge copied the stale remark from the lines it merged, so it spread to most of the view.
-13. **Not done**: computer use and hosting on an always-on machine.
+12. **A lean compactor** (`compactorFullPrompt` off, for a compactor on another model than the turns): each compaction gets its own short prompt and the messages it summarizes, without the view, the tools or your instructions, and the turns' prompt drops its part on compactions. On 42 real nodes, a blind judge scored it 9.1 for faithfulness and 8.1 for usefulness against 7.9 and 6.8 before, at about 3.6K tokens a call instead of 24K (22/12).
+13. **No invented limits**: a line that says a message of yours forbids something, when that message holds no limiting word, is refused like a closed conflict (`inventedBan`, `src/closed-conflicts.ts`): "pode montar completamente" had been carried as "no spend/publish".
+14. **Closed conflicts stay closed**: a profile's `closed-conflicts.json` lists conflicts the operator settled (`[{id, match, with?, say}]`, case-insensitive regexes an item of the line must hit), and an operational-state record replaced by a newer one closes its source id. A summary that still cites one gets `say` as feedback and is asked for again twice, then stripped of the citing parenthesis or item (`src/closed-conflicts.ts`). When the list changes, the lines shown in the view that cite it are rewritten once by the compactor and saved as revision records (`revised: true`), which win on load; the original messages and lower nodes are kept. `closed-conflicts.done` holds the ids already cleaned. Without this, a merge copied the stale remark from the lines it merged, so it spread to most of the view.
+15. **Not done**: computer use and hosting on an always-on machine.
 
 See `docs/victor-recipe.md` for the mapping to the source files.
 

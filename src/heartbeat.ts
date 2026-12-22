@@ -102,14 +102,14 @@ function radarFailureLine(stderr: string): string {
 
 /** Runs the operator's radar command: its output, bounded, or one `Wake radar unavailable` line. Never throws, so a
  * broken radar shows as broken instead of looking like nothing needs work. */
-export function runRadar([command, ...args]: string[], { timeoutMs = RADAR_TIMEOUT, maxChars = RADAR_MAX } = {}): Promise<string> {
+export function runRadar([command, ...args]: string[], { timeoutMs = RADAR_TIMEOUT, maxChars = RADAR_MAX, what = 'Wake radar' } = {}): Promise<string> {
   return new Promise(resolve => {
     execFile(command, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
       const out = String(stdout).trim();
       if (error) {
         const why = error.killed ? `timed out after ${timeoutMs} ms` : radarFailureLine(String(stderr)) || error.message;
-        resolve(`Wake radar unavailable: ${why.slice(0, 300)}`);
-      } else if (!out) resolve('Wake radar unavailable: no output');
+        resolve(`${what} unavailable: ${why.slice(0, 300)}`);
+      } else if (!out) resolve(`${what} unavailable: no output`);
       else if (out.length <= maxChars) resolve(out);
       else {
         const mark = `\n[radar output cut at ${maxChars} chars]`, cut = out.slice(0, maxChars - mark.length);

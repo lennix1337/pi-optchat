@@ -8,7 +8,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worktreeRemovalRefusal } from './worktree-guard.ts';
 import { discardRefusal } from './discard-guard.ts';
-import { pipeStatusRefusal } from './pipe-status-guard.ts';
+import { withPipeStatus } from './pipe-status-guard.ts';
 import { killRefusal } from './kill-guard.ts';
 import { sleepPollRefusal } from './sleep-poll-guard.ts';
 import { registerRepeatStop } from './repeat-stop-guard.ts';
@@ -232,7 +232,8 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
   };
   const guard = async (event: { toolName: string; input: unknown }, cwd: string, session: string) => {
     if (event.toolName !== 'bash' || !event.input || typeof event.input !== 'object' || !('command' in event.input) || typeof event.input.command !== 'string') return;
-    const reason = repeatStop(session, event.input.command) ?? pipeStatusRefusal(event.input.command) ?? sleepPollRefusal(event.input.command) ?? (process.env.OPTCHAT_WINPATH_GUARD === 'off' ? undefined : winPathRefusal(event.input.command)) ?? await worktreeRemovalRefusal(event.input.command, cwd) ?? await discardRefusal(event.input.command, cwd) ?? await killRefusal(event.input.command, cwd);
+    const command = event.input.command = withPipeStatus(event.input.command);
+    const reason = repeatStop(session, command) ?? sleepPollRefusal(command) ?? (process.env.OPTCHAT_WINPATH_GUARD === 'off' ? undefined : winPathRefusal(command)) ?? await worktreeRemovalRefusal(command, cwd) ?? await discardRefusal(command, cwd) ?? await killRefusal(command, cwd);
     if (reason) return { block: true as const, reason };
   };
   const wakeVerdict = async (event: { toolName: string; input: unknown }, cwd: string) => {
