@@ -16,7 +16,7 @@ export function classifyTrigger(event: SessionEvent): Trigger {
   if (kind === 'worker' && event.customType === 'optchat-report') return 'worker';
   if (event.customType === 'optchat-report' || isNotice(kind)) return 'machine';
   if (event.type !== 'message' || event.message?.role !== 'user') return 'unknown';
-  return text.startsWith('[') && kind !== 'slack' && kind !== 'whatsapp' ? 'machine' : 'human';
+  return kind === 'human' && text.startsWith('[') ? 'machine' : 'human';
 }
 
 /**
