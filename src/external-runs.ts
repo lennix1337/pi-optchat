@@ -431,7 +431,7 @@ export class ExternalRuns {
       return;
     }
     // external: Some filesystems have coarse mtime granularity.
-    this.asyncDirStamp = Date.now() - dir.mtimeMs > 100 ? dir.stamp : undefined;
+    this.asyncDirStamp = this.now() - dir.mtimeMs > 100 ? dir.stamp : undefined;
     const seen = new Set<string>(), next = new Map<string, RunInfo>();
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
