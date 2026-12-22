@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { parseOutcomeInput, parseSignal, type Outcome, type OutcomeInput, type Signal } from '../contracts/signals.ts';
+import { parseOutcomeInput, parseSignal, type Outcome, type Signal } from '../contracts/signals.ts';
 import { immediate } from '../store/transaction.ts';
-import { decideReflex, type ReflexAction, type ReflexRule } from './rules.ts';
+import type { ReflexAction, ReflexRule } from './rules.ts';
 
 const DAY = 86_400_000;
 
