@@ -320,7 +320,8 @@ export interface ShellSettings {
 }
 
 
-interface ShellArgs { command: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
+/** `asked` is the command as the model wrote it, shown in place of `command` when other extensions added text before it ran. */
+interface ShellArgs { command: string; asked?: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
 
 async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSignal, update: (output: string, log?: string) => void, watch: OutputAlerts | undefined) {
   try {
@@ -343,7 +344,7 @@ function startShell(jobs: ShellJobs, settings: ShellSettings, args: ShellArgs, c
       ...args.timeout === undefined ? {} : { deadline: started + args.timeout * 1000 } });
     return followShell(jobs, settings, root, record);
   }
-  const id: string = jobs.start(args.command, cwd, (abort, update) => {
+  const id: string = jobs.start(args.asked ?? args.command, cwd, (abort, update) => {
     const watch = pattern && new OutputAlerts({ pattern, intervalMs: settings.alertIntervalMs ?? ALERT_INTERVAL_MS, onAlert: alert => jobs.alerted(id, alert) });
     return runShell(id, cwd, args, abort, update, watch);
   }, { notify, alert: args.alert, agent, label: args.label });
@@ -387,10 +388,11 @@ export function resumeDurableShells(jobs: ShellJobs, settings: ShellSettings): s
  * own bash would, instead of being refused.
  */
 export function longCommandMover(jobs: ShellJobs, settings: ShellSettings, canMove: () => boolean = () => true, graceMs = LONG_COMMAND_GRACE_SECONDS * 1000): LongBashMover {
-  return (args, cwd, signal) => {
+  return (args, cwd, signal, callId) => {
     const reason = longCommandReason(args.command, args.timeout) ?? foregroundWait(args.command);
     if (reason === undefined || !canMove()) return undefined;
-    const id = startShell(jobs, settings, { command: args.command, timeout: args.timeout }, cwd);
+    const asked = callId === undefined ? undefined : jobs.find(callId)?.command;
+    const id = startShell(jobs, settings, { command: args.command, asked, timeout: args.timeout }, cwd);
     return jobs.settle(id, graceMs, signal).then(job => {
       if (job) {
         const output = plainText(job.output).trimEnd() || '(no output)';
