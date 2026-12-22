@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
@@ -167,6 +167,6 @@ test('night-shift digest lists only last night log entries, capped at 5 lines, a
     );
     assert.equal(await dailyReady.maybePost(), true, 'posts at digestAt 08:30');
     assert.equal(posted.length, 1);
-    assert.match(posted[0]!, /\*Turno da madrugada\*/);
+    assert.match(readFileSync(join(dir, 'morning-full.md'), 'utf8'), /\*Turno da madrugada\*/);
   } finally { removeDir(dir); }
 });
