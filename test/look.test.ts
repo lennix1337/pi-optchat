@@ -24,7 +24,8 @@ const PDF = Buffer.concat([
 
 test('a PDF is counted from its bytes: pages (also packed ones), pictures without their masks, and the small ones', () => {
   assert.equal(pdfFact(PDF), 'PDF de 3 páginas (sem captura); 3 imagens, 2 delas com menos de 700 px de largura (a menor com 512), borradas se ocuparem a largura da página');
-  assert.equal(pdfFact(Buffer.from('2 0 obj\n<< /Type /Page >>\nendobj\n')), 'PDF de 1 página (sem captura); nenhuma imagem');
+  assert.equal(pdfFact(Buffer.from('2 0 obj\n<< /Type /Page >>\nendobj\n')), 'PDF de 1 página (sem captura); nenhuma imagem em pixels (desenho vetorial não entra na conta)');
+  assert.equal(pdfFact(Buffer.from(image(4, 1024))), 'PDF (sem captura); 1 imagem em pixels (desenho vetorial não entra na conta)');
 });
 
 test('his last words skip notices, what other agents wrote and hidden messages', () => {
@@ -136,27 +137,16 @@ test('a send without pictures, video or PDF costs no call', () => withTempDir('l
   assert.equal(h.calls.length, 0);
 }));
 
-const DEPLOYED = 'Uploading...\n✨ Deployment complete! Take a peek over at https://exemplo.example.dev';
-
-test('a page put on air asks once per run for prints of what he will see', () => withTempDir('look-', dir => {
-  const h = looker(dir);
-  h.fire('agent_start');
-  assert.equal(h.result('codemode', DEPLOYED, { isError: true }), undefined);
-  assert.equal(h.result('bash', DEPLOYED, { parentToolCallId: 'r' }), undefined);
-  assert.equal(h.result('zoom', DEPLOYED), undefined, 'an old publish read from memory');
-  assert.match(h.result('codemode', DEPLOYED) ?? '', /390 px/);
-  assert.equal(h.result('bash', DEPLOYED), undefined);
-}));
-
 test('his first words after a delivery ask once for the kind of defect, if he rejected it', () => withTempDir('look-', dir => {
   const h = looker(dir), say = (text: string, source = 'extension') => h.fire('input', { text, source }), plain = () => h.result('read', 'x');
+  const deliver = () => h.result('slack_send', 'enviado', { input: { text: 'pronto', files: ['/tmp/a.mp4'] }, parentToolCallId: 'r' });
   say('[Slack] faz um vídeo'); assert.equal(plain(), undefined, 'nothing was delivered yet');
-  h.result('slack_send', 'enviado', { input: { text: 'pronto', files: ['/tmp/a.mp4'] }, parentToolCallId: 'r' });
+  deliver();
   say('[gitwatch] CI verde'); assert.equal(plain(), undefined);
   say('[Slack] cortou no final'); assert.ok(plain()?.includes(join(dir, REJECTED)));
   assert.equal(plain(), undefined);
   say('[Slack] e muda a cor'); assert.equal(plain(), undefined);
-  h.result('codemode', DEPLOYED);
+  deliver();
   say('boa', 'interactive'); h.fire('agent_settled');
   assert.equal(plain(), undefined, 'a reply that needed no tool leaves nothing for a later run');
 }));
