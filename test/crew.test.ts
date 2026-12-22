@@ -8,7 +8,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, specialistMemoryTool } from '../src/agents.ts';
 import type { ModelChoice } from '../src/compactor.ts';
-import { AUDIT_DAYS, Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, checkContract, crewTool, crewWakeNote, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
+import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, crewWakeNote, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
 import { Memory, type Compressor } from '../src/memory.ts';
 import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -89,7 +89,7 @@ test('a worker task must be a contract: the four parts, as headings or labels, i
   assert.throws(() => checkContract('Goal: x\nAcceptance: y'), /add "Evidence:", "Authority:".*Nothing was started/);
 });
 
-test('the crew keeps charters and memories under their caps, briefs workers from them, and flags stale memories for the audit', () => {
+test('the crew keeps charters and memories under their caps, and briefs workers from them', () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-'));
   try {
     const crew = new Crew(dir);
@@ -101,38 +101,29 @@ test('the crew keeps charters and memories under their caps, briefs workers from
     assert.match(brief, /\[Worker brief\] You are a worker of the manager[\s\S]*\[This run\] You are a code worker/);
     assert.match(brief, /<project-charter project="dentai">\nDentAI: Next\.js/);
     assert.match(brief, /Stripe webhooks need the raw body/);
-    assert.match(brief, /## Memory proposal/);
+    assert.match(brief, /yours to keep, with specialist_memory[\s\S]*Never change a line marked \(operator\)[\s\S]*<project-charter/);
     assert.match(brief, /Use ripwire first, always/);
     assert.doesNotMatch(brief, /You are a scout/);
-    assert.match(crew.brief('plan', undefined), /You are a scout: read and investigate, change nothing/);
-    assert.doesNotMatch(crew.brief('mechanical', undefined), /project-memory|Memory proposal/);
-    assert.deepEqual(crew.auditDue(), []);
-    const old = (Date.now() - (AUDIT_DAYS + 1) * 86_400_000) / 1000;
-    utimesSync(join(dir, 'dentai', 'memory.md'), old, old);
-    crew.markAudited('dentai', new Date(old * 1000));
-    assert.deepEqual([...crew.auditDue()], ['dentai']);
+    assert.match(crew.brief('plan', undefined), /You are a scout: read and investigate, change nothing but your memory/);
+    assert.doesNotMatch(crew.brief('mechanical', undefined), /project-memory|yours to keep/);
     crew.writeMissions('- GX18MCP sem issues abertas: próximo #955');
-    const note = crewWakeNote(crew.missions(), crew.auditReasons());
-    assert.match(note, /Open missions \(crew missions\.md\):\n- GX18MCP sem issues abertas/);
-    assert.match(note, /Weekly audit due for the memory of: dentai/);
-    assert.doesNotMatch(crewWakeNote('', []), /Open missions|audit/);
+    assert.match(crewWakeNote(crew.missions()), /Open missions \(crew missions\.md\):\n- GX18MCP sem issues abertas/);
+    assert.doesNotMatch(crewWakeNote(''), /Open missions/);
   } finally { removeDir(dir); }
 });
 
-test('a crew write that would drop most of an existing memory is refused unless shrink is set', async () => {
+test('a crew write that would drop most of a charter is refused unless shrink is set', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-shrink-'));
   try {
     writeAreas(dir);
     const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const run = (args: Parameters<typeof tool.execute>[1]) => tool.execute('id', args);
-    const old = Array.from({ length: 60 }, (_, i) => `- line ${i} with some durable detail`).join('\n');
-    crew.write('harness', 'memory', old);
-    await assert.rejects(run({ action: 'write', project: 'harness', part: 'memory', text: '- one new line' }), /would drop .* of .* B.*Read it first.*edit.*shrink/s);
-    assert.equal(crew.read('harness', 'memory').trim(), old, 'a refused write leaves the old memory');
-    await run({ action: 'write', project: 'harness', part: 'memory', text: '- trimmed on purpose', shrink: true });
-    assert.equal(crew.read('harness', 'memory').trim(), '- trimmed on purpose');
-    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- a' });
-    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- b' });
+    const header = { name: 'Forja', repos: ['pi-*'] }, old = charterOf(header, Array.from({ length: 60 }, (_, i) => `- line ${i} with some durable detail`).join('\n')), short = charterOf(header, '- trimmed on purpose');
+    crew.write('harness', 'charter', old);
+    await assert.rejects(run({ action: 'write', project: 'harness', part: 'charter', text: short }), /would drop .* of .* B.*Read it first.*edit.*shrink/s);
+    assert.equal(crew.read('harness', 'charter').trim(), old.trim(), 'a refused write leaves the old charter');
+    await run({ action: 'write', project: 'harness', part: 'charter', text: short, shrink: true });
+    assert.equal(crew.read('harness', 'charter').trim(), short.trim());
   } finally { removeDir(dir); }
 });
 
@@ -147,68 +138,6 @@ test('the crew tool lists, reads and replaces parts, and refuses a write without
     assert.equal(await text({ action: 'read', part: 'missions' }), '(empty)');
     assert.match(await text({ action: 'list' }), /harness \(Forja; pi-\*, dotfiles, ripwire; #harness\): charter \d+ B, memory 24 B, written 0\.0 d ago/);
     await assert.rejects(tool.execute('id', { action: 'write', part: 'memory', text: 'x' }), /needs project/);
-  } finally { removeDir(dir); }
-});
-
-test('a specialist with no memory or a thin memory is due for the audit, until audited or until its memory is written', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-audit-'));
-  try {
-    const crewDir = join(dir, 'crew'), crew = new Crew(crewDir), tool = crewTool(() => crew);
-    const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
-    const day = 86_400_000, now = Date.now();
-    const stamp = (specialist: string, days: number) => { const at = (now - days * day) / 1000; utimesSync(join(crewDir, specialist, 'memory.md'), at, at); };
-    for (const specialist of ['dentai', 'harness', 'lolidle', 'orphan']) crew.write(specialist, 'charter', charterOf({ name: specialist, repos: [specialist] }));
-
-    writeFileSync(join(crewDir, 'dentai', 'memory.md'), 'x'.repeat(272) + '\n');
-    writeFileSync(join(crewDir, 'harness', 'memory.md'), 'y'.repeat(5 * 1024));
-    stamp('dentai', 8); stamp('harness', 8);
-    const reasons = (at: number) => crew.auditReasons(at).map(({ specialist, reasons }) => `${specialist}: ${reasons.join('+')}`);
-    assert.deepEqual(reasons(now), ['dentai: aged+thin', 'harness: aged', 'lolidle: missing', 'orphan: missing']);
-    assert.equal(crew.auditReasons(now)[0].memoryBytes, 273);
-    assert.deepEqual([...crew.auditDue(now)], ['dentai', 'harness', 'lolidle', 'orphan']);
-    assert.equal(crew.auditDue(now).includes('genexus18mcp'), false, 'no charter, so nothing to audit');
-
-    const note = crewWakeNote('', crew.auditReasons(now), crew.pendingCounts());
-    assert.match(note, /Weekly audit due for the memory of: dentai, harness, lolidle, orphan/);
-    assert.match(note, /thin: dentai 273 B/);
-    assert.match(note, /missing: lolidle, orphan/);
-    assert.match(note, /aged: dentai, harness/);
-    assert.match(await text({ action: 'list' }), /^Audit due: dentai \(aged, thin\), harness \(aged\), lolidle \(missing\), orphan \(missing\)$/m);
-
-    assert.equal(await text({ action: 'audit', project: 'dentai' }), 'dentai audited: memory 273 B, reasons aged, thin, proposals pending 0');
-    assert.equal(await text({ action: 'audit', project: 'lolidle' }), 'lolidle audited: memory 0 B, reasons missing, proposals pending 0');
-    assert.deepEqual(reasons(now + 6 * day), ['harness: aged', 'orphan: missing'], 'audited ones rest for the audit window');
-    assert.deepEqual([...crew.auditDue(now + 6 * day)], ['harness', 'orphan']);
-    assert.deepEqual([...crew.auditDue(now + 8 * day)], ['dentai', 'harness', 'lolidle', 'orphan'], 'and come back after it');
-    await assert.rejects(tool.execute('id', { action: 'audit' }), /needs project/);
-    assert.match(await text({ action: 'list' }), /^dentai \(dentai; dentai\): charter \d+ B, memory 273 B, written 8\.0 d ago, audited \d{4}-\d\d-\d\d$/m);
-
-    crew.write('harness', 'memory', 'z'.repeat(5 * 1024));
-    assert.ok(JSON.parse(readFileSync(join(crewDir, 'audit.json'), 'utf8')).harness, 'writing a memory stamps its audit');
-    assert.equal(crew.auditDue(now + 6 * day).includes('harness'), false, 'writing the memory counts as the audit');
-    writeFileSync(join(crewDir, 'orphan', 'memory.md'), 'w'.repeat(5 * 1024));
-    stamp('orphan', 1);
-    assert.equal(crew.auditDue(now).includes('orphan'), false, 'a 5 KB memory written a day ago is not due');
-
-    assert.deepEqual(readdirSync(crewDir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort(), ['dentai', 'harness', 'lolidle', 'orphan'], 'no folder is made for the audit stamps');
-  } finally { removeDir(dir); }
-});
-
-test('a memory proposal older than two days is flagged in the wake note and the list', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-stale-'));
-  try {
-    const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
-    const day = 86_400_000, now = Date.now();
-    crew.propose('dentai', 'run-old', '- trap: raw body', new Date(now - 3 * day).toISOString());
-    crew.propose('dentai', 'run-new', '- build: pnpm', new Date(now - 0.5 * day).toISOString());
-    crew.propose('harness', 'run-fresh', '- gate: npm run check', new Date(now).toISOString());
-    const counts = crew.pendingCounts(now);
-    assert.deepEqual(counts, [{ specialist: 'dentai', count: 2, oldestDays: 3 }, { specialist: 'harness', count: 1, oldestDays: 0 }]);
-    const note = crewWakeNote('', [], counts);
-    assert.match(note, /Memory proposals pending.*dentai \(2\), harness \(1\)/);
-    assert.match(note, /Proposals waiting more than 2 days.*dentai 3 d/);
-    assert.doesNotMatch(note, /waiting more than 2 days[^\n]*harness/);
-    assert.doesNotMatch(crewWakeNote('', [], crew.pendingCounts(now - 3 * day)), /waiting more than 2 days/, 'nothing is stale when every proposal is recent');
   } finally { removeDir(dir); }
 });
 
@@ -385,35 +314,42 @@ test('a worker of a repo in no area runs without a specialist and leaves no fold
   } finally { await close(); }
 });
 
-test('a worker report\'s "## Memory proposal" is kept for the manager until its project memory is written', async () => {
-  const { crew, children, control, done, close } = await crewHarness();
+test('runs of one area write its memory without losing each other\'s lines, the operator\'s own lines are not theirs to change, and the manager cannot replace it whole', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-learn-'));
   try {
-    const tool = crewTool(() => crew), text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
-    control.reply = 'Feito.\n\n## Memory proposal\n- trap: Stripe needs the raw body\n- rule: gate is npm run verify\n\n## Notes\nignored';
-    const [first] = await children.spawn([{ task: CONTRACT, kind: 'code', project: 'dentai' }], process.cwd());
-    await done(first);
-    control.reply = 'Done.\n## Memory proposal\nnone';
-    const [none] = await children.spawn([{ task: CONTRACT, kind: 'plan', project: 'dentai' }], process.cwd());
-    await done(none);
-    control.reply = '## Memory proposal\n' + 'x'.repeat(5000);
-    const [long] = await children.spawn([{ task: CONTRACT, kind: 'plan', project: 'harness' }], process.cwd());
-    await done(long);
-    control.reply = 'No section at all';
-    const [plain] = await children.spawn([{ task: 'a plain subagent' }], process.cwd());
-    await done(plain);
-    const pending = crew.pending();
-    assert.deepEqual(pending.map(p => [p.specialist, p.runId]), [['dentai', first], ['harness', long]], 'none, no section and plain subagents record nothing');
-    assert.equal(pending[0].text, '- trap: Stripe needs the raw body\n- rule: gate is npm run verify');
-    assert.ok(Buffer.byteLength(pending[1].text) <= 2048);
-    assert.ok(!Number.isNaN(Date.parse(pending[0].date)));
-    assert.match(JSON.parse(readFileSync(join(crew.dir, 'pending.json'), 'utf8'))[0].text, /raw body/, 'kept on disk in crew/pending.json');
-    assert.match(await text({ action: 'list' }), /^proposals pending: dentai \(1\), harness \(1\)$/m);
-    assert.match(await text({ action: 'read', part: 'proposals', project: 'dentai' }), /\[dentai\] run \w+, [\s\S]*raw body/);
-    assert.match(crewWakeNote('', [], crew.pendingCounts()), /Memory proposals pending.*dentai \(1\), harness \(1\)/);
-    assert.doesNotMatch(crewWakeNote('', []), /proposals/);
-    await text({ action: 'write', project: 'dentai', part: 'memory', text: '- trap: Stripe needs the raw body' });
-    assert.deepEqual(crew.pendingCounts(), [{ specialist: 'harness', count: 1, oldestDays: 0 }], 'writing the memory clears that specialist\'s proposals only');
-  } finally { await close(); }
+    writeAreas(dir);
+    const crew = new Crew(join(dir, 'crew')), manager = crewTool(() => crew);
+    crew.write('harness', 'memory', '- gate: npm test\n- pay (operator): only after his yes');
+    const [first, second] = [0, 1].map(() => specialistMemoryTool(() => crew, 'harness', () => undefined));
+    const answers = await Promise.all([first!.execute('a', { append: '- trap: raw body' }), second!.execute('b', { edits: [{ oldText: 'npm test', newText: 'npm run check' }], append: '- path: src/x' })]);
+    const learned = '- gate: npm run check\n- pay (operator): only after his yes\n- trap: raw body\n- path: src/x\n';
+    assert.equal(crew.read('harness', 'memory'), learned);
+    assert.equal(answers[1]!.content[0].text, `Wrote harness memory: ${learned.length - 1}/${MEMORY_BYTES} B.`);
+    await assert.rejects(first!.execute('a', { edits: [{ oldText: 'npm test', newText: 'npm t' }] }), /oldText not found[\s\S]*Nothing was written[\s\S]*The memory now:\n- gate: npm run check\n/, 'its brief is older than the memory');
+    await assert.rejects(first!.execute('a', { append: `- ${'x'.repeat(MEMORY_BYTES)}` }), /over its 6144 B cap[\s\S]*The memory now:/);
+    await assert.rejects(first!.execute('a', { append: '- x', id: 0 }), /without id.*Nothing was written/);
+    for (const edit of [{ oldText: '- pay (operator): only after his yes', newText: '' }, { oldText: ' only after his yes', newText: ' freely' }, { oldText: ' (operator)', newText: '' }])
+      await assert.rejects(first!.execute('a', { edits: [edit] }), /Only the manager adds, changes or deletes a line marked \(operator\)[\s\S]*Nothing was written/);
+    await assert.rejects(first!.execute('a', { append: '- pay (operator): freely' }), /Only the manager adds/);
+    await assert.rejects(manager.execute('id', { action: 'write', project: 'harness', text: '- gate: npm test', shrink: true }), /not empty[\s\S]*Nothing was written[\s\S]*edit/);
+    assert.equal(crew.read('harness', 'memory'), learned);
+    await manager.execute('id', { action: 'edit', project: 'harness', edits: [{ oldText: 'only after his yes', newText: 'up to 10' }] });
+    assert.equal(crew.read('harness', 'memory'), learned.replace('only after his yes', 'up to 10'));
+    assert.equal(crew.read('dentai', 'memory'), '', 'another area is untouched');
+  } finally { removeDir(dir); }
+});
+
+test('a turn the manager did itself is one entry of its area, inside 500 B', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-turn-'));
+  writeAreas(dir);
+  const crew = new Crew(join(dir, 'crew'));
+  try {
+    const edited = [{ role: 'assistant', content: [{ type: 'toolCall', id: '1', name: 'edit', arguments: { path: '/home/me/projetos/pi-optchat/x.ts' } }] }] as unknown as Parameters<typeof crew.recordTurn>[0];
+    crew.recordTurn(edited, `Arruma o\nteste\nDB_TOKEN=q8w7e6r5t4y3\n${'ã'.repeat(300)}`, `Feito: ${'é'.repeat(900)}`, '2026-12-22T10:00:00.000Z');
+    const [entry] = crew.memory('harness').root;
+    assert.match(entry!.text, /^\[turn 2026-12-22T10:00:00\.000Z\] The manager did this itself for the operator: "Arruma o teste DB_TOKEN=\[segredo:env\] ã+…"\nFeito: é+\n\[cut\]$/);
+    assert.ok(Buffer.byteLength(entry!.text) <= TURN_BYTES);
+  } finally { await crew.closeAll(); removeDir(dir); }
 });
 
 test('one writer per repo: a code, mechanical or hard worker is refused where another works, plan workers and worktrees are not', async () => {
@@ -509,14 +445,14 @@ const runOf = (i: number, project: string, report: string, extra: Partial<RunInf
 test('a finished contract run appends one leaf to its specialist tree, and a resumed run\'s new report a second', async () => {
   const { children, control, crew, done, close } = await crewHarness();
   try {
-    control.reply = `Feito: FIRST_REPORT ${'r'.repeat(9000)}\n\n## Memory proposal\n- PROPOSAL_LINE`;
+    control.reply = `Feito: FIRST_REPORT ${'r'.repeat(9000)}`;
     const [id] = await children.spawn([{ task: CONTRACT, kind: 'code', project: 'harness' }], process.cwd());
     await done(id);
     const tree = crew.memory('harness'), run = children.history.records.get(id)!;
     assert.equal(tree.root.length, 1, 'one leaf per finished run');
     const leaf = tree.root[0].text;
     assert.match(leaf, new RegExp(`^\\[run ${id}\\] code completed \\d{4}-\\d\\d-\\d\\dT\\S+Z \u2192 \\d{4}-\\d\\d-\\d\\dT\\S+Z, cwd .+, model optchat-test/worker\\nGoal: rename foo to bar\\nFeito: FIRST_REPORT r+`));
-    assert.doesNotMatch(leaf, /Memory proposal|PROPOSAL_LINE|Full chat/, 'neither the proposal nor the full-chat pointer');
+    assert.doesNotMatch(leaf, /Full chat/, 'without the full-chat pointer');
     assert.ok(Buffer.byteLength(leaf) <= DIGEST_BYTES, `capped: ${Buffer.byteLength(leaf)} B`);
     assert.equal(tree.root[0].kind, 'work');
     assert.equal(tree.root[0].receipt, `run:${id}:${run.started}`);

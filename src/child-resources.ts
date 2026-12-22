@@ -32,5 +32,6 @@ export const childToolSchemas = freezeTree({
   peer: Type.Object({ message: Type.String() }, { additionalProperties: false }),
   specialistMemory: Type.Object({ id: Type.Optional(Type.Integer({ minimum: 0 })), n: Type.Optional(Type.Integer({ minimum: 1 })),
     findText: Type.Optional(Type.String({ minLength: 1, maxLength: FIND.maxText })), offset: Type.Optional(Type.Integer({ minimum: 0 })),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE })), run: Type.Optional(Type.String({ minLength: 1, description: 'A run id of your own project: opens its transcript.' })) }, { additionalProperties: false }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE })), run: Type.Optional(Type.String({ minLength: 1, description: 'A run id of your own project: opens its transcript.' })),
+    append: Type.Optional(Type.String({ minLength: 1 })), edits: Type.Optional(Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() }, { additionalProperties: false }), { minItems: 1 })) }, { additionalProperties: false }),
 });

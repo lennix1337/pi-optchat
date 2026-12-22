@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { addCommitment } from '../src/commitments.ts';
 import { tallySession } from '../src/machine-turn-share.ts';
-import { areaOfRun, areaOfWork } from '../src/projects.ts';
+import { areaChanged, areaOfRun, areaOfWork } from '../src/projects.ts';
 import { AREAS, writeAreas } from './support.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
@@ -30,6 +30,15 @@ test('the area of a work comes from its projetos/<repo> paths, most mentioned fi
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },
     { type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }] as unknown as AgentMessage[];
   assert.equal(areaOfRun(AREAS, run)?.slug, 'harness', 'where it delivered wins over where it read');
+
+  const edits = (...paths: string[]) => [{ role: 'assistant', content: paths.map((path, id) => ({ type: 'toolCall', id: String(id), name: 'edit', arguments: { path } })) }];
+  const changed = (messages: object[]) => areaChanged(AREAS, messages as unknown as AgentMessage[])?.slug;
+  const tools = 'C:/projetos/pi-optchat/x.ts', shopFile = 'C:/projetos/shop/x.ts', app = 'C:/projetos/dentai-mono/x.ts';
+  assert.equal(changed(run), 'harness', 'reading another area changes nothing there');
+  assert.equal(changed(edits(tools, 'C:/projetos/dotfiles/y', 'C:/tmp/body.md')), 'harness', 'two repos of one area, and a draft in none');
+  for (const [why, messages] of Object.entries({ 'two areas': edits(tools, app), 'an area and a repo of none': edits(tools, shopFile), 'no area': edits(shopFile), 'no repo': edits('C:/tmp/body.md'), 'no change': [] }))
+    assert.equal(changed(messages), undefined, why);
+  assert.equal(changed([...edits(tools, app), { role: 'toolResult', toolCallId: '1', isError: true, content: [] }]), 'harness', 'a refused edit changed nothing');
 });
 
 test('PR changes: CI green/red, merged, closed, and only freshly opened PRs announce themselves', () => {

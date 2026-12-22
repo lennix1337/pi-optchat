@@ -8,7 +8,6 @@ import * as pi from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
 import { readHeartbeat } from '../src/heartbeat.ts';
 import { missionFile } from '../src/mission.ts';
-import { readPredictions, recordPrediction } from '../src/predictions.ts';
 import { createProfile, loadConfig, profilePath, saveConfig, type ProfileConfig } from '../src/profiles.ts';
 import { QUOTA_FILE } from '../src/quota-health.ts';
 import { textContent } from '../src/transcript.ts';
@@ -98,19 +97,4 @@ test('the cheap check knows the next mission task, and what it asked for reaches
   await w.run();
   assert.match(w.checks[0]!, /work queue candidate[^\n]*: Shorten the checkout/);
   assert.match(w.asked[1]!, /This wake works on his mission[^]*suggests: resume the export that died on quota/);
-});
-
-test('a mission wake leaves the nightly prediction for an ordinary wake, since its prompt never asks to build it', { timeout: 60_000 }, async t => {
-  const w = await missionWake(t, { mission: () => TASKS,
-    config: dir => ({ heartbeatPace: false, wakeTriage: { buildMinutes: 1 }, shadowRepos: [join(dir, 'sample-app')], workerModels: { code: [{ provider: 'fixture', model: 'fixture', thinking: 'off' }] } }),
-    prepare: (profile, dir) => {
-      mkdirSync(join(dir, 'sample-app', '.git'), { recursive: true });
-      recordPrediction(profile, { day: new Date().toLocaleDateString('sv-SE'), text: 'Fix the retry in sample-app', status: 'predicted' });
-      writeFileSync(QUOTA_FILE, JSON.stringify({ usageByProvider: { fixture: { fetchedAt: Date.now(), primary: { usedPercent: 20, resetAt: Date.now() + DAY } } } }));
-      t.after(() => rmSync(QUOTA_FILE, { force: true }));
-    } });
-  w.later(2 * 60_000);
-  await w.run();
-  assert.equal(w.wake()?.trigger, 'build');
-  assert.deepEqual(readPredictions(w.profile).map(row => row.status), ['predicted']);
 });

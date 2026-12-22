@@ -41,7 +41,9 @@ export const areaNamed = (areas: readonly Area[], name: string) => areas.find(ar
  * The area most mentioned by `projetos/<repo>` paths in a text (a command, a cwd, tool arguments). Work on a repo of no area wins too, and
  * then there is none: a passing mention of another area must not name it. `local-validation` holds evidence and drafts for all of them.
  */
-export function areaOfWork(areas: readonly Area[], ...texts: (string | undefined)[]): Area | undefined {
+export const areaOfWork = (areas: readonly Area[], ...texts: (string | undefined)[]): Area | undefined => areasIn(areas, texts)[0]?.area;
+
+function areasIn(areas: readonly Area[], texts: readonly (string | undefined)[]) {
   const hits = new Map<string, { count: number; area?: Area }>();
   for (const text of texts)
     for (const [, repo] of (text ?? '').matchAll(/projetos[\\/]+([\w.-]+)/gi)) {
@@ -49,12 +51,12 @@ export function areaOfWork(areas: readonly Area[], ...texts: (string | undefined
       const area = areaOfRepo(areas, repo!), key = area?.slug ?? `/${repo!.toLowerCase()}`;
       hits.set(key, { count: (hits.get(key)?.count ?? 0) + 1, area });
     }
-  return [...hits.values()].sort((a, b) => b.count - a.count)[0]?.area;
+  return [...hits.values()].sort((a, b) => b.count - a.count);
 }
 
-export type ToolCall = { name: string; arguments: unknown };
+export type ToolCall = { id: string; name: string; arguments: unknown };
 export const toolCalls = (messages: readonly AgentMessage[]): ToolCall[] => messages.flatMap(m => m.role === 'assistant'
-  ? m.content.flatMap(part => part.type === 'toolCall' ? [{ name: part.name, arguments: part.arguments }] : []) : []);
+  ? m.content.flatMap(part => part.type === 'toolCall' ? [{ id: part.id, name: part.name, arguments: part.arguments }] : []) : []);
 /** A call that changed something: a file edit, a commit, a push, a PR, or an issue/PR comment. Reads and checks deliver nothing. */
 export const delivers = (call: ToolCall) => call.name === 'edit' || call.name === 'write'
   || (call.name === 'bash' && /\bgit\s+(?:commit|push)\b|\bgh\s+(?:pr\s+(?:create|merge|comment)|issue\s+(?:create|comment))\b/.test(JSON.stringify(call.arguments)));
@@ -64,4 +66,11 @@ export function areaOfRun(areas: readonly Area[], messages: readonly AgentMessag
   const calls = toolCalls(messages);
   const args = (list: ToolCall[]) => list.map(call => JSON.stringify(call.arguments));
   return areaOfWork(areas, ...args(calls.filter(delivers))) ?? areaOfWork(areas, ...args(calls));
+}
+
+/** The one area a run changed: undefined when the delivering calls that worked name no repository, a repository of no area, or two areas. */
+export function areaChanged(areas: readonly Area[], messages: readonly AgentMessage[]): Area | undefined {
+  const failed = new Set(messages.flatMap(m => m.role === 'toolResult' && m.isError ? [m.toolCallId] : []));
+  const named = areasIn(areas, toolCalls(messages).filter(call => delivers(call) && !failed.has(call.id)).map(call => JSON.stringify(call.arguments)));
+  return named.length === 1 ? named[0]!.area : undefined;
 }
