@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
 import { registerRipwireFirst, ripwireFirstGuard } from '../src/ripwire-first-guard.ts';
 
 test('refuses the first source write once, then lets the retry through', () => {
@@ -227,6 +230,82 @@ test('the tool_call hook refuses the first edit of a run and a new input starts 
   assert.equal(await edit(), undefined);
   hooks.get('input')!({ text: 'next', source: 'interactive' }, {});
   assert.equal((await edit()).block, true);
+});
+
+const READ_TARGET = './test/ripwire-first-guard.test.ts';
+
+function readScope(path = READ_TARGET) {
+  const hooks = new Map<string, (event: any, ctx: { cwd: string }) => any>();
+  registerRipwireFirst({ on: (name, handler) => { hooks.set(name, handler); } }, { perInput: true });
+  const cwd = process.cwd();
+  const tool = (hook: string, toolName: string, input: object, extra = {}, at = cwd) =>
+    hooks.get(hook)?.({ toolName, input, toolCallId: 'r1', ...extra }, { cwd: at });
+  return {
+    cwd,
+    start: () => tool('tool_call', 'read', { path }),
+    result: (isError = false) => tool('tool_result', 'read', { path }, { isError }),
+    write: (name: string, input: object, at = cwd) => tool('tool_call', name, input, {}, at),
+    next: () => hooks.get('input')!({ text: 'next', source: 'interactive' }, { cwd }),
+  };
+}
+
+for (const name of ['edit', 'write']) {
+  test(`a successful read allows only the same path to ${name} in this input`, () => {
+    const scope = readScope();
+    scope.start();
+    scope.result();
+    assert.equal(scope.write(name, { path: join(scope.cwd, READ_TARGET) }), undefined);
+    assert.equal(scope.write(name, { path: READ_TARGET }, join(scope.cwd, 'other'))?.block, true);
+    scope.next();
+    assert.equal(scope.write(name, { path: READ_TARGET })?.block, true);
+  });
+}
+
+test('a read of a ~/ path allows the first edit of the same path', () => {
+  const dir = mkdtempSync(join(homedir(), '.test-tilde-'));
+  try {
+    writeFileSync(join(dir, 'a.ts'), 'x');
+    const path = `~/${basename(dir)}/a.ts`;
+    const scope = readScope(path);
+    scope.start();
+    scope.result();
+    assert.equal(scope.write('edit', { path }), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('distinct files with different case do not share a read exemption on simulated Windows', { skip: process.platform !== 'linux' }, () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const dir = mkdtempSync(join(process.cwd(), '.test-path-case-'));
+  try {
+    const readPath = join(dir, 'Report.ts');
+    const otherPath = join(dir, 'report.ts');
+    writeFileSync(readPath, 'read');
+    writeFileSync(otherPath, 'other');
+    assert.equal(readFileSync(readPath, 'utf8'), 'read');
+    assert.equal(readFileSync(otherPath, 'utf8'), 'other');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const scope = readScope(readPath);
+    scope.start();
+    scope.result();
+    assert.equal(scope.write('edit', { path: readPath }), undefined);
+    assert.equal(scope.write('edit', { path: otherPath })?.block, true);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [label, finish] of [
+  ['failed', (scope: ReturnType<typeof readScope>) => scope.result(true)],
+  ['unfinished', () => {}],
+  ['from a prior input', (scope: ReturnType<typeof readScope>) => { scope.next(); scope.result(); }],
+] as const) test(`a read that is ${label} does not exempt an edit`, () => {
+  const scope = readScope();
+  scope.start();
+  finish(scope);
+  assert.equal(scope.write('edit', { path: READ_TARGET })?.block, true);
 });
 
 test('a heartbeat wake starts a new run: the first source write is refused again; a worker notice does not', () => {

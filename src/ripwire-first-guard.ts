@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { inWake, kindOf } from './message-kind.ts';
 export type ToolUse = { name?: string; arguments?: Record<string, unknown> };
 
@@ -173,15 +176,34 @@ function sedInPlaceOutsideTmp(command: string, cwdTmp: boolean): boolean {
 
 const REFUSAL = 'Não executado: rode o ripwire (ferramenta `ripwire` ou CLI) para localizar o código e avaliar o impacto antes da primeira escrita de código desta rodada; depois repita a chamada.';
 
-/** One refusal per run: the first source write with no ripwire call before it. Calls after the refusal pass. */
+function literalPathKey(path: unknown, cwd: string | undefined) {
+  if (typeof path === 'string' && /^~(?:[\\/]|$)/u.test(path)) path = homedir() + path.slice(1);
+  if (typeof path !== 'string' || !path || /^[@~]|^file:\/\/|[\u00a0\u2000-\u200a\u202f\u205f\u3000]/u.test(path)) return;
+  if (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/iu.test(path)) return;
+  return resolve(cwd || process.cwd(), path);
+}
+
+/** Refuse once per run unless Ripwire ran or a successful read covered this exact path. */
 export function ripwireFirstGuard() {
   let seen = false;
+  const pendingReads = new Set<string>();
+  const readFiles = new Set<string>();
   return {
-    reset() { seen = false; },
-    check(call: ToolUse): string | undefined {
+    reset() { seen = false; pendingReads.clear(); readFiles.clear(); },
+    startRead(id: string) { pendingReads.add(id); },
+    endRead(id: string, isError: boolean, path: unknown, cwd?: string) {
+      if (!pendingReads.delete(id) || isError !== false) return;
+      const key = literalPathKey(path, cwd);
+      if (key && existsSync(key)) readFiles.add(key);
+    },
+    check(call: ToolUse, cwd?: string): string | undefined {
       if (seen) return undefined;
       if (usesRipwire(call)) { seen = true; return undefined; }
       if (!writesSource(call)) return undefined;
+      if (call.name === 'edit' || call.name === 'write') {
+        const key = literalPathKey(call.arguments?.path, cwd);
+        if (key && readFiles.has(key)) return undefined;
+      }
       seen = true;
       return REFUSAL;
     },
@@ -200,8 +222,12 @@ export function registerRipwireFirst(pi: Hooks, opts: { perInput?: boolean } = {
     });
   }
   pi.on('session_start', () => { guard.reset(); });
-  pi.on('tool_call', (event: { toolName: string; input: Record<string, unknown> }) => {
-    const reason = guard.check({ name: event.toolName, arguments: event.input });
+  pi.on('tool_call', (event: { toolName: string; toolCallId: string; input: Record<string, unknown> }, ctx) => {
+    if (event.toolName === 'read') guard.startRead(event.toolCallId);
+    const reason = guard.check({ name: event.toolName, arguments: event.input }, ctx?.cwd);
     return reason ? { block: true, reason } : undefined;
+  });
+  pi.on('tool_result', (event: { toolName: string; toolCallId: string; isError: boolean; input: Record<string, unknown> }, ctx) => {
+    if (event.toolName === 'read') guard.endRead(event.toolCallId, event.isError, event.input.path, ctx?.cwd);
   });
 }

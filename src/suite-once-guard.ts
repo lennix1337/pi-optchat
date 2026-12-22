@@ -2,8 +2,13 @@ import type { ToolUse } from './ripwire-first-guard.ts';
 
 export const FULL_SUITE = /(?:^|[;&|\n(])\s*(?:npm\s+(?:run\s+)?(?:test|verify)\b(?![:\w-])|node\b[^;&|\n]*\s--test\b[^;&|\n]*["']test\/\*)/u;
 
-export const runsSuite = (call: ToolUse): boolean =>
-  (call.name === 'bash' || call.name === 'shell_start') && FULL_SUITE.test(String(call.arguments?.command ?? ''));
+const FOCUSED_TEST = /^[ \t]*npm[ \t]+(?:run[ \t]+)?test[ \t]+(?:--[ \t]+)?(?!-)[\w./-]+[ \t]*$/u;
+
+export function runsSuite(call: ToolUse): boolean {
+  if (call.name !== 'bash' && call.name !== 'shell_start') return false;
+  const command = String(call.arguments?.command ?? '');
+  return FULL_SUITE.test(command) && !FOCUSED_TEST.test(command);
+}
 
 const REFUSAL = 'Não executado: a suíte completa já rodou nesta rodada. Entre mudanças use só o teste focado, tsc e lint; se esta é a suíte final, repita a chamada.';
 
