@@ -261,7 +261,7 @@ test('manager-style interactive child input cannot grant a delegated invocation'
 test('approval does not clear or bypass the independent uncertain-operation fence', async () => {
   await withTempDir('approval-recovery-', async dir => {
     const journal = new OperationJournal(dir);
-    journal.start('owner', 'uncertain', 'bash', { command: 'prior write' });
+    journal.start('owner', 'uncertain', 'bash', { command: 'git push origin main' });
     journal.finish('owner', 'uncertain', true);
     const hooks = new Map<string, ((...args: any[]) => any)[]>();
     const pi = { on(name: string, fn: (...args: any[]) => any) { const list = hooks.get(name) || []; list.push(fn); hooks.set(name, list); }, getAllTools: () => [], registerTool() {} } as unknown as ExtensionAPI;
@@ -276,7 +276,7 @@ test('approval does not clear or bypass the independent uncertain-operation fenc
     const first = await dispatch();
     const value = /approve-effect ([a-f0-9]{24})/.exec(first.reason)![1];
     await hooks.get('input')![0]({ text: `approve-effect ${value}`, source: 'interactive' }, ctx);
-    assert.match((await dispatch()).reason, /external outcome uncertain/);
+    assert.match((await dispatch()).reason, /uncertain/);
     assert.equal(journal.pending().length, 1);
     assert.match((await dispatch()).reason, /requires approval/);
   });

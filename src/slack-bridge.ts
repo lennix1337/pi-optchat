@@ -414,6 +414,8 @@ export class SlackBridge {
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
+  /** The current run answers only machine notices on a Pi nobody watches: its final text goes to no one. */
+  get unread(): boolean { return this.machineOnly === true && !this.answering && !this.waking && !!this.options.everyAnswer?.(); }
   runStarted(continuing = false): void { if (!continuing || !this.running) { clearTimeout(this.workTimer); this.workTimer = undefined; if (this.running) this.work = undefined; this.touched = []; } this.running = true; }
   /** What waits for the operator (approvals, items blocked on him); shown on the App Home, working or free. */
   setWaiting(read: () => readonly (string | WaitingItem)[]): void { this.waiting = read; }
@@ -1361,7 +1363,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
       channel: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,79}$', description: 'Project channel name without #, or dm; omit to follow the work.' })),
       files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 4, description: 'Absolute paths of generated files (in /tmp, ~/projetos, ~/scratch, ~/Downloads or ~/Documents) (pictures, PDF, Markdown, CSV, ZIP...; 50 MB each; credential files and texts holding secrets are refused) to attach under the message.' })),
       choices: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 75 }), { minItems: 2, maxItems: 5, description: 'One-tap answer buttons under the message (2-5 short labels, the recommended one first; a denial such as "N\u00e3o" or "Parar" shows in red). The tap comes back as his reply. Use when you ask him to pick.' })),
-      topic: Type.Optional(Type.String({ pattern: '^[\\w.#:/-]{1,80}$', description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
+      topic: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {
       const { channel } = await bridge.report(params.text, params.channel, params.topic, params.files, params.choices);

@@ -254,7 +254,7 @@ export function alertReport(id: string, pattern: string, alert: ShellAlert): str
 export interface ShellRoutes {
   /** Whether the profile is still the one that owns the shells. */
   live(): boolean;
-  main(text: string, once: boolean): Promise<void>;
+  main(text: string, once: boolean, id: string): Promise<void>;
   agent(id: string, text: string): Promise<boolean>;
   failed(what: string, job: ShellJob, error: unknown): void;
 }
@@ -279,9 +279,9 @@ export function foldAlerts(alerts: readonly ShellAlert[]): ShellAlert {
  * A shell's alerts that come close together leave as one message (the count, the latest lines); its end, arriving before that message is sent, joins it.
  */
 export function shellReporter(routes: ShellRoutes, options: ShellReporterOptions = {}): ShellReporter {
-  const send = (job: ShellJob, text: string, once: boolean) => job.agent === undefined ? routes.main(text, once)
+  const send = (job: ShellJob, text: string, once: boolean) => job.agent === undefined ? routes.main(text, once, job.id)
     : routes.agent(job.agent, text).then(taken => taken ? undefined : routes.main(`${text}
-Started by subagent ${job.agent}, which could not take it.`, once));
+Started by subagent ${job.agent}, which could not take it.`, once, job.id));
   const now = options.now ?? Date.now, foldMs = options.foldMs ?? ALERT_FOLD_MS, maxHoldMs = options.maxHoldMs ?? ALERT_FOLD_MAX_MS;
   const setTimer = options.setTimer ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); });
   const folding = new Map<string, { job: ShellJob; alerts: ShellAlert[]; since: number; cancel: () => void }>();

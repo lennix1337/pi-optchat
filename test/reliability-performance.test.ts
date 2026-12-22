@@ -27,16 +27,16 @@ test('durable receipts distinguish Pi dispatch from a response alone without per
   hooks.get('tool_call')!({ toolName: 'write', toolCallId: 'one', input: { secret: 'never-save-this' } }, ctx);
   const interrupted = new OperationJournal(dir);
   assert.equal(interrupted.pending()[0].dispatchObserved, true, 'dispatch metadata is durable before the response, without another write');
-  assert.match(interrupted.blockReason('write')!, /uncertain/);
+  assert.match(interrupted.blockReason('write', { secret: 'never-save-this' })!, /uncertain/);
   hooks.get('tool_result')!({ toolName: 'write', toolCallId: 'one', isError: true }, ctx);
   const reopened = new OperationJournal(dir);
   const receipt = reopened.pending()[0] as any;
   assert.equal(receipt.dispatchObserved, true);
   assert.ok(receipt.startedAt > 0 && receipt.responseAt >= receipt.startedAt);
-  assert.match(reopened.blockReason('write')!, /uncertain/);
+  assert.match(reopened.blockReason('write', { secret: 'never-save-this' })!, /uncertain/);
   assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /never-save-this/);
   reopened.resolve(receipt.id, 'Independent readback fixture: file state inspected');
-  assert.equal(reopened.blockReason('write'), undefined);
+  assert.equal(reopened.blockReason('write', { secret: 'never-save-this' }), undefined);
 });
 
 test('missing dispatch evidence stays unknown and never clears an interrupted/error barrier', t => {
@@ -46,7 +46,7 @@ test('missing dispatch evidence stays unknown and never clears an interrupted/er
   const receipt = new OperationJournal(dir).pending()[0];
   assert.equal(receipt.dispatchObserved, false);
   assert.equal(receipt.outcome, 'not_verified');
-  assert.match(new OperationJournal(dir).blockReason('write')!, /uncertain/);
+  assert.match(new OperationJournal(dir).blockReason('write', {})!, /uncertain/);
 });
 
 test('unhelpful large output is analyzed once per immutable message without altering its text', t => {

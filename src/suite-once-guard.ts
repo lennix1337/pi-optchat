@@ -1,4 +1,4 @@
-import type { ToolUse } from './ripwire-first-guard.ts';
+import type { ToolUse } from './tool-use.ts';
 
 export const FULL_SUITE = /(?:^|[;&|\n(])\s*(?:npm\s+(?:run\s+)?(?:test|verify)\b(?![:\w-])|node\b[^;&|\n]*\s--test\b[^;&|\n]*["']test\/\*)/u;
 

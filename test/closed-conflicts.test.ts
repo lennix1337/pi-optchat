@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { cited, cleanClosedOnce, closedConflictsOf, dropClosed, fromRecords, misattributed, CLOSED_FILE } from '../src/closed-conflicts.ts';
+import { cited, cleanClosedOnce, closedConflictsOf, dropClosed, fromRecords, inventedBan, misattributed, CLOSED_FILE } from '../src/closed-conflicts.ts';
+import { typedWords } from '../src/operator-words.ts';
 import { dropCarried, foreignIds } from '../src/carried-ids.ts';
 import { createCompressor } from '../src/compactor.ts';
 import { Memory } from '../src/memory.ts';
@@ -197,4 +198,23 @@ test('a line that credits a tool call to the user is refused, his own messages p
   assert.deepEqual(cited('user 150487 asked not to mask errors; operator 99999 unknown', [credited]), []);
   assert.equal(cited('Operator 162493 wake said deliver', [credited]).length, 1);
   assert.equal(dropClosed('reload done. Consent per user 145488 open.', [credited]), 'reload done.');
+});
+
+test('a prohibition put on a message of his that forbids nothing is refused; a real one passes', () => {
+  const words: Record<number, string> = { 258545: 'pode montar completamente, mas precisamos ser melhor que eles', 87165: 'coloca nao fazer deploy sem permissao', 250171: 'audita em MODO SOMENTE LEITURA', 248720: 'Ok tem permissão pra refazer tudo' };
+  const invented = inventedBan(i => words[i]);
+  const hits = cited('PR #20 merged; publish awaits his answer (250171 READ-ONLY and 258545 no spend/publish stand); 87165, no release.', [invented]);
+  assert.deepEqual(hits.map(hit => hit.id), ['invented-ban']);
+  assert.match(hits[0].say, /258545 holds no prohibition: its words are "pode montar completamente/);
+  assert.doesNotMatch(hits[0].say, /250171|87165/);
+  assert.equal(cited('user 248720: redo allowed, no deploy/spend', [invented]).length, 1);
+  assert.deepEqual(cited('user 87165 no deploy without OK; 250171 READ-ONLY audit; 999999 no push; 258545 build it all, deploy done', [invented]), []);
+  assert.equal(dropClosed('PR #20 merged. 258545 no spend/publish stand.', [invented]), 'PR #20 merged.');
+});
+
+test('the words the Slack bridge adds to his message do not count as a limit he set', () => {
+  const raw = '[Slack] pode montar completamente, mas precisamos ser melhor que eles\n\nEm resposta à thread que começa com (<@U1>); o assunto dele é este:\n> não gaste nada\n\n(Responda em até 100 palavras, numa mensagem só: use no máximo 5 itens.)\n\n(Arrived while you were working: do not end the run just to reply.)';
+  assert.equal(typedWords(raw), 'pode montar completamente, mas precisamos ser melhor que eles');
+  assert.equal(cited('258545 no spend/publish stand', [inventedBan(() => typedWords(raw))]).length, 1);
+  assert.equal(typedWords('[gitwatch] o/r #1 merged'), undefined);
 });

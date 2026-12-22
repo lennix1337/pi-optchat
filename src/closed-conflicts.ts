@@ -99,3 +99,20 @@ export async function cleanClosedOnce(dir: string, memory: { revise(stale: (text
 
 /** Last resort when the model keeps citing it: drop the parentheses, then the items, that do. Never returns an empty line. */
 export const dropClosed = (line: string, list: readonly ClosedConflict[]) => dropWhere(line, text => cited(text, list).length > 0);
+
+const BAN = /(?<!\d)(\d{5,6})(?!\d)[^;.()\d]{0,40}?\b(?:read[- ]only|no (?:spend|publish|deploy|push|merge|release|paid|git|ads?)\b[\w/ -]{0,30}|forbids?|bans?|prohibits?)\b/gi;
+const LIMIT = /(?<!\p{L})(?:n[ãa]o|n|nunca|nem|jamais|sem|s[óo]|somente|apenas|leitura|par[ae]|pausa\w*|espera\w*|segura|deixa|ainda|depois|cancela\w*|evit\w*|proib\w*|not|no|never|don'?t|without|only|stop|wait|hold|pause|read)(?!\p{L})/iu;
+/** A line that says one of his messages forbids something, when the message holds no limiting word: an order that does not mention
+ * deploys is not a "no deploy". 22/12: "pode montar completamente" was carried in 84 places as "258545 no spend/publish stand". */
+export function inventedBan(hisWords: (i: number) => string | undefined): ClosedConflict {
+  let wrong: string[] = [];
+  return {
+    id: 'invented-ban',
+    get say() { return wrong.map(id => `${id} holds no prohibition: its words are "${hisWords(Number(id))!.replace(/\s+/g, ' ').slice(0, 120)}". What he did not mention is not forbidden: drop the "read-only" or "no …" put on it.`).join('\n- '); },
+    cites: segment => {
+      const found = [...segment.matchAll(BAN)].map(match => match[1]!).filter(id => { const words = hisWords(Number(id)); return words !== undefined && !LIMIT.test(words); });
+      if (found.length) wrong = [...new Set(found)];
+      return found.length > 0;
+    },
+  };
+}

@@ -45,7 +45,8 @@ import { knownProviders, pickWakeRoute, queryLocalTriage } from './wake-route.ts
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
 import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
-import { PROMPT, leanPrompt } from './recipe-prompt.ts';
+import { LEAN_PROMPT, PROMPT, TURN_PROMPT } from './recipe-prompt.ts';
+import { skillsList } from './skills-list.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, NAVIGATION_DOC, SEARCH_DOC, TURN_REFRESHED } from './prompts.ts';
 import { cachePayload, coldAfter, prefixRetention, record, ViewEntries } from './cache.ts';
 import { nativeHead, StableHead, type SavedHead } from './stable-head.ts';
@@ -78,32 +79,31 @@ import { createPatrol, escalationNote } from './patrol.ts';
 import { registerPowerShellQuotingGuard } from './powershell-quoting.ts';
 import { registerBashTimezoneGuard } from './bash-timezone.ts';
 import { registerRecursiveGrepNarrowing } from './bash-recursive-grep.ts';
-import { registerCommitHookGuard } from './commit-hook-guard.ts';
 import { registerMergeCiGuard } from './merge-ci-guard.ts';
 import { registerBrowserPages } from './external-effects.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
-import { registerRipwireFirst } from './ripwire-first-guard.ts';
 import { registerCauseClaimGuard } from './cause-claim-guard.ts';
 import { registerAttachmentGuard } from './attachment-guard.ts';
 import { registerSendClaimGuard } from './send-claim-guard.ts';
 import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { registerPackagePiiGuard } from './package-pii-guard.ts';
-import { registerSelfBuildGuard } from './self-build-guard.ts';
 import { registerSuiteOnceGuard } from './suite-once-guard.ts';
-import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody } from './heartbeat.ts';
+import { renderSelf, vaultNames } from './self.ts';
+import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadar, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
 import { nextQueueItem, queueFile } from './heartbeat-queue.ts';
+import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
-import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
+import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
-import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
+import { latestOperatorMessage, operatorSaid, typedWords } from './operator-words.ts';
 import { registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
-import { cleanClosedOnce, closedConflictsOf, misattributed } from './closed-conflicts.ts';
+import { cleanClosedOnce, closedConflictsOf, inventedBan, misattributed } from './closed-conflicts.ts';
 import { retrySummary } from './summary-retry.ts';
 import { checkpoint } from './checkpoint.ts';
 import { registerStallPhases, spanHooks, spanned } from './loop-stalls.ts';
@@ -172,8 +172,11 @@ function writeHeadFile(dir: string, sessionId: string, head: SavedHead) {
 }
 const toggle = (prompt: string, line: string, on: boolean, after: string) => on === prompt.includes(line) ? prompt : on ? prompt.replace(after, after + line) : prompt.replace(line, '');
 
-const promptFor = (prompt: string, { previousExchange, memorySearch }: ProfileConfig) =>
-  allowSearch(toggle(toggle(prompt, CONTINUITY, previousExchange, PROMPT), SEARCH_DOC, memorySearch, previousExchange ? PROMPT + CONTINUITY : PROMPT), memorySearch);
+const turnPrompt = (config: Pick<ProfileConfig, 'compactorFullPrompt'>) => config.compactorFullPrompt ? PROMPT : TURN_PROMPT;
+const promptFor = (prompt: string, config: ProfileConfig) => {
+  const { previousExchange, memorySearch } = config, base = prompt.startsWith(TURN_PROMPT) ? TURN_PROMPT : PROMPT;
+  return allowSearch(toggle(toggle(prompt, CONTINUITY, previousExchange, base), SEARCH_DOC, memorySearch, previousExchange ? base + CONTINUITY : base), memorySearch);
+};
 interface Active { name: string; dir: string; config: ProfileConfig; memory: Memory; focus: Focus; inbox: Inbox; children: Children; crew: Crew; usage: UsageLedger; operations: OperationJournal; sessionId: string; sync: Sync; outputs: OutputContext; metrics: PerformanceMetrics; unlock: () => Promise<void> }
 
 /** OptChat's own version, read from the package.json beside src/ (in the checkout and the npm package alike); none if unreadable. */
@@ -249,16 +252,11 @@ export default function optchat(host: ExtensionAPI) {
   registerBashTimezoneGuard(pi);
   registerRecursiveGrepNarrowing(pi);
 
-  registerCommitHookGuard(pi);
-
-
   registerMergeCiGuard(pi);
 
   registerBrowserPages(pi);
 
   let approvalVia: string | undefined;
-  registerRipwireFirst(pi, { perInput: true });
-  registerSelfBuildGuard(pi, { perInput: true });
   registerSuiteOnceGuard(pi);
   registerConfigProtectGuard(pi);
   registerCauseClaimGuard(pi);
@@ -330,11 +328,12 @@ export default function optchat(host: ExtensionAPI) {
   let prompt = '';
   /** A compaction is a call like a turn (recipe §4): once a turn has built them, it gets the turns' system prompt and tools. */
   const shared = () => {
+    if (active && !active.config.compactorFullPrompt) return { systemPrompt: LEAN_PROMPT, lean: true };
     if (!active || !prompt) return undefined;
     const on = new Set(pi.getActiveTools());
     return { systemPrompt: stateless(promptFor(prompt, active.config)).prompt,
       tools: pi.getAllTools().filter(tool => on.has(tool.name)).map(({ name, description, parameters }) => ({ name, description, parameters })),
-      ...(main ? { model: main } : {}), ...(active.config.compactorFullPrompt ? {} : { lean: leanPrompt(instructions(active.dir)) }) };
+      ...(main ? { model: main } : {}) };
   };
   let runStarted = false;
   let runAbortCause: RunAbortCause | undefined;
@@ -384,6 +383,10 @@ export default function optchat(host: ExtensionAPI) {
   let settledAt = Date.now();
   /** The open wake was already sent back once for a memory-line reply; a second one settles as it is. */
   let wakeRetried: WakeRetried = {};
+  /** The mission's result lines when the running wake began; undefined in a wake without a mission. */
+  let missionResults: string[] | undefined;
+  /** Output of the mission's `Numbers:` command at the last heartbeat tick. */
+  let missionNumbers: string | undefined;
   /** The run's reply already went back once to check its unbacked claims; the next settle sends it, marked. */
   let claimRetried = false;
   const CLAIM_HISTORY = 400;
@@ -579,7 +582,10 @@ export default function optchat(host: ExtensionAPI) {
     const own = () => active === profile ? profile : undefined;
     const reloadTicket = reloadLease(ctx, profile.name);
     heartbeat = new Heartbeat({ dir: profile.dir, now: Date.now,
-      minutes: () => own()?.config.heartbeatMinutes ?? 0,
+      minutes: () => {
+        const configured = own()?.config.heartbeatMinutes ?? 0;
+        return configured > 0 && hasOpenTask(profile.dir, Date.now()) ? Math.min(configured, MISSION_MINUTES) : configured;
+      },
       pace: base => {
         const config = own()?.config, current = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id });
         const provider = config && (wakeModelFor(config, current) ?? current)?.provider;
@@ -588,12 +594,13 @@ export default function optchat(host: ExtensionAPI) {
       maxWakes: () => own()?.config.heartbeatWakes ?? 0, always: () => own()?.config.heartbeatAlways ?? false,
       paused: () => own()?.config.heartbeatPaused ?? false,
       busy: () => stopping || !own() ? 'closed' : working || !idle() ? 'working' : reports.length ? 'reports queued' : importing || pendingImport(profile.dir) ? 'importing' : undefined,
-      queued: () => nextQueueItem(profile.dir) !== undefined,
+      queued: () => hasOpenTask(profile.dir, Date.now()) || nextQueueItem(profile.dir) !== undefined,
 
       radar: async () => {
-        const argv = own()?.config.heartbeatRadar;
-        if (!argv) return undefined;
-        const text = await runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar);
+        const argv = own()?.config.heartbeatRadar, command = own() && readMission(profile.dir, Date.now())?.numbers;
+        const [text, numbers] = await Promise.all([argv && runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar), command ? runRadar(['bash', '-c', command], { what: 'Numbers' }) : undefined]);
+        missionNumbers = numbers;
+        if (text === undefined) return undefined;
         try { atomicWrite(join(profile.dir, 'radar.md'), `${text}\n`); } catch (error) { ctx.ui.notify(`Heartbeat could not save radar.md: ${errorText(error)}`, 'warning'); }
         return text;
       },
@@ -605,7 +612,7 @@ export default function optchat(host: ExtensionAPI) {
         const det = preTriage({
           radar,
           previousRadarDigest,
-          queued: nextQueueItem(current.dir) !== undefined,
+          queued: hasOpenTask(current.dir, Date.now()) || nextQueueItem(current.dir) !== undefined,
           lastStop: lastStopOf(ctx),
           commitments: readCommitments(current.dir),
           dueState,
@@ -635,7 +642,7 @@ export default function optchat(host: ExtensionAPI) {
         const triage = own()?.config.wakeTriage;
         if (!triage) return undefined;
         const lastRuns = Object.fromEntries(Object.entries(lastRunsOf(profile.children.runs(), Date.now())).map(([project, run]) => [project, run.at]));
-        return { buildMinutes: triage.buildMinutes, ...triage.stallHours ? { stallHours: triage.stallHours } : {}, missions: profile.crew.missions(), lastRuns, lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
+        return { buildMinutes: hasOpenTask(profile.dir, Date.now()) ? Math.min(triage.buildMinutes, MISSION_MINUTES) : triage.buildMinutes, ...triage.stallHours ? { stallHours: triage.stallHours } : {}, missions: profile.crew.missions(), lastRuns, lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
       },
 
       patrol: () => {
@@ -686,8 +693,13 @@ export default function optchat(host: ExtensionAPI) {
         const pace = paceWakeNote(paceForecasts(readQuotaHistory(profile.dir), Date.now()));
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
         const parked = parkedTakeoverNote(profile.children.runs(), Date.now());
-        const text = wakeTurn(composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), beat.unchanged, instructions)
+        const mission = readMission(profile.dir, Date.now());
+        missionResults = mission?.results;
+        const body = mission && missionWakeText({ path: missionFile(profile.dir), mission, idleMinutes: idleMinutes(), plan: heartbeatPlan(profile.config), numbers: missionNumbers,
+          grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
+          signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n') });
+        const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
@@ -804,7 +816,8 @@ export default function optchat(host: ExtensionAPI) {
       const listed = closedConflictsOf(dir, warning => ctx.ui.notify(warning, 'warning'));
       let opened: Memory | undefined;
       const credited = misattributed(i => opened?.root[i]?.kind);
-      const closed = () => [...listed(), credited];
+      const banned = inventedBan(i => { const node = opened?.root[i]; return node?.kind === 'user' ? typedWords(node.text) : undefined; });
+      const closed = () => [...listed(), credited, banned];
       const compress = createCompressor(ctx.modelRegistry, () => modelFor(config, 'compactor', main), (message, attribution) => {
         usage.compression(message, 'compactor', sessionId, attribution);
         status(ctx);
@@ -919,7 +932,7 @@ export default function optchat(host: ExtensionAPI) {
       adoptedProfile = undefined;
       shells.setReporter(shellReporter({
         live: () => !stopping && active?.memory === memory,
-        main: (text, once) => deliverReport(text, { once }),
+        main: (text, once, id) => deliverReport(text, { once, ...once && wakeWorkers.owns(id) ? { runIds: [id] } : {} }),
         agent: (id, text) => children.shellNotice(id, text),
         failed: (what, job, error) => ctx.ui.notify(`Could not ${what} ${job.id}: ${errorText(error)}`, 'error'),
       }));
@@ -1192,7 +1205,7 @@ export default function optchat(host: ExtensionAPI) {
     const seen: Observed | undefined = operatorTurn ? { source: 'terminal' }
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
-      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) };
+      : heartbeat?.waking ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;
@@ -1220,9 +1233,12 @@ export default function optchat(host: ExtensionAPI) {
     syncSearch(a.config);
     syncTools(a.config);
     const router = `${a.config.routerMode ? `\n\n${ROUTER_DOC}` : ''}${a.config.managerMode ? `\n\n${MANAGER_DOC}` : ''}`;
-    event.systemPromptOptions.customPrompt = allowSearch(`${PROMPT}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
+    event.systemPromptOptions.customPrompt = allowSearch(`${turnPrompt(a.config)}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
     const lessons = dreamLessons.get();
-    event.systemPromptOptions.sections.instructions = `${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
+    const self = renderSelf({ name: bot?.name ?? a.name, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
+    event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
+    const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
+    if (skills) event.systemPromptOptions.sections.skills = skills;
     prompt = event.systemPrompt;
     const summary = briefDream(ctx);
     if (summary) ctx.ui.notify(summary, 'info');
@@ -1245,6 +1261,10 @@ export default function optchat(host: ExtensionAPI) {
         for (const report of reports) if (wakeWorkers.hasReport(report.text) && !report.awaitingProcessing) {
           report.awaitingProcessing = true; saveReports();
         }
+      } else if (original.role === 'toolResult' && (original.toolName === 'shell_start' || original.toolName === 'bash')) {
+        const id = (original.details as { id?: unknown } | undefined)?.id;
+        const job = typeof id === 'string' ? runningShells(shells).find(job => job.id === id) : undefined;
+        if (job?.notify === 'end' && job.agent === undefined) wakeWorkers.shell(job.id);
       } else if (original.role === 'custom' && original.customType === REPORT_TYPE) {
         const text = textContent(original.content);
         if (reports.some(r => (r.runIds || r.workerRecovery) && r.text === text)) {
@@ -1505,7 +1525,9 @@ export default function optchat(host: ExtensionAPI) {
     working = !!waitingWorkers; showTitle(ctx);
     settledAt = Date.now();
     const messages = [...heldWakeMessages, ...turn];
-    const wake = heartbeat?.waking ? heartbeat.combine(summarizeTurn(messages)) : undefined;
+    const mission = heartbeat?.waking && missionResults && active ? readMission(active.dir, Date.now()) : undefined;
+    const summary = heartbeat?.waking ? heartbeat.combine(summarizeTurn(messages)) : undefined;
+    const wake = summary && mission ? creditResults(summary, missionResults!, mission.results) : summary;
     if (wake && wakeWorkers.notVerified) wake.reply = `${WORKER_UNVERIFIED} ${wake.reply}`;
 
 
@@ -1516,20 +1538,22 @@ export default function optchat(host: ExtensionAPI) {
     const settledCleanly = settled && !_event.aborted;
 
     const recent = () => branchEvidenceMessages(ctx.sessionManager.getBranch().slice(-CLAIM_HISTORY) as Parameters<typeof branchEvidenceMessages>[0]);
-    const claims = settledCleanly && finalText(messages) ? unbackedClaims(finalText(messages), evidenceText([...recent(), ...messages])) : [];
-    const admissions = settledCleanly && finalText(messages) ? uncheckedAdmissions(finalText(messages)) : [];
-    const causes = settledCleanly && finalText(messages) ? abandonedCauses(finalText(messages)) : [];
-    const utc = settledCleanly && finalText(messages) ? utcTimes(finalText(messages)) : [];
-    const freeActions = settledCleanly && finalText(messages) ? freeActionQuestions(finalText(messages)) : [];
-    const promises = settledCleanly && finalText(messages) ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
-    const memoryShaped = settledCleanly && !wake && memoryShapedFinal(messages);
+    const read = settledCleanly && !!finalText(messages) && !slack.unread;
+    const claims = read ? unbackedClaims(finalText(messages), evidenceText([...recent(), ...messages])) : [];
+    const admissions = read ? uncheckedAdmissions(finalText(messages)) : [];
+    const causes = read ? abandonedCauses(finalText(messages)) : [];
+    const utc = read ? utcTimes(finalText(messages)) : [];
+    const freeActions = read ? freeActionQuestions(finalText(messages)) : [];
+    const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
+    const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
       ((claims.length || admissions.length || causes.length || utc.length || freeActions.length || promises.length || memoryShaped) && !claimRetried && settledCleanly ? claimRetryText(claims, admissions, causes, utc, freeActions, promises, memoryShaped) : undefined);
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
     else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; void deliverReport(retry); }
-    else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake); void deliverReport(retry); }
+    else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
+      void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {
       heartbeat?.turnSettled({ ...wake ?? summarizeTurn(turn), ...ctx.model && { model: `${ctx.model.provider}/${ctx.model.id}` } });
       if (active) await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model after the wake: ${errorText(error)}`, 'error'));
@@ -1561,7 +1585,6 @@ export default function optchat(host: ExtensionAPI) {
       (importing || pendingImport(active.dir)) && 'Finish or close the import first.',
       active.children.active && 'OptChat subagents are active; wait for their completion.',
       reportsBlockReload(reports, Date.now(), r => !!outage?.holds(r as Report)),
-      active.operations.blockReason('self_reload'),
     ];
     return { profile: active.name, blocked: blockers.find((reason): reason is string => typeof reason === 'string') };
   }, async () => { flush(); await checkpoints; await checkpoint(required().dir); }, async () => {

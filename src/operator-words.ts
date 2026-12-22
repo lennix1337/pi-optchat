@@ -30,3 +30,7 @@ export function operatorSaid(root: readonly Entry[], quote: string, since: strin
   if (!want || Number.isNaN(from)) return false;
   return root.some((entry, i) => entry?.kind === 'user' && !entry.origin && Date.parse(entry.date) >= from && !hidden?.(i) && (operatorWords(entry.text) ?? '').replace(/\s+/g, ' ').toLowerCase().includes(want));
 }
+
+const ADDED = /\s*(?:\(Responda em até \d+ palavras|Em resposta à thread que começa|\(Arrived while you were working)[^]*$/;
+/** `operatorWords` without what the Slack bridge appends to the message: the length note, the quoted thread, the "arrived while working" note. */
+export const typedWords = (raw: string): string | undefined => operatorWords(raw)?.replace(ADDED, '');

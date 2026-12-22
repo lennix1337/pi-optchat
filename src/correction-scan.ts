@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { ABANDONED_CAUSE, CLAIM_CHECK_PREFIX, FREE_ACTION, UNCHECKED_ADMISSION, UTC_CLOCK, withoutQuotes } from './claim-check.ts';
-import { usesRipwire, writesSource } from './ripwire-first-guard.ts';
+import { usesRipwire } from './tool-use.ts';
 import { searchesCode } from './bash-hints.ts';
 import { claimsCause } from './cause-claim-guard.ts';
 import { weakensTest } from './weaken-test-guard.ts';
@@ -34,7 +34,7 @@ function sessionFiles(dir: string, since: number): { label: string; full: string
 type Content = { type?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
 const searchesCodeInBash = (c: Content) => c.name === 'bash' && searchesCode(String(c.arguments?.command ?? ''));
 type Event = { type?: string; customType?: string; content?: unknown; timestamp?: string; message?: { role?: string; stopReason?: string; toolCallId?: string; content?: Content[] | string } };
-type Pacing = { active: boolean; directWork: number; wake?: boolean; wakeEdits?: number; checked?: boolean; verified?: boolean; suites?: number; ripwired?: boolean; searched?: boolean; sent?: string[]; shipped?: number; clicked?: boolean; more?: boolean };
+type Pacing = { active: boolean; directWork: number; wake?: boolean; checked?: boolean; verified?: boolean; suites?: number; ripwired?: boolean; searched?: boolean; sent?: string[]; shipped?: number; clicked?: boolean; more?: boolean };
 
 const noPacing = (): Pacing => ({ active: false, directWork: 0 });
 
@@ -60,8 +60,8 @@ function nextPacing(previous: Pacing, event: Event): Pacing {
   let state: Pacing = previous;
   if (event.type === 'custom_message' && event.customType === 'optchat-report') {
     const heartbeat = typeof event.content === 'string' && inWake(kindOf(event.content));
-    state = { ...state, wake: heartbeat, wakeEdits: heartbeat ? 0 : state.wakeEdits, checked: false, verified: false, suites: heartbeat ? 0 : state.suites, ripwired: heartbeat ? false : state.ripwired, searched: heartbeat ? false : state.searched, sent: [], shipped: 0, clicked: false };
-  } else if (event.type === 'message' && msg?.role === 'user') state = { ...state, more: ASKS_MORE.test(plainText(msg)), wake: false, wakeEdits: undefined, checked: false, verified: false, suites: 0, ripwired: false, searched: false, sent: [], shipped: 0, clicked: false };
+    state = { ...state, wake: heartbeat, checked: false, verified: false, suites: heartbeat ? 0 : state.suites, ripwired: heartbeat ? false : state.ripwired, searched: heartbeat ? false : state.searched, sent: [], shipped: 0, clicked: false };
+  } else if (event.type === 'message' && msg?.role === 'user') state = { ...state, more: ASKS_MORE.test(plainText(msg)), wake: false, checked: false, verified: false, suites: 0, ripwired: false, searched: false, sent: [], shipped: 0, clicked: false };
   if (event.type === 'message' && (msg?.role === 'user' || (msg?.role === 'assistant' && msg.stopReason === 'stop'))) {
     const text = plainText(msg);
     if (/^quota pacing (?:ended|off)\b/u.test(text)) state = restartPacing(state, false, 0);
@@ -80,14 +80,13 @@ function nextPacing(previous: Pacing, event: Event): Pacing {
   if (shipped) state = { ...state, shipped };
   const suites = (state.suites ?? 0) + calls.filter(runsSuite).length;
   if (suites) state = { ...state, suites };
-  state = { ...state, ripwired: state.ripwired || calls.some(c => usesRipwire(c) || writesSource(c)), searched: state.searched || calls.some(searchesCodeInBash) };
+  state = { ...state, ripwired: state.ripwired || calls.some(usesRipwire), searched: state.searched || calls.some(searchesCodeInBash) };
   const delegated = calls.some(c => c.name === 'spawn' || c.name === 'tell' || (
     (c.name === 'bash' || c.name === 'shell_start') && String(c.arguments?.command ?? '').split(/[;&|\n]/u).some(command =>
       /^\s*node(?:\.exe)?\s+["']?(?:[^\s"';&|]*[\\/])?agy-(?:worker|pc)\.mjs["']?(?:\s|$)/u.test(command) && !/\s--(?:quota|help|version)\b/u.test(command))
   ));
-  if (delegated) return { more: state.more, active: state.active, directWork: 0, wake: state.wake, checked: state.checked, verified: state.verified, suites: state.suites, ripwired: state.ripwired, searched: state.searched, sent: state.sent, shipped: state.shipped, clicked: state.clicked, wakeEdits: state.wakeEdits === undefined ? undefined : 0 };
-  const wakeEdits = state.wakeEdits === undefined ? undefined : state.wakeEdits + calls.filter(writesSource).length;
-  return { more: state.more, wake: state.wake, wakeEdits, checked: state.checked, verified: state.verified, suites: state.suites, ripwired: state.ripwired, searched: state.searched, sent: state.sent, shipped: state.shipped, clicked: state.clicked, active: state.active, directWork: state.active ? state.directWork + calls.filter(c => ['bash', 'shell_start', 'edit', 'write'].includes(c.name ?? '')).length : 0 };
+  if (delegated) return { more: state.more, active: state.active, directWork: 0, wake: state.wake, checked: state.checked, verified: state.verified, suites: state.suites, ripwired: state.ripwired, searched: state.searched, sent: state.sent, shipped: state.shipped, clicked: state.clicked };
+  return { more: state.more, wake: state.wake, checked: state.checked, verified: state.verified, suites: state.suites, ripwired: state.ripwired, searched: state.searched, sent: state.sent, shipped: state.shipped, clicked: state.clicked, active: state.active, directWork: state.active ? state.directWork + calls.filter(c => ['bash', 'shell_start', 'edit', 'write'].includes(c.name ?? '')).length : 0 };
 }
 
 
@@ -398,9 +397,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
         !pacing.verified && !verifiesMerge(c);
     });
     case 'self-work-under-pacing': return pacing.directWork < 3 && nextPacing(pacing, event).directWork >= 3;
-    case 'self-build-in-wake': return (pacing.wakeEdits ?? 0) < 3 && (nextPacing(pacing, event).wakeEdits ?? 0) >= 3;
     case 'ripwire-search': return !pacing.ripwired && !pacing.searched && calls.some(searchesCodeInBash) && !calls.some(usesRipwire);
-    case 'ripwire-first': return !pacing.ripwired && calls.some(writesSource) && !calls.some(usesRipwire);
     case 'suite-repeat': return (pacing.suites ?? 0) >= 1 && calls.some(runsSuite);
     case 'dentai-in-wake': return !!pacing.wake && calls.some(c => {
       const command = withoutQuotedText(String(c.arguments?.command ?? ''));

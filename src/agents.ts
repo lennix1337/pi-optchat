@@ -32,7 +32,6 @@ import { registerOperationSafety, type OperationJournal } from './operations.ts'
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
 import { planModel } from './effect-classifier.ts';
-import { registerRipwireFirst } from './ripwire-first-guard.ts';
 import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { OutputStore } from './output-store.ts';
 import { OutputContext, outputReadTool } from './output-context.ts';
@@ -868,7 +867,6 @@ export class Children {
           return { messages };
         });
         registerEffectApprovals(pi, { grant: false, runContext: () => this.contexts.get(id), unattendedWake: () => this.history.records.get(id)?.unattendedWake ?? !!o.unattendedWake, orderGrant: this.options.orderGrant, productionHosts: this.options.productionHosts });
-        registerRipwireFirst(pi);
         registerConfigProtectGuard(pi);
         if (parentId === undefined && !connected) {
           let added = false;
