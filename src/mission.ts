@@ -23,6 +23,8 @@ export interface Mission {
   scope?: string;
   /** Read-only command whose output opens every wake. */
   numbers?: string;
+  /** Command that prints the same for the operator, short; the `vendas` command shows it. */
+  brief?: string;
   orders: string[];
   open: string[];
   blocked: string[];
@@ -39,8 +41,8 @@ export function parseMission(markdown: string): Mission | undefined {
   const bullets = (text: string) => text.split('\n').flatMap(line => /^[-*]\s+(\S.*?)\s*$/.exec(line)?.[1] ?? []);
   const goal = field('Goal'), tasks = parseQueue(section(/^tasks/i));
   if (!goal) return undefined;
-  const until = field('Until'), ordersUpTo = /\d+/.exec(field('Orders up to') ?? '')?.[0], scope = field('Scope'), numbers = field('Numbers')?.replace(/^`(.*)`$/, '$1');
-  return { goal, ...until && { until }, ...ordersUpTo && { ordersUpTo }, ...scope && { scope }, ...numbers && { numbers },
+  const until = field('Until'), ordersUpTo = /\d+/.exec(field('Orders up to') ?? '')?.[0], scope = field('Scope'), command = (name: string) => field(name)?.replace(/^`(.*)`$/, '$1'), numbers = command('Numbers'), brief = command('Brief');
+  return { goal, ...until && { until }, ...ordersUpTo && { ordersUpTo }, ...scope && { scope }, ...numbers && { numbers }, ...brief && { brief },
     orders: bullets(section(/^standing orders/i)), results: bullets(section(/^results/i)),
     open: tasks.filter(task => task.state === 'open').map(task => task.text), blocked: tasks.filter(task => task.state === 'blocked').map(task => task.text) };
 }
