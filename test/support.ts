@@ -61,7 +61,7 @@ export const AREAS: Area[] = [
   { slug: 'genexus18mcp', name: 'Nexo', repos: ['genexus18mcp*'], channel: 'genexus18mcp' },
   { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'ripwire'], channel: 'harness' },
 ];
-export const charterOf = ({ name, repos, channel }: Omit<Area, 'slug'>, body = '') => `---\nname: ${name}\nrepos: ${repos.join(', ')}\n${channel ? `channel: ${channel}\n` : ''}---\n${body}`;
+export const charterOf = ({ name, repos, channel, prs }: Omit<Area, 'slug'>, body = '') => `---\nname: ${name}\nrepos: ${repos.join(', ')}\n${channel ? `channel: ${channel}\n` : ''}${prs ? `prs: ${prs}\n` : ''}---\n${body}`;
 export function writeAreas(profileDir: string, areas = AREAS) {
   for (const area of areas) { mkdirSync(join(profileDir, 'crew', area.slug), { recursive: true }); writeFileSync(join(profileDir, 'crew', area.slug, 'charter.md'), charterOf(area)); }
 }

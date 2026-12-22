@@ -166,8 +166,8 @@ export class PrWatch {
     let posted = 0;
     const changes: PrChange[] = [], areas = readAreas(join(owner.dir, 'crew'));
     for (const pr of nodes) {
-      const channel = areaOfRepo(areas, pr.repository.name)?.channel;
-      if (!channel) continue;
+      const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
+      if (!channel || prs === 'off') continue;
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
       const ci = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
       const sig = `${pr.state}:${ci}`;

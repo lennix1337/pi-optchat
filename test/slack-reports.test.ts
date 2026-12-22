@@ -56,7 +56,7 @@ test('a profile without the assistant never asks GitHub: nothing could be posted
 
 test('the PR watch records silently on its first pass, then posts changes in each PR thread', async () => {
   const dir = temp();
-  writeAreas(dir);
+  writeAreas(dir, [...AREAS, { slug: 'shops', name: 'Shops', repos: ['elsewhere'], channel: 'stores', prs: 'off' }]);
   writeFileSync(join(dir, 'assistant.json'), '{}');
   try {
     const node = (state: string, ci: string, repo = 'pi-optchat') => ({ number: 13, title: 'Inbox', url: `https://github.com/lennix1337/${repo}/pull/13`, state, isDraft: false, createdAt: '2020-01-01T00:00:00Z',
@@ -69,7 +69,7 @@ test('the PR watch records silently on its first pass, then posts changes in eac
     assert.match(calls[0]!.join(' '), /q=is:pr author:@me is:open/);
     assert.match(calls[1]!.join(' '), /q=is:pr author:@me updated:>=2026-10-27/);
     nodes = [node('OPEN', 'FAILURE'), node('OPEN', 'FAILURE', 'elsewhere')];
-    assert.equal(await watch.poll(), 1, 'a repo of no area stays silent');
+    assert.equal(await watch.poll(), 1, 'an area with its PR notices off stays silent');
     assert.deepEqual(r.posts[0], { text: '❌ CI vermelho · <https://github.com/lennix1337/pi-optchat/pull/13|pi-optchat#13> Inbox', channel: 'harness', topic: 'pr:lennix1337/pi-optchat#13' });
     assert.equal(await watch.poll(), 0, 'no change, no post');
     nodes = [node('MERGED', 'SUCCESS')];
