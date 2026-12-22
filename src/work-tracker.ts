@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { assistantConfig, assistantRequest } from './assistant-client.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import type { RunInfo } from './runs.ts';
 import type { ShellJob } from './shells.ts';
-import { areaNamed, areaOfRun, areaOfWork, readAreas } from './projects.ts';
+import { areaNamed, areaOfRun, areaOfWork, areasOf } from './projects.ts';
 import { FROM_SLACK, kindOf } from './message-kind.ts';
 import { BUDGET_NOTE } from './slack-policy.ts';
 import { textContent } from './transcript.ts';
@@ -82,7 +81,7 @@ export class WorkTracker {
     }
     const open = this.open(channel); this.run = open;
     const slack = FROM_SLACK.exec(text)?.[1];
-    if (slack) open.area = areaNamed(this.areas(), slack)?.name;
+    if (slack) open.area = areaNamed(areasOf(this.owner()), slack)?.name;
     this.enqueue(o => this.create(o, open, title, 'Em andamento'));
   }
 
@@ -91,20 +90,20 @@ export class WorkTracker {
     const run = this.run; this.run = undefined;
     if (!run) return;
     const { status, note } = outcome(messages);
-    run.area ??= areaOfRun(this.areas(), messages)?.name;
+    run.area ??= areaOfRun(areasOf(this.owner()), messages)?.name;
     if (status === 'needs_input' && run.channel !== 'Wake') this.waiting = run;
     this.enqueue(o => this.move(o, run, status, note));
   }
 
   /** Background shells: one task each, from start to exit. */
   watchShells(source: Watched<ShellJob>): () => void {
-    return this.watch(source, job => job.mode === 'background' ? job.id : undefined, job => ({ channel: 'Shell', title: job.command, area: areaOfWork(this.areas(), job.command, job.cwd)?.name }),
+    return this.watch(source, job => job.mode === 'background' ? job.id : undefined, job => ({ channel: 'Shell', title: job.command, area: areaOfWork(areasOf(this.owner()), job.command, job.cwd)?.name }),
       job => job.ended === undefined ? undefined : { status: job.state === 'completed' ? 'succeeded' : 'failed', note: `${job.state}${job.exitCode === undefined ? '' : ` · exit ${job.exitCode}`} · ${clean(job.output.slice(-400), 400) || 'sem saída'}` });
   }
 
   /** Running subagents: one task each. A finished one leaves the running list; its report reaches the parent, who reviews it. */
   watchAgents(source: Watched<RunInfo>): () => void {
-    return this.watch(source, run => run.id, run => ({ channel: 'Subagente', title: `[${run.id.slice(0, 8)}] ${run.task}`, area: areaOfWork(this.areas(), run.cwd)?.name }), () => undefined,
+    return this.watch(source, run => run.id, run => ({ channel: 'Subagente', title: `[${run.id.slice(0, 8)}] ${run.task}`, area: areaOfWork(areasOf(this.owner()), run.cwd)?.name }), () => undefined,
       { status: 'ready_for_review', note: 'Terminou; o relatório foi para o OptChat revisar.' });
   }
 
@@ -140,8 +139,6 @@ export class WorkTracker {
     check();
     return source.subscribe(check);
   }
-
-  private areas() { const owner = this.owner(); return owner ? readAreas(join(owner.dir, 'crew')) : []; }
 
   private open(channel: string): Open {
     return { id: `work-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`, channel, revision: 0, status: 'new' };

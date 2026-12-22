@@ -5,18 +5,17 @@ import { SLUG } from './slug.ts';
 
 /**
  * One area of the operator's work and the specialist who keeps it: the folder `crew/<slug>`, defined only by the header of its
- * charter.md. `repos` are repository names (a `*` at the end takes any ending), `channel` its Slack channel (`prs: off`: without the PR notices), `tools` the extra ones it needs.
+ * charter.md. `repos` are repository names (a `*` at the end takes any ending), `channel` its Slack channel (`prs: off`: without the PR notices).
  */
-export interface Area { slug: string; name: string; repos: string[]; channel?: string; prs?: 'off'; icon?: string; tools?: string[] }
+export interface Area { slug: string; name: string; repos: string[]; channel?: string; prs?: 'off' }
 export const HEADER_FORM = '---\nname: Shown name\nrepos: repo-a, prefix-*\nchannel: slack-channel (optional)\n---';
 const HEADER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 export const withoutHeader = (charter: string) => charter.replace(HEADER, '');
 
 /** The area a charter defines; undefined unless its header has a name and repos. */
 export function areaFrom(slug: string, charter: string): Area | undefined {
-  const { name, repos, channel, prs, icon, tools } = Object.fromEntries([...(HEADER.exec(charter)?.[1] ?? '').matchAll(/^(\w+):[ \t]*(\S.*?)[ \t]*$/gm)].map(([, key, value]) => [key, value]));
-  const list = (text: string) => text.split(',').map(item => item.trim()).filter(Boolean);
-  return name && repos ? { slug, name, repos: list(repos), ...channel ? { channel } : {}, ...prs === 'off' ? { prs } : {}, ...icon ? { icon } : {}, ...tools ? { tools: list(tools) } : {} } : undefined;
+  const { name, repos, channel, prs } = Object.fromEntries([...(HEADER.exec(charter)?.[1] ?? '').matchAll(/^(\w+):[ \t]*(\S.*?)[ \t]*$/gm)].map(([, key, value]) => [key, value]));
+  return name && repos ? { slug, name, repos: repos.split(',').map(repo => repo.trim()).filter(Boolean), ...channel ? { channel } : {}, ...prs === 'off' ? { prs } : {} } : undefined;
 }
 
 /** The areas of a crew folder, read each time: a new charter counts at once. None without the folder. */
@@ -25,8 +24,13 @@ export function readAreas(crewDir: string): Area[] {
   try { return readdirSync(crewDir).filter(name => SLUG.test(name)).sort().flatMap(slug => areaFrom(slug, read(join(crewDir, slug, 'charter.md'))) ?? []); } catch { return []; }
 }
 
+/** The areas of a profile. */
+export const areasOf = (profile: { dir: string } | undefined) => profile ? readAreas(join(profile.dir, 'crew')) : [];
+
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-export const areaOfRepo = (areas: readonly Area[], repo: string) => areas.find(area => area.repos.some(name => name.endsWith('*') ? same(name.slice(0, -1), repo.slice(0, name.length - 1)) : same(name, repo)));
+/** The area of a repository: the one that names it whole, else the first with a `*` that takes it. */
+export const areaOfRepo = (areas: readonly Area[], repo: string) => areas.find(area => area.repos.some(name => same(name, repo)))
+  ?? areas.find(area => area.repos.some(name => name.endsWith('*') && same(name.slice(0, -1), repo.slice(0, name.length - 1))));
 /** The repository folder of a path under `projetos`, worktrees inside it included. */
 export const repoOf = (path: string) => { const found = /^(.*?projetos[\\/]+([\w.-]+))/i.exec(path); return found ? { path: found[1]!, repo: found[2]! } : undefined; };
 export const areaOfPath = (areas: readonly Area[], path: string) => { const repo = repoOf(path)?.repo; return repo === undefined ? undefined : areaOfRepo(areas, repo); };

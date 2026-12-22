@@ -12,7 +12,7 @@ import { readCommitments, summaryLines, type Commitment } from './commitments.ts
 import { forecast, type PrOutlook } from './forecast.ts';
 import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { fixLines, readFixes } from './self-fix.ts';
-import { areaOfRepo, readAreas } from './projects.ts';
+import { areaOfRepo, areasOf } from './projects.ts';
 import { appendRecent, atomicWrite, readJsonl, readJsonOr } from './store.ts';
 import { QUOTA_FILE, QUOTA_HEALTH_FILE, quotaRisks } from './quota-health.ts';
 import { WeeklyScoreboard } from './scoreboard.ts';
@@ -164,7 +164,7 @@ export class PrWatch {
     const next: Record<string, PrSeen> = Object.fromEntries(Object.entries(known ?? {})
       .filter(([key, p]) => now - p.seen < PR_KEEP_MS && (byKey.has(key) || !p.sig.startsWith('OPEN:'))));
     let posted = 0;
-    const changes: PrChange[] = [], areas = readAreas(join(owner.dir, 'crew'));
+    const changes: PrChange[] = [], areas = areasOf(owner);
     for (const pr of nodes) {
       const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
       if (!channel || prs === 'off') continue;

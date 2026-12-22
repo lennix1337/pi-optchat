@@ -150,7 +150,7 @@ test('the last worker run of a project: the newest contract run, a live one coun
 
 test('a signal wake names only the signalled project and its last run, with the hand-over', () => {
   const audit = [{ specialist: 'dentai', reasons: ['thin' as const], memoryBytes: 10 }], pending = [{ specialist: 'genexus18mcp', count: 2 }];
-  const note = crewWakeNote(missions, audit, pending, [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], lastRun: 'c_42ab' }]);
+  const note = crewWakeNote(missions, audit, pending, [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
   assert.match(note, /harness/);
   assert.match(note, /c_42ab/);
   assert.match(note, /tell c_42ab to resume it if the mission is the same, else spawn kind code project harness with a contract/);
@@ -158,9 +158,10 @@ test('a signal wake names only the signalled project and its last run, with the 
   assert.match(note, /ship wake signals/, 'its own mission');
   assert.match(note, /keep the radar honest/, 'a global mission');
   for (const other of ['dentai', 'genexus18mcp', 'fix login', 'Weekly audit', 'Memory proposals']) assert.ok(!note.includes(other), `names ${other}`);
-  const fresh = crewWakeNote('', [], [], [{ project: 'harness', lines: ['x'] }]);
+  const fresh = crewWakeNote('', [], [], [{ project: 'harness', specialist: 'harness', lines: ['x'] }]);
   assert.match(fresh, /spawn kind code project harness with a contract/);
   assert.ok(!/\btell\b.*resume/.test(fresh), 'no run to resume');
+  assert.doesNotMatch(crewWakeNote('', [], [], [{ project: 'side-app', lines: ['x'] }]), /spawn/, 'a project of no area: a spawn with it would be refused');
   const long = crewWakeNote('', [], [], [{ project: 'harness', lines: Array.from({ length: 80 }, (_, n) => `- pi-optchat line ${n} ${'x'.repeat(40)}`) }]);
   assert.ok(long.length < 2200, `the lines are capped, got ${long.length}`);
   assert.ok(crewWakeNote(missions, audit, pending).includes('Weekly audit due'), 'without signals the note is what it was');
@@ -181,7 +182,7 @@ test('wakeTriage is validated in the profile config', () => {
 
 
 test('a signal wake text names the signals and, when settling them changes nothing, still delivers through the brainstorm', () => {
-  const note = crewWakeNote('', [], [], [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], lastRun: 'c_42ab' }]);
+  const note = crewWakeNote('', [], [], [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
   const text = signalWakeText(15, DEFAULT_HEARTBEAT, note);
   assert.equal(wakeTask(text), '', 'recognised as a wake that no model check suggested');
   assert.ok(text.includes(note));

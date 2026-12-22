@@ -14,7 +14,7 @@ import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { charterOf, removeDir, writeAreas } from './support.ts';
+import { AREAS, charterOf, removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -38,23 +38,24 @@ test('an area is the header of its charter: it gives a repo, a path or a name it
   try {
     const crew = new Crew(join(dir, 'crew'));
     assert.deepEqual(crew.areas(), [], 'no crew folder, no areas');
-    writeAreas(dir);
+    writeAreas(dir, [...AREAS, { slug: 'radar', name: 'Radar', repos: ['pi-radar'] }]);
     for (const folder of ['_old', 'pi-optchat', 'no-repos']) mkdirSync(join(dir, 'crew', folder));
     writeFileSync(join(dir, 'crew', '_old', 'charter.md'), charterOf({ name: 'Old', repos: ['old'] }));
     writeFileSync(join(dir, 'crew', 'pi-optchat', 'charter.md'), '# a charter from before the headers');
     writeFileSync(join(dir, 'crew', 'no-repos', 'charter.md'), '---\nname: Nobody\n---\n');
-    writeFileSync(join(dir, 'crew', 'harness', 'charter.md'), '---\r\nname: Forja\r\nicon: https://x.invalid/f.png\r\nrepos: pi-*, dotfiles , RipWire\r\ntools: vault_run, browser_harness\r\n---\r\nOwns the tools.\r\n');
-    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness']);
-    assert.deepEqual(crew.areas()[2], { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'RipWire'], icon: 'https://x.invalid/f.png', tools: ['vault_run', 'browser_harness'] });
+    writeFileSync(join(dir, 'crew', 'harness', 'charter.md'), '---\r\nname: Forja\r\nicon: https://x.invalid/f.png\r\nrepos: pi-*, dotfiles , RipWire\r\n---\r\nOwns the tools.\r\n');
+    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'radar']);
+    assert.deepEqual(crew.areas()[2], { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'RipWire'] });
     const at = (cwd: string) => crew.specialistFor(undefined, cwd);
     assert.equal(at('C:/projetos/dentai-mono/apps/web'), 'dentai');
     assert.equal(at('C:\\projetos\\Genexus18MCP\\worktrees\\fix-1'), 'genexus18mcp');
     assert.equal(at('/home/me/projetos/ripwire'), 'harness');
+    assert.equal(at('C:/projetos/pi-radar'), 'radar', 'a whole name wins over a * of another area');
     assert.equal(at('C:/projetos/dotfiles-old'), undefined, 'without a * the name is whole');
     assert.equal(at('C:/projetos/lolidle'), undefined, 'a repo of no area has no specialist');
     assert.equal(at('C:/Users/me'), undefined);
     for (const name of ['harness', 'Forja', 'pi-optchat', 'dotfiles']) assert.equal(crew.specialistFor(name, 'C:/projetos/dentai-mono'), 'harness', name);
-    assert.throws(() => crew.check('lolidle'), /"lolidle" is in no area\. Areas: dentai \(dentai\*\); genexus18mcp \(genexus18mcp\*\); harness \(pi-\*, dotfiles, RipWire\)\./);
+    assert.throws(() => crew.check('lolidle'), /"lolidle" is in no area\. Areas: dentai \(dentai\*\); genexus18mcp \(genexus18mcp\*\); harness \(pi-\*, dotfiles, RipWire\); radar \(pi-radar\)\.\nThese folders .* reaches no worker: no-repos, pi-optchat\./);
     assert.match(crew.brief('code', 'harness'), /<project-charter project="harness">\nOwns the tools\.\n<\/project-charter>/, 'the header is for the program, not the worker');
   } finally { removeDir(dir); }
 });
@@ -373,9 +374,13 @@ test('a worker of a repo in no area runs without a specialist and leaves no fold
     await children.close();
     const saved = join(dir, 'runs', `${named}.optchat.json`);
     writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, 'utf8')), project: 'pi-optchat' }));
-    const memory = new Memory(join(dir, 'again'), async () => '', () => {}), again = new Crew(join(dir, 'crew'));
-    const reopened = new Children(memory, {} as never, () => ({ provider: 'x', model: 'y', thinking: 'minimal' }), () => '', async () => {}, () => {}, dir, { crew: again });
+    writeAreas(dir, [{ slug: 'fresh', name: 'Fresh', repos: ['new-repo'] }]);
+    mkdirSync(join(crew.dir, 'before')); writeFileSync(join(crew.dir, 'before', 'charter.md'), '# from before the headers');
+    const memory = new Memory(join(dir, 'again'), async () => '', () => {}), again = new Crew(join(dir, 'crew')), warnings: string[] = [];
+    const reopened = new Children(memory, {} as never, () => ({ provider: 'x', model: 'y', thinking: 'minimal' }), () => '', async () => {}, text => warnings.push(text), dir, { crew: again });
     assert.deepEqual(again.runsOf('harness').map(run => run.id), [named]);
+    assert.deepEqual(again.runsOf('fresh').map(run => run.id), [free], 'a run from before its area existed joins it');
+    assert.match(warnings.join('\n'), /reaches no worker: before\./, 'a charter from before the headers is not dropped in silence');
     await reopened.close(); await memory.close();
   } finally { await close(); }
 });
@@ -593,6 +598,7 @@ test('the crew tool views and zooms a specialist tree, and list shows its size, 
     for (const run of runs) crew.record(run);
     await crew.memory('harness').settle(undefined, 'tree');
     assert.match(await text({ action: 'view', project: 'harness' }), /^<chat>\n0\+1\|work: \[run run00001\] code completed[\s\S]*\n3\+1\|work: \[run run00004\] plan completed/);
+    assert.equal(crew.memory('pi-optchat'), crew.memory('harness'), 'a repo name opens the tree of its area, not a second one');
     assert.match(await text({ action: 'zoom', project: 'harness', id: 2, n: 1 }), /^2\+1\|work: \[run run00003\] code failed[\s\S]*THREE/);
     assert.match(await text({ action: 'zoom', project: 'harness', id: 0, n: 4, findText: 'TWO' }), /TWO/);
     await assert.rejects(tool.execute('id', { action: 'zoom', project: 'harness' }), /zoom needs id/);

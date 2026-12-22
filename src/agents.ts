@@ -300,8 +300,8 @@ export class Children {
     this.rpc = new SubagentRpc(options.events);
     options.crew?.bindRuns(() => this.history.records.values());
     const areas = options.crew?.areas() ?? [];
-    for (const run of this.history.records.values()) if (run.project) run.project = (areaNamed(areas, run.project) ?? areaOfPath(areas, run.cwd))?.slug ?? run.project;
-    for (const warning of this.history.warnings) warn(warning);
+    for (const run of this.history.records.values()) if (run.kind || run.project) run.project = ((run.project && areaNamed(areas, run.project)) || areaOfPath(areas, run.cwd))?.slug ?? run.project;
+    for (const warning of [...this.history.warnings, ...options.crew?.unheaded() ?? []]) warn(warning);
     if (options.usage) backfillChildUsage(profileDirectory, this.history.records.values(), options.usage, warn);
   }
   private get settings(): Settings { return { ...DEFAULT_SETTINGS, ...this.options.settings?.() }; }

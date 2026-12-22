@@ -75,7 +75,8 @@ import { registerBashHints } from './bash-hints.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
 import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, pauseOnApiKey, routeFor } from './crew.ts';
-import { lastRunsOf, preTriage } from './wake-signals.ts';
+import { lastRunsOf, preTriage, type Signal } from './wake-signals.ts';
+import { areaNamed } from './projects.ts';
 import { collectWakeSweep } from '../scripts/wake-sweep.mjs';
 import { createPatrol, escalationNote } from './patrol.ts';
 import { registerPowerShellQuotingGuard } from './powershell-quoting.ts';
@@ -698,8 +699,9 @@ export default function optchat(host: ExtensionAPI) {
       wake: (beat, radar, choice) => {
         wakeRetried = {}; clearWakeWorkers();
         const dream = briefDream(ctx);
-        const runs = lastRunsOf(profile.children.runs(), Date.now());
-        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), [], [], beat.signals.map(signal => ({ ...signal, lastRun: runs[signal.project]?.id })))
+        const runs = lastRunsOf(profile.children.runs(), Date.now()), areas = profile.crew.areas();
+        const handed = (signal: Signal) => { const specialist = areaNamed(areas, signal.project)?.slug; return { ...signal, specialist, lastRun: specialist && runs[specialist]?.id }; };
+        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), [], [], beat.signals.map(handed))
           : profile.config.managerMode ? crewWakeNote(profile.crew.missions(), profile.crew.auditReasons(), profile.crew.pendingCounts()) : '';
         const instructions = profile.config.heartbeatInstructions;
         const shadow = beat.staged ? shadowWakeNote(beat.staged) : undefined;

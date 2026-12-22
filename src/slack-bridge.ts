@@ -14,7 +14,7 @@ import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
-import { areaOfRepo, areaOfWork, delivers, readAreas, toolCalls, type Area } from './projects.ts';
+import { areaOfRepo, areaOfWork, areasOf, delivers, toolCalls, type Area } from './projects.ts';
 import { awayRecap } from './away-recap.ts';
 import { readDay, recordRun, renderDay } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
@@ -1411,7 +1411,7 @@ export class SlackBridge {
     catch (error) {
       if (!(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) { this.options.warn(`Wake log not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); return 'done'; }
     }
-    const channel = text ? wakeChannel(messages, this.areas()) : undefined;
+    const channel = text ? wakeChannel(messages, areasOf(this.owner())) : undefined;
     if (!text || channel === undefined) return 'done';
     try {
       const post = await this.publish(`*Wake* · ${text}`, null, channel);
@@ -1563,10 +1563,9 @@ export class SlackBridge {
     }
   }
 
-  private areas(): readonly Area[] { const owner = this.owner(); return owner ? readAreas(join(owner.dir, 'crew')) : []; }
   private workChannel(topic?: string): string | null {
     if (this.answering) return this.answering.channel;
-    const areas = this.areas();
+    const areas = areasOf(this.owner());
     return ((topic ? areaOfRepo(areas, topic) : undefined) ?? areaOfWork(areas, ...this.touched))?.channel ?? null;
   }
 
