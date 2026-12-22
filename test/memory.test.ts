@@ -57,6 +57,17 @@ test('the compactor gets the local days of the messages it summarizes', async ()
   } finally { await memory.close(); removeDir(dir); }
 });
 
+test('a call made before midnight keeps the day its result arrived in its written days', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-days-call-')), seen: Compression[] = [];
+  const memory = new Memory(dir, async input => { seen.push(input); return 'x'.repeat(300); }, () => {});
+  try {
+    memory.append('tool', 'bash ' + 'a '.repeat(400), new Date(2026, 11, 20, 23, 59).toISOString());
+    memory.append('echo', 'bash: ' + 'b '.repeat(400), new Date(2026, 11, 21, 0, 1).toISOString());
+    await memory.settle(undefined, 'tree');
+    assert.deepEqual(seen.find(({ part, result }) => part.l === 0 && result !== undefined)?.days, [['2026-12-20', '2026-12-21']]);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
 test('startup does not activate a summary whose source children are missing', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-incomplete-tree-')), warnings: string[] = [];
   const store = new FileStore(dir, text => warnings.push(text));
