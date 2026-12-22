@@ -69,7 +69,7 @@ test('registered quota monitor persists, alerts once without model wake, and rea
     request: async (_owner, path) => path.startsWith('/v1/briefing') ? { localDate: localDate(NOW), items: [], sources: [] } : { tasks: [] },
   });
   assert.equal(await daily.maybePost(), true);
-  const summary = posts.at(-1)!;
+  const summary = readFileSync(join(dir, 'morning-full.md'), 'utf8');
   assert.match(summary, /\*Cotas dos modelos\*/);
   assert.match(summary, /cota near em 94%/);
   assert.match(summary, /leitura em cache: healthy 10% usado/);

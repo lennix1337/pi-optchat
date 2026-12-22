@@ -20,6 +20,7 @@ import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
 import { logSent, registerSlackReports } from './slack-reports.ts';
+import { briefNote, briefWriter } from './morning-brief.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { cachedEconomy } from './quota-load.ts';
 import { readQuotaHistory } from './quota-history.ts';
@@ -33,11 +34,10 @@ import { hostname } from 'node:os';
 import { getCurrentSystemMessage, getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
 import { DEFER, Memory } from './memory.ts';
 import { Focus } from './focus.ts';
-import { atomicWrite, readJsonOr, storeFor } from './store.ts';
-import { QUOTA_FILE, quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
+import { atomicWrite, storeFor } from './store.ts';
+import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
@@ -1134,7 +1134,8 @@ export default function optchat(host: ExtensionAPI) {
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
-  registerSlackReports(pi, slackOwner, (text, channel, topic) => slack.post(text, channel, topic), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined);
+  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined,
+    registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) });
 
   registerQuotaCommand(pi, () => slackOwner()?.dir);
   registerProdHealth(pi, () => { const owner = slackOwner(); return owner ? { ...owner, prodHealth: active?.config.prodHealth } : undefined; }, (text, channel) => slack.post(text, channel), text => deliverReport(text, { once: true }));
@@ -1244,6 +1245,7 @@ export default function optchat(host: ExtensionAPI) {
     const lessons = dreamLessons.get();
     const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
+    if (!bot && briefNote(a.dir)) event.systemPromptOptions.sections.instructions += `\n\n${briefNote(a.dir)}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
     if (skills) event.systemPromptOptions.sections.skills = skills;
     prompt = event.systemPrompt;
