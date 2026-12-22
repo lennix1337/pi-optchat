@@ -52,6 +52,6 @@ export function retroPrompt(date: string, machine: string[] = [], forge?: RetroF
     ...(forge ? formatForgeRetroLines(forge) : []),
     ...skillProposalLines(forge?.savedSkillProposals ?? []),
     ...proposals.length ? ['Autonomy ladder promotion proposals (earned by clean operator approvals with zero overrides; NEVER apply without explicit operator approval — include them in the DM for his decision):', ...proposals.map(line => `- ${line}`)] : [],
-    'Finish with one Slack DM of one line, problem -> change (with its PR or commit), plus anything that needs his decision. Never recap the day\'s work: he lived it.',
+    'Finish with one short Slack DM, one line: problem -> change (with its PR or commit), plus anything that needs his decision. Never recap the day\'s work: he lived it.',
   ].join('\n');
 }
