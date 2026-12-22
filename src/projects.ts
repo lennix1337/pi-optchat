@@ -11,16 +11,24 @@ const REPOS: [RegExp, Project][] = [[/^dentai/i, 'dentai'], [/^genexus18mcp/i, '
 /** The project of one repository name, e.g. `dentai-mono`, `pi-optchat`, `GeneXus18MCP`. */
 export const projectOfRepo = (repo: string): Project | undefined => REPOS.find(([pattern]) => pattern.test(repo))?.[1];
 
-/** The project most mentioned by `projetos/<repo>` paths in a text (a command, a cwd, tool arguments). */
-export function projectOf(...texts: (string | undefined)[]): Project | undefined {
-  const hits = new Map<Project, number>();
+/**
+ * The channel of the work most mentioned by `projetos/<repo>` paths in a text (a command, a cwd, tool arguments): `channels` names
+ * the operator's own (repo -> channel), then his projects. Work on a repo with no channel wins too, and then there is none: a
+ * passing mention of another project must not name it.
+ */
+export function channelOfWork(channels: Readonly<Record<string, string>>, ...texts: (string | undefined)[]): string | undefined {
+  const hits = new Map<string, { count: number; channel?: string }>();
   for (const text of texts)
     for (const [, repo] of (text ?? '').matchAll(/projetos[\\/]+([\w.-]+)/gi)) {
-      const project = projectOfRepo(repo!);
-      if (project) hits.set(project, (hits.get(project) ?? 0) + 1);
+      if (repo!.toLowerCase() === 'local-validation') continue;
+      const channel = Object.hasOwn(channels, repo!) ? channels[repo!] : projectOfRepo(repo!), key = channel ?? `/${repo!.toLowerCase()}`;
+      hits.set(key, { count: (hits.get(key)?.count ?? 0) + 1, channel });
     }
-  return [...hits].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return [...hits.values()].sort((a, b) => b.count - a.count)[0]?.channel;
 }
+
+/** The project most mentioned by `projetos/<repo>` paths in a text. */
+export const projectOf = (...texts: (string | undefined)[]) => channelOfWork({}, ...texts) as Project | undefined;
 
 export type ToolCall = { name: string; arguments: unknown };
 export const toolCalls = (messages: readonly AgentMessage[]): ToolCall[] => messages.flatMap(m => m.role === 'assistant'

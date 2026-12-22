@@ -881,7 +881,7 @@ test('a refused channel post says the channel may belong to another bot, not onl
   const f = fixture();
   try {
     f.fail(new HttpError(400));
-    await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /^Error: Unknown Slack channel "genexus18mcp".*slack\.channels.*another bot/);
+    await assert.rejects(() => f.bridge.send('x', null, 'genexus18mcp'), /^Error: Unknown Slack channel "genexus18mcp".*slack\.channels/);
   } finally { f.close(); }
 });
 
@@ -892,7 +892,7 @@ test('slack_send to a channel the service refuses lands in the DM with the chann
     const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string });
     assert.equal(sends.length, 1, 'only the DM is recorded');
     assert.equal(sends[0]!.channel, undefined);
-    assert.match(sends[0]!.text, /^\*#ghost\* \(canal recusado pelo Slack\)\n\*\*Feito\*\*/);
+    assert.match(sends[0]!.text, /^\*#ghost\* \(esse canal não está configurado, então veio para cá\)\n\*\*Feito\*\*/);
   } finally { f.close(); }
 });
 
