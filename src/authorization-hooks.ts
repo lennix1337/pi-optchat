@@ -8,7 +8,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worktreeRemovalRefusal } from './worktree-guard.ts';
 import { discardRefusal } from './discard-guard.ts';
-import { pipeStatusRefusal } from './pipe-status-guard.ts';
+import { withPipeStatus } from './pipe-status-guard.ts';
 import { killRefusal } from './kill-guard.ts';
 import { sleepPollRefusal } from './sleep-poll-guard.ts';
 import { registerRepeatStop } from './repeat-stop-guard.ts';
@@ -147,12 +147,11 @@ async function contractVerdict({ dir: contractDir, repo, orderGrant, productionH
 
 
 function contractAdmission(gate: EffectApprovals, contract: ContractSource) {
-  const notes = new Map<string, string>();
   const pendingEffects = new Map<string, PendingEffect>();
 
   const decide = async (pending: PendingApproval, call: { session: string; cwd: string; tool: string; input: unknown }, ctx: ExtensionContext) => {
     const verdict = await contractVerdict(contract, pending, call, ctx);
-    if (verdict === 'run') { gate.approveByContract(call.session, pending.token); return undefined; }
+    if (verdict === 'run') { pendingEffects.delete(pending.token); gate.approveByContract(call.session, pending.token); return undefined; }
     if (verdict?.effect) {
       pendingEffects.set(pending.token, {
         action: verdict.effect.action,
@@ -168,15 +167,14 @@ function contractAdmission(gate: EffectApprovals, contract: ContractSource) {
     async admit(call: { session: string; cwd: string; tool: string; input: unknown }, ctx: ExtensionContext) {
       const refusal = withProductionHosts(contract.productionHosts?.(), () => gate.admit(call));
       const pending = refusal?.token ? gate.pendingFor(call.session).find(p => p.token === refusal.token) : undefined;
-      if (!pending || notes.has(pending.token)) return { refusal, note: (pending && notes.get(pending.token)) ?? '' };
+      if (!pending) return { refusal, note: '' };
       const note = await decide(pending, call, ctx);
 
       if (note === undefined) return { refusal: withProductionHosts(contract.productionHosts?.(), () => gate.admit(call)), note: '' };
-      if (note) notes.set(pending.token, note);
       return { refusal, note };
     },
     take: (token: string) => { const entry = pendingEffects.get(token); pendingEffects.delete(token); return entry; },
-    clear: () => { notes.clear(); pendingEffects.clear(); },
+    clear: () => pendingEffects.clear(),
   };
 }
 
@@ -232,7 +230,8 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
   };
   const guard = async (event: { toolName: string; input: unknown }, cwd: string, session: string) => {
     if (event.toolName !== 'bash' || !event.input || typeof event.input !== 'object' || !('command' in event.input) || typeof event.input.command !== 'string') return;
-    const reason = repeatStop(session, event.input.command) ?? pipeStatusRefusal(event.input.command) ?? sleepPollRefusal(event.input.command) ?? (process.env.OPTCHAT_WINPATH_GUARD === 'off' ? undefined : winPathRefusal(event.input.command)) ?? await worktreeRemovalRefusal(event.input.command, cwd) ?? await discardRefusal(event.input.command, cwd) ?? await killRefusal(event.input.command, cwd);
+    const command = event.input.command = withPipeStatus(event.input.command);
+    const reason = repeatStop(session, command) ?? sleepPollRefusal(command) ?? (process.env.OPTCHAT_WINPATH_GUARD === 'off' ? undefined : winPathRefusal(command)) ?? await worktreeRemovalRefusal(command, cwd) ?? await discardRefusal(command, cwd) ?? await killRefusal(command, cwd);
     if (reason) return { block: true as const, reason };
   };
   const wakeVerdict = async (event: { toolName: string; input: unknown }, cwd: string) => {

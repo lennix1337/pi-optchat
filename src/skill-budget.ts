@@ -115,11 +115,23 @@ const contentParts = (content: unknown): string[] => {
   return parts;
 };
 
-/** Parses Pi's `<skills>` / `<available_skills>` section from the rendered system prompt. */
+function parseShortList(systemPrompt: string) {
+  const block = /<skills>\n([^]*?)\n<\/skills>/.exec(systemPrompt)?.[1];
+  const entries: { name: string; location?: string; listBytes: number }[] = [];
+  let folder = '';
+  for (const line of block?.split('\n') ?? []) {
+    const skill = /^- (\S+)(?: \((\S+)\))?: /.exec(line);
+    if (skill) entries.push({ name: skill[1]!, location: skill[2] ?? `${folder}${skill[1]}/SKILL.md`, listBytes: Buffer.byteLength(line, 'utf8') });
+    else if (/^\S.*\/$/.test(line)) folder = line;
+  }
+  return { overheadBytes: block ? Buffer.byteLength(block, 'utf8') - entries.reduce((sum, entry) => sum + entry.listBytes, 0) : 0, entries };
+}
+
+/** Parses the skills section from the rendered system prompt: Pi's `<available_skills>`, or OptChat's short list. */
 export function parseSkillsList(systemPrompt: string): { overheadBytes: number; entries: { name: string; location?: string; listBytes: number }[] } {
   const outer = /<skills>(?:(?!<\/skills>)[\s\S])*?<available_skills>[\s\S]*?<\/available_skills>(?:(?!<\/skills>)[\s\S])*?<\/skills>/.exec(systemPrompt);
   const available = /<available_skills>[\s\S]*?<\/available_skills>/.exec(outer ? outer[0] : systemPrompt);
-  if (!available) return { overheadBytes: 0, entries: [] };
+  if (!available) return parseShortList(systemPrompt);
   const blockText = outer ? outer[0] : available[0];
   const entries: { name: string; location?: string; listBytes: number }[] = [];
   let entrySum = 0;

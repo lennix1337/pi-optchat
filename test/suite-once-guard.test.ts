@@ -12,8 +12,15 @@ const setup = () => {
 test('recognises full-suite commands and ignores focused checks', () => {
   for (const command of ['npm test', 'npm run verify', 'cd x && npm run test 2>&1 | tail -3', 'node --test "test/*.test.ts"'])
     assert.equal(runsSuite({ name: 'bash', arguments: { command } }), true, command);
-  for (const command of ['node --test test/a.test.ts', 'npm run lint:comments', 'npm run check', 'npm test:unit'])
+  for (const command of ['node --test test/a.test.ts', 'npm run lint:comments', 'npm run check', 'npm test:unit',
+    'npm test -- test/a.test.ts', 'npm run test -- test/a.test.ts', 'npm test test/file'])
     assert.equal(runsSuite({ name: 'bash', arguments: { command } }), false, command);
+});
+
+test('quoted text cannot hide a real suite command', () => {
+  const { run } = setup();
+  assert.equal(run('npm test'), undefined);
+  assert.equal(run("echo 'exemplo; npm test -- test/a.test.ts # arquivo'; npm test")?.block, true);
 });
 
 test('the first suite runs, the second is refused once, the retry passes', () => {

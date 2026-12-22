@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Entry } from '../src/memory.ts';
-import { operatorSaid } from '../src/operator-words.ts';
+import { operatorSaid, typedWords } from '../src/operator-words.ts';
 
 const entry = (i: number, kind: Entry['kind'], text: string, date: string): Entry => ({ i, kind, text, size: text.length, date });
 
@@ -19,4 +19,10 @@ test('operatorSaid finds only his own words, written after the given time', () =
   assert.equal(operatorSaid(root, 'Pode, faz as 3', '2026-11-03T06:59:59-03:00'), true, 'an offset time compares as an instant');
   assert.equal(operatorSaid(root, 'Pode, faz as 3', '2026-11-03T07:00:01-03:00'), false, 'one second after he wrote it');
   assert.equal(operatorSaid(root, 'Pode, faz as 3', 'not a date'), false, 'an unreadable time never passes');
+});
+
+test('what the Slack bridge adds to his message is not his words', () => {
+  const raw = '[Slack] pode montar completamente\n\nEm resposta à thread que começa com (<@U1>); o assunto dele é este:\n> não gaste nada\n\n(Responda em até 100 palavras)';
+  assert.equal(typedWords(raw), 'pode montar completamente');
+  assert.equal(typedWords('[gitwatch] o/r #1 merged'), undefined);
 });

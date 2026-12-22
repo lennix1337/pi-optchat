@@ -6,6 +6,7 @@ import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-age
 import optchat from '../src/index.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { childToolSchemas } from '../src/child-resources.ts';
+import { registerReapingBash } from '../src/shell-reaper.ts';
 import { createBashToolDefinition } from '@earendil-works/pi-coding-agent';
 
 
@@ -22,7 +23,7 @@ const validInputs: Record<string, Record<string, unknown>> = {
   tell: { id: 'fixture', message: 'not sent' }, retarget: { id: 'fixture', message: 'not sent', model: 'provider/model' }, catchup_report: {}, self_reload: { checkpoint: 'Verified fixture; next inspect receipt.' },
   slack_send: { text: 'not sent' }, tool_inventory: {}, skills_on_disk: { name: 'fixture' }, commitments: { action: 'list' },
   crew: { action: 'read', project: 'harness', part: 'memory' }, predictions: { day: '2026-11-16', text: 'fixture', status: 'predicted', evidence: 'recurring' },
-  ideas: { action: 'list' },
+  ideas: { action: 'list' }, set_model: { model: 'provider/model', thinking: 'high' },
 };
 test('spawn accepts a worker kind and a project specialist', () => {
   const args = { tasks: [{ task: 'not launched', cwd: '.', kind: 'code', project: 'dentai' }] };
@@ -124,4 +125,31 @@ test('native dispatch rejects a misspelled timeout before a shell body can run',
   const accepted = await dispatch({ command: 'not executed', timeout: 1 });
   assert.equal(accepted.isError, false);
   assert.equal(executions, 1, 'valid input reaches only the in-memory stub');
+});
+
+test('native bash dispatch treats the literal "null" as absent without accepting other unknown values', async () => {
+  const calls: { command: string; timeout?: number }[] = [];
+  let definition!: ToolDefinition;
+  registerReapingBash({ registerTool: (tool: ToolDefinition) => { definition = tool; }, on() {} } as unknown as ExtensionAPI,
+    args => {
+      calls.push(args);
+      return Promise.resolve({ content: [{ type: 'text', text: 'stubbed execution' }] });
+    });
+  const tool = { ...definition, execute: (id, args, signal, onUpdate) => definition.execute(id, args, signal, onUpdate, { cwd: process.cwd() } as never) } as AgentTool;
+  const assistantMessage = { role: 'assistant' as const, content: [], api: 'openai-completions', provider: 'fixture', model: 'fixture', usage: emptyUsage(), stopReason: 'stop' as const, timestamp: 1 };
+  const command = 'git status --short';
+  const dispatch = (args: Record<string, unknown>) => runToolCall({ type: 'toolCall', id: 'dispatch', name: tool.name, arguments: { command, ...args } as never },
+    { tools: [tool], assistantMessage, context: { messages: [], tools: [tool] } });
+
+  assert.equal((await dispatch({})).isError, false);
+  assert.equal((await dispatch({ full_output: 'null' })).isError, false);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  calls.length = 0;
+  assert.equal((await dispatch({ full_output: true })).isError, false);
+  assert.deepEqual(calls.splice(0), [{ command }]);
+  for (const args of [{ full_output: 'NULL' }, { full_output: 'true' }, { full_output: 1 }, { full_output: {} }]) {
+    assert.equal((await dispatch(args)).isError, true, JSON.stringify(args));
+    assert.equal(calls.length, 0, 'validation must precede execution');
+  }
 });

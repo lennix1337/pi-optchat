@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { SLACK_PREFIX, SlackBridge, clipWords, finalText, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, clipWords, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
@@ -527,6 +527,23 @@ test('a final answer shaped like a memory line is not relayed to the DM', async 
   } finally { f.close(); }
 });
 
+test('a memory-line reply is flagged for a rewrite, and a job end answered that way posts no empty-run notice', async () => {
+  const leaked = '27/12 255812-255814 (OptChat, no user order): shell 4e32e389 ended rc=2, review_blocked; nothing pushed.';
+  assert.equal(memoryShapedFinal(replies(leaked)), true);
+  assert.equal(memoryShapedFinal(replies('O PR #602 foi mesclado.')), false);
+  assert.equal(memoryShapedFinal(replies('')), false);
+  const f = fixture([{ seq: 1, ts: '5.0', thread: '4.0', text: 'manda o PR' }]);
+  try {
+    await f.bridge.poll();
+    f.bridge.sawUserMessage(f.sent[0]!.text);
+    f.bridge.toolEnded('shell_start', started(SHELL_A), { id: SHELL_A });
+    await f.bridge.runEnded(replies('Enviei, aviso quando voltar.'));
+    f.bridge.sawUserMessage(ended(SHELL_A));
+    await f.bridge.runEnded(replies(leaked));
+    assert.ok(!posts(f).some(p => /sem resposta em texto/.test(String((p as { text: string }).text))), JSON.stringify(posts(f)));
+  } finally { f.close(); }
+});
+
 test('a notice steering a Slack run does not swallow the answer the operator was waiting for', async () => {
   const f = fixture([{ seq: 1, ts: '5.0', thread: null, text: 'pode revisar no meu nome?' }]);
   try {
@@ -555,6 +572,39 @@ test('the claim check sending a reply back keeps its draft from the operator: on
     const sent = f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
     assert.deepEqual(sent, [`${unbackedNote(['27 de 31'])}\n\nAPI: 27 de 31 passaram, 4 falharam.`]);
   } finally { f.close(); }
+});
+
+test('an answer the claim check held is not posted while the retry works, and still arrives when the retry fails or is stopped', async t => {
+  const said = (text: string) => ({ ...replies(text)[0]!, stopReason: 'stop' }) as AgentMessage, held = said('A fila tem 14 itens. Corrijo a lentidão?'), check = { role: 'custom', customType: REPORT_TYPE, content: claimRetryText([], [], [], [], ['Corrijo a lentidão?']), display: true } as unknown as AgentMessage;
+  const stopped = (stopReason: string, errorMessage?: string) => ({ role: 'assistant', content: [], stopReason, errorMessage }) as unknown as AgentMessage;
+  const halted = '⚠️ Parei no meio, sem terminar de conferir esta resposta', note = `A fila tem 14 itens. Corrijo a lentidão?\n\n${halted}`;
+  for (const [opening, end, expected] of [
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('error', '529')], `${note} (error): 529`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('aborted')], `${note} (aborted): sem detalhes`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('stop')], `${note}.`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.')], 'Corrigi; a fila tem 2 itens.'],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.'), stopped('error', '529')], `Corrigi; a fila tem 2 itens.\n\n${halted} (error): 529`],
+    ['mede a fila', [held, check, stopped('error', '529')], `${note} (error): 529`],
+  ] as const) for (const asReport of [true, false]) {
+    const f = fixture([], { everyAnswer: () => true }); t.after(() => f.close());
+    const text = (check as { content: string }).content;
+    f.bridge.sawUserMessage(opening);
+    f.bridge.assistantSaid(held);
+    if (asReport) f.bridge.sawReportNotice(text); else f.bridge.sawUserMessage(text);
+    f.bridge.sawUserMessage('texto digitado no terminal');
+    await settle();
+    assert.deepEqual(posts(f), [], 'nothing leaves before the retry ends');
+    await f.bridge.runEnded([...end], undefined, false, false);
+    assert.deepEqual(posts(f).map(p => (p as { text: string }).text), [expected]);
+  }
+  const f = fixture([], { everyAnswer: () => true }), done = said('Corrigi; a fila tem 2 itens.'); t.after(() => f.close());
+  f.bridge.sawUserMessage(`${SLACK_PREFIX}mede a fila`);
+  f.bridge.sawReportNotice((check as { content: string }).content);
+  f.bridge.assistantSaid(done);
+  f.bridge.sawUserMessage('texto digitado no terminal');
+  await f.bridge.runEnded([held, check, done, stopped('error', '529')], undefined, false, false);
+  await settle();
+  assert.deepEqual(posts(f).map(p => (p as { text: string }).text), ['Corrigi; a fila tem 2 itens.', '⚠️ A execução parou sem resposta (error): 529'], 'what already left is not sent again');
 });
 
 test('a project channel message is marked with its channel and the run answers in that channel', async () => {
@@ -601,6 +651,50 @@ test('a run without a Slack message posts nothing; an empty run still answers th
     await f.bridge.runEnded([]);
     assert.match(String((f.requests.filter(r => r.path === '/v1/slack/send').at(-1)?.body as { text: string }).text), /sem resposta/);
   } finally { f.close(); }
+});
+
+test('a run cut by a restart it requested itself reports the restart, not an aborted run', async () => {
+  let restarting = false;
+  const f = fixture([], { everyAnswer: () => true, restarting: () => restarting });
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
+  const aborted = { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'This operation was aborted' };
+  const endWith = async (prompt: string) => {
+    const before = sends().length;
+    f.bridge.sawUserMessage(prompt);
+    await f.bridge.runEnded([aborted] as unknown as AgentMessage[]);
+    assert.equal(sends().length, before + 1, 'each run posts exactly one message');
+    return sends().at(-1)!;
+  };
+  try {
+    restarting = true;
+    for (const prompt of [`${SLACK_PREFIX}reinicia o pi`, 'reinicia de novo']) {
+      const text = await endWith(prompt);
+      assert.doesNotMatch(text, /parou sem resposta|aborted/);
+      assert.match(text, /Reiniciando o Pi/);
+    }
+    restarting = false;
+    assert.match(await endWith('roda o build'), /parou sem resposta \(aborted\)/, 'an abort while no restart of this Pi is pending is still reported');
+  } finally { f.close(); }
+});
+
+test('only a fresh restart marker for this very process counts as a restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'self-restart-'));
+  try {
+    const now = 10_000_000;
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'no marker');
+    mkdirSync(join(dir, SELF_RESTART_DIR), { recursive: true });
+    const marker = join(dir, SELF_RESTART_DIR, '4242');
+    writeFileSync(marker, '');
+    utimesSync(marker, new Date(now - 5_000), new Date(now - 5_000));
+    assert.equal(selfRestartPending(dir, 4242, now), true);
+    assert.equal(selfRestartPending(dir, 4243, now), false, 'another process');
+    utimesSync(marker, (now + 0.5) / 1000, (now + 0.5) / 1000);
+    assert.equal(selfRestartPending(dir, 4242, now), true, 'a marker written earlier in the same millisecond');
+    utimesSync(marker, new Date(now - 10 * 60_000), new Date(now - 10 * 60_000));
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'a stale marker from a reused pid');
+    utimesSync(marker, new Date(now + 60_000), new Date(now + 60_000));
+    assert.equal(selfRestartPending(dir, 4242, now), false, 'a marker dated in the future after a clock change');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('with every answer on, a run the operator started outside Slack or WhatsApp sends its answer or its error to the DM', async () => {
@@ -1566,6 +1660,23 @@ test('long poll: a read the service held is followed at once; stop() ends the re
   } finally { f.close(); }
 });
 
+test('a message read just before stop() is not sent and stays in the inbox for the next Pi', async () => {
+  const inbox = [{ seq: 1, ts: '1793000000.000100', thread: null, channel: 'D0OWNER', text: 'veja https://lennix.slack.com/archives/C0GERAL/p1793000000123456' }];
+  const cancel = new AbortController();
+  const f = fixture(inbox, { request: async (_owner: unknown, path: string) => {
+    if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.filter(m => m.seq > Number(new URLSearchParams(path.split('?')[1]).get('after'))) };
+    if (path === '/v1/slack/react') return { ok: true };
+    cancel.abort();
+    return { user: 'U0ALICE', text: 'linkada' };
+  } });
+  try {
+    assert.equal(await f.bridge.poll(cancel.signal), 0, 'the read cancelled while the message was being prepared delivers nothing');
+    assert.equal(f.sent.length, 0);
+    assert.equal(await f.bridge.poll(), 1, 'the next read delivers the same message');
+    assert.match(f.sent[0]!.text, /veja https/);
+  } finally { f.close(); }
+});
+
 const WORK = { prs: [{ repo: 'lennix1337/pi-optchat', number: 13, title: 'Assistente', url: 'https://github.com/lennix1337/pi-optchat/pull/13', checks: 'verdes' as const }],
   commitments: [{ text: 'Revisar o #13', status: 'em aberto', url: 'https://github.com/lennix1337/pi-optchat/pull/13' }], jobs: ['bash-3 \u00b7 npm test'] };
 
@@ -2391,7 +2502,7 @@ test('with mirrorJobs on, every worker report and shell end shows in the DM once
     const texts = posts(f).map(p => (p as { text: string }).text);
     assert.equal(texts.length, 3);
     assert.match(texts[0]!, /\[3b809131\] A feito/);
-    assert.match(texts[1]!, /\[shell fe3ca5df/);
+    assert.match(texts[1]!, /^✅ \*Shell terminou\* em 12\.3s$/);
     assert.ok(texts[2]!.length < 4000 && /cortado/.test(texts[2]!));
     assert.ok(posts(f).every(p => (p as { channel?: string | null }).channel == null && (p as { threadTs?: string | null }).threadTs == null));
   } finally { f.close(); }

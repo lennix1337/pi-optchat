@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { bashHint } from '../src/bash-hints.ts';
-import { pipeStatusRefusal } from '../src/pipe-status-guard.ts';
+import { withPipeStatus } from '../src/pipe-status-guard.ts';
 import { winPathRefusal } from '../src/winpath-guard.ts';
 import { branchEvidenceMessages, evidenceText, unbackedClaims } from '../src/claim-check.ts';
 
@@ -37,7 +37,7 @@ for (const line of readFileSync(path, 'utf8').split('\n').slice(0, 8000)) {
 }
 if (!samples.length) throw new Error('No completed bash calls found');
 const measures = [
-  ['pipe-status', ({ command }) => pipeStatusRefusal(command)],
+  ['pipe-status', ({ command }) => withPipeStatus(command)],
   ['winpath (Linux)', ({ command }) => winPathRefusal(command, 'linux')],
   ['bash-hints', ({ command, output }) => bashHint(command, true, output)],
 ];

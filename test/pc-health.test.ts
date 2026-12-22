@@ -43,7 +43,7 @@ test('a low disk alerts the DM once after two rounds, never wakes, and reaches t
     assert.deepEqual(forecast({ commitments: [], prs: [], health: {}, pc, now: T0 }), ['💾 PC: disco C:: só 8.0 GB livres (mínimo 30 GB) (desde 19:00)']);
     free = 200 * GB;
     await health.round(dir);
-    const lines = healthLines(readHealth(dir, PC_FILE));
+    const lines = healthLines(readHealth(dir, PC_FILE), T0);
     assert.deepEqual(lines, ['✅ PC: disco C: · 200 GB livres de 1000 GB']);
     assert.match(composeSummary({ day: [], waiting: [], prs: [], approvals: 0, pc: lines }), /\*Este PC\*\n• ✅ PC: disco C: · 200 GB livres de 1000 GB/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

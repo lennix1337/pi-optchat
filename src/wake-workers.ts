@@ -5,7 +5,7 @@ export const WORKER_DELIVERY_MS = 60_000;
 export const WORKER_RECOVERY = '[OptChat heartbeat] Worker continuation not verified within its deadline. Inspect the saved worker result and current state; do not repeat spawn or any other effect. Report exactly what remains unverified.';
 export const WORKER_UNVERIFIED = 'Continuação do worker não verificada: o relatório não foi processado dentro do prazo. Nenhum efeito foi repetido automaticamente.';
 
-interface Pending { deadline: number; limit: number; report?: string; observed?: boolean; reviewed?: boolean }
+interface Pending { deadline: number; limit: number; shell?: boolean; report?: string; observed?: boolean; reviewed?: boolean }
 export class WakeWorkers {
   private calls = new Set<string>();
   private launches = new Map<string, string[]>();
@@ -28,6 +28,15 @@ export class WakeWorkers {
       this.adoptions.delete(run);
     }
   }
+  /** A background shell this wake started: its end continues the wake, like a worker's report. It may also never end, so it is never a lost worker. */
+  shell(id: string) { this.own(id); this.owned.get(id)!.shell = true; }
+  /** The operator is here: the wake stops waiting for its shells, whose ends still arrive as notices. Whether there was one. */
+  releaseShells() {
+    const shells = [...this.owned].filter(([, pending]) => pending.shell);
+    for (const [id] of shells) this.owned.delete(id);
+    return shells.length > 0;
+  }
+  owns(id: string) { return this.owned.has(id); }
   /** `since`: when a finished run was resumed; a report it gave before that is not the one awaited now. */
   private own(run: string, since = -Infinity) {
     const report = [...this.reports].find(([, value]) => value.ids.includes(run) && value.at >= since);
@@ -95,7 +104,11 @@ export class WakeWorkers {
   }
   get holding() { return this.owned.size > 0 || this.recovery !== undefined; }
   get deadline() { return Math.min(...[...this.owned.values(), ...this.recovery ? [this.recovery] : []].map(pending => pending.deadline)); }
-  expire(): 'recover' | 'finish' | undefined {
+  /** What to do when the deadline passed. `settle`: only shells were overdue; they are let go and the wake ends as usual. */
+  expire(): 'recover' | 'finish' | 'settle' | undefined {
+    if (this.now() < this.deadline) return;
+    for (const [id, pending] of this.owned) if (pending.shell && pending.deadline <= this.now()) this.owned.delete(id);
+    if (!this.holding) return 'settle';
     if (this.now() < this.deadline) return;
     this.notVerified = true;
     if (this.recovery) { this.recovery = undefined; return 'finish'; }

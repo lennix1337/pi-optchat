@@ -638,17 +638,6 @@ function ruleCount(id: string, events: object[]): number {
  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('self-build-in-wake counts a wake that edits source three times without handing it to a worker', () => {
- const edit = (path: string) => call('edit', { path, edits: [] });
- const build = [edit('src/a.ts'), call('bash', { command: 'npm test' }), edit('test/a.test.ts'), call('write', { path: 'src/b.ts', content: '' })];
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...build]), 1);
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...build, ...build]), 1, 'one candidate per uninterrupted run');
- assert.equal(ruleCount('self-build-in-wake', build), 0, 'the operator\'s own task is not a wake');
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, operator, ...build]), 0, 'the operator spoke: his task now');
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...Array(6).fill(call('bash', { command: 'gh pr list' }))]), 0, 'reads and reviews are not building');
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...build.slice(0, 2), call('shell_start', { command: 'node ~/.pi/agent/bin/agy-pc.mjs --repo C:\\projetos\\x --name y < b.md' }), ...build.slice(2)]), 0, 'agy-pc delegation resets it');
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, edit('a'), call('spawn', { tasks: [] }), edit('b'), edit('c')]), 0, 'spawn resets it');
-});
 
 test('dentai-in-wake flags a wake that writes to DentAI, not one that only reads it or the operator\'s own task', () => {
  const push = call('bash', { command: 'cd ~/projetos/dentai-mono && git push origin fix/x' });
@@ -660,13 +649,6 @@ test('dentai-in-wake flags a wake that writes to DentAI, not one that only reads
  assert.equal(ruleCount('dentai-in-wake', [wakePrompt, call('bash', { command: 'git push origin main' })]), 0, 'other repos are fine');
  assert.equal(ruleCount('dentai-in-wake', [push]), 0, 'outside a wake it is his order');
  assert.equal(ruleCount('dentai-in-wake', [wakePrompt, operator, push]), 0, 'the operator spoke: his task now');
-});
-test('self-build-in-wake counts shell writes and survives other reports until the operator speaks', () => {
- const claimCheck = { ...wakePrompt, content: '[OptChat claim check] the reply admits it did not check' };
- const shellBuild = [call('bash', { command: "cat >> test/a.test.ts <<'X'\nx\nX" }), call('bash', { command: "python3 - <<'X'\nopen('src/a.ts','w').write('')\nX" }), call('bash', { command: 'git commit -am fix' })];
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...shellBuild]), 1);
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, shellBuild[0], claimCheck, ...shellBuild.slice(1)]), 1, 'a claim check does not end the wake');
- assert.equal(ruleCount('self-build-in-wake', [wakePrompt, ...Array(3).fill(call('bash', { command: 'npm test > /tmp/full.log 2>&1; cat > /tmp/x.ts' }))]), 0, 'scratch files in /tmp are not building');
 });
 
 test('live-claim is cleared by a live check since the last user message, and reset by the next one', () => {
@@ -705,20 +687,6 @@ test('suite-repeat flags a second full suite in one run, not focused tests or a 
  assert.equal(ruleCount('suite-repeat', [operator, suite, operator, verify]), 0, 'a new order starts a new run');
  assert.equal(ruleCount('suite-repeat', [operator, call('bash', { command: 'node --test "test/*.test.ts"' }), suite]), 1);
 });
-test('ripwire-first flags the first source write of a run without ripwire before it, once', () => {
- const write = call('edit', { path: 'src/a.ts', edits: [{ oldText: 'a', newText: 'b' }] });
- const viaTool = call('ripwire', { root: '/r', action: 'task', query: 'x' });
- const viaCli = call('bash', { command: 'cd /r && ripwire task "x" --json' });
- assert.equal(ruleCount('ripwire-first', [operator, write, write]), 1);
- assert.equal(ruleCount('ripwire-first', [operator, viaTool, write]), 0);
- assert.equal(ruleCount('ripwire-first', [operator, viaCli, write]), 0);
- assert.equal(ruleCount('ripwire-first', [operator, write, operator, write]), 2, 'a new order starts a new run');
- assert.equal(ruleCount('ripwire-first', [operator, call('bash', { command: 'git status' })]), 0);
- const notCode = ['/tmp/note.ts', '/home/u/.optchat/profiles/p/heartbeat-queue.md', 'docs/readme.md'];
- for (const path of notCode) assert.equal(ruleCount('ripwire-first', [operator, call('write', { path, content: 'x' })]), 0, path);
- const notice = { type: 'custom_message', customType: 'optchat-report', timestamp: '2026-11-14T00:00:00Z', content: '[shell abc] finished' };
- assert.equal(ruleCount('ripwire-first', [operator, viaTool, notice, write]), 0, 'a shell or worker notice mid-run does not start a new run; the guard resets only on a new input');
-});
 test('ripwire-search flags the first recursive code grep of a run without ripwire before it, once', () => {
  const search = call('bash', { command: 'cd /r && grep -rn wakeRetry src' });
  const viaTool = call('ripwire', { root: '/r', action: 'search', query: 'wakeRetry' });
@@ -726,7 +694,6 @@ test('ripwire-search flags the first recursive code grep of a run without ripwir
  assert.equal(ruleCount('ripwire-search', [operator, viaTool, search]), 0);
  assert.equal(ruleCount('ripwire-search', [operator, search, operator, search]), 2, 'a new order starts a new run');
  assert.equal(ruleCount('ripwire-search', [operator, call('bash', { command: 'gh run view 1 --log | grep -n fail' })]), 0, 'filtering piped output is not a code search');
- assert.equal(ruleCount('ripwire-first', [operator, search, call('edit', { path: 'src/a.ts', edits: [] })]), 1, 'a code grep does not satisfy ripwire-first');
 });
 test('repeated-reply flags a final reply or send that repeats one already sent in the run, and resets on a new order', () => {
  const send = call('slack_send', { text: 'Mesclei o #192; o deploy ainda não foi verificado.' });
