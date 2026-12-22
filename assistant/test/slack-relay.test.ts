@@ -573,7 +573,7 @@ test('HTTP: the Home splits a long text into sections, puts each item\'s answers
     assert.ok(JSON.stringify(blocks).includes('linha 79'), 'remaining details are preserved');
     const two = { text: 'x', choices: [{ label: 'um dois três quatro cinco seis sete oito nove dez', options: ['a'] }, { label: 'outra', options: ['b'] }] };
     assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(two) })).status, 200);
-    const captions = (slack.calls.at(-1).body.view as { blocks: Block[] }).blocks.filter(b => b.type === 'section').map(b => b.text?.text);
+    const captions = (slack.calls.at(-1)!.body.view as { blocks: Block[] }).blocks.filter(b => b.type === 'section').map(b => b.text?.text);
     assert.ok(captions.some(c => c?.includes('um dois três quatro cinco seis sete oito nove dez')));
     assert.ok(captions.some(c => c?.includes('outra')));
     for (const bad of [{ text: 'x', choices: [{ label: 'a', options: [] }] }, { text: 'x', choices: [{ label: 'a', options: ['y'.repeat(41)] }] }, { text: 'x', choices: [{ label: 'a', options: ['b'], extra: 1 }] }, { text: 'x', fold: 'all' }])

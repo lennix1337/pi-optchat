@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ ! -f node_modules/typescript/bin/tsc ]; then
+  echo "pre-commit: node_modules/typescript/bin/tsc not found; run 'npm ci --ignore-scripts' first." >&2
+  exit 1
+fi
+
+npm run check
+
+if git diff --cached --name-only | grep -q '^assistant/'; then
+  node node_modules/typescript/bin/tsc --project assistant/tsconfig.json
+  node node_modules/typescript/bin/tsc --project assistant/tsconfig.test.json
+fi

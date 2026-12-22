@@ -16,7 +16,7 @@ test('the restored service shows held task revisions read-only in the panel insp
   const data = join(root, 'data'), restored = join(root, 'restored'), out = join(root, 'snapshot.backup'); mkdirSync(data, { mode: 0o700 }); mkdirSync(restored, { mode: 0o700 });
   const profileId = 'restore-panel', token = randomUUID(), { protector } = memoryProtector();
   const store = new TaskStore(join(data, 'tasks.sqlite'), profileId);
-  const event = (taskId: string, sourceEventId = randomUUID()) => storeEvent(profileId, taskId, store.nextSequence(), { eventId: randomUUID(), sourceEventId, correlationId: randomUUID(), actorId: 'operator', sourceKind: 'trusted-local-human', reference: 'test' });
+  const event = (taskId: string, sourceEventId: string = randomUUID()) => storeEvent(profileId, taskId, store.nextSequence(), { eventId: randomUUID(), sourceEventId, correlationId: randomUUID(), actorId: 'operator', sourceKind: 'trusted-local-human', reference: 'test' });
   try {
     for (const id of ['waiting', 'inflight']) store.create(queuedTask(profileId, id, `Tarefa ${id}`, `source-${id}`), event(id, `source-${id}`));
     store.transition('inflight', 1, 'working', event('inflight'));

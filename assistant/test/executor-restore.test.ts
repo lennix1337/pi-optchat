@@ -13,7 +13,7 @@ import { memoryProtector, privateDir } from './vault-support.ts';
 
 const PROFILE = 'restore-executor';
 const CHANNEL = 'Pessoal';
-const event = (store: TaskStore, taskId: string, sourceEventId = randomUUID()): Event => ({ version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId: PROFILE, taskId,
+const event = (store: TaskStore, taskId: string, sourceEventId: string = randomUUID()): Event => ({ version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId: PROFILE, taskId,
   sessionId: 's', channelId: CHANNEL, runId: 'r', source: { actorId: 'operator', sourceKind: 'trusted-local-human', sourceEventId }, observedAt: new Date().toISOString(),
   sequence: store.nextSequence(), evidence: { kind: 'observed', reference: 'test' } });
 const create = (store: TaskStore, id: string) => store.create(queuedTask(PROFILE, id, `Tarefa ${id}`, `create-${id}`), event(store, id, `create-${id}`));

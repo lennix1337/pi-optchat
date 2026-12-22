@@ -74,7 +74,7 @@ test('only the end of an OptChat turn toasts; shells, subagents, wakes and Slack
 
 test('history before the first start is not pushed, and a restart does not push again', () => withDir('notifier-restart-', async dir => {
   let h = open(dir);
-  try { suggest(h.store, 'old', 'old'); await h.notifier.poll(); assert.deepEqual(h.sent, [], 'first start begins at the end of history'); suggest(h.store, 'new', 'new'); await h.notifier.poll(); }
+  try { suggest(h.store, 'old', 'old'); await h.notifier.poll(); assert.deepEqual<DeliveredNotification[]>(h.sent, [], 'first start begins at the end of history'); suggest(h.store, 'new', 'new'); await h.notifier.poll(); }
   finally { h.close(); }
   assert.deepEqual(h.sent.map(n => n.ref), ['new']);
   h = open(dir);

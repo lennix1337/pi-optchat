@@ -56,7 +56,7 @@ test('cookie plus same-origin CSRF, not bearer, gates browser mutations and logo
   const headers = { 'content-type': 'application/json', origin: f.base };
   assert.equal((await f.request('/web/session', { method: 'POST', headers: { ...headers, origin: 'https://foreign.test' }, body: JSON.stringify({ token }) })).status, 403);
   const session = await f.login();
-  for (const extra of [{}, { 'x-assistant-csrf': 'wrong' }, { 'x-assistant-csrf': session.csrf, origin: 'https://foreign.test' }, { 'x-assistant-csrf': session.csrf, 'sec-fetch-site': 'cross-site' }]) {
+  for (const extra of [{}, { 'x-assistant-csrf': 'wrong' }, { 'x-assistant-csrf': session.csrf, origin: 'https://foreign.test' }, { 'x-assistant-csrf': session.csrf, 'sec-fetch-site': 'cross-site' }] as Record<string, string>[]) {
     assert.equal((await f.request('/web/api/tasks', { method: 'POST', headers: { ...headers, cookie: session.cookie, ...extra }, body })).status, 403);
   }
   assert.deepEqual(f.store.list().tasks, []);

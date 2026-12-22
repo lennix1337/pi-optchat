@@ -195,7 +195,7 @@ test('Slack optional field admission resists disposable mutations', { skip: proc
     cpSync(join(original, 'package.json'), join(copy, 'package.json'));
     const file = join(copy, 'src', 'http', 'server.ts');
     const source = readFileSync(file, 'utf8');
-    const env = { ...process.env, HTTP_MUTATION_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
+    const env: NodeJS.ProcessEnv = { ...process.env, HTTP_MUTATION_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
     const run = () => spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=HTTP boundary|Slack send admits', join(copy, 'test', 'http.test.ts')], { env, encoding: 'utf8', timeout: 15000 });
     const baseline = run();
     assert.equal(baseline.error, undefined); assert.equal(baseline.signal, null); assert.equal(baseline.status, 0, baseline.stderr + baseline.stdout);
@@ -232,7 +232,7 @@ test('auth and provenance guards resist disposable mutations', { skip: process.e
       const file = join(copy, 'src', 'http', target);
       const source = readFileSync(file, 'utf8'); assert.ok(source.includes(before));
       writeFileSync(file, source.replace(before, after));
-      const env = { ...process.env, HTTP_MUTATION_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
+      const env: NodeJS.ProcessEnv = { ...process.env, HTTP_MUTATION_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
       const result = spawnSync(process.execPath, ['--test', '--test-name-pattern=HTTP boundary|non-loopback', join(copy, 'test', 'http.test.ts')], { env, encoding: 'utf8', timeout: 15000 });
       assert.equal(result.status, 1, result.stderr); assert.match(result.stdout, expected);
     }

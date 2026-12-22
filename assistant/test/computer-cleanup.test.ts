@@ -157,7 +157,8 @@ test('a transition held by this live process is never taken over by cleanup', as
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const inner = f.manager['docker'];
-  f.manager['docker'] = async (args: string[], options?: unknown) => { if (args[0] === 'run') await gate; return inner(args, options); };
+  const manager = f.manager as unknown as { docker: typeof inner };
+  manager.docker = async (args, options) => { if (args[0] === 'run') await gate; return inner(args, options); };
   try {
     const creating = f.manager.create('p', 'a');
     await new Promise(resolve => setImmediate(resolve));

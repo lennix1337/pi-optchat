@@ -95,7 +95,7 @@ test('reminders make their card available once at 30 minutes, independently of t
     const service = await make(true);
     clock.now = Date.parse('2026-10-28T09:29:59.999Z');
     assert.equal(await service.tick(), null);
-    assert.deepEqual(ready, []);
+    assert.deepEqual<MeetingPrepCard[]>(ready, []);
     assert.equal(gmailReads(fake), 0);
     clock.now++;
     await Promise.all([service.tick(), service.tick(), (await make(false)).tick()]);

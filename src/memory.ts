@@ -442,6 +442,19 @@ class ColdTreeMap implements Map<number, Summary> {
     }
     return undefined;
   }
+  getOrInsert(k: number, defaultValue: Summary): Summary {
+    const existing = this.get(k);
+    if (existing !== undefined || this.has(k)) return existing as Summary;
+    this.set(k, defaultValue);
+    return defaultValue;
+  }
+  getOrInsertComputed(k: number, callback: (key: number) => Summary): Summary {
+    const existing = this.get(k);
+    if (existing !== undefined || this.has(k)) return existing as Summary;
+    const value = callback(k);
+    this.set(k, value);
+    return value;
+  }
   setCold(l: number, i: number, size: number): this {
     if (l >= 0 && l < MAX_TREE_LEVEL && i >= 0 && i < MAX_TREE_INDEX && size >= 0 && size < 0xffffffff) {
       this.warm.delete(l * 2 ** 40 + i);

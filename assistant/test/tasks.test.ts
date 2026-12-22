@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { TaskStore } from '../src/store/db.ts';
 
 const task = { version: 1 as const, profileId: 'p', taskId: '__proto__', title: 'Title', status: 'queued' as const, verification: 'not_verified' as const, revision: 1, inputRevision: 1, sourceEventId: 'source1' };
@@ -83,11 +83,11 @@ test('list, listActive, and listOpen use sargable index plans and filter statuse
         const explainCaptured = (call: () => void): string => {
           const internalDb = (store as unknown as { db: DatabaseSync }).db;
           const originalPrepare = internalDb.prepare.bind(internalDb);
-          let captured: { sql: string; args: unknown[] } | undefined;
+          let captured: { sql: string; args: SQLInputValue[] } | undefined;
           internalDb.prepare = ((sql: string) => {
             const stmt = originalPrepare(sql);
             const originalAll = stmt.all.bind(stmt);
-            stmt.all = ((...args: unknown[]) => {
+            stmt.all = ((...args: SQLInputValue[]) => {
               captured = { sql, args };
               return originalAll(...args);
             }) as typeof stmt.all;
@@ -204,11 +204,11 @@ test('searchPage uses sargable cursor seeks and events_task_creation index acros
         const explainCaptured = (call: () => void): string => {
           const internalDb = (store as unknown as { db: DatabaseSync }).db;
           const originalPrepare = internalDb.prepare.bind(internalDb);
-          let captured: { sql: string; args: unknown[] } | undefined;
+          let captured: { sql: string; args: SQLInputValue[] } | undefined;
           internalDb.prepare = ((sql: string) => {
             const stmt = originalPrepare(sql);
             const originalAll = stmt.all.bind(stmt);
-            stmt.all = ((...args: unknown[]) => {
+            stmt.all = ((...args: SQLInputValue[]) => {
               captured = { sql, args };
               return originalAll(...args);
             }) as typeof stmt.all;

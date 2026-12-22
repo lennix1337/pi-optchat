@@ -47,9 +47,9 @@ test('outbound notices go through the gateway: review blocks without a grant, se
     const sent: string[] = [];
     const sender = new ChannelSender({ gateway: g, ledger: f.ledger, profileId: PROFILE, transport: async (bytes, meta) => { sent.push(`${meta.destination}:${new TextDecoder().decode(bytes)}`); return { thread: 'ts-1' }; } });
     assert.equal((await sender.notify(notice(task.taskId), task)).outcome, 'approval_required');
-    assert.deepEqual(sent, []);
+    assert.deepEqual<string[]>(sent, []);
     assert.equal((await sender.notify(notice(task.taskId, { operationId: 'leak', text: `token ${CANARY}` }), task)).outcome, 'denied');
-    assert.deepEqual(sent, []);
+    assert.deepEqual<string[]>(sent, []);
 
     const open = gateway(f.dir, f.authority, () => 'allow');
     const allowed = new ChannelSender({ gateway: open, ledger: f.ledger, profileId: PROFILE, transport: async (bytes, meta) => { sent.push(`${meta.destination}:${new TextDecoder().decode(bytes)}`); return { thread: 'ts-ask' }; } });

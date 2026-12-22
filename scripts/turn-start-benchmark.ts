@@ -57,7 +57,8 @@ function writeStore(directory: string, messages: number) {
   const entries: Entry[] = [];
   for (let i = 0; i < messages; i++) {
     const kind = kindAt(next), [min, max] = SIZES[kind];
-    entries.push({ i, kind, text: sentence(next, min + Math.floor(next() * (max - min))), date: new Date(Date.UTC(2026, 9, 8, 0, i)).toISOString() });
+    const text = sentence(next, min + Math.floor(next() * (max - min)));
+    entries.push({ i, kind, text, size: bytesOf(text), date: new Date(Date.UTC(2026, 9, 8, 0, i)).toISOString() });
   }
   const lines = new Map<string, string[]>();
   const append = (day: string, file: 'main' | 'tree', line: string) => {
@@ -125,6 +126,7 @@ async function openSession(root: string, notes: string[]): Promise<{ session: Aw
   await loader.reload();
   const manager = SessionManager.create(dir, join(dir, 'sessions'));
   const model = runtime.getModel('fixture', 'fixture');
+  if (!model) throw new Error('fixture model not registered');
   const { session } = await createAgentSession({ modelRuntime: runtime, model, resourceLoader: loader, settingsManager, sessionManager: manager });
   session.extensionRunner.setFlagValue('optchat-profile', PROFILE);
   session.extensionRunner.setFlagValue('optchat-connect', 'off');

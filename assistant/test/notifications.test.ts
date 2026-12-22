@@ -24,7 +24,7 @@ test('nothing is pushed to a channel without operator consent; it stays visible 
     c.notify({ id: 'task-1:needs_input', channel: 'local', category: 'task_needs_input', ref: 'task-1' });
     const { sent, transport } = collector();
     assert.deepEqual(await c.deliver('local', transport), { accepted: 0, deferred: 0, suppressed: 1, failed: 0 });
-    assert.deepEqual(sent, []);
+    assert.deepEqual<DeliveredNotification[]>(sent, []);
     assert.equal(c.list()[0].state, 'suppressed');
     assert.equal(c.list()[0].reason, 'no_consent');
     assert.throws(() => c.setConsent('local', true, {}), /unauthorized/);

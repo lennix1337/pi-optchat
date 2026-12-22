@@ -42,11 +42,11 @@ test('store and vault probes exercise the real local mechanism; a missing databa
     assert.throws(() => new DatabaseSync(path, { readOnly: true }), 'probe must not create the file');
     new DatabaseSync(path).close();
     assert.equal((await storeProbe(path)()).kind, 'exercised');
-    const echo = { protect: async (b: Buffer) => Buffer.from(b), unprotect: async (b: Buffer) => Buffer.from(b) };
+    const echo = { kind: 'memory', protect: async (b: Buffer) => Buffer.from(b), unprotect: async (b: Buffer) => Buffer.from(b) };
     assert.equal((await vaultProbe(echo)()).kind, 'exercised');
-    const broken = { protect: async (b: Buffer) => Buffer.from(b), unprotect: async () => Buffer.from('other') };
+    const broken = { kind: 'memory', protect: async (b: Buffer) => Buffer.from(b), unprotect: async () => Buffer.from('other') };
     assert.equal((await vaultProbe(broken)()).kind, 'failed', 'a protector that does not round-trip is not ready');
-    const unavailable = { protect: () => Promise.reject(new Error('no dpapi')), unprotect: () => Promise.reject(new Error('no')) };
+    const unavailable = { kind: 'unavailable', protect: () => Promise.reject(new Error('no dpapi')), unprotect: () => Promise.reject(new Error('no')) };
     assert.equal((await vaultProbe(unavailable)()).kind, 'failed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -100,7 +100,7 @@ test('the default checklist covers runtime, model, storage, keys, isolation, Goo
   const dir = mkdtempSync(join(tmpdir(), 'assistant-defaults-'));
   try {
     const path = join(dir, 'tasks.sqlite'); new DatabaseSync(path).close();
-    const echo = { protect: async (b: Buffer) => Buffer.from(b), unprotect: async (b: Buffer) => Buffer.from(b) };
+    const echo = { kind: 'memory', protect: async (b: Buffer) => Buffer.from(b), unprotect: async (b: Buffer) => Buffer.from(b) };
     const noDocker = async () => ({ code: 1, stdout: '', stderr: '' });
     const comps = defaultComponents({ databasePath: path, protector: echo, docker: noDocker });
     assert.deepEqual(comps.map(c => c.id), ['runtime', 'model', 'storage', 'keys', 'isolation', 'google', 'notifications']);
