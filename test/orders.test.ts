@@ -6,7 +6,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { RELOAD_RESUME } from '../src/self-reload.ts';
 import type { HomeWork } from '../src/home-items.ts';
-import { plainStep } from '../src/orders.ts';
+import { plainStep, readOrders } from '../src/orders.ts';
 import { registerSlackBridge, SlackBridge } from '../src/slack-bridge.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
 import { readSlackCursor, SLACK_CURSOR } from '../src/slack-cursor.ts';
@@ -727,4 +727,174 @@ test('card: a secret in the order never reaches it, and no step names a command,
     ['rodando os testes', 'publicando o código', 'esperando os testes do GitHub', 'mexendo no git', 'lendo arquivos', 'rodando comandos', 'rodando comandos']);
   assert.deepEqual([step('edit', { path: '/srv/loja/preço.ts' }), step('read', { path: '/x' }), step('browser_harness'), step('web_search', { query: 'segredo' }), step('spawn'), step('zoom'), step('ferramenta_nova')],
     ['editando preço.ts', 'lendo arquivos', 'usando o navegador', 'pesquisando na internet', 'passando trabalho para um agente', 'consultando a memória', 'trabalhando']);
+});
+
+const WAKE = '[OptChat heartbeat] You have been idle for 30 min and the operator is away. Confere as filas.', CHECK = '[OptChat claim check] Verifique "12 caixas".';
+const seen = (content: string) => ({ role: 'custom', customType: REPORT_TYPE, content, display: true }) as unknown as AgentMessage;
+const heldWake = (t: TestContext) => {
+  let idle = true;
+  const { f } = carded(t, { idle: () => idle });
+  f.bridge.runStarted(true); f.bridge.sawUserMessage(WAKE);
+  return { f, ask: async (text: string, thread: string | null = null, ts = ORDER_TS) => { idle = true; await f.order(text, thread, ts); idle = false; await pass(t, f, 3_000); },
+    hold: async (...said: AgentMessage[]) => { for (const message of said) f.bridge.assistantSaid(message); await f.bridge.answerDuringHold(); await pass(t, f, 0); } };
+};
+
+test('an end that woke a turn is still told when another order takes that turn over, and its card says how it ended', async t => {
+  const { f } = carded(t);
+  await f.order('roda os testes', THREAD_TS);
+  await pass(t, f, 3_000);
+  f.shell(TESTS, { label: 'testes' });
+  await f.bridge.runEnded(says('Rodando.'));
+  f.end(shellEnd(TESTS, { label: 'testes', failed: true, output: '3 quebrados' }));
+  await f.say('que horas abre a loja?', null, '1793000000.000200');
+  f.bridge.sawUserMessage(f.received.at(-1)!);
+  await f.bridge.runEnded(says('Às nove.'));
+  assert.deepEqual(f.dm().slice(2), [
+    { text: '❌ *testes* falhou em 2 min 3 s: 3 quebrados (pedido: “roda os testes”)', threadTs: THREAD_TS, broadcast: true },
+    { text: 'Às nove.', threadTs: null },
+  ]);
+  assert.equal(f.edits.at(-1)!.text, '❌ *Falhou* depois de 3 s · roda os testes');
+});
+
+test('an order answered early in the run leaves it to the next one, which gets its answer in its own thread', async t => {
+  const { f } = carded(t);
+  await f.order('confere o estoque');
+  f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+  f.bridge.sawReportNotice('[gitwatch] acme/loja #7 MERGED');
+  await pass(t, f, 0);
+  await f.say('troca o logo', THREAD_TS, '1793000000.000200');
+  f.bridge.sawUserMessage(f.received.at(-1)!);
+  await f.bridge.runEnded(says('Logo trocado.'));
+  assert.deepEqual(f.dm(), [{ text: 'São 12 caixas.', threadTs: null }, { text: 'Logo trocado.', threadTs: THREAD_TS, broadcast: true }]);
+  assert.equal(f.reacts.filter(name => name === '+white_check_mark').length, 2, 'both messages are marked as answered');
+});
+
+test('a checked answer that already went out is not sent again to the order that came after it', async t => {
+  const f = session(folder(t));
+  await f.order('confere o estoque', THREAD_TS);
+  f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+  f.bridge.runStarted(true); f.bridge.sawReportNotice(CHECK);
+  await f.say('e o frete?', null, '1793000000.000200');
+  f.bridge.assistantSaid(says('São 11 caixas.')[0]!);
+  f.bridge.sawUserMessage(f.received.at(-1)!);
+  await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('São 11 caixas.'), ...says('', 'aborted')]);
+  assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta (aborted): sem detalhes', threadTs: null }]);
+});
+
+test('a report that reaches the chat twice is told once', async t => {
+  const f = session(folder(t));
+  await f.order('roda os testes', THREAD_TS);
+  f.shell(TESTS, { label: 'testes' });
+  await f.bridge.runEnded(says('Rodando.'));
+  for (const text of ['Testes verdes.', '']) { f.end(shellEnd(TESTS, { label: 'testes' })); await f.bridge.runEnded(says(text)); }
+  assert.deepEqual(f.dm().map(p => p.text), ['Rodando.', 'Testes verdes.']);
+});
+
+test('while the run that went on after a restart is posting its answer, nothing says "parei no meio"', async t => {
+  for (const reloaded of [true, false]) {
+    const { dir, f } = carded(t), sending = Promise.withResolvers<void>(), sent: string[] = [];
+    await f.order('Migra a loja');
+    await pass(t, f, 3_000);
+    if (reloaded) { f.bridge.toolEnded('self_reload', '', { status: 'requested' }); await f.bridge.runEnded(says('Vou recarregar.')); }
+    f.bridge.stop();
+    const after = session(dir, { everyAnswer: () => true, items: () => IDLE, request: async (_o: unknown, path: string, body: { text: string }) => {
+      if (path === '/v1/slack/send') { sent.push(body.text); await sending.promise; }
+      return { messages: [], parts: 1, ts: '1793000009.000100', channel: 'D0TEST' }; } });
+    after.advance(MIN); after.bridge.start(); await new Promise(setImmediate);
+    after.bridge.runStarted(true);
+    if (reloaded) after.bridge.reloadResumed(); else after.bridge.sawUserMessage('Continua de onde parou.');
+    after.advance(2 * MIN);
+    const ending = after.bridge.runEnded(says('Loja migrada.')), read = after.bridge.poll();
+    await new Promise(setImmediate);
+    sending.resolve();
+    await ending; await read; await after.bridge.poll();
+    assert.deepEqual(sent, ['Loja migrada.']);
+    after.bridge.stop(); t.mock.timers.reset();
+  }
+});
+
+test('held wake: an order he already has the answer to is not answered again, its card closes and the next one is its own', async t => {
+  const early = heldWake(t);
+  await early.ask('confere o estoque', THREAD_TS);
+  early.f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+  early.f.bridge.sawReportNotice('[gitwatch] acme/loja #7 MERGED');
+  await early.hold(...says(''));
+  assert.deepEqual(early.f.dm().slice(1).map(p => p.text), ['São 12 caixas.']);
+  t.mock.timers.reset();
+
+  const { f, ask, hold } = heldWake(t);
+  await ask('confere o estoque');
+  await f.bridge.report('São 12 caixas.');
+  await hold(...says(''));
+  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · confere o estoque');
+  await ask('troca o logo', THREAD_TS, '1793000000.000200');
+  await hold(...says('Logo trocado.'));
+  assert.deepEqual(f.dm().at(-1), { text: 'Logo trocado.', threadTs: THREAD_TS, broadcast: true });
+  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · troca o logo');
+});
+
+test('held wake: an order that died never reads as answered; he is told once, unless something resumed it', async t => {
+  const failover = 'Provider failover activated: switched to b after a hit a quota or rate limit.', other = report('4c91a242', 'PR revisado.');
+  for (const [resumed, reportFirst] of [[false, true], [true, false], [true, true]]) {
+    const { f, ask, hold } = heldWake(t);
+    await ask('migra a loja', THREAD_TS);
+    await f.bridge.report('Vou publicar.');
+    await hold(...says('', 'error'));
+    if (reportFirst) { f.agentEnd('4c91a242', 'PR revisado.'); f.bridge.assistantSaid(says('Revisão feita.')[0]!); }
+    if (resumed) { f.bridge.sawUserMessage(failover); f.bridge.assistantSaid(says('Loja migrada.')[0]!); f.agentEnd('5d02b353', 'Outro PR revisado.'); }
+    await f.bridge.runEnded([...says('', 'error'), seen(other), ...says(resumed ? 'Loja migrada.' : 'Revisão feita.')], undefined, false, true, true);
+    const own = f.dm().slice(2).filter(p => p.threadTs === THREAD_TS).map(p => p.text);
+    if (resumed) assert.deepEqual(own, ['Loja migrada.']); else assert.match(own.join('|'), /^Recebi, mas a execução terminou sem resposta em texto[^|]*$/);
+    assert.match(f.edits.at(-1)!.text, resumed ? /^✅ \*Respondido\*/ : /^❌ \*Falhou\*/);
+    t.mock.timers.reset();
+  }
+  const { f, ask, hold } = heldWake(t);
+  await ask('migra a loja', THREAD_TS);
+  await hold(...says('', 'error'));
+  await ask('troca o logo', null, '1793000000.000200');
+  await hold(...says('Logo trocado.'));
+  assert.deepEqual(f.dm().filter(p => !p.text.startsWith('🔧')).map(p => [p.text.slice(0, 13), p.threadTs]), [['Recebi, mas a', THREAD_TS], ['Logo trocado.', null]], 'also when the next order comes first');
+});
+
+test('card: the same words sent twice are two orders, and the first one is not shown as interrupted', async t => {
+  const { f } = carded(t);
+  f.end('[gitwatch] acme/loja #7 MERGED');
+  await f.say('Migra a loja', null, ORDER_TS);
+  await pass(t, f, 3_000);
+  await f.say('Migra a loja', null, '1793000000.000200');
+  for (const text of f.received) f.bridge.sawUserMessage(text);
+  await f.bridge.runEnded(says('Migrada.'));
+  assert.deepEqual(f.edits.map(e => e.text.split('\n')[0]), ['👀 *Recebi*, já pego nisso', '🔧 *Trabalhando nisso*', '✅ *Respondido* em 3 s · Migra a loja']);
+  assert.ok(f.reacts.includes('+white_check_mark'));
+});
+
+test('a shell that ended before the restart, with its report still waiting for the model, is told as it ended, once', async t => {
+  const dir = folder(t), before = session(dir), end = shellEnd(TESTS, { label: 'testes' });
+  await before.order('roda os testes e o build', THREAD_TS);
+  before.shell(TESTS, { label: 'testes' }); before.shell(BUILD, { label: 'build' });
+  await before.bridge.runEnded(says('Rodando.'));
+  before.bridge.stop();
+  const f = session(dir, { items: () => IDLE, pending: () => [{ text: `[shell ${BUILD}] alert: /erro/ · 1 new match on line 3 · 1 so far\n> 3 | erro` }, { text: end }] });
+  await f.startAndWaitAMinute();
+  assert.deepEqual(f.dm().map(p => p.text), ['✅ *testes* terminou em 2 min 3 s\n⏹️ *build* parou no meio: o Pi reiniciou. Manda de novo se ainda precisar (pedido: “roda os testes e o build”)']);
+  f.advance(60 * MIN); f.end(end);
+  await f.bridge.runEnded(says(''));
+  assert.equal(f.dm().length, 1);
+  f.bridge.stop();
+});
+
+test('card: one whose "parei no meio" Slack keeps refusing is forgotten after two days, like the jobs', async t => {
+  const { dir, f } = carded(t);
+  await f.order('Migra a loja', THREAD_TS);
+  await pass(t, f, 3_000);
+  f.bridge.stop();
+  const after = session(dir, { items: () => IDLE });
+  after.refuse(() => true);
+  await after.startAndWaitAMinute();
+  assert.equal(Object.keys(readOrders(dir).cards).length, 1);
+  after.advance(48 * 60 * MIN);
+  await after.order('Que horas são?', null, '1793000000.000200');
+  after.shell(TESTS);
+  assert.deepEqual(readOrders(dir).cards, {});
+  after.bridge.stop();
 });
