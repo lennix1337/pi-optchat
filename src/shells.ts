@@ -320,7 +320,6 @@ export interface ShellSettings {
 }
 
 
-/** `asked` is the command as the model wrote it, shown in place of `command` when other extensions added text before it ran. */
 interface ShellArgs { command: string; asked?: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
 
 async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSignal, update: (output: string, log?: string) => void, watch: OutputAlerts | undefined) {
