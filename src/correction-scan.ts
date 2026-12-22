@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { ABANDONED_CAUSE, CLAIM_CHECK_PREFIX, FREE_ACTION, UNCHECKED_ADMISSION, UTC_CLOCK, withoutQuotes } from './claim-check.ts';
+import { ABANDONED_CAUSE, CLAIM_CHECK_PREFIX, freeActionQuestions, UNCHECKED_ADMISSION, UTC_CLOCK, withoutQuotes } from './claim-check.ts';
 import { usesRipwire } from './tool-use.ts';
 import { searchesCode } from './bash-hints.ts';
 import { claimsCause } from './cause-claim-guard.ts';
@@ -379,7 +379,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
   const final = msg.stopReason === 'stop' ? msg.content.filter(c => c.type === 'text').map(c => c.text ?? '').join('\n') : '';
   const calls = msg.content.filter(c => c.type === 'toolCall');
   switch (rule.detector) {
-    case 'free-action': return FREE_ACTION.test(withoutQuotes(final));
+    case 'free-action': return freeActionQuestions(final).length > 0;
     case 'read-only-excuse': return READ_ONLY_EXCUSE.test(withoutQuotes(final));
     case 'ending-offer': return /se quiser\s*,?\s*(?:é|e) só (?:dizer|avisar|falar)[.!]?\s*$/iu.test(final);
     case 'overdue-in-wake': return !!pacing.wake && OVERDUE_LEFT.test(final) && !CLOSED.test(final);
