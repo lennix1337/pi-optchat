@@ -11,28 +11,30 @@ on:
         required: true
 permissions:
   contents: read
-  id-token: write
 concurrency: publish
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # Gated: a run waits for the owner's approval, and npm only trusts this environment.
-    environment: npm
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      done: ${{ steps.published.outputs.done }}
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG }}
-      # Node 24 ships npm 11, which trusted publishing needs (11.5.1 or later).
+      # Node 24 ships npm 11 and is required by scripts/assistant-checks.mjs.
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Tag matches package.json
+      - name: Resolve commit and verify tag matches package.json
+        id: resolve
         run: |
+          sha=$(git rev-parse --verify HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           version=$(node -p "require('./package.json').version")
           if [ "$TAG" != "v$version" ]; then
             echo "::error::Tag $TAG does not match package.json version $version"
@@ -47,7 +49,8 @@ jobs:
             200)
               echo "::notice::pi-optchat@$VERSION is already on npm, nothing to publish"
               echo "done=true" >> "$GITHUB_OUTPUT" ;;
-            404) ;;
+            404)
+              echo "done=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::npm registry answered $status"; exit 1 ;;
           esac
       - if: steps.published.outputs.done != 'true'
@@ -57,4 +60,32 @@ jobs:
       - if: steps.published.outputs.done != 'true'
         run: npm test
       - if: steps.published.outputs.done != 'true'
-        run: npm publish --access public
+        run: npm run test:mjs
+      - if: steps.published.outputs.done != 'true'
+        run: npm run test:pi-compat
+      - if: steps.published.outputs.done != 'true'
+        run: node scripts/assistant-checks.mjs
+      - if: steps.published.outputs.done != 'true'
+        run: npm pack --dry-run
+  publish:
+    needs: verify
+    if: needs.verify.outputs.done == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    # Gated: a run waits for the owner's approval, and npm only trusts this environment.
+    environment: npm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      # Node 24 ships npm 11, which trusted publishing needs (11.5.1 or later).
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm publish --provenance --access public --ignore-scripts
