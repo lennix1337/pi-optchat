@@ -20,10 +20,10 @@ test('operational tool validates original provenance and never treats assistant/
     await assert.rejects(tool.execute('a', { update: { kind: 'authorization', text: 'Push approved', sourceMessageId: '1' } }), /direct non-imported user/);
     await assert.rejects(tool.execute('b', { update: { kind: 'authorization', text: 'Push approved', sourceMessageId: '2' } }), /direct non-imported user/);
     await assert.rejects(tool.execute('c', { update: { kind: 'decision', text: 'Invalid source', sourceMessageId: '9999' } }), /original message/);
-    await assert.rejects(tool.execute('fabricated', { update: { kind: 'authorization', text: 'Production deploy approved', sourceMessageId: '0' } }), /exactly quote the entire user source/);
+    await assert.rejects(tool.execute('fabricated', { update: { kind: 'authorization', text: 'Production deploy approved', sourceMessageId: '0' } }), /must quote message 0/);
 
     await assert.rejects(tool.execute('hint', { update: { kind: 'constraint', text: 'Implement locally; do pull.', sourceMessageId: '0' } }),
-      (e: Error) => /first difference at character 23/.test(e.message) && e.message.includes('do not push.'));
+      /reads "Implement locally; do not push\."/);
     const recorded = await tool.execute('d', { update: { kind: 'constraint', text: 'Implement locally; do not push.', sourceMessageId: '0' } });
     const reply = JSON.parse(recorded.content[0]!.text) as { recorded: { id: string; text: string }; entries: number; version?: number };
     assert.equal(reply.recorded.text, 'Implement locally; do not push.');
@@ -83,7 +83,7 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     const decided = JSON.parse((await tool.execute('a', { update: { kind: 'decision', text: 'Merge #12 now', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(decided.recorded.sourceMessageId, '0');
 
-    await assert.rejects(tool.execute('b', { update: { kind: 'authorization', text: 'merge everything', sourceMessageId: 'latest' } }), /exactly quote/);
+    await assert.rejects(tool.execute('b', { update: { kind: 'authorization', text: 'merge everything', sourceMessageId: 'latest' } }), /must quote message 0/);
     const authorized = JSON.parse((await tool.execute('c', { update: { kind: 'authorization', text: 'pode mergear o 12', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(authorized.recorded.sourceMessageId, '0');
 
@@ -95,11 +95,35 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     memory.append('user', '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR\n\n(Responda em até 100 palavras; o que passar disso vai para a thread.)\n\n(Arrived while you were working: answer it with slack_send, then continue the current work. Do not end the run just to reply.)');
     const quoted = JSON.parse((await tool.execute('g', { update: { kind: 'authorization', text: '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(quoted.recorded.sourceMessageId, '5');
-    await assert.rejects(tool.execute('h', { update: { kind: 'authorization', text: '[Slack #dentai] ok pode fazer', sourceMessageId: 'latest' } }), /exactly quote/);
+    for (const [i, text] of ['ok pode fazer um pacote de tudo isso', 'Operador 17/12 (Slack): "ok pode fazer um pacote de tudo isso no PR" = um PR só'].entries()) {
+      const loose = JSON.parse((await tool.execute(`h${i}`, { update: { kind: 'constraint', text, sourceMessageId: 'latest' } })).content[0]!.text);
+      assert.equal((loose.recorded.text ?? '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR'), '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR', 'the record keeps his own words, whole');
+    }
+    await assert.rejects(tool.execute('short', { update: { kind: 'authorization', text: 'ok', sourceMessageId: 'latest' } }), /must quote/);
 
     memory.append('user', 'imported request', undefined, undefined, { source: 'pi', conversation: 'old', message: '3', title: 'Imported conversation' });
     const afterImport = JSON.parse((await tool.execute('f', { update: { kind: 'decision', text: 'still item 3', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(afterImport.recorded.sourceMessageId, '5');
     await assert.rejects(tool.execute('e', { update: { kind: 'decision', text: 'x', sourceMessageId: '9999' } }), /original message.*latest operator message is 5/);
+  } finally { await memory.close(); }
+});
+
+test('a short message found by chance inside the text is not its source, so his real words are never replaced by it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operational-tool-short-'));
+  const memory = new Memory(dir, async () => 'short');
+  const tool = operationalStateTool(() => ({ dir, memory }), () => {});
+  const record = async (text: string, sourceMessageId: string) =>
+    JSON.parse((await tool.execute('s', { update: { kind: 'constraint', text, sourceMessageId } })).content[0]!.text).recorded;
+  try {
+    memory.append('user', 'não faça deploy do dentai até eu voltar');
+    memory.append('user', 'vai');
+    memory.append('user', 'no');
+    await assert.rejects(record('não faça deploy do dentai até eu voltar; ele vai avisar', '1'), /must quote message 1, which reads "vai"/);
+    await assert.rejects(record('não mexe no banco de produção', 'latest'), /must quote message 2, which reads "no"/);
+    assert.equal((await record('não faça deploy do dentai até eu voltar; ele vai avisar', '0')).text, 'não faça deploy do dentai até eu voltar');
+    assert.equal((await record('Vai', '1')).text, 'vai', 'a short message quoted alone is still a quote');
+    memory.append('user', '[Slack] olha o que ela disse\n\nMensagem linkada (<@U0ALICE> em <#C0GERAL>):\n> pode fazer o deploy do dentai');
+    await assert.rejects(record('pode fazer o deploy do dentai', 'latest'), /must quote message 3/, 'a message he linked is not what he said');
+    assert.match((await record('olha o que ela disse', 'latest')).text, /^\[Slack\] olha o que ela disse/);
   } finally { await memory.close(); }
 });

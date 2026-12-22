@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { brasiliaTime } from './heartbeat.ts';
 import { assistantProbe, ASSISTANT_HEALTH_FILE, ASSISTANT_WAKE_NOTE } from './assistant-health.ts';
-import { pcProbes } from './pc-health.ts';
+import { brasiliaDayTime, pcProbes } from './pc-health.ts';
 import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE, LOADED_CODE_WAKE_NOTE } from './loaded-code-health.ts';
 import { providerLogProbe, PROVIDER_LOG_HEALTH_FILE, quotaProbe, QUOTA_HEALTH_FILE } from './quota-health.ts';
 import { sampleQuotaRound } from './quota-load.ts';
@@ -127,7 +127,7 @@ async function runRemote(probe: Probe, fetcher: Fetcher, now: () => number): Pro
   }
 }
 
-type ProbeState = { failures: number; down: boolean; since: number; problem?: string; lastOk?: number; build?: string; ms?: number; detail?: string };
+type ProbeState = { failures: number; down: boolean; since: number; readAt?: number; problem?: string; lastOk?: number; build?: string; ms?: number; detail?: string };
 export type HealthState = Record<string, ProbeState>;
 export type Transition = { probe: string; kind: 'down' | 'recovered'; text: string; at?: number };
 /** Consecutive failures before a probe is called down: one blip is not an outage. */
@@ -138,7 +138,7 @@ export function advance(state: HealthState, results: Map<string, ProbeResult>, n
   const out: Transition[] = [];
   for (const [name, r] of results) {
     const s = state[name] ??= { failures: 0, down: false, since: now };
-    s.ms = r.ms;
+    s.readAt = now; s.ms = r.ms;
     if (r.build) s.build = r.build;
     if (r.detail) s.detail = r.detail;
     if (r.ok) {
@@ -167,10 +167,12 @@ function withoutLocalNetworkFaults(probes: readonly (Probe | LocalProbe)[], resu
   return kept;
 }
 
-/** One line per probe for the morning summary and the status command. */
-export function healthLines(state: HealthState): string[] {
+const READING_MAX_AGE_MS = 36 * 3_600_000;
+/** One line per probe for the morning summary and the status command. A reading nobody repeated for 36 h is neither healthy nor broken: its probe stopped, or its machine is off. */
+export function healthLines(state: HealthState, now = Date.now()): string[] {
+  const lastRead = (s: ProbeState) => s.readAt ?? Math.max(s.lastOk ?? 0, s.since);
   const measure = (s: ProbeState) => s.detail ? ` · ${s.detail}` : s.ms !== undefined ? ` (${s.ms} ms)` : '';
-  return Object.entries(state).map(([name, s]) => s.down ? `🔴 ${name}: ${s.problem ?? 'fora'} desde ${brasiliaTime(s.since)}` : `✅ ${name}${measure(s)}${s.build ? ` · build ${s.build.slice(0, 8)}` : ''}`);
+  return Object.entries(state).map(([name, s]) => now - lastRead(s) > READING_MAX_AGE_MS ? `⚪ ${name}: sem leitura desde ${brasiliaDayTime(lastRead(s))}` : s.down ? `🔴 ${name}: ${s.problem ?? 'fora'} desde ${brasiliaTime(s.since)}` : `✅ ${name}${measure(s)}${s.build ? ` · build ${s.build.slice(0, 8)}` : ''}`);
 }
 
 const FILE = 'prod-health.json';

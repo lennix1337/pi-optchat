@@ -13,12 +13,12 @@ test('interruption after execution leaves an uncertain operation and prevents re
 
   const reopened = new OperationJournal(dir);
   assert.equal(reopened.pending().length, 1);
-  assert.match(reopened.blockReason('bash') ?? '', /uncertain/i);
-  assert.equal(reopened.blockReason('read'), undefined);
-  assert.equal(reopened.blockReason('operation_state'), undefined);
+  const push = { command: 'git push', token: 'secret-token' };
+  assert.match(reopened.blockReason('bash', push) ?? '', /uncertain/i);
+  assert.equal(reopened.blockReason('bash', { command: 'git status' }), undefined, 'other work goes on');
   assert.throws(() => reopened.resolve('session:push-1', ''), /evidence/i);
   reopened.resolve('session:push-1', 'Read remote ref abc using independent readback, transcript message 12');
-  assert.equal(new OperationJournal(dir).blockReason('bash'), undefined);
+  assert.equal(new OperationJournal(dir).blockReason('bash', push), undefined);
   assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /secret-token|git push/);
 });
 
@@ -39,13 +39,13 @@ test('error responses stay uncertain and settling one session does not stop anot
   journal.start('b', '1', 'bash', { command: 'second' });
   journal.settled('a');
   journal.resolve('a:1', 'Read-only observation shows first action did not complete');
-  assert.equal(journal.blockReason('write'), undefined);
   assert.throws(() => journal.resolve('b:1', 'not observed'), /still executing/);
   journal.finish('b', '1', true);
-  assert.match(journal.blockReason('write') ?? '', /uncertain/);
-  assert.throws(() => journal.start('a', '2', 'bash', {}), /uncertain/);
+  assert.match(journal.blockReason('bash', { command: 'second' }) ?? '', /uncertain/);
+  assert.throws(() => journal.start('a', '2', 'bash', { command: 'second' }), /uncertain/);
+  assert.doesNotThrow(() => journal.start('a', '3', 'bash', { command: 'third' }));
   journal.resolve('b:1', 'Read-only observation of external state in message 12');
-  assert.equal(journal.blockReason('write'), undefined);
+  assert.equal(journal.blockReason('bash', { command: 'second' }), undefined);
 });
 
 test('failed response persistence immediately blocks other sessions before the failed session settles', () => {
@@ -54,7 +54,7 @@ test('failed response persistence immediately blocks other sessions before the f
   journal.start('child', '1', 'write', {});
   mkdirSync(join(dir, `operations.json.${process.pid}.tmp`));
   assert.throws(() => journal.finish('child', '1', false));
-  assert.match(journal.blockReason('write') ?? '', /uncertain/);
+  assert.match(journal.blockReason('write', {}) ?? '', /uncertain/);
   assert.throws(() => journal.start('main', '2', 'write', {}), /uncertain/);
 });
 
@@ -191,4 +191,56 @@ test('operation_state names the pending ids when evidence comes without one', as
   const done = JSON.parse((await tool!.execute('t', { id: 's:c1', evidence: 'ls shows a' })).content[0].text);
   assert.deepEqual(done.resolved, { id: 's:c1', status: 'reconciled' });
   assert.deepEqual(done.uncertain, []);
+});
+
+test('a call another extension blocked never ran, so nothing stays uncertain', async () => {
+  const journal = new OperationJournal(mkdtempSync(join(tmpdir(), 'operations-')));
+  const hooks = new Map<string, (...args: any[]) => any>();
+  registerOperationSafety({ on: (name: string, fn: (...args: any[]) => any) => hooks.set(name, fn), getAllTools: () => [], registerTool() {} } as unknown as ExtensionAPI, () => journal);
+  const ctx = { sessionManager: { getSessionId: () => 's', getLeafId: () => 'leaf' } };
+  const call = { toolName: 'bash', toolCallId: 'one', input: { command: 'gh pr create -b "a stored value"' } };
+  hooks.get('tool_execution_start')!(call, ctx);
+  assert.equal(await hooks.get('tool_call')!(call, ctx), undefined);
+  assert.equal(journal.pending().length, 1);
+  hooks.get('tool_execution_end')!({ ...call, isError: true }, ctx);
+  assert.deepEqual(journal.pending(), []);
+});
+
+test('a timed-out deploy, payment or message is the same effect with another timeout or shell; a harmless command is free with a longer one', () => {
+  const timedOut = (command: string) => {
+    const journal = new OperationJournal(mkdtempSync(join(tmpdir(), 'operations-')));
+    journal.start('s', '1', 'bash', { command, timeout: 120 });
+    journal.finish('s', '1', true);
+    return journal;
+  };
+  for (const command of ['./deploy-prod.ps1', 'cd C:/projetos/dentai-mono && pwsh -NoProfile -File scripts/release/deploy-changed.ps1 -Commit abc', 'npx wrangler deploy | tail -5',
+    'curl -X POST https://api.stripe.com/v1/charges -d amount=100', 'sendmail person@example.com', 'psql -c "DROP TABLE t"']) {
+    const journal = timedOut(command);
+    for (const [tool, args] of [['bash', { timeout: 600 }], ['bash', {}], ['bash', { timeout: 120, full_output: true }], ['shell_start', { notify: 'none' }], ['powershell', {}], ['vault_run', { timeoutMs: 600_000, secrets: ['A'] }]] as const)
+      assert.match(journal.blockReason(tool, { command, ...args }) ?? '', /uncertain/, `${command} by ${tool} ${JSON.stringify(args)}`);
+  }
+  for (const command of ['npm test', 'rm -rf dist && npm run build', 'node scripts/report.mjs > out.txt', 'curl https://example.com/health', 'pwsh -File scripts/release/deploy-changed.ps1 -PlanOnly', 'git push'])
+    for (const tool of ['bash', 'shell_start']) assert.equal(timedOut(command).blockReason(tool, { command, timeout: 600 }), undefined, `${command} by ${tool}`);
+  assert.match(timedOut('./deploy.sh | tail -5; echo rc=${PIPESTATUS[0]}').blockReason('shell_start', { command: './deploy.sh | tail -5; echo rc=$?' }) ?? '', /uncertain/, 'the bash hook rewrote the first one');
+  const journal = timedOut('timeout 120 ./deploy.sh staging');
+  assert.match(journal.blockReason('bash', { command: 'timeout -k 5 600 ./deploy.sh staging' }) ?? '', /uncertain/, 'the limit written in the command is not the effect');
+  assert.equal(journal.blockReason('bash', { command: 'timeout 120 ./deploy.sh prod' }), undefined, 'another deploy is another effect');
+  assert.throws(() => journal.start('s', '2', 'shell_start', { command: './deploy.sh staging' }), /uncertain/);
+  journal.resolve('s:1', 'The release page still shows the old version');
+  assert.equal(journal.blockReason('shell_start', { command: './deploy.sh staging' }), undefined);
+});
+
+test('an interrupted call stays uncertain after its end event and stops counting after a day', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const journal = new OperationJournal(mkdtempSync(join(tmpdir(), 'operations-')));
+  const hooks = new Map<string, (...args: any[]) => any>();
+  registerOperationSafety({ on: (name: string, fn: (...args: any[]) => any) => hooks.set(name, fn), getAllTools: () => [], registerTool() {} } as unknown as ExtensionAPI, () => journal);
+  const ctx = { sessionManager: { getSessionId: () => 's', getLeafId: () => 'leaf' } };
+  const call = { toolName: 'bash', toolCallId: 'one', input: { command: 'git push' } };
+  await hooks.get('tool_call')!(call, ctx);
+  await hooks.get('tool_result')!({ ...call, isError: true, content: [{ type: 'text', text: 'Command timed out after 60 seconds' }] }, ctx);
+  hooks.get('tool_execution_end')!({ ...call, isError: true }, ctx);
+  assert.equal((await hooks.get('tool_call')!({ ...call, toolCallId: 'two' }, ctx)).block, true);
+  t.mock.timers.tick(24 * 3_600_000);
+  assert.deepEqual(journal.pending(), []);
 });

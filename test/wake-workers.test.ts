@@ -64,3 +64,25 @@ test('a peer resumed by a wake-owned partner is owned too, whether the partner\'
   w.queued('r2 done', ['r2']); w.observed('r2 done'); w.replied(); w.settled(false);
   assert.equal(w.holding, true, 'adopted after the partner was owned');
 });
+
+test('an overdue shell is let go without a verdict: it may never end, and its end still comes as a notice', () => {
+  let now = 0; const w = new WakeWorkers(() => now);
+  w.shell('server'); now = WORKER_WAIT_MS;
+  assert.equal(w.expire(), 'settle'); assert.equal(w.notVerified, false); assert.equal(w.holding, false);
+
+  w.shell('undelivered'); w.queued('[shell undelivered] exit 0', ['undelivered']); now += WORKER_DELIVERY_MS;
+  assert.equal(w.expire(), 'settle', 'a queued end that did not arrive in time is not a lost worker either'); assert.equal(w.notVerified, false);
+
+  w.shell('tests'); now += WORKER_WAIT_MS - 1;
+  w.called('c'); w.launched('c', ['a']); w.result('c', ['a']); now += 1;
+  assert.equal(w.expire(), undefined); assert.equal(w.owns('tests'), false); assert.equal(w.holding, true, 'the worker is still awaited');
+  w.shell('late'); now += WORKER_WAIT_MS - 1;
+  assert.equal(w.expire(), 'recover', 'an overdue worker still is a lost one'); assert.equal(w.notVerified, true);
+});
+
+test('when the operator speaks only the shells are let go', () => {
+  const w = new WakeWorkers(() => 0);
+  assert.equal(w.releaseShells(), false);
+  w.shell('tests'); w.called('c'); w.launched('c', ['a']); w.result('c', ['a']);
+  assert.equal(w.releaseShells(), true); assert.equal(w.owns('tests'), false); assert.equal(w.owns('a'), true); assert.equal(w.holding, true);
+});

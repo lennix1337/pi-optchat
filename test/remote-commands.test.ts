@@ -24,7 +24,23 @@ const state = (over: Partial<CommandState> = {}): CommandState => ({
   model: () => 'anthropic-account-2/claude-sonnet-5-5', activity: () => '\u2705 *Livre*', failover: () => FAILOVER, now: () => NOW,
   models: () => MODELS, select: async () => true, ...over,
 });
-const run = async (text: string, s = state()) => { const c = remoteCommand(text)!; return c.command.run(s, c.arg); };
+const run = async (text: string, s = state()) => { const c = remoteCommand(text, s)!; return c.command.run(s, c.arg); };
+
+test('vendas: a pergunta curta dele responde na hora; o que pede trabalho segue para o agente', async () => {
+  const s = state({ sales: async () => '*2 vendas*: R$ 39,80' });
+  for (const text of ['vendas', '/vendas', 'anúncios', 'Jarvis vendas', 'como estamos de vendas?', 'Como estão os anúncios', 'Como tá os anúncios', 'como estão os anuncios hoje?', 'Teve alguma compra?', 'e as vendas?', 'alguma venda?', 'saiu venda hoje?', 'jarvis, como tão as vendas']) {
+    assert.equal(remoteCommand(text, s)?.command.name, 'vendas', text);
+  }
+  for (const text of ['me mostra como estão todos os anúncios hoje e veja se tem algo para ajustar', 'como estão os anúncios do concorrente', 'pausa os anúncios', 'por que não teve venda?', 'me avisa quando os anúncios estiverem prontos', 'teve alguma compra? se não, muda o preço']) {
+    assert.equal(remoteCommand(text, s), undefined, text);
+  }
+  assert.equal((await run('vendas', s)).text, '*2 vendas*: R$ 39,80');
+});
+
+test('vendas: sem comando de vendas configurado, a mensagem segue para o agente', () => {
+  assert.equal(remoteCommand('como estamos de vendas?', state()), undefined);
+  assert.equal(remoteCommand('vendas', state()), undefined);
+});
 
 test('Home mostra quando a proatividade está pausada', () => {
   assert.match(homeStatus(state({ proactivityPaused: () => true })), /proatividade pausada/i);
@@ -56,7 +72,7 @@ test('status and modelo name the selected model, i.e. the account, and the last 
   assert.match(text, /anthropic-account-2\/claude-sonnet-5-5/);
   assert.match(text, /última troca: anthropic-account-2\/claude-sonnet-5-5/);
   assert.match((await run('modelo', state({ model: () => undefined }))).text, /nenhum selecionado/);
-  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name)?.command === c).length, REMOTE_COMMANDS.length);
+  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
   assert.match(homeStatus(state()), /5h 42% \(renova 16:00\)/);
   assert.match((await run('modelos')).text, /\*openai-codex\*: gpt-6\.1-sol/);
 });

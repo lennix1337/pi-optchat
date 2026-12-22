@@ -3,6 +3,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from './store.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
+import { classifyEffects, IRREVERSIBLE, noRepo } from './effect-classifier.ts';
+import { withPipeStatus } from './pipe-status-guard.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 
@@ -23,6 +25,17 @@ interface Operation {
 const listed = (ops: readonly Readonly<Operation>[]) => ops.map(o => `${o.id} (${o.tool})`).join(', ');
 const READ_ONLY = new Set(['read', 'grep', 'find', 'ls', 'zoom', 'date', 'search', 'operation_state', 'operational_state', 'catchup_report']);
 const LIMIT = 1000;
+const UNSETTLED_FOR_MS = 24 * 3_600_000;
+const unsettled = (o: Readonly<Operation>) => o.status === 'started' || o.status === 'response_recorded' && !!o.error;
+const fingerprintOf = (call: unknown) => createHash('sha256').update(JSON.stringify(call) ?? 'null').digest('hex');
+const SHELLS = new Set(['bash', 'powershell', 'shell_start', 'vault_run']);
+const ONCE = new Set<string>([...IRREVERSIBLE, 'paid']);
+const TIME_LIMIT = /\btimeout\s+(?:-\S+\s+)*(?:\d+(?:\.\d+)?[smhd]?\s+)+/g;
+function onceOnlyCommand(tool: string, args: unknown): string | undefined {
+  const command = SHELLS.has(tool) ? (args as { command?: unknown } | null)?.command : undefined;
+  if (typeof command !== 'string' || !classifyEffects({ tool: 'bash', input: { command }, cwd: '' }, noRepo).some(({ action }) => ONCE.has(action))) return;
+  return withPipeStatus(command).replace(TIME_LIMIT, '').trim();
+}
 const bounded = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 function valid(value: unknown): value is Operation {
   if (!value || typeof value !== 'object') return false;
@@ -55,27 +68,28 @@ export class OperationJournal {
     this.operations = s.operations;
   }
   snapshot(): readonly Readonly<Operation>[] { return this.operations.map(o => ({ ...o })); }
-  pending() { return this.snapshot().filter(o => o.status === 'started' || o.status === 'response_recorded' && o.error); }
+  pending() { return this.snapshot().filter(o => unsettled(o) && Date.now() - (o.startedAt ?? 0) < UNSETTLED_FOR_MS); }
   private save(next: Operation[]) {
     atomicWrite(this.file, JSON.stringify({ version: 1, operations: next }));
     this.operations = next;
   }
-  blockReason(tool: string, trustedReadOnly = false) {
-    if (trustedReadOnly || READ_ONLY.has(tool)) return;
-    const uncertain = this.pending().filter(o => !this.inFlight.has(o.id));
-    if (uncertain.length) return `Not executed: external outcome uncertain for ${uncertain.map(o => `${o.id} (${o.tool})`).join(', ')}; that earlier call was interrupted or timed out. Do not repeat effects. Read-only tools still work (read, grep, find, ls, zoom, search, installed tools marked read-only, read-only bash such as git status/diff/log, cmp, cat, netstat, ps, date, find without -exec/-delete, git ls-remote/stash list, gh pr/run/issue view|list|checks and gh api GET, loopback curl, a trailing echo rc=$?; browser_harness status/inspect/state/screenshot, shell_status): use them to check the real state, then call operation_state with an evidence reference to reconcile.`;
+  /** Only the same call is refused: other work goes on while one outcome is unknown. A deploy, payment, message or other
+   * effect that cannot be taken back is the same call in any shell and with any time limit. */
+  blockReason(tool: string, args: unknown) {
+    const once = onceOnlyCommand(tool, args), fingerprint = fingerprintOf(once ?? args);
+    const same = this.pending().filter(o => !this.inFlight.has(o.id) && (once !== undefined || o.tool === tool) && o.fingerprint === fingerprint);
+    if (same.length) return `Not executed: the outcome of this same ${once === undefined ? 'call' : 'command'} is uncertain: it was interrupted or timed out before (${listed(same)}) and may have taken effect. Check the real state with a read; if it did not happen, call operation_state with that id and the evidence, then repeat it. Any other call runs normally.`;
   }
   start(session: string, call: string, tool: string, args: unknown, trustedReadOnly = false, recoveryIncidentId?: string, dispatchObserved = false) {
     if (trustedReadOnly || READ_ONLY.has(tool) || isReadOnlyDiagnostic(tool, args)) return;
-    const blocked = this.blockReason(tool);
+    const blocked = this.blockReason(tool, args);
     if (blocked) throw new Error(blocked);
     const id = `${session}:${call}`;
     if (!bounded(id, 1024) || !bounded(tool, 256)) throw new Error('Invalid operation identity');
     if (this.operations.some(o => o.id === id)) throw new Error('Duplicate operation intent; refusing replay');
 
-    const next = this.operations.length < LIMIT ? [...this.operations] : this.operations.filter(o => o.status === 'started' || o.status === 'response_recorded' && o.error);
-    if (next.length >= LIMIT) throw new Error('Operation journal full of uncertain outcomes; reconcile before continuing');
-    const fingerprint = createHash('sha256').update(JSON.stringify(args) ?? 'null').digest('hex');
+    const next = this.operations.length < LIMIT ? [...this.operations] : this.operations.filter(unsettled).slice(1 - LIMIT);
+    const fingerprint = fingerprintOf(onceOnlyCommand(tool, args) ?? args);
     if (recoveryIncidentId !== undefined && !/^[a-f0-9-]{36}$/i.test(recoveryIncidentId)) throw new Error('Invalid recovery incident ID');
     next.push({ id, tool, fingerprint, status: 'started', outcome: 'not_verified', startedAt: Date.now(), dispatchObserved, ...(recoveryIncidentId ? { recoveryIncidentId } : {}) });
     this.save(next);
@@ -183,7 +197,7 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
 
       const readOnly = pi.getAllTools().find(tool => tool.name === event.toolName)?.annotations?.readOnlyHint === true
         || isReadOnlyDiagnostic(event.toolName, event.input);
-      const reason = current.blockReason(event.toolName, readOnly);
+      const reason = readOnly || READ_ONLY.has(event.toolName) ? undefined : current.blockReason(event.toolName, event.input);
       if (reason) return { block: true, reason };
       const session = ctx.sessionManager.getSessionId();
       const call = `${ctx.sessionManager.getLeafId() ?? 'unbound'}:${event.toolCallId}`;
@@ -202,8 +216,15 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
   pi.on('tool_result', (event, ctx) => {
     const session = ctx.sessionManager.getSessionId(), key = `${session}:${event.toolCallId}`, call = executions.get(key);
     if (!call) { observed.delete(key); return; }
-    try { journal()?.finish(session, call, failedUnobserved(event), observed.has(key)); executions.delete(key); observed.delete(key); }
+    executions.delete(key);
+    try { journal()?.finish(session, call, failedUnobserved(event), observed.has(key)); observed.delete(key); }
     catch { ctx.abort(); ctx.ui.notify('Could not persist tool response. Outcome remains uncertain; reconcile before repeating effects.', 'error'); }
+  });
+  // external: Pi skips tool_result for a call another extension blocked; it never ran.
+  pi.on('tool_execution_end', (event, ctx) => {
+    const session = ctx.sessionManager.getSessionId(), key = `${session}:${event.toolCallId}`, call = executions.get(key);
+    executions.delete(key); observed.delete(key);
+    if (call) try { journal()?.finish(session, call, false); } catch {   }
   });
   pi.on('agent_settled', (_event, ctx) => {
     const session = ctx.sessionManager.getSessionId();
