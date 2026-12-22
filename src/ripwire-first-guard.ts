@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { inWake, kindOf } from './message-kind.ts';
 export type ToolUse = { name?: string; arguments?: Record<string, unknown> };
@@ -176,6 +177,7 @@ function sedInPlaceOutsideTmp(command: string, cwdTmp: boolean): boolean {
 const REFUSAL = 'Não executado: rode o ripwire (ferramenta `ripwire` ou CLI) para localizar o código e avaliar o impacto antes da primeira escrita de código desta rodada; depois repita a chamada.';
 
 function literalPathKey(path: unknown, cwd: string | undefined) {
+  if (typeof path === 'string' && /^~(?:[\\/]|$)/u.test(path)) path = homedir() + path.slice(1);
   if (typeof path !== 'string' || !path || /^[@~]|^file:\/\/|[\u00a0\u2000-\u200a\u202f\u205f\u3000]/u.test(path)) return;
   if (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/iu.test(path)) return;
   return resolve(cwd || process.cwd(), path);

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
 import { registerRipwireFirst, ripwireFirstGuard } from '../src/ripwire-first-guard.ts';
 
 test('refuses the first source write once, then lets the retry through', () => {
@@ -259,6 +260,20 @@ for (const name of ['edit', 'write']) {
     assert.equal(scope.write(name, { path: READ_TARGET })?.block, true);
   });
 }
+
+test('a read of a ~/ path allows the first edit of the same path', () => {
+  const dir = mkdtempSync(join(homedir(), '.test-tilde-'));
+  try {
+    writeFileSync(join(dir, 'a.ts'), 'x');
+    const path = `~/${basename(dir)}/a.ts`;
+    const scope = readScope(path);
+    scope.start();
+    scope.result();
+    assert.equal(scope.write('edit', { path }), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('distinct files with different case do not share a read exemption on simulated Windows', { skip: process.platform !== 'linux' }, () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
