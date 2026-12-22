@@ -45,8 +45,8 @@ export function resolveKeyAction(event, context = {}) {
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (isEditableTarget(event.target)) return null;
+  if (context.shortcutsEnabled === false || context.setupOpen) return null;
   if (key === '/') return { type: 'focus_search' };
-  if (context.setupOpen) return null;
   if (key === 'j') return { type: 'navigate', direction: 'next' };
   if (key === 'k') return { type: 'navigate', direction: 'prev' };
   if (key === 'g') return { type: 'navigate', direction: 'first' };

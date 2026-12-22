@@ -46,6 +46,23 @@ test('resolveKeyAction handles /, j, k, g, G, e, Ctrl/Cmd+Enter, and Esc without
   assert.deepEqual(resolveKeyAction({ key: 'Escape', target: input }, { inSearchInput: true }), { type: 'clear_search' });
   assert.deepEqual(resolveKeyAction({ key: 'Escape', target: card }, { hasSelection: true }), { type: 'clear_selection' });
   assert.equal(resolveKeyAction({ key: 'j', target: card }, { setupOpen: true }), null);
+  assert.equal(resolveKeyAction({ key: '/', target: card }, { setupOpen: true }), null);
+
+  for (const key of ['/', 'j', 'k', 'g', 'G', 'e']) {
+    assert.equal(resolveKeyAction({ key, target: card }, { shortcutsEnabled: false }), null, `disables ${key} when shortcutsEnabled is false`);
+  }
+  assert.deepEqual(
+    resolveKeyAction({ key: 'Enter', ctrlKey: true, target: textarea }, { inResponseForm: true, shortcutsEnabled: false }),
+    { type: 'submit_response' },
+  );
+  assert.deepEqual(
+    resolveKeyAction({ key: 'Enter', metaKey: true, target: textarea }, { inResponseForm: true, shortcutsEnabled: false }),
+    { type: 'submit_response' },
+  );
+  assert.deepEqual(
+    resolveKeyAction({ key: 'Escape', target: card }, { hasSelection: true, shortcutsEnabled: false }),
+    { type: 'clear_selection' },
+  );
 });
 
 test('nextCardIndex clamps bounds and selects first/last cleanly', () => {

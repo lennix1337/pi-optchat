@@ -380,7 +380,9 @@ test('assistant web markup uses labeled tasks section, sequential headings, and 
   assert.match(appJs, /panel\.hidden = panel\.dataset\.viewPanel !== activeView;/);
   assert.match(appJs, /activeView === 'voice' && view !== 'voice'\) cancelVoiceCapture\(\)/);
   assert.match(appJs, /activeView === 'setup'\) \{\s+void showSetup\(\);\s+startInspection\(request\);\s+\} else if/);
-  assert.match(html, /<section id="view-tasks"[^>]*data-view-panel="tasks"/);
+  assert.match(html, /<div id="view-tasks"[^>]*data-view-panel="tasks"/);
+  assert.doesNotMatch(html, /<div id="view-tasks"[^>]*aria-label=/);
+  assert.match(html, /<button id="shortcuts-toggle" type="button" aria-pressed="true">Atalhos: ativos<\/button>/);
 }));
 
 test('GET /web/api/tasks supports q and status filters beyond 100 rows with cursor pagination and strict validation', async () => fixture(async f => {

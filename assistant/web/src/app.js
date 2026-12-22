@@ -26,6 +26,8 @@ let pendingReason = '';
 let draining = false;
 let archive;
 let declined;
+let shortcutsKey = null;
+let shortcutsEnabled = true;
 let activeView = 'tasks';
 const initializedViews = new Set();
 let setupGeneration = 0;
@@ -44,6 +46,8 @@ const uncertain = () => Boolean(lifecycle?.marker);
 let renderedKey;
 const channelId = `panel-${crypto.randomUUID()}`;
 const EVIDENCE_INTRO = 'Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.';
+const SEARCH_PLACEHOLDER_WITH_SHORTCUTS = 'Título, ID ou assunto (/)';
+const SEARCH_PLACEHOLDER_WITHOUT_SHORTCUTS = 'Título, ID ou assunto';
 const VIEW_HEADINGS = {
   tasks: '#page-heading',
   briefing: '#briefing-heading',
@@ -143,6 +147,34 @@ function syncFilterDrawer() {
   const drawer = $('#filter-drawer');
   if (drawer && narrowQuery) drawer.open = !narrowQuery.matches;
 }
+function readShortcutsPreference(key) {
+  if (!key) return true;
+  try {
+    return localStorage.getItem(key) !== 'false';
+  } catch {
+    return true;
+  }
+}
+function writeShortcutsPreference(key, enabled) {
+  if (!key) return;
+  try {
+    localStorage.setItem(key, enabled ? 'true' : 'false');
+  } catch {
+  }
+}
+function updateShortcutsControl() {
+  const toggle = $('#shortcuts-toggle');
+  if (toggle) {
+    toggle.setAttribute('aria-pressed', String(shortcutsEnabled));
+    toggle.textContent = shortcutsEnabled ? 'Atalhos: ativos' : 'Atalhos: desativados';
+  }
+  const search = $('#search');
+  if (search) {
+    search.placeholder = shortcutsEnabled
+      ? SEARCH_PLACEHOLDER_WITH_SHORTCUTS
+      : SEARCH_PLACEHOLDER_WITHOUT_SHORTCUTS;
+  }
+}
 function updateFilterSummary(attentionCount = $('#attention-count')?.textContent ?? '0') {
   const summary = $('#filter-summary');
   if (!summary) return;
@@ -205,6 +237,7 @@ function signedOut() {
   $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
   $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
+  shortcutsKey = null; shortcutsEnabled = true; updateShortcutsControl();
   focusOnTransition({ target: $('#login-heading') });
 }
 async function start(session) {
@@ -212,6 +245,9 @@ async function start(session) {
   lifecycle = new PanelLifecycle(session.profileId, localStorage);
   archive = new ChannelArchive(session.profileId, localStorage);
   declined = new DeclinedSources(session.profileId, localStorage);
+  shortcutsKey = `assistant-panel-shortcuts:${session.profileId}`;
+  shortcutsEnabled = readShortcutsPreference(shortcutsKey);
+  updateShortcutsControl();
   setupGeneration++; initializedViews.clear(); prompts.clear();
   filter = 'attention'; selectedTask = undefined; renderedKey = undefined;
   verifying = false; verifiedAbsentRequestId = null; pendingReason = '';
@@ -1068,7 +1104,12 @@ $('#filters').addEventListener('click', event => {
   else render();
 });
 window.addEventListener('storage', event => {
-  if (!state || (event.key !== null && event.key !== lifecycle.key)) return;
+  if (!state) return;
+  if (shortcutsKey && (event.key === null || event.key === shortcutsKey)) {
+    shortcutsEnabled = readShortcutsPreference(shortcutsKey);
+    updateShortcutsControl();
+  }
+  if (event.key !== null && event.key !== lifecycle.key) return;
   try {
     const wasUncertain = uncertain();
     lifecycle.refreshMarker();
@@ -1177,6 +1218,17 @@ $('#archive-channel').addEventListener('click', () => {
 });
 $('#channel').addEventListener('change', () => { renderedKey = undefined; render(); });
 $('#project').addEventListener('change', () => { renderedKey = undefined; render(); });
+$('#shortcuts-toggle').addEventListener('click', () => {
+  shortcutsEnabled = !shortcutsEnabled;
+  writeShortcutsPreference(shortcutsKey, shortcutsEnabled);
+  updateShortcutsControl();
+  announceStatus(
+    shortcutsEnabled
+      ? 'Atalhos de teclado de uma tecla ativados.'
+      : 'Atalhos de teclado de uma tecla desativados.',
+    { politeness: 'polite' },
+  );
+});
 $('#refresh').addEventListener('click', () => sync(true));
 $('#more').addEventListener('click', async () => {
   if (searchQuery && searchResults?.nextCursor) {
@@ -1230,6 +1282,7 @@ document.addEventListener('keydown', event => {
     searchActive: Boolean(searchQuery),
     inSearchInput: document.activeElement === $('#search'),
     hasSelection: selectedIds.size > 0,
+    shortcutsEnabled,
   });
   if (!action) return;
   event.preventDefault();
