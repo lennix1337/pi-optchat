@@ -7,7 +7,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children } from '../src/agents.ts';
 import { addCommitment, readCommitments } from '../src/commitments.ts';
-import { checkContract } from '../src/crew.ts';
+import { checkContract, Crew } from '../src/crew.ts';
 import { PATROL_TOOLS } from '../src/lean-worker.ts';
 import { Memory } from '../src/memory.ts';
 import { createPatrol, escalationNote, patrolBashRefusal, patrolContract, patrolTool } from '../src/patrol.ts';
@@ -15,7 +15,7 @@ import { invalidPatrol } from '../src/patrol-divert.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { lastRunsOf } from '../src/wake-signals.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { removeDir } from './support.ts';
+import { removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 const temp = () => mkdtempSync(join(tmpdir(), 'patrol-'));
@@ -204,15 +204,17 @@ async function runPatrol(reason: 'stop' | 'error', dir: string, spec: { patrol: 
     },
   } as never);
   const reports: string[] = [], ended: string[] = [], created: { tools?: string[]; customTools?: { name: string }[] }[] = [];
+  writeAreas(dir);
+  const crew = new Crew(join(dir, 'crew'));
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
     async text => { reports.push(text); }, () => {}, dir,
-    { onRunEnd: run => { ended.push(`${run.id}:${run.state}`); }, appendix: async () => '',
+    { crew, onRunEnd: run => { ended.push(`${run.id}:${run.state}`); }, appendix: async () => '',
       createSession: options => { created.push(options as never); return createAgentSession({ ...options, modelRuntime: runtime }); } });
   const contract = 'Goal: patrol.\nAcceptance: each item recorded.\nEvidence: quoted.\nAuthority: read-only.';
   const [id] = await children.spawn([{ task: contract, kind: 'mechanical', project: 'dentai', ...spec.patrol ? { patrol: true } : {} }], dir);
   await (children as any).running.get(id)?.completion;
   const run = children.runs().find(found => found.id === id);
-  await children.close(); await memory.close();
+  await children.close(); await crew.closeAll(); await memory.close();
   return { reports, ended, created: created[0]!, run };
 }
 

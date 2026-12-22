@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { errorCategory } from './compactor-diagnostics.ts';
 import { dueFindings, type DueItem, type DueState, type ProjectPatterns } from './commitment-due.ts';
-import { missionProjects, specialistOf } from './crew.ts';
+import { missionProjects } from './crew.ts';
+import { areaOfRepo, type Area } from './projects.ts';
 import type { RunInfo } from './runs.ts';
 
 /** What a wake triage reads, per tick, besides the radar: the profile's cadence and what the crew is doing. */
@@ -12,7 +13,9 @@ export interface Triage {
   stallHours?: number;
   /** The crew's missions.md. */
   missions: string;
-  /** project -> when its last worker run was last active (ms). */
+  /** The crew's areas: a radar line about one of their repos is that area's signal, any other is global. */
+  areas?: readonly Area[];
+  /** area -> when its last worker run was last active (ms). */
   lastRuns: Record<string, number>;
   /** How the last turn ended, when it was not a normal stop. */
   lastStop?: string;
@@ -55,14 +58,14 @@ const OWNER_REPO = /^([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.-]*)(?=[#\s:@]|$)/;
 const BARE_REPO = /^([A-Za-z][\w.-]*)(?: @ |:\s)/;
 
 
-function projectOfBullet(text: string): string {
+function areaOfBullet(text: string, areas: readonly Area[]): string {
   const repo = OWNER_REPO.exec(text)?.[2] ?? BARE_REPO.exec(text)?.[1];
-  return (repo && specialistOf(`C:/projetos/${repo}`)) || GLOBAL;
+  return (repo && areaOfRepo(areas, repo)?.slug) || GLOBAL;
 }
 
 
 
-function radarLines(radar: string | undefined): Map<string, string[]> {
+function radarLines(radar: string | undefined, areas: readonly Area[]): Map<string, string[]> {
   const by = new Map<string, string[]>();
   if (!radar || radar.startsWith(UNAVAILABLE)) return by;
   const sections: string[][] = [];
@@ -76,7 +79,7 @@ function radarLines(radar: string | undefined): Map<string, string[]> {
     for (const line of section) {
       if (!line.trim() || /^-\s+nothing notable$/.test(line.trim()) || WAITING_ON_MAINTAINER.test(line.trim())) continue;
 
-      if (/^-\s/.test(line)) project = projectOfBullet(line.replace(/^-\s+/, ''));
+      if (/^-\s/.test(line)) project = areaOfBullet(line.replace(/^-\s+/, ''), areas);
       else if (!/^\s/.test(line)) project = GLOBAL;
       by.set(project, [...by.get(project) ?? [], line.trim()]);
     }
@@ -91,9 +94,9 @@ const stopLine = (lastStop: string | undefined) => lastStop && /^error\b/i.test(
 const sha = (lines: string[]) => createHash('sha256').update(lines.map(steadyLine).join('\n')).digest('hex');
 
 /** project -> digest of its radar lines, volatile figures left out. The last turn's error, if any, is under `global:stop`. */
-export function projectDigests(radar: string | undefined, lastStop?: string): Record<string, string> {
+export function projectDigests(radar: string | undefined, lastStop?: string, areas: readonly Area[] = []): Record<string, string> {
   const digests: Record<string, string> = {};
-  for (const [project, lines] of radarLines(radar)) digests[project] = sha(lines);
+  for (const [project, lines] of radarLines(radar, areas)) digests[project] = sha(lines);
   const stop = stopLine(lastStop);
   if (stop) digests[STOP_KEY] = sha([stop]);
   return digests;
@@ -107,12 +110,12 @@ export function stalledMissions({ missions, lastRuns, now, stallHours = DEFAULT_
 
 /** Projects with something new since `previous`: a digest that differs (a project with none before counts), a tagged mission that
  * has stalled since `stalled` was taken, and the last turn's error. Projects that disappeared signal nothing. */
-export function signals({ radar, previous, missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS, stalled = [], lastStop }: {
+export function signals({ radar, previous, missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS, stalled = [], lastStop, areas = [] }: {
   radar: string | undefined; previous: Record<string, string>; missions: string; lastRuns: Record<string, number>; now: number;
-  stallHours?: number;   stalled?: readonly string[]; lastStop?: string }): Signal[] {
+  stallHours?: number;   stalled?: readonly string[]; lastStop?: string; areas?: readonly Area[] }): Signal[] {
   const found = new Map<string, string[]>();
   const add = (project: string, lines: string[]) => found.set(project, [...found.get(project) ?? [], ...lines]);
-  for (const [project, lines] of radarLines(radar)) if (previous[project] !== sha(lines)) add(project, lines);
+  for (const [project, lines] of radarLines(radar, areas)) if (previous[project] !== sha(lines)) add(project, lines);
   const stop = stopLine(lastStop);
   if (stop && previous[STOP_KEY] !== sha([stop])) add(GLOBAL, [stop]);
   for (const text of stalledMissions({ missions, lastRuns, now, stallHours })) {

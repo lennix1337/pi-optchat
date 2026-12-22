@@ -747,10 +747,10 @@ export class Heartbeat {
   private triage(triage: Triage, radar: string | undefined, live: readonly Obligation[]): { beat?: Beat; seen: Seen } {
     const saved = this.saved(), at = this.deps.now(), stallHours = triage.stallHours;
     const readable = radarDigest(radar) !== undefined, first = saved.projectDigests === undefined;
-    const { missions, lastRuns, lastStop } = triage;
+    const { missions, lastRuns, lastStop, areas } = triage;
     const stop = projectDigests(undefined, lastStop);
     const { 'global:stop': stopSeen, ...kept } = saved.projectDigests ?? {};
-    const digests = readable ? projectDigests(radar, lastStop) : { ...kept, ...stop };
+    const digests = readable ? projectDigests(radar, lastStop, areas) : { ...kept, ...stop };
     const { 'global:stop': _stop, ...radarOnly } = digests;
     const before = { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} }, patrol = this.deps.patrol?.();
     const checked = triage.commitments ? dueFindings(triage.commitments, before, at, triage.commitmentProjects) : undefined;
@@ -772,7 +772,7 @@ export class Heartbeat {
     if (rssText && !saved.rssAlarm) asked.push({ id: '', project: 'global', kind: 'due', line: rssText });
     for (const line of this.readIdeaReasons(at)) asked.push({ id: '', project: 'global', kind: 'due', line });
     const seen: Seen = { projectDigests: digests, stalled: stalledMissions({ missions, lastRuns, now: at, stallHours }), ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
-    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, missions, lastRuns, now: at, stallHours, stalled: saved.stalled ?? [], lastStop }), [...due?.findings ?? [], ...asked]);
+    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, missions, lastRuns, now: at, stallHours, stalled: saved.stalled ?? [], lastStop, areas }), [...due?.findings ?? [], ...asked]);
     if (found.length) return { seen, beat: { wake: true, trigger: 'signal', signals: found, text: `signal: ${found.map(signal => signal.project).join(', ')}`, ...urgent ? { urgent } : {}, ...live.length ? { obligations: [...live] } : {} } };
     const lastWake = saved.wakes.at(-1) ?? this.startedAt;
     if (at - lastWake >= triage.buildMinutes * 60_000) return { seen, beat: { wake: true, trigger: 'build', text: 'build cadence', ...live.length ? { obligations: [...live] } : {} } };

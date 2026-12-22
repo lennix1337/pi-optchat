@@ -34,8 +34,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
-  /** `repoChannels`: repository folder -> Slack channel, for a slack_send that names no channel. */
-  slack?: { taskThreadAfterMs?: number; repoChannels?: Record<string, string> };
+  slack?: { taskThreadAfterMs?: number };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
   wakeTriage?: { buildMinutes: number; stallHours?: number };
@@ -215,10 +214,6 @@ export function loadConfig(dir: string): ProfileConfig {
         || value.slack.taskThreadAfterMs < 0 || value.slack.taskThreadAfterMs > 2_147_483_647)))) {
       throw new Error('slack.taskThreadAfterMs must be a whole number between 0 and 2147483647 milliseconds');
     }
-    const repoChannels = record(value.slack) ? value.slack.repoChannels : undefined;
-    if (repoChannels !== undefined && (!record(repoChannels) || Object.values(repoChannels).some(name => typeof name !== 'string' || !/^[a-z0-9_-]{1,80}$/.test(name))))
-      throw new Error('slack.repoChannels must map a repository folder to a Slack channel name');
-
     validateBots(value.bots, basename(resolve(dir)));
     const present = Object.fromEntries(OPTIONAL.filter(key => value[key]).map(key => [key, value[key]])) as Pick<ProfileConfig, typeof OPTIONAL[number]>;
     return { compactor: value.compactor, subagent: value.subagent, ...present, ...value.wakeRouteAcrossFamilies === false ? { wakeRouteAcrossFamilies: false } : {}, ...value.machineTurnsOnWakeModel === false ? { machineTurnsOnWakeModel: false } : {}, ...readSettings(value) };

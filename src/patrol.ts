@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs';
 import { Type } from 'typebox';
 import type { SpawnTask } from './agents.ts';
-import { projectOf } from './crew.ts';
+import { repoOf } from './projects.ts';
 import type { Patrol, PatrolPlan } from './patrol-divert.ts';
 import { isActiveRun, type RunInfo } from './runs.ts';
 import { describe, overdueRefusal, readCommitments, updateCommitment, type Commitment } from './commitments.ts';
@@ -154,7 +154,7 @@ export function createPatrol(o: { plan: PatrolPlan; dir: string; specialists(): 
     handles: project => o.specialists().includes(project),
     running: project => o.runs().some(run => run.kind && run.project === project && isActiveRun(run)),
     start(project, findings) {
-      const cwd = o.runs().filter(run => run.kind && run.project === project && !run.patrol).sort((a, b) => b.started - a.started).map(run => projectOf(run.cwd)?.path ?? run.cwd).find(path => existsSync(path));
+      const cwd = o.runs().filter(run => run.kind && run.project === project && !run.patrol).sort((a, b) => b.started - a.started).map(run => repoOf(run.cwd)?.path ?? run.cwd).find(path => existsSync(path));
       if (!cwd) return false;
       const task = patrolContract(project, readCommitments(o.dir), (o.now ?? Date.now)());
       o.spawn({ task, cwd, kind: o.plan.kind, project, patrol: true }, cwd).catch(error => o.escalate(project, `patrol of ${project} could not start (${error instanceof Error ? error.message : String(error)}); ${findings.map(finding => finding.line).join('; ')}`));
