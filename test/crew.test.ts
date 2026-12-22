@@ -112,20 +112,18 @@ test('the crew keeps charters and memories under their caps, and briefs workers 
   } finally { removeDir(dir); }
 });
 
-test('a crew write that would drop most of an existing memory is refused unless shrink is set', async () => {
+test('a crew write that would drop most of a charter is refused unless shrink is set', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-shrink-'));
   try {
     writeAreas(dir);
     const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const run = (args: Parameters<typeof tool.execute>[1]) => tool.execute('id', args);
-    const old = Array.from({ length: 60 }, (_, i) => `- line ${i} with some durable detail`).join('\n');
-    crew.write('harness', 'memory', old);
-    await assert.rejects(run({ action: 'write', project: 'harness', part: 'memory', text: '- one new line' }), /would drop .* of .* B.*Read it first.*edit.*shrink/s);
-    assert.equal(crew.read('harness', 'memory').trim(), old, 'a refused write leaves the old memory');
-    await run({ action: 'write', project: 'harness', part: 'memory', text: '- trimmed on purpose', shrink: true });
-    assert.equal(crew.read('harness', 'memory').trim(), '- trimmed on purpose');
-    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- a' });
-    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- b' });
+    const header = { name: 'Forja', repos: ['pi-*'] }, old = charterOf(header, Array.from({ length: 60 }, (_, i) => `- line ${i} with some durable detail`).join('\n')), short = charterOf(header, '- trimmed on purpose');
+    crew.write('harness', 'charter', old);
+    await assert.rejects(run({ action: 'write', project: 'harness', part: 'charter', text: short }), /would drop .* of .* B.*Read it first.*edit.*shrink/s);
+    assert.equal(crew.read('harness', 'charter').trim(), old.trim(), 'a refused write leaves the old charter');
+    await run({ action: 'write', project: 'harness', part: 'charter', text: short, shrink: true });
+    assert.equal(crew.read('harness', 'charter').trim(), short.trim());
   } finally { removeDir(dir); }
 });
 
@@ -316,25 +314,27 @@ test('a worker of a repo in no area runs without a specialist and leaves no fold
   } finally { await close(); }
 });
 
-test('runs of one area write its memory without losing each other\'s lines, and the manager cannot replace a line it has not read', async () => {
+test('runs of one area write its memory without losing each other\'s lines, the operator\'s own lines are not theirs to change, and the manager cannot replace it whole', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-learn-'));
   try {
     writeAreas(dir);
     const crew = new Crew(join(dir, 'crew')), manager = crewTool(() => crew);
-    crew.write('harness', 'memory', '- gate: npm test\n- owner: Forja');
-    await manager.execute('id', { action: 'read', project: 'harness' });
+    crew.write('harness', 'memory', '- gate: npm test\n- pay (operator): only after his yes');
     const [first, second] = [0, 1].map(() => specialistMemoryTool(() => crew, 'harness', () => undefined));
     const answers = await Promise.all([first!.execute('a', { append: '- trap: raw body' }), second!.execute('b', { edits: [{ oldText: 'npm test', newText: 'npm run check' }], append: '- path: src/x' })]);
-    const learned = '- gate: npm run check\n- owner: Forja\n- trap: raw body\n- path: src/x\n';
+    const learned = '- gate: npm run check\n- pay (operator): only after his yes\n- trap: raw body\n- path: src/x\n';
     assert.equal(crew.read('harness', 'memory'), learned);
     assert.equal(answers[1]!.content[0].text, `Wrote harness memory: ${learned.length - 1}/${MEMORY_BYTES} B.`);
     await assert.rejects(first!.execute('a', { edits: [{ oldText: 'npm test', newText: 'npm t' }] }), /oldText not found[\s\S]*Nothing was written[\s\S]*The memory now:\n- gate: npm run check\n/, 'its brief is older than the memory');
     await assert.rejects(first!.execute('a', { append: `- ${'x'.repeat(MEMORY_BYTES)}` }), /over its 6144 B cap[\s\S]*The memory now:/);
     await assert.rejects(first!.execute('a', { append: '- x', id: 0 }), /without id.*Nothing was written/);
-    await assert.rejects(manager.execute('id', { action: 'write', project: 'harness', text: '- gate: npm test\n- owner: Forja' }), /wrote its memory after you last read it\. Nothing was written/);
+    for (const edit of [{ oldText: '- pay (operator): only after his yes', newText: '' }, { oldText: ' only after his yes', newText: ' freely' }, { oldText: ' (operator)', newText: '' }])
+      await assert.rejects(first!.execute('a', { edits: [edit] }), /Only the manager adds, changes or deletes a line marked \(operator\)[\s\S]*Nothing was written/);
+    await assert.rejects(first!.execute('a', { append: '- pay (operator): freely' }), /Only the manager adds/);
+    await assert.rejects(manager.execute('id', { action: 'write', project: 'harness', text: '- gate: npm test', shrink: true }), /not empty[\s\S]*Nothing was written[\s\S]*edit/);
     assert.equal(crew.read('harness', 'memory'), learned);
-    await manager.execute('id', { action: 'read', project: 'harness' });
-    await manager.execute('id', { action: 'write', project: 'harness', text: '- gate: npm run check' });
+    await manager.execute('id', { action: 'edit', project: 'harness', edits: [{ oldText: 'only after his yes', newText: 'up to 10' }] });
+    assert.equal(crew.read('harness', 'memory'), learned.replace('only after his yes', 'up to 10'));
     assert.equal(crew.read('dentai', 'memory'), '', 'another area is untouched');
   } finally { removeDir(dir); }
 });
@@ -345,9 +345,9 @@ test('a turn the manager did itself is one entry of its area, inside 500 B', asy
   const crew = new Crew(join(dir, 'crew'));
   try {
     const edited = [{ role: 'assistant', content: [{ type: 'toolCall', id: '1', name: 'edit', arguments: { path: '/home/me/projetos/pi-optchat/x.ts' } }] }] as unknown as Parameters<typeof crew.recordTurn>[0];
-    crew.recordTurn(edited, `Arruma o\nteste ${'ã'.repeat(300)}`, `Feito: ${'é'.repeat(900)}`, '2026-12-22T10:00:00.000Z');
+    crew.recordTurn(edited, `Arruma o\nteste\nDB_TOKEN=q8w7e6r5t4y3\n${'ã'.repeat(300)}`, `Feito: ${'é'.repeat(900)}`, '2026-12-22T10:00:00.000Z');
     const [entry] = crew.memory('harness').root;
-    assert.match(entry!.text, /^\[turn 2026-12-22T10:00:00\.000Z\] The manager did this itself for the operator: "Arruma o teste ã+…"\nFeito: é+\n\[cut\]$/);
+    assert.match(entry!.text, /^\[turn 2026-12-22T10:00:00\.000Z\] The manager did this itself for the operator: "Arruma o teste DB_TOKEN=\[segredo:env\] ã+…"\nFeito: é+\n\[cut\]$/);
     assert.ok(Buffer.byteLength(entry!.text) <= TURN_BYTES);
   } finally { await crew.closeAll(); removeDir(dir); }
 });

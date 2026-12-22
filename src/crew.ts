@@ -193,8 +193,6 @@ export interface CrewOptions {
 export class Crew {
   private readonly trees = new Map<Specialist, Memory>();
   private readonly warned = new Set<string>();
-  /** Specialists that wrote their memory after the manager last read it: a whole write by the manager would lose their new lines. */
-  readonly unseen = new Set<Specialist>();
   private runs: () => Iterable<RunInfo> = () => [];
   private closed = false;
   constructor(readonly dir: string, private readonly options: CrewOptions = {}) {}
@@ -228,14 +226,14 @@ export class Crew {
     const clean = part === 'memory' ? scrubSecrets(text) : text;
     return writeCapped(this.file(specialist, part), `${specialist} ${part}`, part === 'memory' ? MEMORY_BYTES : CHARTER_BYTES, clean, 'trim stale or duplicated lines');
   }
-  /** A specialist's change to its own memory, made to the text on disk now, so the lines of another run of its area stay. A refusal shows that text: the run's brief may be older. */
+  /** A specialist's change to its own memory, made to the text on disk now, so the lines of another run of its area stay, and so do the operator's own. A refusal shows that text: the run's brief may be older. */
   learn(specialist: Specialist, edits: readonly TextEdit[], append?: string) {
     specialist = this.check(specialist);
     const now = this.stored(specialist, 'memory');
     try {
-      const size = this.write(specialist, 'memory', editText(now, edits, append));
-      this.unseen.add(specialist);
-      return size;
+      const next = editText(now, edits, append), marked = (text: string) => text.split('\n').filter(line => line.includes('(operator)')).join('\n');
+      if (marked(next) !== marked(now)) throw new Error('Only the manager adds, changes or deletes a line marked (operator). Nothing was written. If one is wrong or missing, say so in your report.');
+      return this.write(specialist, 'memory', next);
     } catch (error) { throw new Error(`${error instanceof Error ? error.message : String(error)}\nThe memory now:\n${now || '(empty)'}`); }
   }
   /** Days since a specialist's memory was last written, or undefined with no memory yet. */
@@ -291,7 +289,7 @@ export class Crew {
   recordTurn(messages: readonly AgentMessage[], order: string, reply: string, date = new Date().toISOString()) {
     const area = areaChanged(this.areas(), messages);
     if (!area) return;
-    const head = `[turn ${date}] The manager did this itself for the operator: "${clip(order.replace(/\s+/g, ' ').trim(), 160)}"`;
+    const head = `[turn ${date}] The manager did this itself for the operator: "${clip(scrubSecrets(order).replace(/\s+/g, ' ').trim(), 160)}"`;
     this.memory(area.slug).append('work', capBytes(scrubSecrets(`${head}\n${reply}`), TURN_BYTES), date);
   }
   async closeAll() {
@@ -396,7 +394,7 @@ function readCrewTree(c: Crew, args: { action: 'view' | 'zoom'; project?: Specia
 /** The manager's tool over the crew's disk state: project charters, capped memories and the missions that span wakes. */
 export const crewTool = (crew: () => Crew, accept?: () => Omit<AcceptDeps, 'crew'>) => ({
   name: 'crew', label: 'Crew memory',
-  description: `Crew: a new charter creates. list: sizes. Parts: memory ${MEMORY_BYTES} B, charter ${CHARTER_BYTES} B, missions (no project). write replaces; shrink: true permits cuts. edit: oldText matches once, '' deletes, append adds line; atomic. view/zoom: tree (id, n). accept: run, title, text (PR body) ships branch.`,
+  description: `Crew: a new charter creates. list: sizes. Parts: memory ${MEMORY_BYTES} B, charter ${CHARTER_BYTES} B, missions (no project). write replaces, but a memory only when empty; shrink: true permits cuts. edit: oldText matches once, '' deletes, append adds line; atomic. view/zoom: tree (id, n). accept: run, title, text (PR body) ships branch.`,
   parameters: CREW_PARAMS,
   async execute(_id: string, args: { action: 'list' | 'read' | 'write' | 'edit' | 'view' | 'zoom' | 'accept'; project?: Specialist; part?: 'charter' | 'memory' | 'missions'; text?: string;
     edits?: TextEdit[]; append?: string; shrink?: boolean; id?: number; n?: number; findText?: string; run?: string; title?: string }) {
@@ -416,11 +414,10 @@ export const crewTool = (crew: () => Crew, accept?: () => Omit<AcceptDeps, 'crew
     }
     if (args.action === 'view' || args.action === 'zoom') return readCrewTree(c, { ...args, action: args.action });
     if (part !== 'missions' && !args.project) throw new Error(`${args.action} of a ${part} needs project (a slug; existing: ${c.specialists().join(', ')}).`);
-    if (args.action === 'read' && part === 'memory') c.unseen.delete(args.project!);
     if (args.action === 'read') return result((part === 'missions' ? c.missions() : c.read(args.project!, part).trim()) || '(empty)');
     if (args.action === 'write' && args.text === undefined) throw new Error('write needs text: the whole new content.');
-    if (args.action === 'write' && part === 'memory' && c.unseen.has(args.project!)) throw new Error(`The ${args.project} specialist wrote its memory after you last read it. Nothing was written. Read it, then write, or use edit.`);
-    if (args.action === 'write' && part !== 'missions' && !args.shrink) refuseShrink(c.stored(args.project!, part), args.text!, `${args.project} ${part}`);
+    if (args.action === 'write' && part === 'memory' && c.stored(args.project!, part)) throw new Error(`The ${args.project} memory is not empty, and its specialist may have added lines you have not read. Nothing was written. Use action edit: edits replace or delete lines, append adds one.`);
+    if (args.action === 'write' && part === 'charter' && !args.shrink) refuseShrink(c.stored(args.project!, part), args.text!, `${args.project} ${part}`);
     const text = args.action === 'edit' ? editText(part === 'missions' ? c.storedMissions() : c.stored(args.project!, part), args.edits ?? [], args.append) : args.text!;
     const size = part === 'missions' ? c.writeMissions(text) : c.write(args.project!, part, text);
     return result(`Wrote ${part === 'missions' ? 'missions.md' : `${args.project} ${part}`}: ${size}/${part === 'charter' ? CHARTER_BYTES : MEMORY_BYTES} B.`);
