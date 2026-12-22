@@ -35,6 +35,8 @@ import { getCurrentSystemMessage, getSupportedThinkingLevels, type Api, type Mod
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { DEFER, Memory } from './memory.ts';
+import { automaticTurn, briefView, viewUpTo } from './brief-view.ts';
+import { fromMachine, kindOf } from './message-kind.ts';
 import { Focus } from './focus.ts';
 import { atomicWrite, storeFor } from './store.ts';
 import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
@@ -310,6 +312,15 @@ export default function optchat(host: ExtensionAPI) {
   /** After a mid-turn refresh (#146), the run is sent from here on, after its task; 0 sends it whole. */
   let keep = 0;
   let view: string | undefined;
+  /** While an automatic turn runs on the brief view (brief-view.ts), the message it began after; `viewed` is how many messages the last view told. */
+  let brief: number | undefined, viewed = 0;
+  const captureView = (memory: Memory) => { viewed = memory.root.length; return brief === undefined ? memory.render() : briefView(memory, brief); };
+  /** The operator spoke inside an automatic turn: from here on the run sees what a turn of his sees. */
+  const widenView = (memory: Memory) => {
+    if (brief === undefined) return;
+    brief = undefined;
+    if (view !== undefined) { view = viewUpTo(memory, viewed); viewEpoch++; }
+  };
 
   let focusView: string | undefined;
   /** When this profile last sent the main model a request: a turn starting long after it may merge the view (DEFER). */
@@ -1193,7 +1204,7 @@ export default function optchat(host: ExtensionAPI) {
     return { action: 'continue' };
   });
   const startRun = (ctx: ExtensionContext) => {
-    flush(); run = []; logged = 0; keep = 0; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
+    flush(); run = []; logged = 0; keep = 0; brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
     const config = active?.config;
     previous = config?.previousExchange && !active?.memory.hasHidden ? previousExchange(ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
     pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
@@ -1236,6 +1247,7 @@ export default function optchat(host: ExtensionAPI) {
     const started = performance.now();
     startRun(ctx);
     const a = required();
+    if (!operatorTurn && !vouched && automaticTurn(opening, event.messageType === 'custom' ? event.message.customType : undefined)) brief = a.memory.root.length;
     a.focus.advance();
 
     syncSearch(a.config);
@@ -1315,7 +1327,7 @@ export default function optchat(host: ExtensionAPI) {
           if (!carried && pending?.awaitingProcessing) pending.observed = true;
           receipts.set(message, receipt);
         } else {
-
+          if (event.message.role === 'user' && !fromMachine(kindOf(text))) widenView(active.memory);
           const typed = typedText(message.content), skill = parseSkillBlock(typed.bare);
           let receipt = active.inbox.claim(typed.text) ?? active.inbox.claim(typed.bare)
             ?? (skill ? active.inbox.claimSkill(skill.name, skill.userMessage) : undefined);
@@ -1330,7 +1342,7 @@ export default function optchat(host: ExtensionAPI) {
     }
     if (bounded !== event.message) return { message: bounded };
   });
-  const memoryView = async (ctx: ExtensionContext, signal = ctx.signal) => {
+  const memoryView = async (ctx: ExtensionContext, signal = ctx.signal, render = (memory: Memory) => memory.render()) => {
     const a = required();
     let shown: string | undefined;
     const show = () => {
@@ -1342,7 +1354,7 @@ export default function optchat(host: ExtensionAPI) {
     const unsubscribe = a.memory.onChange(show);
     const started = performance.now();
     try { await a.memory.settle(signal, 'turn', 0); } finally { a.metrics.record('settle', performance.now() - started); unsubscribe(); ctx.ui.setWorkingMessage(); }
-    return a.memory.render();
+    return render(a.memory);
   };
   pi.on('context_with_system', async (event, ctx) => {
     const contextStarted = performance.now();
@@ -1354,7 +1366,7 @@ export default function optchat(host: ExtensionAPI) {
       if (view === undefined) {
         const memoryStarted = performance.now();
         if (lastRequestAt === undefined || Date.now() - lastRequestAt >= coldAfter(ctx.model)) a.memory.cool();
-        view = await memoryView(ctx);
+        view = await memoryView(ctx, ctx.signal, captureView);
         focusView = a.focus.render(a.memory);
         flush();
         a.metrics.record('memory', performance.now() - memoryStarted);
@@ -1363,14 +1375,17 @@ export default function optchat(host: ExtensionAPI) {
       const current = ctx.getSystemPrompt();
       if (current.startsWith(PROMPT.slice(0, 40))) prompt = current;
       const system = stateless(promptFor(prompt, a.config));
-      if (records?.epoch !== viewEpoch) {
-        const operationalStarted = performance.now();
-        const operational = readOperationalState(join(a.dir, 'operational-state.json'));
-        const digest = a.config.situationDigest ? situation?.forRun(runSeq) : undefined;
-        records = { epoch: viewEpoch, text: [digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
-        a.metrics.record('operational', performance.now() - operationalStarted);
-      }
-      system.state = [system.state, a.operations.context(), records.text].filter(Boolean).join('\n\n');
+      const place = system.state, stateNow = () => {
+        if (records?.epoch !== viewEpoch) {
+          const operationalStarted = performance.now();
+          const operational = readOperationalState(join(a.dir, 'operational-state.json'));
+          const digest = a.config.situationDigest ? situation?.forRun(runSeq) : undefined;
+          records = { epoch: viewEpoch, text: [digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
+          a.metrics.record('operational', performance.now() - operationalStarted);
+        }
+        return [place, a.operations.context(), records.text].filter(Boolean).join('\n\n');
+      };
+      system.state = stateNow();
       const window = ctx.model?.contextWindow;
       const inputBudget = window ? inputTokenBudget(window, ctx.model?.maxTokens) : undefined;
       const configuredBudget = a.config.contextBudgetK > 0 ? a.config.contextBudgetK * 1000 : undefined;
@@ -1402,7 +1417,7 @@ export default function optchat(host: ExtensionAPI) {
               throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
             }
           } else {
-            view = a.memory.render(); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++;
+            view = captureView(a.memory); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
             ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
             budgeted = contextBudget === undefined ? undefined
               : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
@@ -1411,7 +1426,7 @@ export default function optchat(host: ExtensionAPI) {
       }
       if (budgeted) {
         const nextView = viewFromContext(budgeted.messages);
-        if (nextView && nextView !== view) { view = nextView; viewEpoch++; }
+        if (nextView && nextView !== view) { view = nextView; viewEpoch++; if (records) records.epoch = viewEpoch; }
       }
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();

@@ -17,11 +17,11 @@ const tool = (name: string, exposure: ToolInfo['exposure'] = 'direct') =>
 
 test('the default list holds rarely used tools only, never the ones a turn depends on', () => {
   for (const hot of ['bash', 'read', 'edit', 'write', 'codemode', 'zoom', 'date', 'commitments', 'spawn', 'tell', 'subagent', 'crew', 'shell_start',
-    'shell_status', 'shell_stop', 'project_checks', 'read_many', 'ripwire', 'browser_harness', 'operational_state', 'operation_state', 'self_reload', 'output_read', 'slack_send', 'gitwatch',
+    'shell_status', 'shell_stop', 'read_many', 'ripwire', 'browser_harness', 'operational_state', 'operation_state', 'self_reload', 'output_read', 'slack_send', 'whatsapp_send', 'desktop',
     // external: pi-subagents registers these tools as model-only, unavailable to scripts.
     'subagent_supervisor', 'contact_supervisor'])
     assert.equal(LAZY_TOOLS.includes(hot), false, `${hot} stays declared`);
-  assert.ok(LAZY_TOOLS.includes('web_search') && LAZY_TOOLS.includes('lsp'));
+  for (const rare of ['web_search', 'lsp', 'gitwatch', 'project_checks', 'project_evidence', 'get_goal', 'subagents_enable']) assert.ok(LAZY_TOOLS.includes(rare), rare);
   assert.equal(new Set(LAZY_TOOLS).size, LAZY_TOOLS.length);
 });
 
