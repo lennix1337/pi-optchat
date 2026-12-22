@@ -1,8 +1,6 @@
 import { registerMemoryUndo } from './memory-undo.ts';
 import { ciBackToWorker, SUBSCRIBER_NOTICE_CHANNEL } from './ci-back-to-worker.ts';
-import { predictionsTool } from './predictions.ts';
 import { formatIdeasBoard, ideasConfig, ideasTool, readIdeas } from './ideas.ts';
-import { configuredShadowRepos, reconcileAcceptedShadow, shadowWakeNote, stageNextPrediction, workerRoutesForShadow } from './shadow-execution.ts';
 import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night-shift.ts';
 import { WakeWorkers, WORKER_DELIVERY_MS, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
@@ -667,26 +665,6 @@ export default function optchat(host: ExtensionAPI) {
         return createPatrol({ plan, dir: profile.dir, specialists: () => profile.crew.specialists(), runs: () => profile.children.runs(),
           spawn: (task, cwd) => profile.children.spawn([task], cwd), escalate: (project, line) => heartbeat?.escalate(project, line) });
       },
-      reconcileShadow: () => {
-        const config = own()?.config;
-        if (!config) return Promise.resolve();
-        return reconcileAcceptedShadow(profile.dir, { repos: configuredShadowRepos(config.shadowRepos, ctx.cwd) });
-      },
-      stageShadow: () => {
-        const config = own()?.config;
-        if (!config || config.speculativeShadow === false || readMission(profile.dir, Date.now())) return undefined;
-        const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id });
-        const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
-        return stageNextPrediction({
-          dir: profile.dir,
-          enabled: config.speculativeShadow,
-          repos: configuredShadowRepos(config.shadowRepos, ctx.cwd),
-          routes: workerRoutesForShadow(config, model, state, blocks),
-          quotaState: state,
-          blocks,
-          published: choice => !!ctx.modelRegistry.find(choice.provider, choice.model),
-        }).staged;
-      },
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
       ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
       wakeSweep: async signal => {
@@ -702,7 +680,6 @@ export default function optchat(host: ExtensionAPI) {
         const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), [], [], beat.signals.map(signal => ({ ...signal, lastRun: runs[signal.project]?.id })))
           : profile.config.managerMode ? crewWakeNote(profile.crew.missions(), profile.crew.auditReasons(), profile.crew.pendingCounts()) : '';
         const instructions = profile.config.heartbeatInstructions;
-        const shadow = beat.staged ? shadowWakeNote(beat.staged) : undefined;
         const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
         const ideasNote = formatIdeasBoard(readIdeas(profile.dir), ideasConfig(profile.config), Date.now()) || undefined;
         const top = beat.obligations ?? liveObligations({ ...obligationSource(profile), now: Date.now() });
@@ -715,7 +692,7 @@ export default function optchat(host: ExtensionAPI) {
           grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
           signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n'), ...beat.model ? { check: { model: beat.model, suggests: beat.text } } : {} });
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
@@ -1659,7 +1636,6 @@ export default function optchat(host: ExtensionAPI) {
       ctx.ui.notify(JSON.stringify({ ...a.metrics.snapshot(), output: a.outputs.stats() }, null, 2), 'info');
     } });
   pi.registerTool({ ...operationalStateTool(required, flush), defaultActive: false });
-  pi.registerTool({ ...predictionsTool(required), defaultActive: false });
   pi.registerTool({ ...ideasTool(required), defaultActive: false });
   pi.registerTool({ ...searchTool(() => required().memory), defaultActive: false });
 

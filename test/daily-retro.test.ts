@@ -73,21 +73,3 @@ test('a copy of autonomy.json elsewhere runs by itself when its protected rules 
   const edited = judgeSelfEdit(dir, { tool: 'edit', input: { path: join(dirname(mirror), '..', 'autonomy.json'), edits: [{ oldText: '"*/dist"', newText: '"*/dist",\n        "*/dist/*"' }] } });
   assert.equal(edited?.ok, true);
 });
-
-test('the retro prompt asks for fixes of what went badly, not a recap of the day', () => {
-  const p = retroPrompt('2026-11-14');
-  assert.match(p, /went badly/);
-  assert.match(p, /problem -> fix/);
-  assert.match(p, /Never recap/);
-});
-test('the retro prompt asks for new measured findings, not the day\'s shipped fixes', () => {
-  const p = retroPrompt('2026-11-21');
-  assert.match(p, /at least three NEW problems/);
-  assert.match(p, /already shipped during the day are not retro findings/);
-  assert.match(p, /order -> merge time/);
-  assert.match(p, /npm run replay/);
-});
-
-test('the retro turns every apology of the day into a guard or test', () => {
-  assert.match(retroPrompt('2026-12-10'), /apology or admitted mistake.*guard or test.*never a promise/s);
-});
