@@ -10,6 +10,7 @@ import { recordInbound } from '../src/slack-metrics.ts';
 import { COALESCE_FROM, coalescePrChanges, logSent, PrWatch, type PrChange } from '../src/slack-reports.ts';
 import { desktopNotification } from '../src/terminal-notify.ts';
 import { remoteCommand } from '../src/remote-commands.ts';
+import { writeAreas } from './support.ts';
 
 const NOW = Date.UTC(2026, 10, 1, 18, 0);
 const HOUR = 3_600_000;
@@ -94,6 +95,7 @@ test('a red CI is never held back in a burst, and two changes stay two posts', (
 test('the PR watch posts three merges in one pass as one message', async () => {
   const f = fixture();
   writeFileSync(join(f.dir, 'assistant.json'), '{}');
+  writeAreas(f.dir);
   try {
     const node = (n: number, state: string) => ({ number: n, title: `Item ${n}`, url: `https://github.com/lennix1337/pi-optchat/pull/${n}`, state, isDraft: false, createdAt: '2020-01-01T00:00:00Z',
       repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] } });

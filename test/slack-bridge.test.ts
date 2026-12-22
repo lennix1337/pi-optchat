@@ -11,7 +11,7 @@ import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
-import { hookedPi } from './support.ts';
+import { AREAS, hookedPi, writeAreas } from './support.ts';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
 import { wakeEffects } from '../src/wake-log.ts';
 import { CLAIM_CHECK_PREFIX, claimRetryText, unbackedNote } from '../src/claim-check.ts';
@@ -23,6 +23,7 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
+  writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
   const sent: { text: string; options: unknown }[] = [];
   const requests: { path: string; body?: unknown }[] = [];
@@ -683,6 +684,7 @@ test('a wake that delivered something reports it in the channel of the repo it c
 
 test('a wake delivered the way OptChat really sends it, as a report custom message, still reports through the session hooks', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'slack-hooks-'));
+  writeAreas(dir);
   const { pi, fire } = hookedPi();
   const bodies: unknown[] = [];
   registerSlackBridge(pi, () => ({ dir, name: 'p' }), undefined, { request: async (_o, path, body) => {
@@ -846,18 +848,18 @@ test('wakeEffects ignores commands quoted in scripts, searches, heredocs and mes
 });
 
 test('wakeChannel: most-touched repo wins, unmapped work goes to the DM, a wake that already used slack_send is not repeated', () => {
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/pi-goal-x/a.ts' }], ['write', { path: 'C:/projetos/pi-optchat/b.ts' }], ['edit', { path: 'C:/projetos/dentai-mono/c.ts' }]], 'x')), 'harness');
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/Users/me/.optchat/profiles/p/AGENTS.md' }]], 'x')), null);
-  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/dentai-mono/c.ts' }], ['slack_send', { text: 'pronto', channel: 'dentai' }]], 'x')), undefined);
-  assert.equal(wakeChannel(calling([['bash', { command: 'cd C:/projetos/dotfiles && gh pr create --fill' }]], 'x')), 'harness');
+  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/pi-goal-x/a.ts' }], ['write', { path: 'C:/projetos/pi-optchat/b.ts' }], ['edit', { path: 'C:/projetos/dentai-mono/c.ts' }]], 'x'), AREAS), 'harness');
+  assert.equal(wakeChannel(calling([['edit', { path: 'C:/Users/me/.optchat/profiles/p/AGENTS.md' }]], 'x'), AREAS), null);
+  assert.equal(wakeChannel(calling([['edit', { path: 'C:/projetos/dentai-mono/c.ts' }], ['slack_send', { text: 'pronto', channel: 'dentai' }]], 'x'), AREAS), undefined);
+  assert.equal(wakeChannel(calling([['bash', { command: 'cd C:/projetos/dotfiles && gh pr create --fill' }]], 'x'), AREAS), 'harness');
 });
 
 test('wakeChannel: an issue comment delivers to its repo, and an evidence draft in local-validation belongs to no project', () => {
 
   const draft: [string, unknown] = ['write', { path: 'C:/projetos/local-validation/runs/gx-746/comment.md', content: 'x' }];
   const comment: [string, unknown] = ['bash', { command: 'cd C:/projetos/Genexus18MCP && gh issue comment 746 --body-file C:/projetos/local-validation/runs/gx-746/comment.md' }];
-  assert.equal(wakeChannel(calling([draft, comment], 'x')), 'genexus18mcp');
-  assert.equal(wakeChannel(calling([draft], 'x')), null, 'evidence alone is not harness work');
+  assert.equal(wakeChannel(calling([draft, comment], 'x'), AREAS), 'genexus18mcp');
+  assert.equal(wakeChannel(calling([draft], 'x'), AREAS), null, 'evidence alone is not harness work');
 });
 
 test('without a Slack chat in the service (404) the bridge backs off instead of polling every tick', async () => {

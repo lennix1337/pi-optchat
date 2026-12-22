@@ -17,7 +17,7 @@ const freezeTree = <T>(value: T): T => {
 const spawnTask = { task: Type.String(), cwd: Type.Optional(Type.String({ description: CWD_DOC })),
     kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Worker tier: code (mid), mechanical (small), hard (top), plan (read-only scout, top). Requires a contract.' })),
     model: Type.Optional(Type.String({ description: 'Explicit model as provider/model; overrides kind tier/account (unknown fails).' })),
-    project: Type.Optional(Type.String({ description: 'Specialist slug (a-z, 0-9, -); defaults from cwd. New slug creates one.' })),
+    project: Type.Optional(Type.String({ description: 'Area (folder, name, or repo) whose specialist briefs the worker; default from cwd.' })),
     peer: Type.Optional(Type.String({ minLength: 1, description: 'Author run id to pair with via tell_peer (same project, max 6 info-only messages, copied to you).' })),
     mcp: Type.Optional(Type.Boolean({ description: 'true loads external MCP for plan/mechanical; false skips for any.' })) };
 

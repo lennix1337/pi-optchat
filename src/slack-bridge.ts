@@ -14,7 +14,7 @@ import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
-import { channelOfWork, delivers, projectOf, projectOfRepo, toolCalls } from './projects.ts';
+import { areaOfRepo, areaOfWork, areasOf, delivers, toolCalls, type Area } from './projects.ts';
 import { awayRecap } from './away-recap.ts';
 import { readDay, recordRun, renderDay } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
@@ -223,16 +223,15 @@ export function stepLabel(tool: string, args: unknown): string {
 }
 
 /**
- * Where a wake's result belongs: the channel of the repository its delivering calls touched most, or the DM when they
- * touched none of the mapped repositories. `undefined` when the wake delivered nothing (or already reported itself with
+ * Where a wake's result belongs: the channel of the area its delivering calls touched most, or the DM when that is none. `undefined` when the wake delivered nothing (or already reported itself with
  * slack_send): an empty wake posts nothing.
  */
-export function wakeChannel(messages: readonly AgentMessage[]): string | null | undefined {
+export function wakeChannel(messages: readonly AgentMessage[], areas: readonly Area[]): string | null | undefined {
   const calls = toolCalls(messages);
   if (calls.some(c => c.name === 'slack_send')) return undefined;
   const delivering = calls.filter(delivers);
   if (!delivering.length) return undefined;
-  return projectOf(...delivering.map(call => JSON.stringify(call.arguments))) ?? null;
+  return areaOfWork(areas, ...delivering.map(call => JSON.stringify(call.arguments)))?.channel ?? null;
 }
 
 function rawFinalText(messages: readonly AgentMessage[]): string {
@@ -385,7 +384,6 @@ export class SlackBridge {
     /** On: every worker report and shell end is also posted, in the thread of its order or in #wakes, so he sees what each agent said. */
     mirrorJobs?: () => boolean;
     taskThreadAfterMs?: () => number | undefined;
-    repoChannels?: () => Record<string, string> | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
     /** Reports the model has not seen yet: a shell that ended before a restart can wait there for quota. */
@@ -1413,7 +1411,7 @@ export class SlackBridge {
     catch (error) {
       if (!(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) { this.options.warn(`Wake log not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); return 'done'; }
     }
-    const channel = text ? wakeChannel(messages) : undefined;
+    const channel = text ? wakeChannel(messages, areasOf(this.owner())) : undefined;
     if (!text || channel === undefined) return 'done';
     try {
       const post = await this.publish(`*Wake* · ${text}`, null, channel);
@@ -1533,7 +1531,7 @@ export class SlackBridge {
   }
 
   /**
-   * A slack_send: without a channel it goes where the work is (the project of its topic, else of the repos this run
+   * A slack_send: without a channel it goes where the work is (the area of its topic, else of the repos this run
    * touched), unless the run answers his DM; `dm` forces the DM. A reply in a thread also shows in the conversation,
    * so he sees every report without opening threads.
    */
@@ -1567,7 +1565,8 @@ export class SlackBridge {
 
   private workChannel(topic?: string): string | null {
     if (this.answering) return this.answering.channel;
-    return (topic ? projectOfRepo(topic) : undefined) ?? channelOfWork(this.options.repoChannels?.() ?? {}, ...this.touched) ?? null;
+    const areas = areasOf(this.owner());
+    return ((topic ? areaOfRepo(areas, topic) : undefined) ?? areaOfWork(areas, ...this.touched))?.channel ?? null;
   }
 
   /** A post the agent wants to make (a final answer, a wake report, slack_send): always one whole message. */
@@ -1616,7 +1615,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; repoChannels?: () => Record<string, string> | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
@@ -1672,7 +1671,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   pi.on('agent_end', event => { if (!options.deferEnd) return bridge.runEnded(event.messages); });
   pi.registerTool({
     name: 'slack_send', label: 'Message the operator on Slack', exposure: 'deferred', defaultActive: false,
-    description: "Send a Slack message to the operator (mobile). Report finished work, progress, or blockers; never post raw shell/subagent output. `channel`: dentai, genexus18mcp, harness, or `dm` (general/urgent/decisions); omitted follows topic, touched repo, or DM. Same topic replies in thread. Answer mid-run [Slack] messages here; don't repeat a Slack-triggered run's auto-sent final answer. Keep <=100 words, one message: **bold** lead, [PR #N](url) links, <=5 flat bullets, numbered choices, no tables.",
+    description: "Send a Slack message to the operator (mobile). Report finished work, progress, or blockers; never post raw shell/subagent output. `channel`: project channel name or `dm` (general/urgent/decisions); omitted follows topic's area, touched repo, or DM. Same topic replies in thread. Answer mid-run [Slack] messages here; don't repeat a Slack-triggered run's auto-sent final answer. Keep <=100 words, one message: **bold** lead, [PR #N](url) links, <=5 flat bullets, numbered choices, no tables.",
     parameters: Type.Object({
       text: Type.String({ minLength: 1, maxLength: 20000 }),
       channel: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,79}$', description: 'Channel without # or dm; omit to auto-route.' })),

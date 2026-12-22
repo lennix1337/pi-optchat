@@ -4,12 +4,13 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHARTER_BYTES, Crew, MEMORY_BYTES, crewTool } from '../src/crew.ts';
-import { removeDir } from './support.ts';
+import { charterOf, removeDir, writeAreas } from './support.ts';
 
 type Args = Parameters<ReturnType<typeof crewTool>['execute']>[1];
 function setup(memory: string) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-edit-'));
-  const crew = new Crew(dir), tool = crewTool(() => crew);
+  writeAreas(dir);
+  const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
   crew.write('harness', 'memory', memory);
   const run = async (args: Args) => (await tool.execute('id', args)).content[0].text;
   const edit = (edits: { oldText: string; newText: string }[], append?: string) => run({ action: 'edit', project: 'harness', part: 'memory', edits, ...append === undefined ? {} : { append } });
@@ -86,7 +87,8 @@ test('a successful write reports its bytes over the cap, for a memory, a charter
   const { run, done } = setup('- a');
   try {
     assert.equal(await run({ action: 'write', project: 'harness', part: 'memory', text: '- ação' }), `Wrote harness memory: 8/${MEMORY_BYTES} B.`);
-    assert.equal(await run({ action: 'write', project: 'harness', part: 'charter', text: '# h' }), `Wrote harness charter: 3/${CHARTER_BYTES} B.`);
+    const charter = charterOf({ name: 'Forja', repos: ['pi-*'] }, '# h');
+    assert.equal(await run({ action: 'write', project: 'harness', part: 'charter', text: charter }), `Wrote harness charter: ${charter.length}/${CHARTER_BYTES} B.`);
     assert.equal(await run({ action: 'write', part: 'missions', text: '- [harness] m' }), `Wrote missions.md: 13/${MEMORY_BYTES} B.`);
     assert.equal(await run({ action: 'edit', part: 'missions', edits: [{ oldText: 'm', newText: 'mm' }], append: '- two' }), `Wrote missions.md: 20/${MEMORY_BYTES} B.`);
   } finally { done(); }

@@ -12,7 +12,7 @@ import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profi
 import { readHeartbeat } from '../src/heartbeat.ts';
 import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { isCompaction, removeDir } from './support.ts';
+import { isCompaction, removeDir, writeAreas } from './support.ts';
 
 const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
@@ -195,6 +195,7 @@ test('a wake waits for the author its reviewer resumed with tell_peer, and the m
     createProfile('fixture'); const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'main', thinking: 'off' as const }, worker = { provider: 'fixture', model: 'child', thinking: 'off' as const };
     saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1, compactor: choice, subagent: worker,
       workerModels: { code: [worker], plan: [worker], hard: [worker], mechanical: [worker] } });
+    writeAreas(profile);
     const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', { api: 'openai-completions', apiKey: 'synthetic', baseUrl: 'https://invalid.local',
       models: ['main', 'child'].map(id => ({ id, name: id, reasoning: false, input: ['text'] as const, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),

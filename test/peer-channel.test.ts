@@ -11,7 +11,7 @@ import { Memory } from '../src/memory.ts';
 import type { RunInfo } from '../src/runs.ts';
 import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { removeDir } from './support.ts';
+import { removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -53,6 +53,7 @@ async function peerHarness() {
       return stream;
     },
   });
+  writeAreas(dir);
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) });
   const resumedPeers: [string, string][] = [];
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',

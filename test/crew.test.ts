@@ -8,13 +8,13 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, specialistMemoryTool } from '../src/agents.ts';
 import type { ModelChoice } from '../src/compactor.ts';
-import { AUDIT_DAYS, Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, checkContract, crewTool, crewWakeNote, missingParts, pauseOnApiKey, routeFor, specialistOf } from '../src/crew.ts';
+import { AUDIT_DAYS, Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, checkContract, crewTool, crewWakeNote, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
 import { Memory, type Compressor } from '../src/memory.ts';
 import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { removeDir } from './support.ts';
+import { AREAS, charterOf, removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -33,16 +33,31 @@ test('routeFor follows the main model\'s provider family and live account, and f
   assert.equal(routeFor('plan', { provider: 'anthropic' }, custom).model, 'claude-opus-5-5', 'kinds it leaves out keep the default');
 });
 
-test('specialistOf maps the operator\'s project folders to their specialist', () => {
-  assert.equal(specialistOf('C:/projetos/dentai-mono/apps/web'), 'dentai');
-  assert.equal(specialistOf('C:\\projetos\\Genexus18MCP\\worktrees\\fix-1'), 'genexus18mcp');
-  assert.equal(specialistOf('C:/projetos/pi-optchat'), 'harness');
-  assert.equal(specialistOf('C:/projetos/ripwire'), 'harness');
-  assert.equal(specialistOf('C:/projetos/dotfiles/payload'), 'dotfiles');
-  assert.equal(specialistOf('C:/projetos/lolidle-save-editor'), 'lolidle-save-editor', 'any other repo is its own specialist');
-  assert.equal(specialistOf('C:\\projetos\\My_App.v2\\worktrees\\fix'), 'my-app-v2', 'the repo name as a slug; worktrees inside it belong to it');
-  for (const repo of ['ai-memory', 'PiG', 'deepseek-harness', 'optmem']) assert.equal(specialistOf(`C:/projetos/${repo}/src`), 'harness', repo);
-  assert.equal(specialistOf('C:/Users/me'), undefined);
+test('an area is the header of its charter: it gives a repo, a path or a name its specialist, and a folder without one is no area', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-areas-'));
+  try {
+    const crew = new Crew(join(dir, 'crew'));
+    assert.deepEqual(crew.areas(), [], 'no crew folder, no areas');
+    writeAreas(dir, [...AREAS, { slug: 'radar', name: 'Radar', repos: ['pi-radar'] }]);
+    for (const folder of ['_old', 'pi-optchat', 'no-repos']) mkdirSync(join(dir, 'crew', folder));
+    writeFileSync(join(dir, 'crew', '_old', 'charter.md'), charterOf({ name: 'Old', repos: ['old'] }));
+    writeFileSync(join(dir, 'crew', 'pi-optchat', 'charter.md'), '# a charter from before the headers');
+    writeFileSync(join(dir, 'crew', 'no-repos', 'charter.md'), '---\nname: Nobody\n---\n');
+    writeFileSync(join(dir, 'crew', 'harness', 'charter.md'), '---\r\nname: Forja\r\nicon: https://x.invalid/f.png\r\nrepos: pi-*, dotfiles , RipWire\r\n---\r\nOwns the tools.\r\n');
+    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'radar']);
+    assert.deepEqual(crew.areas()[2], { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'RipWire'] });
+    const at = (cwd: string) => crew.specialistFor(undefined, cwd);
+    assert.equal(at('C:/projetos/dentai-mono/apps/web'), 'dentai');
+    assert.equal(at('C:\\projetos\\Genexus18MCP\\worktrees\\fix-1'), 'genexus18mcp');
+    assert.equal(at('/home/me/projetos/ripwire'), 'harness');
+    assert.equal(at('C:/projetos/pi-radar'), 'radar', 'a whole name wins over a * of another area');
+    assert.equal(at('C:/projetos/dotfiles-old'), undefined, 'without a * the name is whole');
+    assert.equal(at('C:/projetos/lolidle'), undefined, 'a repo of no area has no specialist');
+    assert.equal(at('C:/Users/me'), undefined);
+    for (const name of ['harness', 'Forja', 'pi-optchat', 'dotfiles']) assert.equal(crew.specialistFor(name, 'C:/projetos/dentai-mono'), 'harness', name);
+    assert.throws(() => crew.check('lolidle'), /"lolidle" is in no area\. Areas: dentai \(dentai\*\); genexus18mcp \(genexus18mcp\*\); harness \(pi-\*, dotfiles, RipWire\); radar \(pi-radar\)\.\nThese folders .* reaches no worker: no-repos, pi-optchat\./);
+    assert.match(crew.brief('code', 'harness'), /<project-charter project="harness">\nOwns the tools\.\n<\/project-charter>/, 'the header is for the program, not the worker');
+  } finally { removeDir(dir); }
 });
 
 test('a write over its cap says its current and resulting bytes, how many to cut and which lines are longest, and still writes nothing', () => {
@@ -78,7 +93,7 @@ test('the crew keeps charters and memories under their caps, briefs workers from
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-'));
   try {
     const crew = new Crew(dir);
-    crew.write('dentai', 'charter', 'DentAI: Next.js + Hono; deploy is the operator\'s.');
+    crew.write('dentai', 'charter', charterOf({ name: 'Dara', repos: ['dentai*'] }, 'DentAI: Next.js + Hono; deploy is the operator\'s.'));
     crew.write('dentai', 'memory', '- build: pnpm turbo build\n- trap: Stripe webhooks need the raw body');
     assert.throws(() => crew.write('dentai', 'memory', 'x'.repeat(MEMORY_BYTES + 1)), /over its 6144 B cap.*Nothing was written/);
     assert.match(crew.read('dentai', 'memory'), /raw body/, 'a refused write leaves the old memory');
@@ -107,7 +122,8 @@ test('the crew keeps charters and memories under their caps, briefs workers from
 test('a crew write that would drop most of an existing memory is refused unless shrink is set', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-shrink-'));
   try {
-    const crew = new Crew(dir), tool = crewTool(() => crew);
+    writeAreas(dir);
+    const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const run = (args: Parameters<typeof tool.execute>[1]) => tool.execute('id', args);
     const old = Array.from({ length: 60 }, (_, i) => `- line ${i} with some durable detail`).join('\n');
     crew.write('harness', 'memory', old);
@@ -115,20 +131,21 @@ test('a crew write that would drop most of an existing memory is refused unless 
     assert.equal(crew.read('harness', 'memory').trim(), old, 'a refused write leaves the old memory');
     await run({ action: 'write', project: 'harness', part: 'memory', text: '- trimmed on purpose', shrink: true });
     assert.equal(crew.read('harness', 'memory').trim(), '- trimmed on purpose');
-    await run({ action: 'write', project: 'tiny', part: 'memory', text: '- a' });
-    await run({ action: 'write', project: 'tiny', part: 'memory', text: '- b' });
+    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- a' });
+    await run({ action: 'write', project: 'dentai', part: 'memory', text: '- b' });
   } finally { removeDir(dir); }
 });
 
 test('the crew tool lists, reads and replaces parts, and refuses a write without its project', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-tool-'));
   try {
-    const crew = new Crew(dir), tool = crewTool(() => crew);
+    writeAreas(dir);
+    const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
     assert.equal(await text({ action: 'write', project: 'harness', part: 'memory', text: '- gates: npm run verify' }), 'Wrote harness memory: 23/6144 B.');
     assert.equal(await text({ action: 'read', project: 'harness' }), '- gates: npm run verify');
     assert.equal(await text({ action: 'read', part: 'missions' }), '(empty)');
-    assert.match(await text({ action: 'list' }), /harness: charter 0 B, memory 24 B, written 0\.0 d ago[\s\S]*No audit due\./);
+    assert.match(await text({ action: 'list' }), /harness \(Forja; pi-\*, dotfiles, ripwire; #harness\): charter \d+ B, memory 24 B, written 0\.0 d ago/);
     await assert.rejects(tool.execute('id', { action: 'write', part: 'memory', text: 'x' }), /needs project/);
   } finally { removeDir(dir); }
 });
@@ -140,7 +157,7 @@ test('a specialist with no memory or a thin memory is due for the audit, until a
     const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
     const day = 86_400_000, now = Date.now();
     const stamp = (specialist: string, days: number) => { const at = (now - days * day) / 1000; utimesSync(join(crewDir, specialist, 'memory.md'), at, at); };
-    for (const specialist of ['dentai', 'harness', 'lolidle', 'orphan']) crew.write(specialist, 'charter', `# ${specialist}`);
+    for (const specialist of ['dentai', 'harness', 'lolidle', 'orphan']) crew.write(specialist, 'charter', charterOf({ name: specialist, repos: [specialist] }));
 
     writeFileSync(join(crewDir, 'dentai', 'memory.md'), 'x'.repeat(272) + '\n');
     writeFileSync(join(crewDir, 'harness', 'memory.md'), 'y'.repeat(5 * 1024));
@@ -164,7 +181,7 @@ test('a specialist with no memory or a thin memory is due for the audit, until a
     assert.deepEqual([...crew.auditDue(now + 6 * day)], ['harness', 'orphan']);
     assert.deepEqual([...crew.auditDue(now + 8 * day)], ['dentai', 'harness', 'lolidle', 'orphan'], 'and come back after it');
     await assert.rejects(tool.execute('id', { action: 'audit' }), /needs project/);
-    assert.match(await text({ action: 'list' }), /^dentai: charter 9 B, memory 273 B, written 8\.0 d ago, audited \d{4}-\d\d-\d\d$/m);
+    assert.match(await text({ action: 'list' }), /^dentai \(dentai; dentai\): charter \d+ B, memory 273 B, written 8\.0 d ago, audited \d{4}-\d\d-\d\d$/m);
 
     crew.write('harness', 'memory', 'z'.repeat(5 * 1024));
     assert.ok(JSON.parse(readFileSync(join(crewDir, 'audit.json'), 'utf8')).harness, 'writing a memory stamps its audit');
@@ -236,6 +253,7 @@ async function crewHarness(options: { providers?: Record<string, string[]>; rout
   });
   runtime.registerProvider('optchat-test', synthetic(['child', 'worker']) as never);
   for (const [provider, models] of Object.entries(options.providers ?? {})) runtime.registerProvider(provider, synthetic(models) as never);
+  writeAreas(dir);
   const crew = new Crew(join(dir, 'crew'), { compress: options.compress ?? (async input => { compressions.count++; return input.source.slice(0, 100); }) });
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
     async text => { reports.push(text); }, () => {}, dir,
@@ -318,50 +336,52 @@ test('a code worker that works in its own worktree is reported with the branch o
   } finally { await close(); removeDir(repo); void dir; }
 });
 
-test('specialists are the known four plus every folder of the crew dir; a project must be a slug, and the error lists the specialists', async () => {
+test('writing a charter creates an area; one without its header, or a write meant for another area, is refused', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-slugs-'));
   try {
+    writeAreas(dir);
     const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
-    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'dotfiles']);
-    assert.equal(await text({ action: 'write', project: 'lolidle', part: 'charter', text: '# lolidle' }), 'Wrote lolidle charter: 9/4096 B.');
-    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'dotfiles', 'lolidle']);
-    assert.match(await text({ action: 'list' }), /^lolidle: charter 10 B, memory 0 B$/m);
-    assert.deepEqual([...crew.auditDue()], ['lolidle'], 'a specialist with a charter and no memory is due, as missing');
-    assert.throws(() => crew.check('Bad Slug'), /"Bad Slug" is not a valid project.*Specialists: dentai, genexus18mcp, harness, dotfiles, lolidle\./);
-    await assert.rejects(tool.execute('id', { action: 'read', project: '../x', part: 'memory' }), /not a valid project/);
-    await assert.rejects(tool.execute('id', { action: 'write', project: 'a'.repeat(42), part: 'memory', text: 'x' }), /not a valid project/);
-    assert.equal(crew.check('a'.repeat(41)), 'a'.repeat(41));
+    await assert.rejects(tool.execute('id', { action: 'write', project: 'lolidle', part: 'charter', text: '# lolidle' }), /starts with the header.*Nothing was written/s);
+    await assert.rejects(tool.execute('id', { action: 'edit', project: 'harness', part: 'charter', edits: [{ oldText: 'name: Forja', newText: '' }] }), /starts with the header/);
+    await assert.rejects(tool.execute('id', { action: 'read', project: 'lolidle' }), /is in no area/);
+    await assert.rejects(tool.execute('id', { action: 'write', project: 'lolidle', part: 'memory', text: 'x' }), /is in no area/);
+    await assert.rejects(tool.execute('id', { action: 'write', project: '../x', part: 'charter', text: charterOf({ name: 'X', repos: ['x'] }) }), /is in no area/);
+    assert.match(await text({ action: 'write', project: 'lolidle', part: 'charter', text: charterOf({ name: 'Lola', repos: ['lolidle*'] }) }), /^Wrote lolidle charter/);
+    assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'lolidle']);
+    for (const part of ['charter', 'memory'] as const) await assert.rejects(tool.execute('id', { action: 'write', project: 'pi-optchat', part, text: charterOf({ name: 'Pi', repos: ['pi-optchat'] }) }), /"pi-optchat" is in the area harness, and write replaces its whole .*Nothing was written/);
+    await text({ action: 'edit', project: 'pi-optchat', append: '- a fact' });
+    assert.equal(crew.read('harness', 'memory'), '- a fact\n', 'an edit by repo name goes to its area');
   } finally { removeDir(dir); }
 });
 
-test('a contract worker for a project with no charter creates it from the template and the spawn result says so', async () => {
+test('a worker of a repo in no area runs without a specialist and leaves no folder; an unknown project is refused; a run saved under an old name joins its area', async () => {
   const { dir, crew, children, prompts, done, close } = await crewHarness();
   try {
-    crew.write('harness', 'charter', '# harness: mine');
-    const repo = join(dir, 'projetos', 'new-repo');
-    mkdirSync(repo, { recursive: true });
-    const text = await children.start([{ task: CONTRACT, kind: 'code', cwd: repo }], dir);
-    assert.match(text, /new specialist new-repo created/);
-    const charter = crew.read('new-repo', 'charter');
-    assert.ok(Buffer.byteLength(charter) <= 4096);
-    assert.match(charter, /new-repo/);
-    assert.ok(charter.includes(repo), 'names the project path');
-    assert.match(charter, /AGENTS\.md/);
-    assert.match(charter, /Push, PRs, merges, releases, deploys, paid runs, production data and stopping processes you did not start go back to the manager/);
-    assert.equal(crew.read('new-repo', 'memory'), '', 'its memory starts empty');
-    assert.ok(crew.specialists().includes('new-repo'));
-    await done(...(children as any).running.keys());
-    assert.match(prompts.get(`worker:${CONTRACT}`)!, /<project-charter project="new-repo">\n# new-repo specialist/);
-    const again = await children.start([{ task: CONTRACT, kind: 'code', cwd: repo }], dir);
-    assert.doesNotMatch(again, /new specialist/, 'an existing charter is left alone');
-    await done(...(children as any).running.keys());
-    const known = await children.start([{ task: CONTRACT, kind: 'code', project: 'harness' }], dir);
-    assert.doesNotMatch(known, /new specialist/);
-    assert.equal(crew.read('harness', 'charter').trim(), '# harness: mine');
-    await done(...(children as any).running.keys());
-    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code', project: 'Not A Slug' }], dir), /"Not A Slug" is not a valid project.*new-repo/);
-    assert.deepEqual(crew.specialists().filter(s => /not/.test(s)), []);
+    const repo = join(dir, 'projetos', 'new-repo'), known = join(dir, 'projetos', 'pi-optchat');
+    for (const path of [repo, known]) mkdirSync(path, { recursive: true });
+    const [free] = await children.spawn([{ task: CONTRACT, kind: 'code', cwd: repo }], dir);
+    await done(free!);
+    assert.equal(children.history.records.get(free!)?.project, undefined);
+    assert.doesNotMatch(prompts.get(`worker:${CONTRACT}`)!, /project-charter/);
+    const [named] = await children.spawn([{ task: CONTRACT, kind: 'code', cwd: known, project: 'pi-goal-x' }], dir);
+    await done(named!);
+    assert.equal(children.history.records.get(named!)?.project, 'harness');
+    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code', project: 'new-repo' }], dir), /"new-repo" is in no area/);
+    assert.equal(children.history.records.size, 2, 'nothing was started');
+    assert.deepEqual(readdirSync(crew.dir).sort(), ['dentai', 'genexus18mcp', 'harness'], 'no folder appears');
+
+    await children.close();
+    const saved = join(dir, 'runs', `${named}.optchat.json`);
+    writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, 'utf8')), project: 'pi-optchat' }));
+    writeAreas(dir, [{ slug: 'fresh', name: 'Fresh', repos: ['new-repo'] }]);
+    mkdirSync(join(crew.dir, 'before')); writeFileSync(join(crew.dir, 'before', 'charter.md'), '# from before the headers');
+    const memory = new Memory(join(dir, 'again'), async () => '', () => {}), again = new Crew(join(dir, 'crew')), warnings: string[] = [];
+    const reopened = new Children(memory, {} as never, () => ({ provider: 'x', model: 'y', thinking: 'minimal' }), () => '', async () => {}, text => warnings.push(text), dir, { crew: again });
+    assert.deepEqual(again.runsOf('harness').map(run => run.id), [named]);
+    assert.deepEqual(again.runsOf('fresh').map(run => run.id), [free], 'a run from before its area existed joins it');
+    assert.match(warnings.join('\n'), /reaches no worker: before\./, 'a charter from before the headers is not dropped in silence');
+    await reopened.close(); await memory.close();
   } finally { await close(); }
 });
 
@@ -545,7 +565,8 @@ test('specialist_memory reads only the worker\'s own project: its tree and its r
 test('the worker brief carries the specialist view under 8,192 B, says how to read more and when to tell the manager; cost per run', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-view-'));
   let calls = 0;
-  const crew = new Crew(dir, { compress: async input => { calls++; return `S ${input.source.replace(/\s+/g, ' ').slice(0, 400)}`; } });
+  writeAreas(dir);
+  const crew = new Crew(join(dir, 'crew'), { compress: async input => { calls++; return `S ${input.source.replace(/\s+/g, ' ').slice(0, 400)}`; } });
   try {
     const runs = 48;
     for (let i = 0; i < runs; i++) assert.equal(crew.record(runOf(i, 'harness', `REPORT_${i} ${'x'.repeat(3000)}`)), true);
@@ -568,6 +589,7 @@ test('the worker brief carries the specialist view under 8,192 B, says how to re
 
 test('the crew tool views and zooms a specialist tree, and list shows its size, run count and last runs', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-zoom-'));
+  writeAreas(dir);
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 200) });
   const runs = [runOf(1, 'harness', 'ONE'), runOf(2, 'harness', 'TWO'), runOf(3, 'harness', 'THREE', { state: 'failed' }), runOf(4, 'harness', 'FOUR', { kind: 'plan' }), runOf(5, 'dentai', 'FIVE')];
   crew.bindRuns(() => runs);
@@ -576,6 +598,7 @@ test('the crew tool views and zooms a specialist tree, and list shows its size, 
     for (const run of runs) crew.record(run);
     await crew.memory('harness').settle(undefined, 'tree');
     assert.match(await text({ action: 'view', project: 'harness' }), /^<chat>\n0\+1\|work: \[run run00001\] code completed[\s\S]*\n3\+1\|work: \[run run00004\] plan completed/);
+    assert.equal(crew.memory('pi-optchat'), crew.memory('harness'), 'a repo name opens the tree of its area, not a second one');
     assert.match(await text({ action: 'zoom', project: 'harness', id: 2, n: 1 }), /^2\+1\|work: \[run run00003\] code failed[\s\S]*THREE/);
     assert.match(await text({ action: 'zoom', project: 'harness', id: 0, n: 4, findText: 'TWO' }), /TWO/);
     await assert.rejects(tool.execute('id', { action: 'zoom', project: 'harness' }), /zoom needs id/);
@@ -610,7 +633,8 @@ test('resuming a finished writer where another writer works is refused: one writ
 test('a throwing crew compressor leaves the leaf unbuilt while the view, brief and tools keep working; an API-key provider pauses it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-throw-'));
   const warnings: string[] = [];
-  const crew = new Crew(dir, { compress: async () => { throw new Error('QUOTA_GONE'); }, warn: text => warnings.push(text) });
+  writeAreas(dir);
+  const crew = new Crew(join(dir, 'crew'), { compress: async () => { throw new Error('QUOTA_GONE'); }, warn: text => warnings.push(text) });
   try {
     assert.equal(crew.record(runOf(1, 'harness', 'x'.repeat(3000))), true);
     const tree = crew.memory('harness');
@@ -644,7 +668,8 @@ test('an empty specialist tree is backfilled once from its project\'s finished c
   const recent = Array.from({ length: 70 }, (_, i) => runOf(i, 'harness', `R${i}`));
   const runs = [...recent, runOf(100, 'harness', 'OLD', { started: Date.now() - 20 * day, ended: Date.now() - 20 * day }), runOf(101, 'dentai', 'OTHER'),
     runOf(102, 'harness', 'PLAIN', { kind: undefined }), runOf(103, 'harness', 'LIVE', { state: 'running', ended: undefined })];
-  const open = () => { const crew = new Crew(dir, { compress: async input => input.source.slice(0, 100), note: text => notes.push(text) }); crew.bindRuns(() => runs); return crew; };
+  writeAreas(dir);
+  const open = () => { const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100), note: text => notes.push(text) }); crew.bindRuns(() => runs); return crew; };
   let crew = open();
   try {
     const tree = crew.memory('harness');

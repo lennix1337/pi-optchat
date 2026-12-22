@@ -11,7 +11,7 @@ import { Memory } from '../src/memory.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { markBriefPrefix, relativeContext, RUN_MARK } from '../src/worker-prefix.ts';
-import { removeDir } from './support.ts';
+import { charterOf, removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -21,7 +21,7 @@ const common = (a: string, b: string) => { let i = 0; while (i < a.length && i <
 function crewWith(projects: Record<string, [string, string]>) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-prefix-'));
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) });
-  for (const [slug, [charter, memory]] of Object.entries(projects)) { crew.write(slug, 'charter', charter); crew.write(slug, 'memory', memory); }
+  for (const [slug, [charter, memory]] of Object.entries(projects)) { crew.write(slug, 'charter', charterOf({ name: slug, repos: [slug] }, charter)); crew.write(slug, 'memory', memory); }
   return { dir, crew };
 }
 
@@ -106,6 +106,7 @@ async function harness() {
     },
   } as never);
   const clock = { offset: 0, now() { return Date.now() + this.offset; }, setTimer: (run: () => void, ms: number) => setTimeout(run, ms), clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+  writeAreas(dir);
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) });
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '# profile\n\n## Global rules\nRULES',
     async () => {}, () => {}, dir, { route: () => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' }), crew, clock,

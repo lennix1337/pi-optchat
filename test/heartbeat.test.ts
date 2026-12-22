@@ -11,6 +11,7 @@ import type { UnansweredMessage } from '../src/obligations.ts';
 import type { Patrol } from '../src/patrol-divert.ts';
 import type { Triage } from '../src/wake-signals.ts';
 import type { ModelChoice } from '../src/compactor.ts';
+import { AREAS } from './support.ts';
 
 const MIN = 60_000;
 
@@ -849,7 +850,7 @@ test('daily counters tell wakes, errors and quiet check verdicts apart, and keep
 
 
 const triageRadar = (n: number, red: string[] = []) => `# Wake radar 2026-10-30T00:${String(n % 60).padStart(2, '0')}Z\n\n## Main CI red\n${red.map(repo => `- o/${repo} main: CI failure abc1234 (${n}h ago)`).join('\n')}\n\n## Own open pull requests\n- o/pi-gitwatch#9 fix x (updated ${n}h ago): mergeable, checks failing\n\n## Disk\n- C:/ ${200 - n}.5 GiB free of 953 GiB\n`;
-const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, missions: '', lastRuns: {}, ...extra });
+const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, missions: '', lastRuns: {}, areas: AREAS, ...extra });
 
 test('with wakeTriage a tick with no project signal starts no wake; the build cadence starts one', async () => {
   let reads = 0;
