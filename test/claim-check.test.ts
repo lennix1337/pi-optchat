@@ -123,7 +123,7 @@ test('the retry orders the free work done and keeps the list of what stays his, 
   const text = claimRetryText([], [], [], [], ['Mesclo a #12?']);
   assert.match(text, /Mesclo a #12\?[\s\S]*order is the approval for what it names[\s\S]*merges with green checks[\s\S]*next step of a task he already gave/);
   assert.match(text, /not ask again in other words/);
-  assert.match(text, /stays his:[^.]*production deploy[^.]*spending[^.]*prices[^.]*ads[^.]*messages to other people[^.]*credential[^.]*force-push[^.]*cannot be recovered[^.]*processes/);
+  assert.match(text, /stays his:[^.]*production deploy[^.]*spending[^.]*prices[^.]*ads[^.]*messages to other people[^.]*credential[^.]*force-push[^.]*cannot be recovered[^.]*processes[^.]*anything he asked to see, or told you to wait on, first/);
   assert.match(text, /about one of these, send it as it is/, 'a wrong hold must leave him the question');
 });
 

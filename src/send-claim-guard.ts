@@ -24,7 +24,7 @@ export function sendClaimGuard(questions = questionHold()) {
       const quoted = (items: string[]) => items.map(i => `"${i}"`).join(', ');
       return ['Não enviado:',
         claims.length && `a mensagem afirma ${quoted(claims)} sem saída de ferramenta que mostre isso nesta sessão. Faça agora a checagem (log, gh, curl, teste) e mande o resultado; "não verificado" só para o que depende de algo que só o operador tem, dizendo o quê.`,
-        asks.length && `a mensagem pede licença para o que já é seu: ${quoted(asks)}. Faça agora e conte o que fez. Só depende dele: deploy em produção de cliente, gasto, preço, anúncio, mensagem a outras pessoas, credencial, force-push e apagar o que não volta.`,
+        asks.length && `a mensagem pede licença para o que já é seu: ${quoted(asks)}. Faça agora e conte o que fez. Só depende dele: deploy em produção de cliente, gasto, preço, anúncio, mensagem a outras pessoas, credencial, force-push, apagar o que não volta e o que ele pediu para ver ou esperar antes.`,
         'Repetir o mesmo texto envia.'].filter(Boolean).join(' ');
     },
   };

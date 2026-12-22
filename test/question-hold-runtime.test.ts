@@ -17,7 +17,7 @@ test('an answer asking for free work goes back once, never twice, and one with n
   process.env.OPTCHAT_HOME = dir;
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('external fetch forbidden'); });
   let session: Awaited<ReturnType<typeof pi.createAgentSession>>['session'] | undefined, settled = 0;
-  const asked: string[] = [], replies = ['Mesclo a #12?', 'Posso mesclar a #12 agora?', 'Mesclo a #12?', 'A #12 está mesclável.'];
+  const asked: string[] = [], replies = ['Mesclo a #12?', 'Posso mesclar a #12 agora?', 'Mesclo a #12?', 'A #12 está mesclável.', 'Publico a página nova?'];
   try {
     createProfile('fixture'); const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
     saveConfig(profile, { ...loadConfig(profile), compactor: choice, subagent: choice });
@@ -48,6 +48,7 @@ test('an answer asking for free work goes back once, never twice, and one with n
     assert.match(asked[1]!, /\[OptChat claim check\] Your reply asks permission: "Mesclo a #12\?"/);
     await run('E agora?', 3);
     await run('Certo.', 4);
+    await run('[WhatsApp] Como está a página?', 5);
   } finally {
     if (session) { await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
     if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;

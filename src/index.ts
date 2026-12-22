@@ -1564,7 +1564,7 @@ export default function optchat(host: ExtensionAPI) {
     const admissions = read ? uncheckedAdmissions(finalText(messages)) : [];
     const causes = read ? abandonedCauses(finalText(messages)) : [];
     const utc = read ? utcTimes(finalText(messages)) : [];
-    const freeActions = read ? questions.fresh(finalText(messages)) : [];
+    const freeActions = read && !slack.whatsapp ? questions.fresh(finalText(messages)) : [];
     const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
     const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??

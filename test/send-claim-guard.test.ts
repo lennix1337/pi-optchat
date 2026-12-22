@@ -31,7 +31,7 @@ test('a DM asking for free work is refused once in the run, and never again with
   const questions = questionHold(), guard = sendClaimGuard(questions), branch = () => [] as never;
   const text = 'A tela nova passou nos testes. Abro o PR da tela nova?';
   const refusal = guard.check('slack_send', { text, choices: ['Sim', 'Não'] }, branch) ?? '';
-  assert.match(refusal, /^Não enviado: .*"Abro o PR da tela nova\?".*Faça agora e conte o que fez.*deploy em produção.*preço.*anúncio.*Repetir o mesmo texto envia/);
+  assert.match(refusal, /^Não enviado: .*"Abro o PR da tela nova\?".*Faça agora e conte o que fez.*deploy em produção.*preço.*anúncio.*o que ele pediu para ver ou esperar antes.*Repetir o mesmo texto envia/);
   assert.equal(guard.check('slack_send', { text }, branch), undefined);
   assert.equal(guard.check('slack_send', { text: 'Posso abrir o PR da tela nova?' }, branch), undefined, 'other words, same run');
   assert.deepEqual(questions.fresh(text), [], 'the final answer of the run is not held for it either');
