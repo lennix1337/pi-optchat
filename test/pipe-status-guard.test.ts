@@ -16,12 +16,14 @@ for (const [command, fixed] of [
   ["node - <<'EOF' | tail -1; echo rc=$?\nit's\nEOF", "node - <<'EOF' | tail -1; echo rc=${PIPESTATUS[0]}\nit's\nEOF"],
   ["docker exec web bash -lc 'npm test | tail -5; echo rc=$?'", "docker exec web bash -lc 'npm test | tail -5; echo rc=${PIPESTATUS[0]}'"],
   ["ssh host bash -s <<'EOF'\nmake | tail -5; echo rc=$?\nEOF", "ssh host bash -s <<'EOF'\nmake | tail -5; echo rc=${PIPESTATUS[0]}\nEOF"],
+  ["ssh web 'cd /srv/app && docker compose up -d --build 2>&1 | tail -5; echo rc=$?'", "ssh web 'cd /srv/app && docker compose up -d --build 2>&1 | tail -5; echo rc=${PIPESTATUS[0]}'"],
+  ["ssh -T web <<'EOF'\nmake | tail -5; echo rc=$?\nEOF", "ssh -T web <<'EOF'\nmake | tail -5; echo rc=${PIPESTATUS[0]}\nEOF"],
 ] as const) test(`reports the command's own status in ${command}`, () => assert.equal(withPipeStatus(command), fixed));
 
 for (const command of [`curl -s https://site/health | grep -q '"ok":true'; echo rc=$?`, 'curl -s x | grep --quiet ok && echo rc=$?', 'curl -s x | grep -iEq "ok" && echo "rc=$?"', 'curl -s x | grep ok >/dev/null; echo rc=$?', 'curl -s x | grep ok &>/dev/null; echo rc=$?'])
   test(`the quiet grep is the check itself in ${command}`, () => assert.equal(withPipeStatus(command), command));
 
-for (const command of ["docker exec web sh -c 'npm run migrate | tail -5; echo rc=$?; next-step'", "cat > run.sh <<'EOF'\n#!/bin/sh\nnpm test | tail -5; echo rc=$?\nEOF\nsh run.sh", 'cat > run.sh <<-EOF\n\tnpm test | tail -5; echo rc=$?\n\tEOF', 'git commit -m "use a | tail -5; echo rc=$?"'])
+for (const command of ["docker exec web sh -c 'npm run migrate | tail -5; echo rc=$?; next-step'", "cat > run.sh <<'EOF'\n#!/bin/sh\nnpm test | tail -5; echo rc=$?\nEOF\nsh run.sh", 'cat > run.sh <<-EOF\n\tnpm test | tail -5; echo rc=$?\n\tEOF', 'git commit -m "use a | tail -5; echo rc=$?"', "ssh web 'cat > run.sh' <<'EOF'\n#!/bin/sh\nnpm test | tail -5; echo rc=$?\nEOF", "ssh web sudo tee /etc/job.sh <<'EOF'\nnpm test | tail -5; echo rc=$?\nEOF"])
   test(`text for another reader stays as written in ${JSON.stringify(command)}`, () => assert.equal(withPipeStatus(command), command));
 
 for (const command of ['npm test 2>&1 | tail -5; echo rc=${PIPESTATUS[0]}', 'npm test; echo rc=$?', 'ls | head -3', "a | tail; echo 'rc=$?'", 'git status | head -4 && node t.mjs > log 2>&1; echo rc=$?'])

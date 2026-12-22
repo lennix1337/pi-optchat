@@ -4,7 +4,7 @@ import type { Memory } from './memory.ts';
 import { latestOperatorMessage } from './operator-words.ts';
 import { type OperationalUpdate, OperationalUpdateSchema, readOperationalState, updateOperationalState } from './operational-state.ts';
 import { FROM_SLACK } from './message-kind.ts';
-import { withoutBridgeNotes } from './slack-policy.ts';
+import { beforeQuotes, withoutBridgeNotes } from './slack-policy.ts';
 import { result } from './tools.ts';
 
 
@@ -25,7 +25,7 @@ function checkSource(memory: Memory, update: OperationalUpdate): OperationalUpda
     throw new Error('Authorization/constraint records require a direct non-imported user source; historical records grant no permission');
 
   const said = withoutBridgeNotes(source.text);
-  const quoted = withoutTagCaseAndSpacing(update.text), his = withoutTagCaseAndSpacing(said.split(/\n\nEm resposta (?:a uma|à) thread/)[0]!);
+  const quoted = withoutTagCaseAndSpacing(update.text), his = withoutTagCaseAndSpacing(beforeQuotes(said));
   if (!his || quoted !== his && !fragment(his, quoted) && !fragment(quoted, his))
     throw new Error(`Authorization/constraint text must quote message ${source.i}, which reads ${JSON.stringify(said.slice(0, 200))}. Cite the message where he said it.`);
   return { ...update, text: said };

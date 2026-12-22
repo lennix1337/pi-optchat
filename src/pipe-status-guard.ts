@@ -1,8 +1,8 @@
 // external: A shell pipeline status is the status of its final command unless pipefail is set.
 const PIPE_THEN_RC = /(\|\s*(?:tail|head|grep(?!(?:[^;\n|&]|&(?!&))*(?:\s-\w*q|\s--(?:quiet|silent)\b|(?<!2)>\s*\/dev\/null)))\b(?:[^;\n|&]|&(?!&))*(?:;|&&)\s*(?:echo|printf)\s+"?rc=)\$\?/gu;
 const TEXT = /\\[^]|(?<!\S)#[^\n]*|'[^']*'|"(?:\\[^]|[^"\\])*"|(?<!<)<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n(?:[^]*?\n)?\s*\2(?=\n|$)/gu;
-// external: PIPESTATUS exists only in bash; other shells abort on it.
-const READ_BY_BASH = /\bbash\s[^\n;&|]*$/u;
+// external: PIPESTATUS exists only in bash, which is also the usual remote login shell; other shells abort on it.
+const READ_BY_BASH = /\b(?:bash|ssh(?!.*\b(?:cat|tee)\s))\s[^\n;&|]*$/u;
 
 function withoutText(command: string) {
   return command.replace(TEXT, (text, _quote, _end, at: number) => {
@@ -13,7 +13,7 @@ function withoutText(command: string) {
 }
 
 /** `cmd | tail; echo rc=$?` prints tail's status: the same command, reporting the status of `cmd`. A quiet grep keeps its
- * own status, which is the answer; quoted and heredoc text not handed to bash stays as written. */
+ * own status, which is the answer; quoted and heredoc text stays as written unless bash or an ssh login shell reads it. */
 export function withPipeStatus(command: string): string {
   let code: string | undefined;
   return command.replace(PIPE_THEN_RC, (whole, head: string, at: number) => (code ??= withoutText(command))[at] === '|' ? `${head}\${PIPESTATUS[0]}` : whole);

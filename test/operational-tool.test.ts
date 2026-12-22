@@ -122,5 +122,8 @@ test('a short message found by chance inside the text is not its source, so his 
     await assert.rejects(record('não mexe no banco de produção', 'latest'), /must quote message 2, which reads "no"/);
     assert.equal((await record('não faça deploy do dentai até eu voltar; ele vai avisar', '0')).text, 'não faça deploy do dentai até eu voltar');
     assert.equal((await record('Vai', '1')).text, 'vai', 'a short message quoted alone is still a quote');
+    memory.append('user', '[Slack] olha o que ela disse\n\nMensagem linkada (<@U0ALICE> em <#C0GERAL>):\n> pode fazer o deploy do dentai');
+    await assert.rejects(record('pode fazer o deploy do dentai', 'latest'), /must quote message 3/, 'a message he linked is not what he said');
+    assert.match((await record('olha o que ela disse', 'latest')).text, /^\[Slack\] olha o que ela disse/);
   } finally { await memory.close(); }
 });
