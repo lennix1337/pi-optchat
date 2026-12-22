@@ -7,12 +7,13 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children } from '../src/agents.ts';
 import { Crew } from '../src/crew.ts';
+import { writeAreas } from './support.ts';
 import { Memory } from '../src/memory.ts';
 import { VIEW_DOC } from '../src/prompts.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { FAST_WORKER_KINDS, leanProfile, leanSkill, WORKER_TOOLS, workerBuiltins } from '../src/lean-worker.ts';
-import { removeDir, writeAreas } from './support.ts';
+import { removeDir } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
