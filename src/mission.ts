@@ -4,6 +4,7 @@ import type { HeartbeatPlan, WakeSummary } from './heartbeat.ts';
 import { parseQueue } from './heartbeat-queue.ts';
 import { formatObligations, type Obligation } from './obligations.ts';
 import { activeGrants, grantCovers, scopeCovers, type OperationalState } from './operational-state.ts';
+import { typedWords } from './operator-words.ts';
 
 /** What the automatic turns work on until it is reached: the goal, the operator's limits, the tasks in order and what each one changed. */
 export const MISSION_FILE = 'mission.md';
@@ -54,7 +55,7 @@ export function readMission(dir: string, now: number): Mission | undefined {
 /** Whether the mission has a task a wake can take now. */
 export const hasOpenTask = (dir: string, now: number) => !!readMission(dir, now)?.open.length;
 
-const quote = (text: string) => text.replace(/^\[Slack[^\]]*\]\s*/, '').split(/\n\s*\n/, 1)[0]!.replace(/\s+/g, ' ').trim().slice(0, 200);
+const quote = (text: string) => (typedWords(text) ?? text).replace(/\s+/g, ' ').trim().slice(0, 200);
 
 /** The operator's live grants and prohibitions for the mission's folder, one line per action, each with his words. */
 export function missionGrants(state: OperationalState, scope: string | undefined, now: number): string[] {
