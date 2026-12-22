@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { FileStore, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
+import { FileStore, localDay, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
 import { runSliced, runSync, sortSteps } from './sliced.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { operatorWords } from './operator-words.ts';
@@ -38,7 +38,7 @@ export interface Part { l: number; i: number }
 export interface Summary extends Part { text: string; size: number; revised?: true }
 /** `part` is the node to build: a message's leaf, or the merge of its two halves. A tool result can carry the call it answers;
  * a call can carry its output once available, so its summary preserves what it found. */
-export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string }
+export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string; days?: [first: string, last: string][] }
 export type Compressor = (input: Compression, signal: AbortSignal) => Promise<string>;
 const key = ({ l, i }: Part) => l * 2 ** 40 + i;
 const POLICY_REFUSAL = 'OPTCHAT_POLICY_REFUSAL' as const;
@@ -1139,13 +1139,14 @@ export class Memory {
   /** Nothing is being built, nothing more can start, and a failed or explicitly blocked node prevents progress. */
   private get stalled() { return this.busy.size === 0 && !this.scheduled && (this.retryAt.size > 0 || this.terminal.size > 0); }
   /** The results logged for a run of parallel calls follow it in call order: tool A, tool B, echo A, echo B. */
-  private resultOf(i: number) {
+  private resultEntry(i: number) {
     let first = i, last = i;
     while (this.root[first - 1]?.kind === 'tool') first--;
     while (this.root[last + 1]?.kind === 'tool') last++;
     const echo = this.root[last + 1 + i - first];
-    return echo?.kind === 'echo' && !this.isHidden(echo.i) ? echo.text : undefined;
+    return echo?.kind === 'echo' && !this.isHidden(echo.i) ? echo : undefined;
   }
+  private resultOf(i: number) { return this.resultEntry(i)?.text; }
   /** Rewrites, through the compactor, each shown line for which `stale` returns a note (what to drop); the new text is appended
    * as a revision record, so it wins on load too. Returns how many lines changed. Used once to clean closed conflicts. */
   async revise(stale: (text: string) => string | undefined, signal: AbortSignal = this.controller.signal) {
@@ -1182,6 +1183,12 @@ export class Memory {
     }
     return false;
   }
+  /** The local days each half of a node was written, in order; a call's own day runs on to the day its result arrived. */
+  private writtenDays(part: Part, result?: { date: string }): [string, string][] {
+    const day = (date: string) => localDay(new Date(date));
+    const lines = part.l ? [0, 1].map(offset => ({ l: part.l - 1, i: 2 * part.i + offset })) : [part];
+    return lines.map(line => [day(this.root[start(line)].date), day((result ?? this.root[end(line) - 1]).date)]);
+  }
   private async build(part: Part, signal: AbortSignal) {
     const leaf = part.l === 0 ? this.root[part.i] : undefined;
     const leafText = leaf ? (leaf.kind === 'echo' ? scrubSecrets(leaf.text) : leaf.text) : '';
@@ -1194,6 +1201,7 @@ export class Memory {
     const call = part.l === 0 ? this.callOf(part.i) : undefined;
     let text = bytes(source) <= NODE ? source : (await this.compress({ context: this.compactionView(part), source: mergeSource, part,
       historical: this.hasOriginInRange(start(part), end(part)),
+      days: this.writtenDays(part, result === undefined ? undefined : this.resultEntry(part.i)),
       ...(result === undefined ? {} : { result: cap(result, RESULT) }),
       ...(call ? { call: { i: call.i, text: cap(`tool: ${call.text}`, 4000) } } : {}) }, signal)).trim();
 

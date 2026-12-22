@@ -179,6 +179,15 @@ test('the task is the recipe\'s, with a 512-dash ruler for the size, and a merge
   assert.equal(compaction({ source: 'a\nb', part: { l: 3, i: 5 } }), merge);
 });
 
+test('the task says on which days its messages were written, so a line never carries a guessed date', () => {
+  const leaf = task({ source: 'user: hi', part: { l: 0, i: 40 }, days: [['2026-12-21', '2026-12-21']] });
+  assert.match(leaf, /written on 2026-12-21\./);
+  const merge = task({ source: '23/12 a\n28/12 b', part: { l: 3, i: 5 }, days: [['2026-12-20', '2026-12-22'], ['2026-12-24', '2026-12-24']] });
+  assert.match(merge, /first line's messages were written from 2026-12-20 to 2026-12-22; the second's, on 2026-12-24\./);
+  assert.match(merge, /leave out every day it gives to a fact, even one inside its range/);
+  assert.ok(merge.indexOf('were written') < merge.indexOf('<input>'));
+});
+
 test('an echo that replays memory or saved output is summarized as a lookup, never as an action taken now', () => {
 
   for (const source of ['echo: zoom: 116635+1|tool: shell_start {"command":"deploy-changed.ps1 -Commit d4d925a0"}', 'echo: output_read: {"ok":true}'])

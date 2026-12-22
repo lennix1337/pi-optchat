@@ -39,12 +39,17 @@ export const reasoningFor = (model: Model<Api>, level: ThinkingLevel) => {
 const RULER = '-'.repeat(NODE);
 const label = (part: Part) => `${start(part)}+${2 ** part.l}`;
 /** The recipe's compaction task. A tool result also gets the call that produced it, plus its output. */
-export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string }, targetBytes?: number) {
-  const { source, part, result, call } = input;
+export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string; days?: [string, string][] }, targetBytes?: number) {
+  const { source, part, result, call, days } = input;
 
   if (input.revise !== undefined) return `Compaction: rewrite line ${label(part)} without the closed conflicts in <closed>. Keep every other item, its kind tags,\nids, numbers and wording; drop only what cites them. Output only the line.\n<closed>\n${input.revise}\n</closed>\n`
     + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes.\n`) + `<input>\n${source}\n</input>`;
-  const sizeHint = `${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
+  const written = days?.map(([first, last]) => first === last ? `on ${first}` : `from ${first} to ${last}`);
+  const dated = !written ? '' : `${written.length === 1 ? `This message was written ${written[0]}.` : `The first line's messages were written ${written[0]}; the second's, ${written[1]}.`}
+When you say on which day something happened, use only these days. A line that covers a single day: write that day for its facts.
+A line that covers several days: leave out every day it gives to a fact, even one inside its range, because the line does not say
+which day of the range the fact belongs to. Keep dates the messages themselves mention, such as deadlines.\n`;
+  const sizeHint = `${dated}${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
   const callContext = call ? `\nThe call is in <call>: context, like <chat>.\n<call>\n${call.text}\n</call>` : '';
   if (!part.l) {
     const kind = /^(\w+): /.exec(source)?.[1];
