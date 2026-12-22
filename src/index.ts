@@ -85,6 +85,7 @@ import { registerEffectApprovals } from './authorization-hooks.ts';
 import { registerCauseClaimGuard } from './cause-claim-guard.ts';
 import { registerAttachmentGuard } from './attachment-guard.ts';
 import { registerSendClaimGuard } from './send-claim-guard.ts';
+import { lastWords, registerLook } from './look.ts';
 import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { registerPackagePiiGuard } from './package-pii-guard.ts';
 import { registerSuiteOnceGuard } from './suite-once-guard.ts';
@@ -264,6 +265,8 @@ export default function optchat(host: ExtensionAPI) {
   registerCauseClaimGuard(pi);
   registerAttachmentGuard(pi);
   registerSendClaimGuard(pi);
+  registerLook(pi, () => { const a = active; return a && { dir: a.dir, said: () => { flush(); return lastWords(a.memory.root, i => a.memory.isHidden(i)); },
+    choice: modelFor(a.config, 'compactor', main), used: message => a.usage.compression(message, 'advisor', a.sessionId) }; });
   registerPackagePiiGuard(pi);
   const grantFor = (effect: import('./autonomy.ts').Effect, allowPaid = false) => {
     const profile = active;
