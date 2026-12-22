@@ -45,9 +45,9 @@ export function withTempDir<T>(prefix: string, run: (dir: string) => T): T {
 
 /** A stand-in for Pi's extension API that records `pi.on` handlers; `fire` runs the one registered for an event. */
 export function hookedPi() {
-  const handlers = new Map<string, (event: unknown) => unknown>();
-  const pi = { on: (name: string, handler: (event: unknown) => unknown) => { handlers.set(name, handler); }, registerTool: () => {}, sendUserMessage: () => {} };
-  return { pi: pi as never, fire: (name: string, event: unknown = {}) => handlers.get(name)!(event) };
+  const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
+  const pi = { on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) => { handlers.set(name, handler); }, registerTool: () => {}, sendUserMessage: () => {} };
+  return { pi: pi as never, fire: (name: string, event: unknown = {}, ctx?: unknown) => handlers.get(name)!(event, ctx) };
 }
 
 /** Fires an ordinary successful `read` result and returns what the hooks appended to it, if anything. */
