@@ -4,6 +4,8 @@ import { Type } from 'typebox';
 import { record as isRecord } from './cache.ts';
 import { checkoutSlug, type FolderSlug } from './checkout-slug.ts';
 import { segments } from './effect-classifier.ts';
+import { FROM_SLACK } from './message-kind.ts';
+import { beforeQuotes } from './slack-policy.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
 
@@ -392,6 +394,9 @@ const NEGATION = /(?:^|[^\p{L}])(?:sem|n[ãa]o|nunca|nem|jamais|not|never|withou
 export const ORDER_GRANT_TTL_MS = 12 * 3_600_000;
 
 
+const FILE_LINE = /^- .* \[[\w.+-]+\/[\w.+-]+\]: .*$/gmu;
+const orderWords = (text: string) => beforeQuotes(text).replace(FROM_SLACK, '').replace(FILE_LINE, '');
+
 function namesAction(text: string, action: GrantAction) {
   const word = ORDER_WORDS[action];
   if (!word) return false;
@@ -411,18 +416,19 @@ const specificScope = (scope: string) => !scope.includes('*') && (/^[^/:]+\/[^/]
  * exactly the operator's message (`sourceText` reads the original) and names this action without negating it. The record
  * either grants this action or is a merge/deploy/publish order that names it, so one typed sentence ("pode fazer o merge
  * e deploy") covers each action it names. A misread "sim", a model-widened scope, or a later "não o deploy" lifts nothing.
+ * Only his own words name an action: not a message he linked, the thread he replied in, or the name of a file or channel.
  * A folder scope covers the GitHub repository its checkout's origin names (`slugOf`, read locally).
  */
 export function orderGrantFor(state: OperationalState, effect: { action: string; targets: string[] }, sourceText: (id: string) => string | undefined, now = Date.now(), slugOf: FolderSlug = checkoutSlug, allowPaid = false) {
   const action = effect.action as GrantAction, word = action === 'paid' && allowPaid ? /\b(?:paid|pay|spend|pago|pagar|gastar)\b/i : ORDER_WORDS[action];
   if (!word) return undefined;
   const found = activeGrants(state, now)
-    .filter(({ entry, grant }) => (grant.action === action || (action !== 'paid' && Object.hasOwn(ORDER_WORDS, grant.action) && word.test(entry.text)))
+    .filter(({ entry, grant }) => (grant.action === action || (action !== 'paid' && Object.hasOwn(ORDER_WORDS, grant.action) && word.test(orderWords(entry.text))))
       && effect.targets.some(t => grantCovers(grant.scope, t, slugOf)))
     .at(-1);
   if (!found?.grant.allow || !(specificScope(found.grant.scope) || (action === 'paid' && allowPaid && ['model-run', 'subagent'].includes(found.grant.scope)))) return undefined;
-  const { entry } = found, age = now - Date.parse(entry.createdAt);
-  const names = action === 'paid' && allowPaid ? entry.text.split(/[.;,!?\n]/).filter(clause => word.test(clause)).every(clause => !NEGATION.test(clause.slice(0, word.exec(clause)!.index))) && word.test(entry.text) : namesAction(entry.text, action);
+  const { entry } = found, age = now - Date.parse(entry.createdAt), said = orderWords(entry.text);
+  const names = action === 'paid' && allowPaid ? said.split(/[.;,!?\n]/).filter(clause => word.test(clause)).every(clause => !NEGATION.test(clause.slice(0, word.exec(clause)!.index))) && word.test(said) : namesAction(said, action);
   if (!(age >= 0 && age <= ORDER_GRANT_TTL_MS) || sourceText(entry.sourceMessageId) !== entry.text || !names) return undefined;
   return `operator order ${entry.sourceMessageId} (record ${entry.id}): "${entry.text.length > 160 ? `${entry.text.slice(0, 159)}\u2026` : entry.text}"`;
 }

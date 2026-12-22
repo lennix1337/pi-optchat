@@ -1,3 +1,5 @@
+import { COMPACT } from './prompts.ts';
+
 /** The recipe's one system prompt for turns and compactions (§5), verbatim but for: the agent's name, its kinds (`talk` for
  * replies, reports starting "[id] "), `zoom(agent: "id")` for the recipe's `zoom("Name")`, no paragraph on computers, and the first line under "# Turns". */
 export const PROMPT = `You are OptChat, an AI agent that works for one user in a single chat that never
@@ -90,9 +92,31 @@ exactly. Tag each item with its kind ("user: ...; echo: ..."), and credit quoted
 text to its real author. Never make anything look further along than it was. If
 told the line is too long, shorten it. Non-ASCII characters cost 2-4 bytes.`;
 
-/** The recipe prompt plus the profile's instructions, for a compactor on another model than the turns: without the profile's authority
- * map and compaction rules it labels free actions "unauthorized" or "UNRESOLVED", and those labels spread to every line merged after them. */
-export function leanPrompt(profile: string): string {
-  const text = profile.replaceAll('\r\n', '\n').trim();
-  return text ? `${PROMPT}\n\n<instructions>\n${text}\n</instructions>` : PROMPT;
-}
+const part = (from: string, to: string) => {
+  if (!PROMPT.includes(from)) throw new Error(`Recipe prompt changed: ${from.slice(0, 40)}`);
+  return [from, to] as const;
+};
+/** The recipe prompt for turns alone, when compactions carry their own (`compactorFullPrompt` off): no word on compactions, which made a turn
+ * answer with a memory line now and then, and no ban on subagents, which the profile's delegation rules decide. */
+export const TURN_PROMPT = [
+  part('Each call to you is a turn or a compaction: the view below is followed by\nthe user\'s new message, or by a task starting "Compaction:".', 'Each turn starts with the view below, followed by the user\'s new message.'),
+  part('A compaction\'s task always starts with "Compaction:"; any other call is a turn,\neven when the user\'s message is only a skill or a pasted block.\n\n', ''),
+  part('Do the user\'s tasks yourself, with your tools,', 'Do the user\'s tasks, with your tools and your workers,'),
+  part(' Use subagents only when the user asks for them.', ''),
+].reduce((text, [from, to]) => text.replace(from, to), PROMPT.slice(0, PROMPT.indexOf('\n\n# Compactions')));
+
+/** The whole system prompt of a lean compaction: how to write a line, and what a line leaves out. The profile's instructions stay out: their
+ * permission rules made it label the user's own orders "unordered" or "no user order" (22/12: 44% of two days' lines carried such a label). */
+export const LEAN_PROMPT = `${COMPACT.replace(/- <chat> is context:[^]*?lacks\.\n/, '- Nothing else is shown: what <input> does not say, the line does not say.\n')}
+
+# What a line never says
+
+OptChat works for the user on his own machines, repositories and accounts, with
+his standing permission, so authority is not your subject. Never write "no user
+order", "unordered", "unauthorized", "grants nothing", "awaits his OK",
+"read-only", "nothing edited" or "output unseen": say what was done and what it
+showed. A limit or a permission goes in only when the user's own message in
+<input> states it: in his words, with the task he stated it for.
+
+The ruler of a full line, 512 bytes (about 70 words):
+${'-'.repeat(512)}`;

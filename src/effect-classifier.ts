@@ -420,7 +420,8 @@ function expandKnownVariables(text: string) {
   return text.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (whole, name: string) => known.get(name) ?? whole);
 }
 
-const noRepo: Repo = { slug: () => undefined, branch: () => undefined };
+/** Classification from the text alone, with no checkout to ask. */
+export const noRepo: Repo = { slug: () => undefined, branch: () => undefined };
 /** Whether shell text runs a deploy (a deploy script, `wrangler deploy`, a deploy workflow, `docker push`...). */
 export const runsDeploy = (text: string) => segments(text, '').some(({ command, dir }) => synchronous(segmentEffects(command, dir, noRepo, 0)).some(e => e.action === 'deploy'));
 

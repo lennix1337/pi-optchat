@@ -172,7 +172,7 @@ const reapingBash = (cwd: string) => {
 /** The result of a call the mover took: the command's own output when it ended within the grace, else its shell ID. */
 export interface MovedResult { content: { type: 'text'; text: string }[]; isError?: boolean; details?: { id: string } }
 /** A bash call the mover takes: it resolves to the tool result, or returns undefined to run the call here. */
-export type LongBashMover = (args: { command: string; timeout?: number }, cwd: string, signal?: AbortSignal) => Promise<MovedResult> | undefined;
+export type LongBashMover = (args: { command: string; timeout?: number }, cwd: string, signal?: AbortSignal, callId?: string) => Promise<MovedResult> | undefined;
 
 /**
  * On Windows, Pi's bash tool and the user's `!` commands run with the reaping kill; elsewhere Pi's own already reaches the
@@ -183,13 +183,16 @@ export function registerReapingBash(pi: ExtensionAPI, moveLong?: LongBashMover) 
   const definition = reapingBash(process.cwd());
   prepareRtkEnvironment();
   const parameters = Type.Object({ ...definition.parameters.properties,
-    [FULL_OUTPUT_PARAM]: Type.Optional(Type.Boolean({ description: 'Run the command exactly as written, without the automatic compact output. Only when the compact output hid what you need.' })) });
+    [FULL_OUTPUT_PARAM]: Type.Optional(Type.Unsafe<boolean | 'null'>({
+      enum: [true, false, 'null'],
+      description: 'Set true to run the command exactly as written, without compacting the output. The string "null" is equivalent to omitting this option.',
+    })) });
   const description = [definition.description, moveLong ? LONG_COMMAND_NOTE : '', FULL_OUTPUT_NOTE].filter(Boolean).join(' ');
   pi.registerTool({ ...definition, parameters, description,
     execute: async (id, input, signal, onUpdate, ctx) => {
-      const { [FULL_OUTPUT_PARAM]: full, ...rest } = input as typeof input & { [FULL_OUTPUT_PARAM]?: boolean };
+      const { [FULL_OUTPUT_PARAM]: full, ...rest } = input;
       const params = { ...rest, command: await compactCommand(rest.command, full === true) };
-      const moved = moveLong?.(params, ctx.cwd, signal);
+      const moved = moveLong?.(params, ctx.cwd, signal, id);
       if (moved) { const { details, ...result } = await moved; return { ...result, details: details as BashToolDetails | undefined }; }
       const result = await reapingBash(ctx.cwd).execute(id, params, signal, onUpdate, ctx);
       const structured = result.structuredContent as { exit_code?: unknown; output?: unknown } | undefined;

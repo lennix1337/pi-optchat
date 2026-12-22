@@ -39,13 +39,15 @@ export interface CommandState {
   wakeRefusals?(ts: string): string;
   /** What happened since the operator's last message, from the profile's records. */
   recap?(): string;
+  /** The sales now, as the mission's `Brief` command prints them; absent when the mission has none. */
+  sales?(): Promise<string>;
   /** Starts remote OAuth re-authentication for an account (without a model turn). */
   login?(arg: string): CommandResult | Promise<CommandResult>;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
 export type CommandResult = { text: string; choices?: readonly string[]; confirm?: { summary: string; apply: () => Promise<string> } };
-export interface RemoteCommand { name: string; aliases: readonly string[]; summary: string; run(state: CommandState, arg: string): CommandResult | Promise<CommandResult> }
+export interface RemoteCommand { name: string; aliases: readonly string[]; summary: string; available?(state: CommandState): boolean; run(state: CommandState, arg: string): CommandResult | Promise<CommandResult> }
 
 const refName = (m: ModelRef) => `${m.provider}/${m.id}`;
 
@@ -114,6 +116,7 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     name: 'parar', aliases: ['pare', 'stop'], summary: 'interrompe o trabalho em andamento (como Esc no terminal)',
     run: state => ({ text: !state.abort ? 'Não consigo parar daqui nesta sessão.' : state.abort() ? '\u23f9 Parei o trabalho em andamento. Mande a próxima instrução quando quiser.' : 'Nada rodando agora; não havia o que parar.' }),
   },
+  { name: 'vendas', aliases: ['anuncios', 'anúncios'], summary: 'vendas e anúncios agora', available: state => !!state.sales, run: async state => ({ text: await state.sales!() }) },
   { name: 'cota', aliases: ['cotas', 'quota'], summary: 'cota de cada conta (leitura em cache)', run: state => ({ text: ['*Cota* (leitura em cache):', ...quotaLines(state)].join('\n') }) },
   {
     name: 'modelo', aliases: ['model'], summary: 'modelo em uso; *modelo sonnet* troca (outra conta pede aprovação)',
@@ -143,22 +146,26 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   },
   {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
-    run: () => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
+    run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
 const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login']);
 
+const SALES_QUESTION = /^(?:jarvis[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
+const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
+
 /**
  * The command a whole message names (`status`, `/cota`, `Jarvis modelo`, `modelo sonnet`, `login claude 2`), or undefined
- * for anything else. A question (`status?`) or a sentence stays a message to the agent.
+ * for anything else. A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
+ * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
-export function remoteCommand(text: string): { command: RemoteCommand; arg: string } | undefined {
-  const match = /^\s*(?:jarvis[\s,:]+)?[/!]?([a-zçã]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
-  const word = match?.[1]?.toLowerCase(), arg = match?.[2] ?? '';
+export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
+  const match = /^\s*(?:jarvis[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
+  const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
-  if (!command || (arg && !TAKES_ARG.has(command.name))) return undefined;
+  if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
   if (/\s/.test(arg) && command.name !== 'login') return undefined;
   return { command, arg };
 }

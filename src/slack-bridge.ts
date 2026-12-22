@@ -1,10 +1,11 @@
 import { slackMemoryKey, type UndoCommand } from './memory-undo.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, jobIdsOf, kindOf, type MessageKind } from './message-kind.ts';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { shellDigest } from './shell-digest.ts';
+import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
 import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
@@ -17,6 +18,7 @@ import { readDay, recordRun, renderDay } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
 import { codexHomeLoginReader, type CodexLogins } from './codex-home-login.ts';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { missionBrief } from './mission-brief.ts';
 import { failoverReader, homeStatus, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
@@ -57,6 +59,8 @@ export const SLACK_PREFIX = '[Slack] ';
 
 const slackPrefix = (channel: string | null) => channel ? `[Slack #${channel}] ` : SLACK_PREFIX;
 export type SlackOwner = { dir: string; name: string; bot?: boolean };
+export type RunAbortCause = 'context-over-budget-missing-summaries';
+const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 
@@ -228,14 +232,39 @@ export function wakeChannel(messages: readonly AgentMessage[]): string | null | 
   return projectOf(...delivering.map(call => JSON.stringify(call.arguments))) ?? null;
 }
 
-export function finalText(messages: readonly AgentMessage[]): string {
+function rawFinalText(messages: readonly AgentMessage[]): string {
   const last = [...messages].reverse().find(m => m.role === 'assistant');
-  return last ? withoutCompactionBlocks(textContent(last.content, false)) : '';
+  return last ? textContent(last.content, false) : '';
+}
+
+export function finalText(messages: readonly AgentMessage[]): string {
+  return withoutCompactionBlocks(rawFinalText(messages));
+}
+
+/** The final reply was written as a memory line: finalText drops it, so the run needs a rewrite, not an empty answer. */
+export function memoryShapedFinal(messages: readonly AgentMessage[]): boolean {
+  const raw = rawFinalText(messages).trim();
+  return raw !== '' && finalText(messages) === '' && memoryShapedReply(raw);
 }
 
 
-function failure(messages: readonly AgentMessage[]): string {
+/** external: ~/.pi/agent/bin/pi-restart.js touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
+export const SELF_RESTART_DIR = 'self-restart';
+const SELF_RESTART_FRESH_MS = 2 * 60_000;
+const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua daqui.';
+
+export function selfRestartPending(agentDir: string, pid: number, now: number): boolean {
+  try {
+    const age = now - Math.floor(statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs);
+    return age >= 0 && age < SELF_RESTART_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+function failure(messages: readonly AgentMessage[], restarting = false): string {
   const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
+  if (last?.stopReason === 'aborted' && restarting) return RESTARTING;
   return last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `⚠️ A execução parou sem resposta (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
 }
 
@@ -324,6 +353,10 @@ export class SlackBridge {
     taskThreadAfterMs?: () => number | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
+    /** No turn runs now. The run itself may still be open: a wake that waits for a worker or a shell. */
+    idle: () => boolean;
+    /** True while pi-restart.js is stopping this Pi: the abort it causes is that restart. */
+    restarting?: () => boolean;
     /** When the heartbeat next checks for a wake, if armed. */
     nextWake: () => number | undefined;
     /** Notifies listeners when an inbound operator message is recorded, so timers can adjust without polling. */
@@ -349,7 +382,7 @@ export class SlackBridge {
   constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'>, private readonly owner: () => SlackOwner | undefined,
     options: Partial<SlackBridge['options']> = {}) {
     this.options = { intervalMs: 3000, waitMs: LONG_POLL_MS, heldMs: HELD_MS, now: Date.now, request: defaultRequest, warn: () => {}, sent: () => {}, schedule: (run, ms) => { setTimeout(run, ms).unref?.(); }, wordBudgets: {}, items: () => NO_WORK, accepting: () => true, model: () => undefined, failover: failoverReader(QUOTA_FILE),
-      models: () => [], select: async () => false, abort: () => false, nextWake: () => undefined, transcribe: transcribeAudio, ...options };
+      models: () => [], select: async () => false, abort: () => false, idle: () => false, nextWake: () => undefined, transcribe: transcribeAudio, ...options };
   }
 
   /**
@@ -384,6 +417,9 @@ export class SlackBridge {
     this.cancelTaskThread();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
+  /** The current run answers only machine notices on a Pi nobody watches: its final text goes to no one. */
+  get unread(): boolean { return this.machineOnly === true && !this.answering && !this.waking && !!this.options.everyAnswer?.(); }
+  private get midTurn(): boolean { return this.running && !this.options.idle(); }
   runStarted(continuing = false): void { if (!continuing || !this.running) { clearTimeout(this.workTimer); this.workTimer = undefined; if (this.running) this.work = undefined; this.touched = []; } this.running = true; }
   /** What waits for the operator (approvals, items blocked on him); shown on the App Home, working or free. */
   setWaiting(read: () => readonly (string | WaitingItem)[]): void { this.waiting = read; }
@@ -526,7 +562,7 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = channel ? undefined : remoteCommand(m.text);
+        const command = channel ? undefined : remoteCommand(m.text, this.commandState());
         if (!channel && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
@@ -559,7 +595,8 @@ export class SlackBridge {
         }
         if (id) this.react(owner, id, m.ts, SEEN);
         const extras = await this.enrich(owner, m, id);
-        const text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.running ? MID_RUN : ''}`;
+        if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+        const text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
         this.threads.set(text, { ...this.inboundOrigin(m, channel, id), promptText: text });
         this.pi.sendUserMessage(text, { deliverAs: 'steer' });
         atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
@@ -574,7 +611,7 @@ export class SlackBridge {
 
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
     const thread = typeof m.thread === 'string' ? m.thread : null;
-    const startsTask = !this.running && !channel && !thread && id?.startsWith('D') && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
+    const startsTask = !this.midTurn && !channel && !thread && id?.startsWith('D') && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
     return { thread, channel, ...(id ? { id, ts: m.ts } : {}), ...(startsTask ? { startText: m.text } : {}) };
   }
 
@@ -636,6 +673,8 @@ export class SlackBridge {
   /** The operator's App Home in Slack shows what the assistant is doing right now. Never blocks. */
   /** Republishes the Home as it stands (a new or settled approval changes its buttons). */
   private refreshHome(): void { if (this.homeText) this.home(this.homeText); }
+
+  modelSelected(): void { this.home(this.homeText || this.activity); }
 
   private home(text: string): void {
     if (this.owner()?.bot) return;
@@ -704,7 +743,9 @@ export class SlackBridge {
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
   commandState(): CommandState {
     const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin } = this.options;
+    const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused,
+      ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
@@ -830,8 +871,8 @@ export class SlackBridge {
     if ((kind !== 'worker' && kind !== 'shell') || !this.options.mirrorJobs?.() || this.mirrored.has(text)) return;
     this.mirrored.add(text);
     if (this.mirrored.size > REPORTS_KEPT) this.mirrored.delete(this.mirrored.values().next().value!);
-    const body = text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text;
-    void this.publish(`\u{1F916} ${body}`, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
+    const body = kind === 'shell' ? shellDigest(text) : `\u{1F916} ${text.length > MIRROR_CHARS ? `${text.slice(0, MIRROR_CHARS)}\n… (cortado)` : text}`;
+    void this.publish(body, null, null).catch(error => this.options.warn(`Job report not mirrored to Slack: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /** Called for every user message of a run; a `[Slack]` one makes this run answer where it came from. */
@@ -973,8 +1014,8 @@ export class SlackBridge {
     }
   }
 
-  async answerDuringHold(): Promise<void> {
-    const answering = this.answering, text = this.replied;
+  async answerDuringHold(abortCause?: RunAbortCause): Promise<void> {
+    const answering = this.answering, text = abortCause === 'context-over-budget-missing-summaries' ? CONTEXT_ABORT : this.replied;
     if (!answering || !text) return;
     this.cancelTaskThread();
     this.answering = undefined; this.claimed = this.taskOrigin = this.slackStarted = undefined; this.foreignEnd = false; this.replied = ''; this.delivered = ''; this.sentToOrigin = '';
@@ -1000,7 +1041,7 @@ export class SlackBridge {
    * `quiet`: a wake that delivered nothing (heartbeat-report silentWake): its effects reach the wake log, its text reaches nobody; an `unverified` warning still does.
    * `wake`: the host's heartbeat says this run is a wake, also when its opener is not the wake prompt (the continuation after a self-reload).
    */
-  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true, wake = false): Promise<void> {
+  async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true, wake = false, abortCause?: RunAbortCause): Promise<void> {
     const handoffTurn = this.finishHandoff(messages, settledCleanly);
     const answering = this.answering, waking = this.waking || wake, delivered = this.delivered, sentToOrigin = this.sentToOrigin, whatsapp = this.whatsapp, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
@@ -1017,7 +1058,7 @@ export class SlackBridge {
     const last = hushed ? '' : unverified ? `${unverified}${finalText(messages) ? `\n\n${finalText(messages)}` : ''}` : finalText(messages);
     this.home(`\u2705 *Livre* desde ${clock(this.options.now())}${steps ? ` · último trabalho: ${steps} passo${steps === 1 ? '' : 's'}` : ''}${last ? `\n\u00daltima resposta: ${replyLead(last)}` : ''}`);
     if (answering) {
-
+      if (abortCause === 'context-over-budget-missing-summaries') { await this.answer(answering, CONTEXT_ABORT, true); return; }
       if (last && (last === delivered || sameAnswer(sentToOrigin, last))) return;
       let reply = last;
       if (!reply) {
@@ -1033,11 +1074,12 @@ export class SlackBridge {
           reply = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      await this.answer(answering, reply || failure(messages) || EMPTY_RUN, true);
+      const fallback = failure(messages, this.options.restarting?.()) || (machineOnly ? '' : EMPTY_RUN);
+      if (reply || fallback) await this.answer(answering, reply || fallback, true);
       return;
     }
     if (!waking) {
-      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages) : last || failure(messages);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? failure(messages, this.options.restarting?.()) : last || failure(messages, this.options.restarting?.());
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1269,7 +1311,7 @@ export class SlackBridge {
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
   options: { request?: Request; accepting?: () => boolean; nextWake?: () => number | undefined; items?: () => HomeWork; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
-  let abort: () => boolean = () => false;
+  let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
   const named = (m: { provider: string; id: string } | undefined) => m ? `${m.provider}/${m.id}` : undefined;
@@ -1282,7 +1324,8 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     onBackgroundComplete: event => { void bridge.handleBackgroundLogin(event); },
   });
   const bridge = new SlackBridge(pi, owner, {
-    warn: text => warn(text), sent, model: () => model, abort: () => abort(),
+    warn: text => warn(text), sent, model: () => model, abort: () => abort(), idle: () => idle(),
+    restarting: () => selfRestartPending(getAgentDir(), process.pid, Date.now()),
     thinking: () => selected ? { level: pi.getThinkingLevel(), levels: getSupportedThinkingLevels(selected) } : undefined,
 
     setThinking: level => { pi.setThinkingLevel(level as never); return pi.getThinkingLevel(); },
@@ -1296,6 +1339,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   let unsubInvalidated: (() => void) | undefined;
   pi.on('session_start', (_event, ctx) => {
     abort = () => { if (ctx.isIdle()) return false; ctx.abort(); return true; };
+    idle = () => ctx.isIdle();
     warn = text => ctx.ui.notify(text, 'warning');
     model = named(ctx.model); selected = ctx.model; registry = ctx.modelRegistry as typeof registry;
     unsubInvalidated?.();
@@ -1306,7 +1350,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     bridge.start();
   });
 
-  pi.on('model_select', event => { model = named(event.model); selected = event.model; });
+  pi.on('model_select', event => { model = named(event.model); selected = event.model; bridge.modelSelected(); });
   pi.on('session_shutdown', () => { unsubInvalidated?.(); unsubInvalidated = undefined; if (ownsLogin) remoteLogin.stop(); bridge.stop(); });
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);
@@ -1326,7 +1370,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
       channel: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,79}$', description: 'Project channel name without #, or dm; omit to follow the work.' })),
       files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 4, description: 'Absolute paths of generated files (in /tmp, ~/projetos, ~/scratch, ~/Downloads or ~/Documents) (pictures, PDF, Markdown, CSV, ZIP...; 50 MB each; credential files and texts holding secrets are refused) to attach under the message.' })),
       choices: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 75 }), { minItems: 2, maxItems: 5, description: 'One-tap answer buttons under the message (2-5 short labels, the recommended one first; a denial such as "N\u00e3o" or "Parar" shows in red). The tap comes back as his reply. Use when you ask him to pick.' })),
-      topic: Type.Optional(Type.String({ pattern: '^[\\w.#:/-]{1,80}$', description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
+      topic: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {
       const { channel } = await bridge.report(params.text, params.channel, params.topic, params.files, params.choices);

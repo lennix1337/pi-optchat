@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ShellJobs, adoptShells, alertReport, endNoticeWanted, handOffShells, readShell, registerShells, runningShells, shellReport, shellTitle, type ShellJob } from '../src/shells.ts';
+import { ShellJobs, adoptShells, alertReport, endNoticeWanted, handOffShells, longCommandMover, readShell, registerShells, runningShells, shellReport, shellTitle, type ShellJob } from '../src/shells.ts';
 import { OutputAlerts, alertLabel, alertPattern, type ShellAlert } from '../src/shell-alerts.ts';
 import { Check } from 'typebox/value';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -630,4 +630,15 @@ test('an exit 0 whose rc was appended to the work\'s log is read from that log',
   assert.match(ok, /rc=0 \(read from .*job\.log\)/);
   assert.doesNotMatch(ok, /not proven/);
   assert.doesNotMatch(shellReport({ ...job, command: 'node work.mjs > /nonexistent/x.log; echo rc=$? >> /nonexistent/x.log' }), /read from/, 'an unreadable log adds nothing');
+});
+
+test('a moved command is titled as it was asked, and runs as other extensions left it', async () => {
+  const jobs = new ShellJobs(), handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+  registerShells({ on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); }, registerTool() {} } as unknown as ExtensionAPI, jobs);
+  const asked = 'echo "$PROBE"';
+  handlers.get('tool_execution_start')?.({ toolCallId: 'call', toolName: 'bash', args: { command: asked } }, { cwd: process.cwd() });
+  await longCommandMover(jobs, {})({ command: `export PROBE=injected; ${asked}`, timeout: 300 }, process.cwd(), undefined, 'call');
+  const moved = jobs.list().find(job => job.id !== 'call')!;
+  assert.equal(shellTitle(moved), asked);
+  assert.match(moved.output, /injected/);
 });
