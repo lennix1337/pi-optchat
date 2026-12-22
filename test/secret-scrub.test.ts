@@ -111,7 +111,7 @@ test('FileStore.append scrubs echo entries directly', async () => {
   });
 });
 
-test('Crew scrubs specialist memory writes, proposals, and worker run digests', async () => {
+test('Crew scrubs memory writes, a specialist\'s own included, its turn entries and worker run digests', async () => {
   await withTempDir(async dir => {
     writeAreas(dir);
     const crew = new Crew(join(dir, 'crew'));
@@ -120,16 +120,12 @@ test('Crew scrubs specialist memory writes, proposals, and worker run digests', 
     const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
     const commit = 'a3f5b8c9d1e2f4a6b7c8d9e0f1a2b3c4d5e6f7a8';
 
-    crew.propose('harness', 'run-1', `Keep ${sk} out; commit ${commit}`);
-    const pendingRaw = readFileSync(join(crew.dir, 'pending.json'), 'utf8');
-    assert.doesNotMatch(pendingRaw, new RegExp(sk));
-    assert.match(pendingRaw, /\[segredo:api_key\]/);
-    assert.match(pendingRaw, new RegExp(commit));
-
     crew.write('harness', 'memory', `AWS=${akia}\nCommit=${commit}\n`);
+    crew.learn('harness', [], `- key: ${sk}`);
     const memoryMd = readFileSync(join(crew.dir, 'harness', 'memory.md'), 'utf8');
     assert.doesNotMatch(memoryMd, new RegExp(akia));
-    assert.match(memoryMd, /\[segredo:aws\]/);
+    assert.doesNotMatch(memoryMd, new RegExp(sk));
+    assert.match(memoryMd, /\[segredo:aws\][\s\S]*\[segredo:api_key\]/);
     assert.match(memoryMd, new RegExp(commit));
 
     crew.record({

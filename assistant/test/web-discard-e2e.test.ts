@@ -115,7 +115,7 @@ test('real browser against the real service: Descartar cancels the original requ
     const reloadWithMarker = async (id: string, title: string) => {
       await evaluate(`localStorage.setItem(${JSON.stringify(pendingKey)}, ${JSON.stringify(JSON.stringify({ requestId: id, action: 'create', path: '/web/api/tasks', payload: { channelId: 'Pessoal', title } }))})`);
       await send('Page.reload');
-      await waitFor('!document.querySelector("#workspace").hidden');
+      await waitFor('document.querySelector("#workspace")?.hidden === false');
     };
     const mismatchId = crypto.randomUUID();
     assert.equal(await savedRequest(mismatchId, 'Título gravado'), 200);

@@ -805,7 +805,7 @@ test('a worker\'s branch shipped with crew accept is an effect of the wake: #wak
   const accept = (id: string) => ({ role: 'assistant', content: [{ type: 'toolCall', id, name: 'crew', arguments: ACCEPT_CALL }] });
   const logged = (toolCallId: string, answer: { text: string; isError: boolean }) => ({ role: 'toolResult', toolCallId, isError: answer.isError, content: [{ type: 'text', text: answer.text }] });
 
-  const accepted = await acceptResult(SHIPPED, '- lição do worker\nPR: https://github.com/acme/app/pull/41');
+  const accepted = await acceptResult(SHIPPED);
   const failed = await acceptResult(FAILED), uncertain = await acceptResult(UNCERTAIN);
   assert.deepEqual([accepted.isError, failed.isError, uncertain.isError], [false, true, false]);
   assert.match(failed.text, /ship failed \(exit 1\): gh recusou\nPR: https:\/\/github\.com\/acme\/app\/pull\/7$/, 'the error itself has a second line shaped like the PR line');
