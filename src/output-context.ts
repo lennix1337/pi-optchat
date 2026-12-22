@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { OutputStore } from './output-store.ts';
 import { previewOutput } from './output-preview.ts';
 import type { OutputQuery } from './output-query.ts';
+import { FULL_OUTPUT_PARAM } from './rtk.ts';
 
 const MIN_BYTES = 8192;
 const REPORT_TOOLS = new Set(['mcp__google_analytics__run_report', 'mcp__google_analytics__run_realtime_report']);
@@ -45,6 +46,11 @@ function eligibleText(message: ToolResult, shell: boolean) {
   return part?.type === 'text' ? part : undefined;
 }
 
+function fullOutputCalls(messages: readonly AgentMessage[]): Set<string> {
+  return new Set(messages.flatMap(message => message.role !== 'assistant' ? [] : message.content.flatMap(part =>
+    part.type === 'toolCall' && part.name === 'bash' && part.arguments[FULL_OUTPUT_PARAM] === true ? [part.id] : [])));
+}
+
 function prepareOutput(message: AgentMessage): PreparedOutput | undefined {
   if (message.role !== 'toolResult') return;
   const shell = ['bash', 'powershell'].includes(message.toolName);
@@ -73,8 +79,10 @@ export class OutputContext {
   constructor(readonly store: OutputStore) {}
   stats() { return { ...this.totals }; }
   project(messages: readonly AgentMessage[]): AgentMessage[] {
+    const whole = fullOutputCalls(messages);
     return this.store.inBurst(() => messages.map(message => {
       if (this.unchanged.has(message)) return message;
+      if (message.role === 'toolResult' && whole.has(message.toolCallId)) { this.unchanged.add(message); return message; }
       const cached = this.cached.get(message);
       if (cached && cached.expires > this.store.now()) return cached.message;
       try {
