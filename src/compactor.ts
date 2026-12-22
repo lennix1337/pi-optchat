@@ -46,9 +46,9 @@ export function task(input: { source: string; part: Part; result?: string; call?
     + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes.\n`) + `<input>\n${source}\n</input>`;
   const written = days?.map(([first, last]) => first === last ? `on ${first}` : `from ${first} to ${last}`);
   const dated = !written ? '' : `${written.length === 1 ? `This message was written ${written[0]}.` : `The first line's messages were written ${written[0]}; the second's, ${written[1]}.`}
-When you say on which day something happened, use only these days. A day outside them that a line gives to its messages is wrong:
-write the line's own day when it has just one, else leave the day out. Never guess which day of a range a fact belongs to.
-Keep dates the messages themselves mention, such as deadlines.\n`;
+When you say on which day something happened, use only these days. A line that covers a single day: write that day for its facts.
+A line that covers several days: leave out every day it gives to a fact, even one inside its range, because the line does not say
+which day of the range the fact belongs to. Keep dates the messages themselves mention, such as deadlines.\n`;
   const sizeHint = `${dated}${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
   const callContext = call ? `\nThe call is in <call>: context, like <chat>.\n<call>\n${call.text}\n</call>` : '';
   if (!part.l) {

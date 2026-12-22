@@ -184,7 +184,7 @@ test('the task says on which days its messages were written, so a line never car
   assert.match(leaf, /written on 2026-12-21\./);
   const merge = task({ source: '23/12 a\n28/12 b', part: { l: 3, i: 5 }, days: [['2026-12-20', '2026-12-22'], ['2026-12-24', '2026-12-24']] });
   assert.match(merge, /first line's messages were written from 2026-12-20 to 2026-12-22; the second's, on 2026-12-24\./);
-  assert.match(merge, /Never guess which day of a range/);
+  assert.match(merge, /leave out every day it gives to a fact, even one inside its range/);
   assert.ok(merge.indexOf('were written') < merge.indexOf('<input>'));
 });
 
