@@ -33,7 +33,7 @@ test('crew edit replaces one unique text, deletes a whole line with an empty new
 });
 
 test('crew edit refuses a missing or repeated oldText, an overlap and an empty call, and writes nothing', async () => {
-  const { crew, edit, run, done } = setup('- a: x\n- b: x\n- c: y');
+  const { crew, edit, done } = setup('- a: x\n- b: x\n- c: y');
   const before = crew.read('harness', 'memory');
   try {
     assert.match(await refused(edit([{ oldText: 'nowhere', newText: 'z' }])), /edit 1: oldText not found.*Nothing was written/s);
@@ -41,7 +41,6 @@ test('crew edit refuses a missing or repeated oldText, an overlap and an empty c
     assert.match(await refused(edit([{ oldText: '', newText: 'z' }])), /edit 1: oldText is empty/);
     assert.match(await refused(edit([{ oldText: '- a: x\n- b', newText: 'q' }, { oldText: 'b: x', newText: 'r' }])), /edit 2: overlaps edit 1/);
     assert.match(await refused(edit([])), /edit needs edits or append/);
-    assert.match(await refused(run({ action: 'edit', project: 'harness', part: 'proposals', edits: [{ oldText: 'a', newText: 'b' }] })), /read-only/);
     assert.equal(crew.read('harness', 'memory'), before, 'a refused edit leaves the memory untouched');
   } finally { done(); }
 });

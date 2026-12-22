@@ -39,7 +39,7 @@ test('spawn accepts a worker kind and a project specialist', () => {
   assert.match(JSON.stringify(tools.get('spawn')!.parameters), /Explicit model as provider\/model/, 'the schema documents it');
   const mcpOpt = { tasks: [{ task: 'not launched', kind: 'plan', mcp: true }, { task: 'not launched', kind: 'code', mcp: false }] };
   assert.deepEqual(validate(tools.get('spawn')!, mcpOpt), mcpOpt, 'a task may opt in/out of external MCP servers');
-  const crewCall = { action: 'read', project: 'lolidle-save-editor', part: 'proposals' };
+  const crewCall = { action: 'read', project: 'lolidle-save-editor', part: 'memory' };
   assert.deepEqual(validate(tools.get('crew')!, crewCall), crewCall);
   const linked = { action: 'add', text: 'fixture', source: 'latest', links: { prs: ['o/r#1'], runs: ['abcd1234'], reload: true, next: 'verify' } };
   assert.deepEqual(validate(tools.get('commitments')!, linked), linked, 'commitments accept event links');
@@ -49,8 +49,6 @@ test('spawn accepts a worker kind and a project specialist', () => {
   const editCall = { action: 'edit', project: 'harness', part: 'memory', edits: [{ oldText: 'old line', newText: '' }, { oldText: 'x', newText: 'y' }], append: '- new line' };
   assert.deepEqual(validate(tools.get('crew')!, editCall), editCall, 'edit takes replacements and an optional appended line');
   assert.throws(() => validate(tools.get('crew')!, { ...editCall, edits: [{ oldText: 'x' }] }), /newText/, 'a replacement names both texts');
-  const auditCall = { action: 'audit', project: 'harness' };
-  assert.deepEqual(validate(tools.get('crew')!, auditCall), auditCall);
   for (const call of [{ action: 'view', project: 'harness' }, { action: 'zoom', project: 'harness', id: 0, n: 2, findText: 'fixture' }]) {
     assert.deepEqual(validate(tools.get('crew')!, call), call);
     assert.throws(() => validate(tools.get('crew')!, { ...call, misspelled_option: true }), /misspelled_option/);
@@ -101,6 +99,7 @@ test('parent and child delegation share strict schemas, including nested task di
     ['spawn', childToolSchemas.spawn, { tasks: [{ task: 'not launched', kind: 'plan', project: 'harness', peer: 'abcd1234' }] }],
     ['specialist_memory', childToolSchemas.specialistMemory, { id: 0, n: 2, findText: 'fixture', offset: 0, limit: 100 }],
     ['specialist_memory', childToolSchemas.specialistMemory, { run: 'abcd1234', offset: 0 }],
+    ['specialist_memory', childToolSchemas.specialistMemory, { append: '- a fact', edits: [{ oldText: 'old line', newText: '' }] }],
   ] as const) {
     const tool = { name, parameters };
     assert.deepEqual(validate(tool, args), args);

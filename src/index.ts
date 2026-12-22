@@ -12,7 +12,7 @@ import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, 
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
 import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
 import { homeShell, workerHome } from './home-dashboard.ts';
-import { registerWorkTracker } from './work-tracker.ts';
+import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { registerSkillStocktake } from './skill-stocktake.ts';
@@ -415,6 +415,8 @@ export default function optchat(host: ExtensionAPI) {
   let wakeWorkerTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeWorkerContext: ExtensionContext | undefined;
   let heldWakeMessages: AgentMessage[] = [];
+  /** The operator's message that opened the turn; a turn sent back to check its claims keeps it. */
+  let operatorOrder: string | undefined;
   const clearWakeWorkers = () => {
     if (wakeWorkerTimer) clearTimeout(wakeWorkerTimer);
     wakeWorkerTimer = undefined; wakeWorkerContext = undefined; wakeWorkers.clear(); heldWakeMessages = [];
@@ -701,8 +703,8 @@ export default function optchat(host: ExtensionAPI) {
         const dream = briefDream(ctx);
         const runs = lastRunsOf(profile.children.runs(), Date.now()), areas = profile.crew.areas();
         const handed = (signal: Signal) => { const specialist = areaNamed(areas, signal.project)?.slug; return { ...signal, specialist, lastRun: specialist && runs[specialist]?.id }; };
-        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), [], [], beat.signals.map(handed))
-          : profile.config.managerMode ? crewWakeNote(profile.crew.missions(), profile.crew.auditReasons(), profile.crew.pendingCounts()) : '';
+        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), beat.signals.map(handed))
+          : profile.config.managerMode ? crewWakeNote(profile.crew.missions()) : '';
         const instructions = profile.config.heartbeatInstructions;
         const shadow = beat.staged ? shadowWakeNote(beat.staged) : undefined;
         const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
@@ -1226,6 +1228,8 @@ export default function optchat(host: ExtensionAPI) {
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
       : heartbeat?.waking || reports.some(r => r.fromWake && r.text === opening) ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
+    if (seen.source === 'terminal' || seen.source === 'slack') operatorOrder = opening;
+    else if (!heldWakeMessages.length) operatorOrder = undefined;
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;
@@ -1603,6 +1607,8 @@ export default function optchat(host: ExtensionAPI) {
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false; questions.runEnded();
+      if (operatorOrder !== undefined && settledCleanly && !wake && active?.config.managerMode)
+        try { active.crew.recordTurn(messages, classify(operatorOrder).title, finalText(messages)); } catch (error) { ctx.ui.notify(`Could not add this turn to its area's history: ${errorText(error)}`, 'warning'); }
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
