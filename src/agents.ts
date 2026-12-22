@@ -703,7 +703,7 @@ export class Children {
 
     const parked = [...this.history.records.values()].filter(info => info.parked && info.id !== except);
     for (const info of [...[...this.running.values()].map(live => live.info), ...[...this.resuming].filter(id => id !== except).flatMap(id => this.history.records.get(id) ?? []), ...parked]) {
-      const top = info.kind && !info.patrol && (WRITER_KINDS as readonly string[]).includes(info.kind) ? repoRoot(info.cwd) : undefined;
+      const top = info.kind && !info.patrol && existsSync(info.cwd) && (WRITER_KINDS as readonly string[]).includes(info.kind) ? repoRoot(info.cwd) : undefined;
       if (top) holders.set(top.toLowerCase(), `worker ${info.id}`);
     }
     for (const task of tasks) {
