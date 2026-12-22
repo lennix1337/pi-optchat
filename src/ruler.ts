@@ -20,7 +20,7 @@ export function createRuler({ profile, account, calls, history, from, now }: { p
     const spent = account && pointsBetween(calls, account, at, at + DAY_MS);
     days.set(dayOf(at), { conversa: 0, automaticos: spent?.other ?? 0, memoria: spent?.compactor ?? 0, workers: spent?.subagent ?? 0, medidor: 0, mensagens: 0, ...noFriction(), turnos: 0, uteis: 0 });
   }
-  if (account) for (const i of intervalsOf(history.filter(row => row.provider === account.provider), 'w7d')) { const day = on(i.to); if (day) day.medidor += i.points; }
+  if (account) for (const i of intervalsOf(history.filter(row => row.provider === account?.provider), 'w7d')) { const day = on(i.to); if (day) day.medidor += i.points; }
   return {
     days,
     /** Adds one session file of the profile, whole and in order; an entry that a fork copied is counted once. */
@@ -39,10 +39,11 @@ export function createRuler({ profile, account, calls, history, from, now }: { p
         seen.add(key);
         if (event.message?.role === 'assistant') {
           current.calls++;
-          const call = account && toCall({ ...event.message, date: event.timestamp, role: 'main' }, NO_RATES);
-          if (call && call.provider === account.provider) day[automatic ? 'automaticos' : 'conversa'] += weightedOf(call) / account.tokensPerPoint!;
+          if (!account) continue;
+          const call = toCall({ ...event.message, date: event.timestamp, role: 'main' }, NO_RATES);
+          if (call?.provider === account.provider) day[automatic ? 'automaticos' : 'conversa'] += weightedOf(call) / account.tokensPerPoint!;
         } else if (event.message?.role === 'user') {
-          const words = typedWords(textOf(event.message.content as SessionEvent['content']));
+          const words = typedWords(textOf(event.message.content));
           if (!words) continue;
           day.mensagens++;
           const cause = frictionOf(words);

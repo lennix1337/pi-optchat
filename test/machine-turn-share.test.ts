@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTrigger, tallySession, turnOwner } from '../src/machine-turn-share.ts';
+import { classifyTrigger, tallySession, turnOwner, type SessionEvent } from '../src/machine-turn-share.ts';
 
 test('classifies user and custom messages, with heartbeat before machine type', () => {
   for (const text of ['[gitwatch] PR', '[optchat-reload-resume] go', '[shell 1] done', '[OptChat claim check] hi']) {
@@ -50,7 +50,7 @@ test('counts machine turns after the cut for every model, so a move to another m
 const says = (content: string) => ({ type: 'message', message: { role: 'user', content } });
 const notice = (content: string) => ({ type: 'custom_message', customType: 'optchat-report', content });
 const answers = (stopReason: string) => ({ type: 'message', message: { role: 'assistant', stopReason } });
-const owners = (events: object[]) => { const track = turnOwner(); return events.map(e => track(e)).filter((_, i) => (events[i] as { message?: { role?: string } }).message?.role === 'assistant').map(({ owner, turn }) => `${turn} ${owner}`); };
+const owners = (events: SessionEvent[]) => { const track = turnOwner(); return events.flatMap(e => { const { owner, turn } = track(e); return e.message?.role === 'assistant' ? [`${turn} ${owner}`] : []; }); };
 
 test('the message that opens a turn owns it: a notice in the middle changes nothing, and his own message takes the rest', () => {
   assert.deepEqual(owners([says('[Slack] arruma o site'), answers('toolUse'), notice('[shell 7] done'), answers('toolUse'), answers('stop'), notice('[shell 8] done'), answers('stop')]),

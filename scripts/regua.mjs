@@ -21,7 +21,7 @@ const updated = await updateUsageAggregate({ dir, now, write: false }), economy 
 const account = economy.accounts.find(a => a.provider === economy.points?.provider);
 const ruler = createRuler({ profile: selectedProfile(), account, calls: updated ? aggregateCalls(updated.aggregate) : [], history: readQuotaHistory(dir), from, now });
 
-/** The file line by line from its bytes: a session can be longer than the longest string. */
+// external: V8 strings hold about 512 MB, less than a long session, so each line is decoded on its own.
 function* events(file) {
   const bytes = readFileSync(file);
   for (let start = 0, end; start < bytes.length; start = end + 1) {

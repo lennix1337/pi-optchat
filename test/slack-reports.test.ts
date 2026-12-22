@@ -169,8 +169,8 @@ test('morning DM reports wakes without delivery across sessions only for a compl
   const dir = temp(), sessionsDir = join(dir, 'sessions');
   const now = new Date(2026, 9, 29, 7, 1).getTime();
   const heartbeat = { type: 'custom_message', timestamp: new Date(now - 1000).toISOString(), content: '[OptChat heartbeat] check' };
-  const delivery = { type: 'message', timestamp: new Date(now - 500).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', name: 'spawn', arguments: {} }] } };
-  const jsonl = (...events: object[]) => events.map(e => JSON.stringify(e)).join('\n');
+  const delivery = [{ role: 'assistant', content: [{ type: 'toolCall', id: '1', name: 'bash', arguments: { command: 'git commit -m x' } }] }, { role: 'toolResult', toolCallId: '1', isError: false }].map(message => ({ type: 'message', timestamp: new Date(now - 500).toISOString(), message }));
+  const jsonl = (...events: object[]) => events.flat().map(e => JSON.stringify(e)).join('\n');
   const writeWithMtime = (path: string, content: string) => {
     writeFileSync(path, content);
     utimesSync(path, new Date(now), new Date(now));
