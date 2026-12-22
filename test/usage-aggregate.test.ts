@@ -91,7 +91,7 @@ test('a log that was replaced by a shorter one is read again from its tail, and 
 
 test('the commands never open usage.jsonl: they answer from the profile aggregate even with a huge or unreadable log', async t => {
   const dir = tmp(t), file = join(dir, 'usage.jsonl'), cacheFile = join(dir, 'cache.json');
-  let text = '';
+  let text = line(NOW - DAY, 0.0001, { kind: 'heartbeat' });
   for (let i = 0; i < 40_000; i++) text += line(NOW - 3 * HOUR + i * 200, 0.0001);
   text += line(NOW - 90 * MINUTE, 8);
   writeFileSync(file, text);
