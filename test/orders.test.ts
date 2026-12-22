@@ -231,7 +231,7 @@ test('a reply that was ready when a notice landed goes out, whatever the notice 
     fire('message_end', { message: says('São 12 caixas no estoque.')[0]! });
     fire('message_end', { message: { role: 'custom', customType, content, display: true } });
     if (last) fire('message_end', { message: says(last)[0]! });
-    await fire('agent_end', { messages: says(last) });
+    await fire('agent_end', { messages: [...says('São 12 caixas no estoque.'), { role: 'custom', customType, content, display: true }, ...says(last)] });
     return posts.splice(0).map(p => p.text);
   };
   await bridge.poll();
@@ -239,7 +239,7 @@ test('a reply that was ready when a notice landed goes out, whatever the notice 
   assert.deepEqual(await run(REPORT_TYPE, shellEnd(TESTS), 'Ok, sem novidade nesse shell.'), ['São 12 caixas no estoque.', 'Ok, sem novidade nesse shell.']);
   assert.deepEqual(await run('gitwatch', '[gitwatch] acme/loja #7 MERGED', 'O PR entrou.'), ['São 12 caixas no estoque.', 'O PR entrou.']);
   assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', 'São 11 caixas.'), ['São 11 caixas.'], 'a check rewrites the reply on purpose');
-  assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', ''), ['São 12 caixas no estoque.'], 'and one that ends in silence leaves it standing');
+  assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', ''), ['São 12 caixas no estoque.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'], 'and one that ends in silence leaves it standing, marked as unchecked');
   bridge.stop();
 
   await f.order('roda os testes e confere o estoque');

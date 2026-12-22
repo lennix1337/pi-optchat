@@ -88,7 +88,7 @@ export const SETTINGS = {
     description: 'The longest interval the quota pace may set (never below the heartbeat setting itself).',
     applies: 'Applies when the heartbeat is next armed.' },
   heartbeatWakes: { kind: 'number', label: 'Heartbeat wakes per day', default: 6, min: 1, unit: '',
-    description: 'The most main-agent turns the heartbeat may start in 24 hours; each one costs a full main-model turn. Checks that find nothing do not count.',
+    description: 'The most main-agent turns the heartbeat may start in 24 hours; each one costs a full main-model turn. Checks that find nothing do not count. A quarter of them is kept for urgent signals.',
     applies: 'Applies to the next check.' },
   managerMode: { kind: 'toggle', label: 'Manager mode', default: false,
     description: 'The main agent manages a crew: it decides, plans, writes contracts and reviews, and hands edits, builds and tests to workers started with spawn and a kind (code: Sonnet, mechanical: Haiku, hard and plan: Opus; workerModels in config.json overrides). A contract worker gets its project\'s charter and capped memory, not the chat. A reminder joins the result of every Nth execution call of a turn. Off: as before.',

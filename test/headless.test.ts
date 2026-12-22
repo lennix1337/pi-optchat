@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Type } from 'typebox';
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createAssistantMessageEventStream, type Api, type Context, type Model, type AssistantMessage } from '@earendil-works/pi-ai';
@@ -569,4 +569,14 @@ test('a bot RPC session starts with its denied tools absent and writes local sta
     delete process.env.OPTCHAT_BOT_CONFIG;
     if (oldProfile === undefined) delete process.env.OPTCHAT_PROFILE; else process.env.OPTCHAT_PROFILE = oldProfile;
   }
+});
+
+test('a turn is told where the morning brief is, once there is one', async () => {
+  const previousProfile = lastProfile()!, brief = join(profilePath('work'), 'morning-full.md'), pi = await headless('print', { flag: 'work', connect: 'off' });
+  try {
+    await pi.ask('before the first brief');
+    writeFileSync(brief, 'x');
+    await pi.ask('after it');
+    assert.deepEqual(pi.turns.map(turn => turn.includes('morning-full.md')), [false, true]);
+  } finally { rmSync(brief, { force: true }); await pi.close(); rememberProfile(previousProfile); }
 });

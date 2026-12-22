@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { abandonedCauses, branchEvidenceMessages, claimRetryText, evidenceText, freeActionQuestions, uncheckedAdmissions, unbackedClaims, unbackedPromises, utcTimes } from '../src/claim-check.ts';
+import { abandonedCauses, branchEvidenceMessages, claimRetryText, evidenceText, freeActionQuestions, questionHold, uncheckedAdmissions, unbackedClaims, unbackedPromises, utcTimes } from '../src/claim-check.ts';
 import { memoryShapedReply } from '../src/wake-noise.ts';
 
 test('multiple hash claims normalize the evidence at most once', () => {
@@ -106,6 +107,37 @@ test('permission questions for free actions trigger a retry, except quoted text 
   assert.deepEqual(freeActionQuestions('Faço o deploy em produção?'), []);
   assert.deepEqual(freeActionQuestions('Ele perguntou “Posso mergear a PR?”'), []);
   assert.match(claimRetryText([], [], [], [], ['Posso mergear a PR?']), /do the action now[\s\S]*drop the question[\s\S]*production deploy/i);
+});
+
+test('every kind of free question is caught, and none that is his, open or a choice (22/12: 10 of 188 were)', () => {
+  const questions = JSON.parse(readFileSync(new URL('./fixtures/questions.json', import.meta.url), 'utf8')) as { label: 'free' | 'his' | 'none'; text: string }[];
+  for (const { label, text } of questions) assert.equal(freeActionQuestions(text).length, label === 'free' ? 1 : 0, `${label}: ${text}`);
+});
+
+test('a question with no subject of its own carries what came before it', () => {
+  assert.deepEqual(freeActionQuestions('Tudo certo.\nA #12 passou nos testes.\n\nMesclo?'), ['Tudo certo. A #12 passou nos testes. Mesclo?']);
+  assert.deepEqual(freeActionQuestions('A #12 passou nos testes. Mesclo a #12?'), ['Mesclo a #12?']);
+});
+
+test('the retry orders the free work done and keeps the list of what stays his, with prices and ads', () => {
+  const text = claimRetryText([], [], [], [], ['Mesclo a #12?']);
+  assert.match(text, /Mesclo a #12\?[\s\S]*order is the approval for what it names[\s\S]*merges with green checks[\s\S]*next step of a task he already gave/);
+  assert.match(text, /not ask again in other words/);
+  assert.match(text, /stays his:[^.]*production deploy[^.]*spending[^.]*prices[^.]*ads[^.]*messages to other people[^.]*credential[^.]*force-push[^.]*cannot be recovered[^.]*processes[^.]*anything he asked to see, or told you to wait on, first/);
+  assert.match(text, /about one of these, send it as it is/, 'a wrong hold must leave him the question');
+});
+
+test('a question is held once: one hold per run whatever the words, and never the same words again', () => {
+  const hold = questionHold();
+  assert.deepEqual(hold.fresh('A página está pronta.'), []);
+  const first = hold.fresh('Publico a página nova?');
+  assert.deepEqual(first, ['Publico a página nova?']);
+  assert.deepEqual(hold.fresh('Publico a página nova?'), first, 'reading is not holding');
+  hold.held(first);
+  assert.deepEqual(hold.fresh('Posso publicar a página nova agora?'), [], 'other words in the same run');
+  hold.runEnded();
+  assert.deepEqual(hold.fresh('Publico a página nova?'), [], 'same words in a later run');
+  assert.deepEqual(hold.fresh('Abro o PR do cadastro?'), ['Abro o PR do cadastro?']);
 });
 
 test('a reply written as a memory line goes back once to be rewritten for the operator, outside wakes too (25/11: 12 such replies)', () => {

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { DEFAULT_HEARTBEAT, wakeTask } from '../src/heartbeat.ts';
 import { afterRetry, MORE_WAKE_RETRY, silentWake, wakeRetry } from '../src/heartbeat-report.ts';
-import { creditResults, hasOpenTask, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, parseMission, readMission } from '../src/mission.ts';
+import { creditResults, hasOpenTask, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, parseMission, readMission, readNumbers } from '../src/mission.ts';
 import type { OperationalState } from '../src/operational-state.ts';
 
 const NOW = Date.parse('2026-12-22T15:00:00Z');
@@ -44,6 +44,21 @@ test('a wake with a mission leads with the goal, his orders, the numbers and the
   assert.match(text, /Never, except where a grant or a standing order above allows it/);
 });
 
+test('a wake the cheap check asked for says why, next to the mission', () => {
+  const text = missionWakeText({ path: '/p/mission.md', mission: parseMission(FILE)!, idleMinutes: 10, plan: DEFAULT_HEARTBEAT, check: { model: 'cheap/model', suggests: 'resume the export he asked for' } });
+  assert.equal(wakeTask(text), 'resume the export he asked for', 'read back like any suggestion, so a refusal of it is remembered');
+});
+
+test('the Numbers command runs in the shell of the bash tool, not in the first bash of PATH', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mission-bash-')), path = process.env.PATH;
+  if (process.platform === 'win32') copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), join(dir, 'bash.exe'));
+  else { writeFileSync(join(dir, 'bash'), '#!/bin/sh\necho another bash\n'); chmodSync(join(dir, 'bash'), 0o755); }
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  assert.equal(await readNumbers('n=13; echo "$n carts"'), '13 carts');
+  assert.match(await readNumbers('exit 3'), /^Numbers unavailable: /);
+});
+
 test('only live grants of the mission folder are quoted, with his words', () => {
   const state = { version: 1, entries: [
     grant('810', 'paid', '/srv/shop', '[Slack] pode começar com 50 dia\n\n(Responda em até 100 palavras)'),
@@ -76,6 +91,13 @@ test('a new result line is a delivery even without a commit, and the nudge names
   assert.equal(creditResults(summary, before, before), summary);
   assert.match(missionRetry(parseMission(FILE)!, '/p/mission.md', true), /goes on in this same wake.*\s*Next open task: Shorten the checkout/);
   assert.match(missionRetry(parseMission(FILE.replaceAll('- [ ]', '- [x]'))!, '/p/mission.md', false), /no result written.*no open task: read the numbers/);
+});
+
+test('an old result line updated or shortened is not a delivery, a new one is', () => {
+  const summary = { reply: 'Reli os números.', tools: 3, commits: [], deliveries: 0 };
+  const before = ['20/12 09:00 ad live, 10 clicks', '21/12 20:10 page live', '21/12 21:00 pixel on.'];
+  assert.equal(creditResults(summary, before, ['20/12 09:00 ad live, 10 clicks (13 carts)', '21/12 20:10 page live.', '21/12 21:00 pixel on']), summary);
+  assert.deepEqual(creditResults(summary, before, ['21/12 20:10 page live, 13 carts', '22/12 12:05 checkout live']).commits, ['result 22/12 12:05 checkout live']);
 });
 
 test('every turn knows the mission and where an objective said in chat is written, and task edits keep the text the same', () => {

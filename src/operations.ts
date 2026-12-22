@@ -3,6 +3,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from './store.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
+import { classifyEffects, IRREVERSIBLE, noRepo } from './effect-classifier.ts';
+import { withPipeStatus } from './pipe-status-guard.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 
@@ -25,7 +27,15 @@ const READ_ONLY = new Set(['read', 'grep', 'find', 'ls', 'zoom', 'date', 'search
 const LIMIT = 1000;
 const UNSETTLED_FOR_MS = 24 * 3_600_000;
 const unsettled = (o: Readonly<Operation>) => o.status === 'started' || o.status === 'response_recorded' && !!o.error;
-const fingerprintOf = (args: unknown) => createHash('sha256').update(JSON.stringify(args) ?? 'null').digest('hex');
+const fingerprintOf = (call: unknown) => createHash('sha256').update(JSON.stringify(call) ?? 'null').digest('hex');
+const SHELLS = new Set(['bash', 'powershell', 'shell_start', 'vault_run']);
+const ONCE = new Set<string>([...IRREVERSIBLE, 'paid']);
+const TIME_LIMIT = /\btimeout\s+(?:-\S+\s+)*(?:\d+(?:\.\d+)?[smhd]?\s+)+/g;
+function onceOnlyCommand(tool: string, args: unknown): string | undefined {
+  const command = SHELLS.has(tool) ? (args as { command?: unknown } | null)?.command : undefined;
+  if (typeof command !== 'string' || !classifyEffects({ tool: 'bash', input: { command }, cwd: '' }, noRepo).some(({ action }) => ONCE.has(action))) return;
+  return withPipeStatus(command).replace(TIME_LIMIT, '').trim();
+}
 const bounded = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 function valid(value: unknown): value is Operation {
   if (!value || typeof value !== 'object') return false;
@@ -63,11 +73,12 @@ export class OperationJournal {
     atomicWrite(this.file, JSON.stringify({ version: 1, operations: next }));
     this.operations = next;
   }
-  /** Only the same call is refused: other work goes on while one outcome is unknown. */
+  /** Only the same call is refused: other work goes on while one outcome is unknown. A deploy, payment, message or other
+   * effect that cannot be taken back is the same call in any shell and with any time limit. */
   blockReason(tool: string, args: unknown) {
-    const fingerprint = fingerprintOf(args);
-    const same = this.pending().filter(o => !this.inFlight.has(o.id) && o.tool === tool && o.fingerprint === fingerprint);
-    if (same.length) return `Not executed: the outcome of this exact call is uncertain: it was interrupted or timed out before (${listed(same)}) and may have taken effect. Check the real state with a read; if it did not happen, call operation_state with that id and the evidence, then repeat it. Any other call runs normally.`;
+    const once = onceOnlyCommand(tool, args), fingerprint = fingerprintOf(once ?? args);
+    const same = this.pending().filter(o => !this.inFlight.has(o.id) && (once !== undefined || o.tool === tool) && o.fingerprint === fingerprint);
+    if (same.length) return `Not executed: the outcome of this same ${once === undefined ? 'call' : 'command'} is uncertain: it was interrupted or timed out before (${listed(same)}) and may have taken effect. Check the real state with a read; if it did not happen, call operation_state with that id and the evidence, then repeat it. Any other call runs normally.`;
   }
   start(session: string, call: string, tool: string, args: unknown, trustedReadOnly = false, recoveryIncidentId?: string, dispatchObserved = false) {
     if (trustedReadOnly || READ_ONLY.has(tool) || isReadOnlyDiagnostic(tool, args)) return;
@@ -78,7 +89,7 @@ export class OperationJournal {
     if (this.operations.some(o => o.id === id)) throw new Error('Duplicate operation intent; refusing replay');
 
     const next = this.operations.length < LIMIT ? [...this.operations] : this.operations.filter(unsettled).slice(1 - LIMIT);
-    const fingerprint = fingerprintOf(args);
+    const fingerprint = fingerprintOf(onceOnlyCommand(tool, args) ?? args);
     if (recoveryIncidentId !== undefined && !/^[a-f0-9-]{36}$/i.test(recoveryIncidentId)) throw new Error('Invalid recovery incident ID');
     next.push({ id, tool, fingerprint, status: 'started', outcome: 'not_verified', startedAt: Date.now(), dispatchObserved, ...(recoveryIncidentId ? { recoveryIncidentId } : {}) });
     this.save(next);

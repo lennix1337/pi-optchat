@@ -59,7 +59,7 @@ export function renderSelf({ name, dir, model, wake, maxAgents, routes, secrets 
     '',
     'Read from this machine at the start of the turn. It is current: trust it over the chat memory, and never ask the user for something listed here.',
     '',
-    `- You are ${name}, the agent running in this process.`,
+    `- You are ${name}, running in this process.`,
     `- You run on ${hostname()}: ${system()}. User ${userInfo().username}, home ${homedir()}, time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Shell commands run here.`,
     ...model ? [`- Your model is ${model.provider}/${model.model} (${model.thinking})${wake ? `; automatic turns run on ${shown(wake)}` : ''}.`] : [],
     `- Your workers: up to ${maxAgents} at once with \`spawn\`. ${WORKER_KINDS.map(kind => `${kind}: ${shown(routeFor(kind, model, routes))}`).join('; ')}.`,
