@@ -3,10 +3,14 @@ import { Type } from 'typebox';
 import type { Memory } from './memory.ts';
 import { latestOperatorMessage } from './operator-words.ts';
 import { type OperationalUpdate, OperationalUpdateSchema, readOperationalState, updateOperationalState } from './operational-state.ts';
-import { withoutBridgeNotes } from './slack-policy.ts';
+import { FROM_SLACK } from './message-kind.ts';
+import { beforeQuotes, withoutBridgeNotes } from './slack-policy.ts';
 import { result } from './tools.ts';
 
 
+
+const MIN_FRAGMENT_CHARS = 12;
+const fragment = (part: string, whole: string) => part.length >= MIN_FRAGMENT_CHARS && whole.includes(part);
 
 function checkSource(memory: Memory, update: OperationalUpdate): OperationalUpdate {
   const latest = latestOperatorMessage(memory.root, i => memory.isHidden(i));
@@ -21,18 +25,14 @@ function checkSource(memory: Memory, update: OperationalUpdate): OperationalUpda
     throw new Error('Authorization/constraint records require a direct non-imported user source; historical records grant no permission');
 
   const said = withoutBridgeNotes(source.text);
-  if (update.text !== source.text && update.text !== said)
-    throw new Error(`Authorization/constraint text must exactly quote the entire user source, not an interpreted or partial permission. ${quoteHint(update.text, said)}`);
-  return update;
+  const quoted = withoutTagCaseAndSpacing(update.text), his = withoutTagCaseAndSpacing(beforeQuotes(said));
+  if (!his || quoted !== his && !fragment(his, quoted) && !fragment(quoted, his))
+    throw new Error(`Authorization/constraint text must quote message ${source.i}, which reads ${JSON.stringify(said.slice(0, 200))}. Cite the message where he said it.`);
+  return { ...update, text: said };
 }
 
 
-function quoteHint(text: string, source: string): string {
-  let at = 0;
-  while (at < text.length && text[at] === source[at]) at++;
-  const from = Math.max(0, at - 40);
-  return `Source is ${source.length} characters, yours ${text.length}; first difference at character ${at + 1}: source reads ${JSON.stringify(source.slice(from, at + 80))}`;
-}
+const withoutTagCaseAndSpacing = (text: string) => text.replace(FROM_SLACK, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 
 function recordReply(file: string, update: OperationalUpdate) {

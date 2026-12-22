@@ -56,7 +56,10 @@ const unknownFlagHint = arg => {
   const close = closestFlag(arg);
   return `flag desconhecida: ${arg}${close ? ` (quis dizer ${close}?)` : ''} (veja --help)`;
 };
-const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run] | --sync
+const MAX_WAIT_SECONDS = 120;
+const SYNC_COMMAND = 'node scripts/ship.mjs --sync';
+const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run]
+     ${SYNC_COMMAND} [--base BRANCH] [--dry-run]
   -m, --message TEXTO  assunto do commit (obrigatório com caminhos ou --all)
   --title TEXTO        título da PR (padrão: o assunto do commit revisado)
   -b, --body TEXTO     descrição da PR e corpo do commit: o problema, a mudança, o que falta e a evidência
@@ -77,7 +80,7 @@ const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --b
   --direct-main        envia a branch padrão direto, sem PR
   --branch NOME        estando na branch padrão, cria a branch NOME com as mudanças atuais e envia por ela
   --base BRANCH        base da PR (padrão: branch padrão do origin)
-  --wait S             espera até S segundos pelos checks (padrão 20)
+  --wait S             espera até S segundos pelos checks (padrão 20, máximo ${MAX_WAIT_SECONDS})
   --dry-run            roda a revisão determinística e mostra o plano; não chama o modelo nem altera a branch ou o index
   --review-model       com --dry-run, revisa o diff local completo com o modelo, sem consultar o GitHub
   --sync               depois do merge: vai para a branch padrão, puxa só com fast-forward e apaga a branch local anterior se o git a considera mesclada; num worktree, atualiza o checkout principal e deixa o worktree
@@ -855,7 +858,9 @@ function parseArgs(argv) {
       if (!SAFE_REF.test(opts.base)) throw refuse('base_name_unsupported', `nome de base fora do formato aceito: ${opts.base}`);
     } else if (arg === '--wait') {
       opts.wait = Number(digits(valueOf(arg, i), arg)); i++;
-      if (opts.wait > 120) throw refuse('invalid_value', '--wait vai até 120 segundos');
+      if (opts.wait > MAX_WAIT_SECONDS) {
+        throw refuse('invalid_value', `--wait aceita no máximo ${MAX_WAIT_SECONDS} segundos; exemplo: node scripts/ship.mjs --dry-run --wait ${MAX_WAIT_SECONDS} -m assunto -b descrição`);
+      }
     } else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--review-model') opts.reviewModel = true;
     else if (arg.startsWith('-')) throw refuse('unknown_flag', FORBIDDEN_HINT[arg] ?? unknownFlagHint(arg));
@@ -865,15 +870,18 @@ function parseArgs(argv) {
   if (opts.reviewModel && (!opts.dryRun || opts.pr !== undefined || opts.sync || opts.skipReview)) {
     throw refuse('conflicting_args', '--review-model exige --dry-run local, sem --pr, --sync ou --skip-review; para revisar uma PR, rode no worktree da branch dela com --dry-run --review-model -m "assunto" -b "descrição" (sem --pr)');
   }
-  if ((opts.sync && (opts.skipReview || opts.allowRules)) || (opts.directMain && opts.skipReview)) {
-    throw refuse('conflicting_args', '--skip-review exige uma PR para registrar o motivo; --sync não faz revisão');
-  }
+  const syncConflict = option => {
+    const command = [SYNC_COMMAND, opts.base && `--base ${opts.base}`, opts.dryRun && '--dry-run'].filter(Boolean).join(' ');
+    return refuse('conflicting_args', `--sync não aceita ${option}; depois do merge, rode ${command}`);
+  };
+  if (opts.sync && (opts.allowRules || opts.skipReview)) throw syncConflict(opts.allowRules ? '--allow-rules' : '--skip-review');
+  if (opts.directMain && opts.skipReview) throw refuse('conflicting_args', '--skip-review exige uma PR para registrar o motivo');
   const hasManifestOpts = opts.before !== undefined || opts.metricsFile !== undefined || opts.direction !== undefined || opts.manifest !== undefined;
   if (!opts.metric && hasManifestOpts) {
     throw refuse('conflicting_args', '--before, --metrics-file, --direction e --manifest exigem --metric NOME');
   }
   if (opts.sync && (opts.all || opts.paths.length || opts.pr !== undefined || opts.message !== undefined || opts.body !== undefined || opts.directMain || opts.noAuto || opts.branch !== undefined || opts.metric !== undefined)) {
-    throw refuse('conflicting_args', '--sync só sincroniza depois do merge (aceita --base e --dry-run)');
+    throw syncConflict(opts.message !== undefined ? '-m/--message' : 'opções de commit ou PR');
   }
   if (opts.all && opts.paths.length) throw refuse('conflicting_args', '--all e caminhos juntos: escolha um');
   if ((opts.all || opts.paths.length) && opts.message === undefined) throw refuse('message_required', 'com caminhos ou --all, passe -m "assunto"');

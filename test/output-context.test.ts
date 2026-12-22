@@ -30,6 +30,19 @@ test('shell projection preserves original, diagnostics and error state; original
     assert.equal(context.stats().stored, 1);
   } finally { f.close(); }
 });
+test('a shell output requested whole (full_output) reaches the model whole', () => {
+  const f = fixture();
+  try {
+    const context = new OutputContext(new OutputStore(f.dir, 's'));
+    const call = (full: unknown) => ({ role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'cat log', full_output: full } }] }) as never;
+    const whole = message();
+    assert.equal(context.project([call(true), whole])[1], whole);
+    for (const other of [null, ['true'], { toString: null }]) {
+      const compact = message();
+      assert.notEqual(context.project([call(other), compact])[1], compact);
+    }
+  } finally { f.close(); }
+});
 test('small/unknown/image results stay exact; storage failures fail open', () => {
   const f = fixture();
   try {

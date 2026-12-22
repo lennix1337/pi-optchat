@@ -4,6 +4,7 @@ export type MessageKind = 'human' | 'slack' | 'whatsapp' | 'wake' | 'wake-note' 
 export const FROM_SLACK = /^\[Slack(?: #([a-z0-9][a-z0-9_-]{0,79}))?\]\s/;
 const FROM_WHATSAPP = /^\[WhatsApp\] /;
 const WAKE_PROMPT = /^\[OptChat heartbeat\] You have been idle for \d+ min and the operator is away\./;
+export const SHELL_HEAD = /^\[shell [^\]]+\]\s*(.*)$/;
 const SHELL_END = /^\[shell [^\]]+\]/;
 const WORKER = /^\[(?:[0-9a-f]{8}\] |[\w-]+\] Message from subagent)/;
 const SHELL_END_ID = /^\[shell ([^\]]+)\]/;

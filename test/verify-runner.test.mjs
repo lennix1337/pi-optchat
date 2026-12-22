@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, Server } from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commands, TEST_CONCURRENCY, verify, withSuiteLock } from '../scripts/verify.mjs';
@@ -99,7 +99,51 @@ test('test commands keep the complete original glob and loader flags with a boun
   assert.deepEqual(recipes.checks.unit.argv, ['node', 'scripts/verify.mjs', '--test-only'], 'the official full-suite recipe must join the same lock');
 });
 
-test('a failed check stops verification; a failed suite keeps its exit code', async () => {
+test('a single explicit test file replaces the suite glob', () => {
+  const target = 'test/tool-inputs.test.ts';
+  assert.deepEqual(commands(true, [target]), [[...commands(true)[0].slice(0, -1), target]]);
+  assert.ok(commands(false, [target]).at(-1).includes('test/*.test.ts'), 'verify remains a full gate');
+  assert.ok(commands(true, ['test/*.test.ts']).at(-1).includes('test/*.test.ts'), 'a glob is not a single file');
+});
+
+function isolateSuitePort(t, onListen = () => {}) {
+  const listen = Server.prototype.listen;
+  t.mock.method(Server.prototype, 'listen', function (options, callback) {
+    onListen();
+    return listen.call(this, { ...options, port: 0 }, callback);
+  });
+}
+
+test('only a single explicit test file bypasses the suite lock', async t => {
+  const calls = [];
+  isolateSuitePort(t, () => calls.push('lock'));
+  const run = async args => { calls.push(args); return 0; };
+  const target = 'test/tool-inputs.test.ts';
+  assert.equal(await verify(true, [target], run), 0);
+  assert.deepEqual(calls.splice(0), commands(true, [target]));
+  for (const [testOnly, extra] of [[true, []], [true, ['--test-shard=1/2']], [true, ['test/*.test.ts']],
+    [true, ['test/@(a|b).test.ts']], [true, [target, 'test/a.test.ts']], [false, [target]]]) {
+    assert.equal(await verify(testOnly, extra, run), 0);
+    assert.deepEqual(calls.splice(0), ['lock', ...commands(testOnly, extra)]);
+  }
+});
+
+test('a directory or missing path cannot run as a focused test file', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'optchat-target-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const directory of [join(root, 'directory.ts'), join(root, 'directory')]) mkdirSync(directory);
+  isolateSuitePort(t, () => assert.fail('must not lock or run the full suite'));
+  for (const name of ['directory.ts', 'directory', 'missing.ts', 'missing']) {
+    await assert.rejects(verify(true, [join(root, name)], async () => assert.fail('must not run')), /not a regular test file/);
+  }
+  const target = join(root, 'test-file');
+  writeFileSync(target, '');
+  const run = async args => { assert.equal(args.at(-1), target); assert.ok(!args.includes('test/*.test.ts')); return 0; };
+  assert.equal(await verify(true, [target], run), 0);
+});
+
+test('a failed check stops verification; a failed suite keeps its exit code', async t => {
+  isolateSuitePort(t);
   const calls = [];
   assert.equal(await verify(false, [], async args => { calls.push(args); return 7; }), 7);
   assert.equal(calls.length, 1);

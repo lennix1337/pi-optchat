@@ -1,6 +1,7 @@
 
 import { createServer, createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism } from 'node:os';
@@ -50,10 +51,17 @@ export async function withSuiteLock(work, { port = PORT, waiting = () => console
   finally { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 }
 
+const focused = (testOnly, [file, ...rest]) => testOnly && !!file && !rest.length && !/^-|[*?\[\]{}\r\n]|[+@!][(]/u.test(file);
+
 export function commands(testOnly, extra = []) {
+  const singleFile = focused(testOnly, extra);
+  if (singleFile && !statSync(extra[0], { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Target is not a regular test file: ${extra[0]}`);
+  }
   return [
     ...testOnly ? [] : [[fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url)), '--noEmit']],
-    ['--experimental-transform-types', '--import', './test/support.ts', '--test', `--test-concurrency=${TEST_CONCURRENCY}`, ...extra, 'test/*.test.ts'],
+    ['--experimental-transform-types', '--import', './test/support.ts', '--test', `--test-concurrency=${TEST_CONCURRENCY}`, ...extra,
+      ...singleFile ? [] : ['test/*.test.ts']],
   ];
 }
 
@@ -71,13 +79,15 @@ async function runNode(args) {
 }
 
 export async function verify(testOnly, extra = [], run = runNode) {
-  return withSuiteLock(async () => {
-    for (const args of commands(testOnly, extra)) {
+  const planned = commands(testOnly, extra);
+  const phases = async () => {
+    for (const args of planned) {
       const code = await run(args);
       if (code !== 0) return code;
     }
     return 0;
-  });
+  };
+  return focused(testOnly, extra) ? phases() : withSuiteLock(phases);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

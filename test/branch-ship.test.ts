@@ -247,7 +247,7 @@ test('Revisor passes the default or configured model to Pi with extension discov
 
 const reviewFallbackModels = [
   'openai-codex-account-2/gpt-6.2-sol', 'openai-codex/gpt-6.2-sol',
-  'anthropic-account-2/claude-sonnet-5-5', 'anthropic/claude-sonnet-5-5', 'agy/gemini-4-hydrogen-medium',
+  'anthropic-account-2/claude-sonnet-5-6', 'anthropic/claude-sonnet-5-6', 'agy/gemini-4-hydrogen-medium',
 ];
 
 for (const scenario of ['second approves', 'all fail', 'veto stops fallback'] as const) test(`Revisor fallback: ${scenario}`, t => {
@@ -1099,6 +1099,47 @@ test('--sync does not combine with commit or PR options', t => {
     assert.equal(r.code, 2, extra.join(' '));
     assert.equal(r.out.error, 'conflicting_args');
   }
+});
+
+for (const { args, error, reason, next } of [
+  { args: ['--wait', '121'], error: 'invalid_value', reason: /--wait.*120 segundos/, next: ['--dry-run', '--wait', '120', '-m', 'assunto', '-b', 'descrição'] },
+  { args: ['--sync', '-m', 'fixture'], error: 'conflicting_args', reason: /--sync.*-m.*depois do merge/, next: ['--sync'] },
+  { args: ['--sync', '--allow-rules'], error: 'conflicting_args', reason: /--sync.*--allow-rules.*depois do merge/, next: ['--sync'] },
+  { args: ['--sync', '--base', 'release', '--dry-run', '-m', 'fixture'], error: 'conflicting_args', reason: /--sync.*-m.*depois do merge/, next: ['--sync', '--base', 'release', '--dry-run'] },
+]) {
+  test(`Ship refuses ${args.join(' ')} before any effect and gives a valid next command`, t => {
+    const fx = fixture(); t.after(fx.close);
+    commitFile(fx, 'a.txt');
+    git(fx.work, ['add', 'a.txt']); git(fx.work, ['commit', '-q', '-m', 'fixture']);
+    if (args[0] === '--sync') git(fx.work, ['push', '-q', 'origin', 'feat/x:main']);
+    const before = localSha(fx);
+    const r = ship(fx, args);
+    assert.equal(r.code, 2, r.raw + r.err);
+    assert.equal(r.out.status, 'refused');
+    assert.equal(r.out.error, error);
+    assert.deepEqual(fx.ghCalls(), []);
+    assert.equal(localSha(fx), before);
+    assert.equal(git(fx.work, ['branch', '--show-current']), 'feat/x');
+    assert.equal(git(fx.work, ['status', '--porcelain']), '');
+    assert.equal(remoteSha(fx, 'feat/x'), '');
+    assert.match(r.out.hint, reason);
+    assert.doesNotMatch(r.out.hint, /--skip-review/);
+    assert.deepEqual(r.out.hint.match(/node scripts\/ship\.mjs [^"\n]+/g), [`node scripts/ship.mjs ${next.join(' ')}`]);
+    const followUp = ship(fx, next);
+    assert.equal(followUp.code, 0, followUp.raw + followUp.err);
+    if (next.includes('--base')) {
+      assert.equal(followUp.out.status, 'dry_run');
+      assert.match(followUp.out.plan, /switch release/);
+      assert.equal(git(fx.work, ['branch', '--show-current']), 'feat/x');
+    }
+  });
+}
+
+test('Ship help states the maximum --wait value', t => {
+  const fx = fixture(); t.after(fx.close);
+  const r = ship(fx, ['--help']);
+  assert.equal(r.code, 0);
+  assert.match(r.raw, /^  --wait S\s+.*máximo 120/m);
 });
 
 test('refuses flags that would force a push, skip hooks or merge as admin', t => {

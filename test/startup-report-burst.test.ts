@@ -9,6 +9,7 @@ import optchat from '../src/index.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { reportReceipt, textContent } from '../src/transcript.ts';
 import { isCompaction, removeDir } from './support.ts';
+import { RUN_CONTEXT, deriveRunContext } from '../src/run-policy.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { memoryDirectory } from '../src/import/job.ts';
 
@@ -28,7 +29,7 @@ const refuseConcurrentStarts = (session: Awaited<ReturnType<typeof createAgentSe
 };
 
 
-const withJournal = async (run: (ctx: { profile: string; seen: Set<string>; errors: string[]; session: Awaited<ReturnType<typeof createAgentSession>>['session'] }) => Promise<void>) => {
+const withJournal = async (run: (ctx: { profile: string; seen: Set<string>; errors: string[]; session: Awaited<ReturnType<typeof createAgentSession>>['session'] }) => Promise<void>, journal: object[] = texts.map(text => ({ text, count: 1 }))) => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-burst-'));
   const oldHome = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
@@ -38,7 +39,7 @@ const withJournal = async (run: (ctx: { profile: string; seen: Set<string>; erro
     createProfile('fixture');
     const profile = profilePath('fixture');
     saveConfig(profile, { ...loadConfig(profile), compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
-    writeFileSync(join(profile, 'pending-reports.json'), JSON.stringify(texts.map(text => ({ text, count: 1 }))));
+    writeFileSync(join(profile, 'pending-reports.json'), JSON.stringify(journal));
     const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', {
       baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
@@ -57,6 +58,7 @@ const withJournal = async (run: (ctx: { profile: string; seen: Set<string>; erro
     await loader.reload();
     const manager = SessionManager.create(dir, join(dir, 'sessions'));
     manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+    manager.appendCustomEntry(RUN_CONTEXT, deriveRunContext({ teamId: 'fixture', agentId: 'main', accountableOwner: 'operator', budget: { runs: 1 } }, { source: 'terminal' }));
     session = (await createAgentSession({ modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'),
       resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['zoom', 'date'] })).session;
     const errors: string[] = [];
@@ -94,4 +96,14 @@ test('the burst reaches the model as one message, and every report in it is logg
     const memory = logged(memoryDirectory(profile));
     for (const text of texts) assert.ok(memory.includes(text) && memory.includes(reportReceipt(text)), `${text} is in memory under its own receipt`);
   });
+});
+
+test('the end of a shell a wake started is still the work of the wake after a restart, though he spoke last', async () => {
+  const text = '[shell 5fe89754] completed · exit 0';
+  await withJournal(async ({ seen, session }) => {
+    for (const deadline = Date.now() + 15_000; ![...seen].some(s => s.includes(text)) && Date.now() < deadline;) await new Promise(r => setTimeout(r, 25));
+    await session.agent.waitForIdle();
+    const context = session.sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === RUN_CONTEXT) as { data?: { sourceRef?: string } } | undefined;
+    assert.equal(context?.data?.sourceRef, 'wake');
+  }, [{ text, fromWake: true }]);
 });

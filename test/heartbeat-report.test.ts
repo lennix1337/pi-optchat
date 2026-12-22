@@ -246,7 +246,7 @@ test('a wake that settles with no commit, push, PR or merge is sent back once to
 
 test('a wake with no delivery goes back to the start until it ships, up to the cap (operator 24/11: "ALGO TEM QUE SER FEITO SEMPRE")', () => {
   const idle = { reply: 'Nada pendente.', tools: 4, commits: [] };
-  assert.equal(MAX_EMPTY_RETRIES, 3);
+  assert.equal(MAX_EMPTY_RETRIES, 1);
   for (let n = 0; n < MAX_EMPTY_RETRIES; n++) assert.equal(wakeRetry(idle, { empty: n }), EMPTY_WAKE_RETRY, `retry ${n + 1}`);
   assert.equal(wakeRetry(idle, { empty: MAX_EMPTY_RETRIES }), undefined, 'the cap ends the loop');
   assert.equal(wakeRetry(idle, { memory: true }), EMPTY_WAKE_RETRY, 'the memory nudge does not spend the empty ones');

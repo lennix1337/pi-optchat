@@ -102,7 +102,7 @@ export class WhatsAppBridge {
   }
 
   private async handle(text: string): Promise<void> {
-    const command = remoteCommand(text);
+    const command = remoteCommand(text, this.state());
     if (!command) {
       const message = `${WHATSAPP_PREFIX}${text}`;
       this.pending.add(message);

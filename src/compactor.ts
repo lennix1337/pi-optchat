@@ -39,23 +39,30 @@ export const reasoningFor = (model: Model<Api>, level: ThinkingLevel) => {
 const RULER = '-'.repeat(NODE);
 const label = (part: Part) => `${start(part)}+${2 ** part.l}`;
 /** The recipe's compaction task. A tool result also gets the call that produced it, plus its output. */
-export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string }, targetBytes?: number) {
-  const { source, part, result, call } = input;
+export function task(input: { source: string; part: Part; result?: string; call?: { i: number; text: string }; revise?: string; days?: [string, string][] }, targetBytes?: number, lean = false) {
+  const { source, part, result, call, days } = input;
 
   if (input.revise !== undefined) return `Compaction: rewrite line ${label(part)} without the closed conflicts in <closed>. Keep every other item, its kind tags,\nids, numbers and wording; drop only what cites them. Output only the line.\n<closed>\n${input.revise}\n</closed>\n`
     + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes.\n`) + `<input>\n${source}\n</input>`;
-  const sizeHint = `${SUMMARY_SIGNPOSTS}\n` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
+  const written = days?.map(([first, last]) => first === last ? `on ${first}` : `from ${first} to ${last}`);
+  const dated = !written ? '' : `${written.length === 1 ? `This message was written ${written[0]}.` : `The first line's messages were written ${written[0]}; the second's, ${written[1]}.`}
+When you say on which day something happened, use only these days. A line that covers a single day: write that day for its facts.
+A line that covers several days: leave out every day it gives to a fact, even one inside its range, because the line does not say
+which day of the range the fact belongs to. Keep dates the messages themselves mention, such as deadlines.\n`;
+  const sizeHint = `${dated}${lean ? '' : `${SUMMARY_SIGNPOSTS}\n`}` + (targetBytes === undefined ? '' : `Aim for at most ${targetBytes} UTF-8 bytes (not characters), leaving room below the limit.\n`);
   const callContext = call ? `\nThe call is in <call>: context, like <chat>.\n<call>\n${call.text}\n</call>` : '';
   if (!part.l) {
     const kind = /^(\w+): /.exec(source)?.[1];
 
     const replay = /^echo: (?:zoom|output_read|project_evidence|get_search_content): /.test(source)
       ? 'This echo replays earlier messages or saved output: report it as recalled (what was looked up and what it showed), never as something done now.\n' : '';
-    return `Compaction: compress message ${part.i}${kind ? `, kind ${kind},` : ''} into one line of at most 512 bytes\n(about 70 words), the length of this ruler:\n${RULER}\n`
-      + `Summarize <input> alone${kind ? `, starting with "${kind}:"` : ''}: the <chat> lines are other messages, never copy them in,\nnor their ids or open items: what <input> did not check, it does not report.\n${replay}${sizeHint}<input>\n${source}\n</input>`
+    const head = `Compaction: compress message ${part.i}${kind ? `, kind ${kind},` : ''} into one line of at most 512 bytes`;
+    return (lean ? `${head}${kind ? `, starting with "${kind}:"` : ''}.\n${replay}${sizeHint}<input>\n${source}\n</input>` : `${head}\n(about 70 words), the length of this ruler:\n${RULER}\n`
+      + `Summarize <input> alone${kind ? `, starting with "${kind}:"` : ''}: the <chat> lines are other messages, never copy them in,\nnor their ids or open items: what <input> did not check, it does not report.\n${replay}${sizeHint}<input>\n${source}\n</input>`)
       + callContext + (result === undefined ? '' : `\nThe call's result is in <result>: say in a few words what it found or did.\n<result>\n${result}\n</result>`);
   }
   const a = { l: part.l - 1, i: 2 * part.i }, b = { l: part.l - 1, i: 2 * part.i + 1 };
+  if (lean) return `Compaction: merge lines ${label(a)} and ${label(b)}, adjacent, into one line of at most 512 bytes.\n${sizeHint}<input>\n${source}\n</input>`;
   return `Compaction: merge lines ${label(a)} and ${label(b)}, adjacent, into one line of at most\n512 bytes (about 70 words), the length of this ruler:\n${RULER}\n`
     + `<chat> may hold their messages, ${start(part)} to ${start(part) + 2 ** part.l - 1}, in more detail: take details\nof them from there too.\n${sizeHint}<input>\n${source}\n</input>`;
 }
@@ -90,10 +97,11 @@ function primeFirst() {
 /** What a compaction shares with the turns: the same system prompt and tools (never called) once available. `model`: the turns'
  * model; a compactor on another one has no cached prefix to share with them, so it leaves their tools out. */
 export interface Shared { systemPrompt: string; tools?: Tool[]; model?: { provider: string; model: string };
-  /** What a compactor on another model gets instead of `systemPrompt`: no cache is shared with it, so the turns' whole prompt is only cost. */
-  lean?: string }
+  /** A request of its own, with no cache to share: `systemPrompt` and the task, without the lines around the input. Measured 22/12 on 42 real
+   * nodes with a blind judge: more faithful (9.05 against 8.19 of 10) at 3.6K tokens a call instead of 24K, since nearby lines leak into the summary. */
+  lean?: boolean }
 const forModel = (shared: Shared, model: { provider: string; id: string }): Shared =>
-  shared.model && (shared.model.provider !== model.provider || shared.model.model !== model.id) ? { systemPrompt: shared.lean ?? shared.systemPrompt } : shared;
+  shared.model && (shared.model.provider !== model.provider || shared.model.model !== model.id) ? { systemPrompt: shared.systemPrompt } : shared;
 type IncidentContext = { sessionId?: string; recoveryIncidentId?: string };
 function compactorError(error: unknown, detail: string) {
   if (errorCategory(error) !== 'stream_interrupted') return error;
@@ -152,6 +160,7 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
   return async (input, signal) => {
     const incidentId = createCompactorIncidentId();
     const { sessionId, recoveryIncidentId } = incidentContext();
+    const turns = shared(), lean = !!turns?.lean && !input.historical;
     let selected = choice(), resolved = resolveModel(registry, selected);
     for (const until = Date.now() + ACCOUNT_WAIT_MS; !resolved && accountPending(registry, selected) && Date.now() < until;) {
       await sleep(ACCOUNT_POLL_MS, undefined, { signal });
@@ -161,11 +170,11 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     const model = resolved.model, thinking = reasoningFor(model, selected.thinking);
     const sourceBytes = bytes(input.source), limit = Math.min(accepted(), sourceBytes - 1);
     const target = Math.floor(Math.min(NODE, limit) * 7 / 8);
-    const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${task(input, target)}`;
-    const messages: Message[] = [{ role: 'user', content: [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
-    const view = splitView(input.context);
+    const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${task(input, target, lean)}`;
+    const messages: Message[] = [{ role: 'user', content: lean ? [{ type: 'text', text: step }] : [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
+    const view = lean ? [] : splitView(input.context);
     const prefix = model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${thinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
-    const turns = shared(), base = turns ? forModel(turns, model) : { systemPrompt: PROMPT };
+    const base = turns ? forModel(turns, model) : { systemPrompt: PROMPT };
 
     const own = [input.source, input.call?.text ?? '', input.result ?? '', String(input.part.i), String(input.call?.i ?? '')];
     const carriedIn = (line: string) => input.part.l === 0 && input.revise === undefined ? foreignIds(line, own) : [];

@@ -6,7 +6,7 @@ import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { assistantConfig, assistantRequest } from './assistant-client.ts';
 import { readCommitments, summaryLines, type Commitment } from './commitments.ts';
 import { forecast, type PrOutlook } from './forecast.ts';
@@ -16,6 +16,7 @@ import { projectOfRepo } from './projects.ts';
 import { appendRecent, atomicWrite, readJsonl, readJsonOr } from './store.ts';
 import { QUOTA_FILE, QUOTA_HEALTH_FILE, quotaRisks } from './quota-health.ts';
 import { WeeklyScoreboard } from './scoreboard.ts';
+import { briefFacts, FULL_BRIEF_FILE, writeBrief, type BriefSource } from './morning-brief.ts';
 import { activityLines, githubActivity, harnessCost, type Activity } from './briefing-sources.ts';
 import { logBackgroundFailure } from './exec-log.ts';
 import { loadEconomy } from './quota-load.ts';
@@ -28,12 +29,12 @@ import { localDate } from './local-date.ts';
 
 /**
  * What the operator hears on Slack without asking, each in its project's channel: his PRs changing (CI green or red,
- * merged, closed; one thread per PR), a 07:00 DM summing up the previous day with what waits for him and his agenda, and the
+ * merged, closed; one thread per PR), a short 07:00 DM (morning-brief.ts) with the full summary of the previous day in a file, and the
  * Monday scoreboard in #harness (scoreboard.ts).
  * Shell and subagent completions are mirrored to the DM by the bridge (SlackBridge.mirrorJob), not here.
  * Best effort: a failed post is dropped, never retried in a loop.
  */
-export type Post = (text: string, channel: string | null, topic?: string) => Promise<unknown>;
+export type Post = (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => Promise<unknown>;
 export type ReportOwner = { dir: string; name: string };
 
 const one = (s: string, max: number) => {
@@ -198,7 +199,7 @@ export { localDate };
 
 export type SummaryInputs = { predictions?: { text: string; link: string }[]; staged?: { text: string; repo: string; branch: string; status: 'staged' | 'accepted' | 'dropped' }[]; nightShift?: string[]; ideas?: IdeasSummary; day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
 /**
- * The 07:00 briefing, most actionable first: what needs him today, a short plan, what closed in the last day, what
+ * The full morning summary, which the agent opens when he wants more than the brief, most actionable first: what needs him today, a short plan, what closed in the last day, what
  * the harness did and noticed, then state (production, PC, quotas, PRs, agenda) and its cost. A source that failed
  * is named at the end.
  */
@@ -275,9 +276,9 @@ function scanInterventions(): Promise<string> {
 export class DailySummary {
   private scanning = false;
   constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly prs: PrWatch,
-    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; ideas?: () => IdeasConfig | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
+    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; ideas?: () => IdeasConfig | undefined; brief?: () => BriefSource | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
 
-  /** Posts once a day, the first check after `at` (07:00, or nightShift.digestAt when enabled) and before `until` (noon): a late start skips the day. */
+  /** Posts the brief and then writes the full summary, once a day, the first check after `at` (07:00, or nightShift.digestAt when enabled) and before `until` (noon): a late start skips the day. */
   async maybePost(): Promise<boolean> {
     const owner = this.owner();
     const now = (this.options.now ?? Date.now)();
@@ -289,20 +290,25 @@ export class DailySummary {
     const canPost = this.options.canPost ?? ((o: ReportOwner) => existsSync(join(o.dir, 'assistant.json')));
     if (!owner || !canPost(owner) || minutes < hh! * 60 + mm! || local.getHours() >= (this.options.until ?? 12)) return false;
     if (this.scanning) return false;
-    const today = localDate(now), file = join(owner.dir, DAILY);
-    try { if ((JSON.parse(readFileSync(file, 'utf8')) as { date?: string }).date === today) return false; } catch {   }
+    const today = localDate(now), file = join(owner.dir, DAILY), claimed = () => readJsonOr<{ date?: string }>(file, {}).date === today;
+    if (claimed()) return false;
     this.scanning = true;
     try {
+      const source = this.options.brief?.(), facts = await briefFacts(owner.dir, now, source?.chat, this.approvals());
+      const brief = await writeBrief(facts, source?.ask), choices = facts.decision?.choices, record = join(owner.dir, FULL_BRIEF_FILE), read = `# ${today}\n\nThe brief he got:\n\n${brief}\n`;
+      if (this.owner()?.dir !== owner.dir || claimed()) return false;
       atomicWrite(file, JSON.stringify({ date: today }));
+      const sent = await this.post(brief, null, `brief:${today}`, choices && choices.length > 1 && brief.includes('?') ? choices : undefined);
+      const ts = (sent as { ts?: unknown } | undefined)?.ts;
+      atomicWrite(file, JSON.stringify({ date: today, sentAt: (this.options.now ?? Date.now)(), ...(typeof ts === 'string' ? { ts } : {}) }));
+      atomicWrite(record, read);
       const remote = await assistantInputs(owner, today, this.options.request ?? defaultRequest);
       const github = await githubInputs(this.options.gh ?? defaultGh, now);
       const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
       const shares = await sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now);
-      const sent = await this.post(composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
-        approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) }), null);
-
-      const ts = (sent as { ts?: unknown } | undefined)?.ts;
-      atomicWrite(file, JSON.stringify({ date: today, sentAt: (this.options.now ?? Date.now)(), ...(typeof ts === 'string' ? { ts } : {}) }));
+      const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
+        approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) });
+      atomicWrite(record, `${read}\nThe full summary, which he did not get:\n\n${full}\n`);
       return true;
     } finally { this.scanning = false; }
   }
@@ -394,7 +400,7 @@ export function localInputs(dir: string, now: number, prs: PrSeen[], nightShift?
   const staged = readStaged(dir).filter(s => s.status === 'staged' || (s.status === 'accepted' && now - s.at < 86_400_000));
   const nightShiftLines = nightShift?.enabled ? nightShiftDigest(readNightShiftLog(dir), nightShift, now) : [];
   const ideasDigest = ideasSummary(readIdeas(dir), now, ideas?.staleHours ?? DEFAULT_IDEAS.staleHours);
-  return { predictions: donePredictions(dir, localDate(now)), ...(staged.length ? { staged: staged.map(s => ({ text: s.text, repo: s.repo, branch: s.branch, status: s.status })) } : {}), ...(nightShiftLines.length ? { nightShift: nightShiftLines } : {}), ...(ideasDigest ? { ideas: ideasDigest } : {}), day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health), pc: healthLines(pc), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
+  return { predictions: donePredictions(dir, localDate(now)), ...(staged.length ? { staged: staged.map(s => ({ text: s.text, repo: s.repo, branch: s.branch, status: s.status })) } : {}), ...(nightShiftLines.length ? { nightShift: nightShiftLines } : {}), ...(ideasDigest ? { ideas: ideasDigest } : {}), day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health, now), pc: healthLines(pc, now), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
 }
 
 
@@ -406,7 +412,7 @@ function quotaSection(dir: string, now: number, cacheFile: string): Pick<Summary
 }
 
 function withQuota<T extends { risks?: string[] }>(inputs: T, dir: string, now: number, file: string): T & { quota: string[]; risks: string[] } {
-  return { ...inputs, quota: healthLines(readHealth(dir, QUOTA_HEALTH_FILE)), risks: [...inputs.risks ?? [], ...quotaRisks(readJsonOr<unknown>(file, {}), now)] };
+  return { ...inputs, quota: healthLines(readHealth(dir, QUOTA_HEALTH_FILE), now), risks: [...inputs.risks ?? [], ...quotaRisks(readJsonOr<unknown>(file, {}), now)] };
 }
 
 export const BACKGROUND_FAILURE_TYPE = 'optchat-background-failure';
@@ -433,16 +439,18 @@ export class BackgroundFailures {
 }
 
 /** Timers for the PR watch (every 3 min) and the morning summary (checked every minute), per session. */
-export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, nightShift?: () => NightShiftConfig | undefined, ideas?: () => IdeasConfig | undefined) {
+export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, nightShift?: () => NightShiftConfig | undefined, ideas?: () => IdeasConfig | undefined, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
   const prs = new PrWatch(owner, post);
-  const daily = new DailySummary(owner, post, prs, approvals, { nightShift, ideas });
+  let registry: ModelRegistry | undefined;
+  const daily = new DailySummary(owner, post, prs, approvals, { nightShift, ideas, brief: () => registry && brief?.(registry) });
   const weekly = new WeeklyScoreboard(owner, post);
   let timers: ReturnType<typeof setInterval>[] = [];
   const failures = new BackgroundFailures(() => owner()?.dir);
   const pass = failures.pass.bind(failures);
   pi.on('before_agent_start', () => failures.take());
   const prPass = pass('PR watch', () => prs.poll());
-  pi.on('session_start', () => {
+  pi.on('session_start', (_event, ctx) => {
+    registry = ctx.modelRegistry;
     for (const t of timers) clearInterval(t);
     const first = setTimeout(prPass, 30_000); first.unref?.();
     timers = [first, setInterval(prPass, 3 * 60_000), setInterval(pass('morning summary', () => daily.maybePost()), 60_000),

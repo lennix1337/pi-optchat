@@ -32,6 +32,8 @@ export interface ShellJob {
   alert?: string;
   /** Matching lines counted so far, for a shell with an alert. */
   matches?: number;
+  /** Started by an automatic turn (a wake): what its end or alert starts is still that turn's work, under its limits. */
+  wake?: boolean;
 }
 /** Where a shell's messages go: its end (when its notify setting wants it) and each alert. It must not throw. */
 export interface ShellReporter {
@@ -40,7 +42,7 @@ export interface ShellReporter {
   /** Sends what is still waiting to go out together; pass `id` to flush one ended shell, or omit to flush all. */
   flush?(id?: string): void;
 }
-export interface ShellOptions { notify?: ShellNotify; alert?: string; agent?: string; label?: string;   id?: string; started?: number }
+export interface ShellOptions { notify?: ShellNotify; alert?: string; agent?: string; label?: string; wake?: boolean;   id?: string; started?: number }
 const outputLimit = 32_000;
 
 const TERMINAL_ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()*+][ -~]|\u001b[@-_]/g;
@@ -102,7 +104,7 @@ export class ShellJobs {
   setLifecycleObserver(observer: { began(job: ShellJob): void; ended(job: ShellJob): void } | undefined) { this.lifecycle = observer; }
   private changed() { for (const listener of this.listeners) listener(); }
   begin(id: string, command: string, cwd: string, mode: ShellJob['mode'], owner = 'main', options: ShellOptions = {}) {
-    this.jobs.set(id, { id, command, cwd, mode, owner, state: 'running', started: options.started ?? Date.now(), output: '', notify: options.notify ?? 'end', alert: options.alert, ...options.label ? { label: options.label } : {}, ...options.agent === undefined ? {} : { agent: options.agent } });
+    this.jobs.set(id, { id, command, cwd, mode, owner, state: 'running', started: options.started ?? Date.now(), output: '', notify: options.notify ?? 'end', alert: options.alert, ...options.label ? { label: options.label } : {}, ...options.wake ? { wake: true } : {}, ...options.agent === undefined ? {} : { agent: options.agent } });
     this.changed();
     try { this.lifecycle?.began(this.jobs.get(id)!); } catch {   }
   }
@@ -235,7 +237,7 @@ export function shellReport(job: ShellJob): string {
     : logged ? [loggedFailures.length ? `Inner exit codes: ${loggedFailures.join(', ')} (read from ${logged.path}; the shell itself exited ${job.exitCode ?? 'normally'})` : `Work's own exit: ${logged.lines.at(-1)} (read from ${logged.path})`]
     : reader ? [reader] : [];
   const alertLine = job.alert === undefined ? [] : [`Alert ${alertLabel(job.alert)}: ${job.matches ?? 0} ${job.matches === 1 ? 'match' : 'matches'} in total.`];
-  return [`[shell ${job.id}] ${outcome}`, `Command: ${shortCommand}`, ...innerLine, ...alertLine, output,
+  return [`[shell ${job.id}] ${outcome}`, ...job.label ? [`For: ${job.label.replace(/\s+/g, ' ').trim()}`] : [], `Command: ${shortCommand}`, ...innerLine, ...alertLine, output,
     `Full output: ${job.log ?? `not kept; shell_status shows the last ${outputLimit / 1000} KB`}`,
     `${closing} Do not poll it; use shell_status only to read more of its output.`].join('\n');
 }
@@ -254,7 +256,7 @@ export function alertReport(id: string, pattern: string, alert: ShellAlert): str
 export interface ShellRoutes {
   /** Whether the profile is still the one that owns the shells. */
   live(): boolean;
-  main(text: string, once: boolean): Promise<void>;
+  main(text: string, once: boolean, job: ShellJob): Promise<void>;
   agent(id: string, text: string): Promise<boolean>;
   failed(what: string, job: ShellJob, error: unknown): void;
 }
@@ -279,9 +281,9 @@ export function foldAlerts(alerts: readonly ShellAlert[]): ShellAlert {
  * A shell's alerts that come close together leave as one message (the count, the latest lines); its end, arriving before that message is sent, joins it.
  */
 export function shellReporter(routes: ShellRoutes, options: ShellReporterOptions = {}): ShellReporter {
-  const send = (job: ShellJob, text: string, once: boolean) => job.agent === undefined ? routes.main(text, once)
+  const send = (job: ShellJob, text: string, once: boolean) => job.agent === undefined ? routes.main(text, once, job)
     : routes.agent(job.agent, text).then(taken => taken ? undefined : routes.main(`${text}
-Started by subagent ${job.agent}, which could not take it.`, once));
+Started by subagent ${job.agent}, which could not take it.`, once, job));
   const now = options.now ?? Date.now, foldMs = options.foldMs ?? ALERT_FOLD_MS, maxHoldMs = options.maxHoldMs ?? ALERT_FOLD_MAX_MS;
   const setTimer = options.setTimer ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); });
   const folding = new Map<string, { job: ShellJob; alerts: ShellAlert[]; since: number; cancel: () => void }>();
@@ -317,10 +319,12 @@ export interface ShellSettings {
   alertIntervalMs?: number;
   /** Where the open profile keeps durable shells; undefined while no profile is open (and for subagents). */
   durableDir?: () => string | undefined;
+  /** Whether the turn that starts a shell now is an automatic one (a wake). */
+  wake?: () => boolean;
 }
 
 
-interface ShellArgs { command: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
+interface ShellArgs { command: string; asked?: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
 
 async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSignal, update: (output: string, log?: string) => void, watch: OutputAlerts | undefined) {
   try {
@@ -335,18 +339,18 @@ async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSi
 function startShell(jobs: ShellJobs, settings: ShellSettings, args: ShellArgs, cwd: string, agent?: string): string {
   const pattern = args.alert === undefined ? undefined : alertPattern(args.alert);
   const notify = args.notify ?? settings.notifyDefault?.() ?? 'end';
-  const root = args.durable && agent === undefined ? settings.durableDir?.() : undefined;
+  const root = args.durable && agent === undefined ? settings.durableDir?.() : undefined, wake = settings.wake?.();
   if (args.durable && !root) throw new Error('durable needs the main agent with an open profile');
   if (root) {
     const started = Date.now();
-    const record = launchDurable(root, { id: randomUUID(), command: args.command, cwd, started, notify, alert: args.alert, ...args.label ? { label: args.label } : {},
+    const record = launchDurable(root, { id: randomUUID(), command: args.command, cwd, started, notify, alert: args.alert, ...args.label ? { label: args.label } : {}, ...wake ? { wake } : {},
       ...args.timeout === undefined ? {} : { deadline: started + args.timeout * 1000 } });
     return followShell(jobs, settings, root, record);
   }
-  const id: string = jobs.start(args.command, cwd, (abort, update) => {
+  const id: string = jobs.start(args.asked ?? args.command, cwd, (abort, update) => {
     const watch = pattern && new OutputAlerts({ pattern, intervalMs: settings.alertIntervalMs ?? ALERT_INTERVAL_MS, onAlert: alert => jobs.alerted(id, alert) });
     return runShell(id, cwd, args, abort, update, watch);
-  }, { notify, alert: args.alert, agent, label: args.label });
+  }, { notify, alert: args.alert, agent, label: args.label, wake });
   labelled(jobs, id, args.label);
   return id;
 }
@@ -367,7 +371,7 @@ function followShell(jobs: ShellJobs, settings: ShellSettings, root: string, rec
   const id: string = jobs.start(record.command, record.cwd, (abort, update) => {
     const watch = pattern && new OutputAlerts({ pattern, intervalMs: settings.alertIntervalMs ?? ALERT_INTERVAL_MS, onAlert: alert => jobs.alerted(record.id, alert) });
     return followDurable(root, record, abort, update, { feed: watch ? chunk => watch.feed(chunk) : undefined }).finally(() => watch?.end());
-  }, { notify: record.notify, alert: record.alert, id: record.id, started: record.started, label: record.label });
+  }, { notify: record.notify, alert: record.alert, id: record.id, started: record.started, label: record.label, wake: record.wake });
   labelled(jobs, id, record.label);
   return id;
 }
@@ -387,10 +391,11 @@ export function resumeDurableShells(jobs: ShellJobs, settings: ShellSettings): s
  * own bash would, instead of being refused.
  */
 export function longCommandMover(jobs: ShellJobs, settings: ShellSettings, canMove: () => boolean = () => true, graceMs = LONG_COMMAND_GRACE_SECONDS * 1000): LongBashMover {
-  return (args, cwd, signal) => {
+  return (args, cwd, signal, callId) => {
     const reason = longCommandReason(args.command, args.timeout) ?? foregroundWait(args.command);
     if (reason === undefined || !canMove()) return undefined;
-    const id = startShell(jobs, settings, { command: args.command, timeout: args.timeout }, cwd);
+    const asked = callId === undefined ? undefined : jobs.find(callId)?.command;
+    const id = startShell(jobs, settings, { command: args.command, asked, timeout: args.timeout }, cwd);
     return jobs.settle(id, graceMs, signal).then(job => {
       if (job) {
         const output = plainText(job.output).trimEnd() || '(no output)';

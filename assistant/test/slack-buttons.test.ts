@@ -119,6 +119,20 @@ test('tapping a choice becomes the operator\'s reply naming the question, and th
   } finally { r.close(); }
 });
 
+test('a tap under a post that asks at the end names the question, not the opening line', () => {
+  const r = fixture();
+  try {
+    r.relay.after(0, 0);
+    const tap = (text: string, n: number) => r.channel.accept(choiceTap(0, 'Religa', `1793000001.00030${n}`, { container: { type: 'message', message_ts: `1793000000.00090${n}`, channel_id: 'D0OWNER' }, message: { text } }));
+    const long = `A foto da capa foi trocada ${'e conferida no celular '.repeat(6)}e só falta o anúncio: religo?`;
+    tap('☀️ Bom dia. *2 vendas: entrou R$ 58 e os anúncios gastaram R$ 41.*\n• A foto da capa foi trocada.\nPosso religar o anúncio do caderno?', 1);
+    tap('Religo o anúncio?\nPrévia: <https://exemplo.test/p?id=1|página>', 2);
+    tap(`☀️ Bom dia.\n${long}`, 3);
+    tap('Escolha uma opção:', 4);
+    assert.deepEqual(r.relay.after(0, 10).map(m => m.text), ['Sobre "Posso religar o anúncio do caderno?": Religa', 'Sobre "Religo o anúncio?": Religa', `Sobre "${long}": Religa`, 'Sobre "Escolha uma opção:": Religa']);
+  } finally { r.close(); }
+});
+
 test('a choice tapped in a project channel is a channel message there and is retired in that channel', async () => {
   const r = fixture();
   try {

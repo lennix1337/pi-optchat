@@ -1,7 +1,7 @@
 import './support.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +168,20 @@ test('a quota-parked writer can resume itself but excludes another writer', asyn
   limited = false;
   await h.children.tell(id, 'continue');
   await until(() => h.children.history.records.get(id)?.state === 'completed', 'same writer completed');
+});
+
+test('a parked writer whose worktree was removed does not hold the parent repo', async t => {
+  const h = await rig(t, {}, () => 'limit');
+  const repo = join(h.dir, 'repo'), worktree = join(repo, 'worktrees', 'gone');
+  mkdirSync(join(repo, '.git'), { recursive: true }); mkdirSync(worktree, { recursive: true });
+  writeFileSync(join(worktree, '.git'), 'gitdir: ../../.git/worktrees/gone\n');
+  const task = 'Goal: test\nAcceptance: done\nEvidence: test\nAuthority: local only';
+  const [id] = await h.children.spawn([{ task, kind: 'code', model: 'quota-test/child', cwd: worktree }], h.dir);
+  await until(() => !!h.children.history.records.get(id)?.parked && !h.children.live(id), 'writer parked');
+  await assert.rejects(() => h.children.spawn([{ task, kind: 'code', model: 'quota-test/child', cwd: worktree }], h.dir), /One writer per repo/);
+  rmSync(worktree, { recursive: true });
+  const [other] = await h.children.spawn([{ task, kind: 'code', model: 'quota-test/child', cwd: repo }], h.dir);
+  assert.ok(other, 'the repo is free once the parked writer\'s worktree is gone');
 });
 
 test('explicit unavailable routing leaves the parked worker and its wake intact', async t => {
