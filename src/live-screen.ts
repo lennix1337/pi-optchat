@@ -7,8 +7,8 @@ const FILE = 'agora.json';
 const TALKS_KEPT = 40, STEPS_KEPT = 12;
 
 export type LiveStep = { at: number; text: string };
-/** One thing said in a job: `from` is who wrote it, `about` the job's task. */
-export type LiveTalk = { at: number; job: string; kind: JobTalk; from: string; icon?: string; about: string; text: string };
+/** One thing said in a job: `order` and `tell` are the main agent's words to `worker`, `note` and `report` the worker's. `about`: the job's task. */
+export type LiveTalk = { at: number; job: string; kind: JobTalk; worker: string; icon?: string; about: string; text: string };
 export type LiveAgent = { id: string; since: number; name: string; icon?: string; model: string; task: string; step?: string };
 /** What Jarvis does now, as `agora.json` of the profile. The bridge writes it, the operator's panel (dotfiles, `payload/tools/projeto`) reads it. */
 export type LiveScreen = {

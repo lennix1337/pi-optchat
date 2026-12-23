@@ -935,7 +935,7 @@ export class SlackBridge {
     const owner = this.owner();
     if (!owner || owner.bot) return;
     const { channel, face } = this.placeOf(owner, run), end = talk !== 'report' ? undefined : run.state === 'completed' ? DONE : FAILED;
-    if (this.options.agents) this.live.said(owner.dir, { at: this.options.now(), job: run.id, kind: talk, ...talk === 'note' || talk === 'report' ? { from: face.name, ...face.icon ? { icon: face.icon } : {} } : { from: owner.name }, about: clipWords(scrubSecrets(run.task).replace(/\s+/g, ' '), 120), text: scrubSecrets(text).slice(0, SAID_CHARS) });
+    if (this.options.agents) this.live.said(owner.dir, { at: this.options.now(), job: run.id, kind: talk, worker: face.name, ...face.icon ? { icon: face.icon } : {}, about: clipWords(scrubSecrets(run.task).replace(/\s+/g, ' '), 120), text: scrubSecrets(text).slice(0, SAID_CHARS) });
     const post = jobPost(run, talk, text, face.name), persona = talk === 'note' || talk === 'report' ? face : undefined;
     this.talk(owner, channel, `Job ${run.id}`, async () => {
       const { ts, thread, channel: id } = await this.inTopic(owner.dir, `${JOB_TOPIC}${run.id}`, channel, open => this.machinePost(post, open, channel, persona, owner));
