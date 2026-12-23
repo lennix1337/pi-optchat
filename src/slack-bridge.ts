@@ -34,7 +34,7 @@ import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-polic
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
-import { WAKE_LOG_CHANNEL, councilThread, wakeEffects, wakeLogPost } from './wake-log.ts';
+import { WAKE_LOG_CHANNEL, wakeEffects, wakeLogPost } from './wake-log.ts';
 import type { WaitingItem } from './commitments.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
@@ -1357,11 +1357,11 @@ export class SlackBridge {
 
 
     if (!text && !wakeEffects(messages).length) { this.wakeTopic = ''; return 'done'; }
-    const council = councilThread(messages), topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
+    const topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
     this.wakeTopic = '';
     try {
-      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), council ?? null, WAKE_LOG_CHANNEL, council ? { broadcast: true } : {});
-      if (owner && !council && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
+      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), null, WAKE_LOG_CHANNEL);
+      if (owner && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
       catch (error) { this.options.warn(`Wake post not recorded: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
     }

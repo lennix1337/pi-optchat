@@ -24,7 +24,7 @@ type Saved = { week?: string; routing?: Routing; downloads?: number };
 export type BusinessTrack = { label: string; repo: string; npm: string };
 export type Business = { label?: string; downloads: number; stars: number; previous?: number; issues?: { open: number; closedWeek: number } };
 export type ScoreInputs = {
-  /** Wake councils decided this week and how many the debate changed ("Mudou: sim"); undefined without a record. */
+  /** Councils decided this week and how many ended away from the leaning; undefined without a record. */
   council?: { changed: number; total: number };
   from: number; to: number; slack: SlackWeek;
   friction: ReturnType<typeof frictionWeek>;
@@ -65,7 +65,7 @@ export function composeScoreboard(inputs: ScoreInputs): string {
     : `• Primeira resposta no Slack: mediana *${minutes(slack.medianMs)}*, pior ${minutes(slack.worstMs!)} (${slack.answered} de ${slack.received} respondidas${slack.waiting ? `, ${slack.waiting} sem resposta` : ''})`) + partial(slack.recordingSince, from));
   lines.push(frictionLine(inputs));
   lines.push(ruleViolations === undefined ? '• Regras violadas (7d): não medido' : `• Regras violadas (7d): *${ruleViolations}* candidatos (meta 0; detectores aproximados)`);
-  lines.push(council ? `• Conselho do wake (7d): mudou minha decisão em *${council.changed}* de *${council.total}*` : '• Conselho do wake (7d): não medido');
+  lines.push(council ? `• Conselho (7d): mudou minha decisão em *${council.changed}* de *${council.total}*` : '• Conselho (7d): não medido');
   lines.push(business
     ? `• ${business.label ?? 'Produto'}: *${business.downloads}* downloads npm na semana${business.previous === undefined ? '' : ` (${business.downloads >= business.previous ? '+' : '−'}${Math.abs(business.downloads - business.previous)} vs. semana anterior)`}, ${business.stars} estrelas${business.issues ? `, *${business.issues.open}* issues abertas (${business.issues.closedWeek} fechadas na semana)` : ''}`
     : '• Tração do produto: não medida (sem `businessTrack` no perfil, ou npm/GitHub fora do ar)');
