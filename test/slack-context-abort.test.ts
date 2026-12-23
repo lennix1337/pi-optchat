@@ -15,7 +15,7 @@ import { assistantMessage } from './messages.ts';
 import { tempDir } from './support.ts';
 
 const endpoint = 'http://127.0.0.1:38123';
-const original = 'Original de teste. '.repeat(5_000);
+const original = 'Original de teste. '.repeat(1_000);
 const privateError = 'PRIVATE_COMPACTOR_ERROR';
 const window = 10_000, output = 1_000;
 
@@ -66,10 +66,10 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
       const user = context.messages.findLast(message => message.role === 'user');
       const input = (user ? textContent(user.content) : '').split('[Slack #harness] ').at(-1) ?? '';
       if (!compact) requests.push({ input, tokens: estimatedContextTokens(context.messages) });
-      const needsTool = !compact && input.includes('Estourar orçamento') && !context.messages.some(message => message.role === 'toolResult');
+      const needsTool = !compact && input.includes('Estourar orçamento') && context.messages.filter(message => message.role === 'toolResult').length < 2;
       const cancel = !compact && input.startsWith('Cancelar manualmente');
       const restart = !compact && input.startsWith('Reiniciar sessão');
-      const message = assistantMessage(needsTool ? [{ type: 'toolCall', id: 'oversized', name: 'large_result', arguments: {} }]
+      const message = assistantMessage(needsTool ? [{ type: 'toolCall', id: `large-${requests.length}`, name: 'large_result', arguments: {} }]
         : compact || cancel || restart ? [] : [{ type: 'text', text: 'Resposta normal.' }], needsTool ? 'toolUse' : compact ? 'error' : cancel || restart ? 'aborted' : 'stop');
       message.provider = model.provider; message.model = model.id;
       if (compact || cancel || restart) {
@@ -92,7 +92,7 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
   queue(1, 'Estourar orçamento');
   await session.bindExtensions({ onError: event => errors.push(event.error) });
   await until(() => sends.length >= 1, 'overflow did not answer');
-  assert.equal(requests.length, 1, 'the model gets the first request, not the oversized tool result');
+  assert.equal(requests.length, 2, 'the first result fits; with the second, the first one has to leave and its summary is missing');
   assert.match(readFileSync(join(profile, 'context-faults.jsonl'), 'utf8'), /cannot refresh this run while summaries are missing/);
   const originals = join(profile, 'main');
   assert.ok(readdirSync(originals).some(file => readFileSync(join(originals, file), 'utf8').includes(JSON.stringify(`large_result: ${original}`))),
