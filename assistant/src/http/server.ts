@@ -5,7 +5,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_MAX, SESSION_ALLOW_MAX, SETTING_VALUE, validPersona, type PosterIdentity, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_MAX, SESSION_ALLOW_MAX, SETTING_VALUE, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import { validHomeGraph } from '../channels/home-graph.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';

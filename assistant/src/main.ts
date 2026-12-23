@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './store/privacy.ts';
 import { remoteOrigins } from './channels/origins.ts';
-import { validPersona } from './channels/slack-relay.ts';
+import { validPersona } from './channels/persona.ts';
 import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
 import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';

@@ -8,6 +8,7 @@ import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
 import { renderGraph, type HomeGraph } from './home-graph.ts';
+import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
 
 
@@ -645,18 +646,6 @@ function parts(text: string): string[] {
   }
   if (rest.trim()) out.push(rest);
   return out;
-}
-
-/** The name and the icon (an HTTPS URL or an `:emoji:`) a post carries. */
-export type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
-
-export function validPersona(value: unknown): value is { name?: string; icon?: string } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const p = value as Record<string, unknown>;
-  if (!Object.keys(p).every(key => key === 'name' || key === 'icon') || (p.name === undefined && p.icon === undefined)) return false;
-  const name = p.name === undefined || (typeof p.name === 'string' && p.name.trim() !== '' && p.name === p.name.trim() && p.name.length <= 80);
-  const icon = p.icon === undefined || (typeof p.icon === 'string' && p.icon.length <= 2048 && (/^:[\w+.-]+:$/.test(p.icon) || URL.canParse(p.icon) && new URL(p.icon).protocol === 'https:'));
-  return name && icon;
 }
 
 /** Posts to the operator’s DM or a configured project channel. */
