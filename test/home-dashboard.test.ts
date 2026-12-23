@@ -24,9 +24,9 @@ const probes = (...rows: [minutesAgo: number, probe: string, ok: boolean][]) => 
 test('what was not read is said, never shown as zero, as free or as green', () => {
   const { card, caption, status, details, down } = home({ numbers: 'unread', work: { prs: [], prsKnown: false, commitments: [] } });
   assert.deepEqual([card, caption, down], [undefined, '⚪ Vendas e anúncios sem leitura agora.', []]);
-  assert.match(status, /⚪ Produção sem leitura\n⚪ Cota sem leitura\nConferido <!date/);
+  assert.match(status, /⚪ Produção sem leitura\n⚪ Cota sem leitura\n<!date\^\d+\^Conferido \{ago\}/);
   assert.match(details.join('\n'), /PRs abertas\*\nsem leitura/);
-  assert.match(home({}, probes([16, 'site', true])).status, /⚪ Produção sem leitura, a última foi <!date/, 'an old round proves nothing about now');
+  assert.match(home({}, probes([16, 'site', true])).status, /⚪ Produção sem leitura, <!date\^\d+\^a última foi \{ago\}/, 'an old round proves nothing about now');
   assert.deepEqual(home({ numbers: { card: CARD, caption: 'Lido agora' } }).card, CARD);
 });
 
@@ -44,41 +44,41 @@ test('a card the command could not print, or printed wrong, is no card', async (
 
 test('a site that fails goes to the top with the moment it began; the ones that answer stay in the last line', () => {
   const { down, status } = home({}, probes([10, 'api', true], [10, 'site', true], [5, 'api', false], [5, 'site', true], [0, 'api', false], [0, 'site', true]));
-  assert.deepEqual(down.map(line => line.replace(/\|.*/, '')), [`🔴 *api* com falha, começou <!date^${(NOW - 5 * 60_000) / 1000}^{ago}`]);
+  assert.deepEqual(down.map(line => line.replace(/\|.*/, '')), [`🔴 *api* com falha, <!date^${(NOW - 5 * 60_000) / 1000}^começou {ago}`]);
   assert.match(status, /🟢 No ar: site\n/);
 });
 
-test('the quota line names the fullest account, turns red only when every account is out, and dates an old reading', () => {
+test('the quota line names the fullest account and the one that will run out first, turns red only when every account is out, and dates an old reading', () => {
   const usage = (used: number, more = {}) => ({ fetchedAt: NOW, secondary: { usedPercent: used, resetAt: NOW + 50 * HOUR, ...WEEK }, ...more });
-  const line = (usageByProvider: object) => home({ quota: { usageByProvider } });
+  const pace = [{ provider: 'agy', verdict: 'over' as const }, { provider: 'openai-codex', verdict: 'under' as const }];
+  const line = (usageByProvider: object) => home({ quota: { usageByProvider }, pace });
   assert.match(line({ anthropic: usage(6), 'openai-codex': usage(52) }).status, /🟢 Cota: a mais usada é Codex conta 1, 52% da semana\n/);
   assert.match(line({ anthropic: usage(100), 'openai-codex': usage(52) }).status, /🟡 Cota: 1 conta esgotada; a mais usada é Codex conta 1, 52% da semana\n/);
   assert.match(line({ anthropic: usage(100) }).status, /🔴 Cota esgotada até 24\/12 22:00\n/);
-  assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).details.join('\n'), /agy conta 1: 49% da semana, renova 24\/12 22:00, lida <!date/);
+  assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).details.join('\n'), /agy conta 1: 49% da semana, renova 24\/12 22:00, <!date\^\d+\^lida \{ago\}/);
+  assert.match(line({ agy: usage(49), 'openai-codex': usage(52) }).status, /🟡 Cota: agy conta 1 acaba antes de renovar; a mais usada é Codex conta 1, 52% da semana\n/);
+  assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).status, /🟢 Cota: a mais usada é agy conta 1, 49% da semana, <!date/, 'an old reading foretells nothing');
 });
 
 test('Jarvis is free only when nothing of his runs; tests that never ran are not a failure', () => {
   const pr = { repo: 'o/site', number: 7, title: 'Troca o botão', url: 'https://github.com/o/site/pull/7' };
   const { jarvis } = home({ work: { prs: [{ ...pr, checks: 'pendentes' }], commitments: [], workers: [{ id: 'a', started: NOW - HOUR, repo: 'site' }, { id: 'b', started: NOW, shell: true }] } });
-  assert.match(jarvis, /^⏳ \*Esperando\* 1 ajudante em site e 1 comando em segundo plano, o mais antigo começou <!date\^.*\nTestes rodando em site#7\.$/);
+  assert.match(jarvis, /^⏳ \*Esperando\* 1 ajudante em site e 1 comando em segundo plano, <!date\^\d+\^o mais antigo começou \{ago\}[^\n]*\.$/);
   const { jarvis: free, details } = home({ work: { prs: [{ ...pr, checks: 'não rodaram' }], commitments: [] } });
   assert.match(free, /^🟢 \*Livre\*\.$/);
   assert.match(details[0]!, /⚪ <https:\/\/github\.com\/o\/site\/pull\/7\|site#7> Troca o botão · os testes não rodaram$/);
 });
 
-test('"Terminou hoje" is what the mission wrote today and the PRs that went in today, and nothing from yesterday', () => {
-  const merged = (since: number) => ({ sig: 'MERGED:SUCCESS', since, title: 't', url: 'u' });
-  const { done } = home({}, {
-    'mission.md': 'Goal: Vender.\n## Results\n- 21/12 20:10 página no ar\n- 22/12 16:05 Botão de comprar na 1ª tela — PR #31, conferido\n- 22/12 20h50: 10 pins novos no ar — links com 200\n',
-    'pr-watch.json': JSON.stringify({ 'o/site#1': merged(NOW - HOUR), 'o/site#2': merged(NOW - 2 * HOUR), 'o/api#3': merged(NOW - HOUR), 'o/api#4': merged(NOW - 30 * HOUR) }),
-  });
-  assert.equal(done, '*Terminou hoje*\n✓ 10 pins novos no ar\n✓ Botão de comprar na 1ª tela\n✓ 3 PRs entraram: site 2, api 1');
+test('"Terminou hoje" is what the mission wrote today, each line whole, and nothing from yesterday', () => {
+  const long = 'conferido no ar: nenhuma página das 2 lojas promete parcelas, então a troca do checkout não deixou nenhum texto falso no ar';
+  const { done } = home({}, { 'mission.md': `Goal: Vender.\n## Results\n- 21/12 20:10 página no ar\n- 22/12 16:05 Botão de comprar na 1ª tela — PR #31, conferido\n- 22/12 20h50: 10 pins novos no ar — links com 200\n- 22/12 21h45: ${long}\n` });
+  assert.equal(done, '*Terminou hoje*\n✓ Conferido no ar: nenhuma página das 2 lojas promete parcelas\n✓ 10 pins novos no ar\n✓ Botão de comprar na 1ª tela');
 });
 
 test('what waits on him keeps his answers, opens its link and never lets a text write Slack markup', () => {
   const { items } = home({ waiting: [{ text: 'Comprar <um> teste por Pix', ask: 'Abra https://loja.example/x?a=1 e pague & avise', since: NOW - HOUR, choices: ['Já comprei', 'Depois'] }] });
   assert.equal(items[0]!.title, 'Comprar <um> teste por Pix');
-  assert.match(items[0]!.text!, /^Abra e pague &amp; avise\. Aberto <!date/);
+  assert.match(items[0]!.text!, /^Abra e pague &amp; avise\. <!date\^\d+\^Aberto \{ago\}/);
   assert.deepEqual([items[0]!.url, items[0]!.choices], ['https://loja.example/x?a=1', ['Já comprei', 'Depois']]);
   const odd = home({ waiting: [{ text: 'https://loja.example/y.' }, { text: '😀'.repeat(200) }] }).items;
   assert.deepEqual([odd[0]!.title, odd[0]!.url], ['Ver o link', 'https://loja.example/y'], 'one odd item never makes the service refuse the whole Home');

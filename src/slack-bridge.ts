@@ -312,7 +312,7 @@ export class SlackBridge {
     /** The selected model (`provider/id`) and pi-multi-account's state, for the commands answered without a turn and the App Home. */
     model: () => string | undefined; failover: () => unknown;
     models: () => readonly ModelRef[]; select: (model: ModelRef) => Promise<boolean>;
-    /** The quota economy (US$ per 1%) the `cota` command adds to each account, when there is one. */
+    /** The quota economy: the US$ per 1% the `cota` command adds to each account, and the pace the App Home reads. */
     economy?: () => Economy | undefined;
     memoryUndo?: (command: UndoCommand) => string;
     /** The thinking level as `/thinking` sees it, and setting it: the `thinking` command and the Home's menu. */
@@ -684,7 +684,7 @@ export class SlackBridge {
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }
     const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
-      quota: this.options.failover(), paused: this.options.proactivityPaused?.(), settings: this.settings() }));
+      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings() }));
   }
 
   /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command. */
@@ -718,7 +718,7 @@ export class SlackBridge {
   private activity(): string {
     const now = this.options.now(), owner = this.owner();
     return jarvisLines({ run: this.work, work: this.readWork(), lastEnd: owner && readDay(owner.dir, now).at(-1)?.end },
-      at => { const m = Math.max(0, Math.round((now - at) / 60_000)); return m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`; });
+      (at, lead) => { const m = Math.max(0, Math.round((now - at) / 60_000)); return `${lead} ${m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`}`; });
   }
 
   private async runLoginCommand(arg: string): Promise<{ text: string; choices?: readonly string[] }> {

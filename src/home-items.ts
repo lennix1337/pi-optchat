@@ -60,10 +60,11 @@ export function clipWords(text: string, max: number): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}\u2026`;
 }
 
-/** A title the phone reads at a glance: the first sentence, without its asides in parentheses. */
+/** A title the phone reads at a glance: the first sentence, without its asides in parentheses; one too long ends at its last whole clause. */
 export function headline(text: string, max = 80): string {
   const flat = text.replace(/\s*\([^()]*\)/g, '').replace(/\s+/g, ' ').trim();
-  return clipWords((/^.{12,}?(?=\s\u2014\s|[.;](?:\s|$))/.exec(flat)?.[0] ?? flat).replace(/[,.;:]$/, ''), max);
+  const sentence = (/^.{12,}?(?=\s\u2014\s|[.;](?:\s|$))/.exec(flat)?.[0] ?? flat).replace(/[,.;:]$/, ''), clause = sentence.slice(0, max + 1).lastIndexOf(', ');
+  return sentence.length > max && clause > max / 2 ? sentence.slice(0, clause) : clipWords(sentence, max);
 }
 
 const PR_REF = /([A-Za-z][\w.-]*)\s?#(\d+)/g;

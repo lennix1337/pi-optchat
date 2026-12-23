@@ -1290,13 +1290,13 @@ test('App Home: a run typed in the terminal shows what was asked and since when,
     await settle();
     const { jarvis, working, items } = f.homes.at(-1)!;
     assert.match(jarvis, /^🔵 \*Trabalhando\*: usa Authorization: Bearer \[segredo:bearer\]/);
-    assert.match(jarvis, /Começou <!date\^1000\^\{ago\}\|às \d\d:\d\d>/, 'the phone counts the age, so it never stands still');
+    assert.match(jarvis, /<!date\^1000\^Começou \{ago\}\|Começou às \d\d:\d\d>/, 'the phone counts the age, so it never stands still');
     assert.equal(working, true);
     assert.deepEqual(items.map(item => item.title), ['Rotacionar a chave do DentAI']);
     f.bridge.toolStarted('read', { path: 'a.ts' });
     await f.bridge.runEnded(replies('Pronto.'));
     await settle();
-    assert.match(f.homes.at(-1)!.jarvis, /^🟢 \*Livre\*\. Terminou o último trabalho <!date\^1000\^/);
+    assert.match(f.homes.at(-1)!.jarvis, /^🟢 \*Livre\*\. <!date\^1000\^Terminou o último trabalho \{ago\}/);
     assert.equal(readDay(f.dir, 1_000_000).length, 1, 'a reload reads the day back');
     assert.doesNotMatch(readFileSync(join(f.dir, 'home-day.json'), 'utf8'), /deploy|tok_live|segredo/);
   } finally { f.close(); }

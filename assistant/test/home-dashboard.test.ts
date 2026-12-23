@@ -85,7 +85,7 @@ test('a session that stops reading its inbox turns its own Home red, once, and c
   await wait(120);
   assert.equal(views.length, 2);
   const red = JSON.stringify(views[1]);
-  assert.match(red, /🔴 \*Jarvis parou de responder\* <!date\^\d+\^\{ago\}/);
+  assert.match(red, /🔴 \*Jarvis parou de responder\*, <!date\^\d+\^último sinal \{ago\}/);
   assert.doesNotMatch(red, /Livre|optchat_home_stop/);
   await poster.publishHome(HOME);
   assert.match(JSON.stringify(views[2]), /🟢 \*Livre\*/);

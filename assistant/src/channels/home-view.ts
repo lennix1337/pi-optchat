@@ -30,8 +30,11 @@ const settings = shaped(v => ({ models: listOf(100, shaped(() => ({ value: setti
 export const homeShape = (body: unknown) => ({ down: listOf(20, line), items: listOf(ITEMS, item), jarvis: line, status: line, details: listOf(5, line), working: flag, ...optionalFields(body, { card: validHomeCard, caption: line, done: line, settings }) });
 
 export const slackEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-/** A moment as its age, which the phone itself keeps right: "há 3 minutos" printed as text stands still until the next publication. */
-export const slackAgo = (at: number) => `<!date^${Math.floor(at / 1000)}^{ago}|às ${new Date(at).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}>`;
+/**
+ * `lead` and the age of a moment, which the phone itself writes ("lidos há 3 minutos"): as plain text it would stand still until the
+ * next publication. external: Slack capitalizes `{ago}` when it opens the token ("lidos Há 3 minutos"), so the word before goes inside.
+ */
+export const slackAgo = (at: number, lead: string) => `<!date^${Math.floor(at / 1000)}^${lead} {ago}|${lead} às ${new Date(at).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}>`;
 
 const DETAILS = 'PRs, tarefas marcadas, cotas e modelo';
 const plain = (text: string) => ({ type: 'plain_text', text });
@@ -64,7 +67,7 @@ const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { 
  * the container block. `silentSince`: the session stopped reading its inbox then, so what it said about itself is old.
  */
 export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image?: string | undefined; flat?: boolean; silentSince?: number } = {}): unknown[] {
-  const { card, items } = body, down = [...silentSince ? [`🔴 *Jarvis parou de responder* ${slackAgo(silentSince)}`] : [], ...body.down];
+  const { card, items } = body, down = [...silentSince ? [`🔴 *Jarvis parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
   const details = [...body.details.map(section), ...body.settings ? settingBlocks(body.settings) : []];
   return [
     ...down.length ? [section(down.join('\n').slice(0, SECTION))] : [],
