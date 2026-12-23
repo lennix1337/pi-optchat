@@ -8,7 +8,7 @@ export const WORKER_UNVERIFIED = 'Continuação do worker não verificada: o rel
 interface Pending { deadline: number; limit: number; shell?: boolean; report?: string; observed?: boolean; reviewed?: boolean }
 export class WakeWorkers {
   private calls = new Set<string>();
-  private launches = new Map<string, string[]>();
+  private launches = new Map<string, { ids: string[]; at: number }>();
   private owned = new Map<string, Pending>();
   private reports = new Map<string, { ids: string[]; observed: boolean; reviewed: boolean; limit: number; at: number }>();
   private recovery: Pending | undefined;
@@ -17,13 +17,13 @@ export class WakeWorkers {
   notVerified = false;
   constructor(private readonly now: () => number = Date.now) {}
   called(id: string) { this.calls.add(id); }
-  launched(id: string, ids: string[]) { if (this.calls.has(id)) this.launches.set(id, ids); }
+  launched(id: string, ids: string[]) { if (this.calls.has(id)) this.launches.set(id, { ids, at: this.now() }); }
   result(id: string, ids: unknown, error?: boolean) {
     const launched = this.launches.get(id);
-    if (error || !launched || !Array.isArray(ids) || ids.length !== launched.length || ids.some((value, i) => value !== launched[i])) return;
+    if (error || !launched || !Array.isArray(ids) || ids.length !== launched.ids.length || ids.some((value, i) => value !== launched.ids[i])) return;
     this.launches.delete(id);
-    for (const run of launched) {
-      this.own(run);
+    for (const run of launched.ids) {
+      this.own(run, launched.at);
       for (const peer of this.adoptions.get(run) ?? []) this.own(peer.run, peer.since);
       this.adoptions.delete(run);
     }
@@ -37,7 +37,7 @@ export class WakeWorkers {
     return shells.length > 0;
   }
   owns(id: string) { return this.owned.has(id); }
-  /** `since`: when a finished run was resumed; a report it gave before that is not the one awaited now. */
+  /** `since`: when the run was started or resumed; a report it gave before that is not the one awaited now. */
   private own(run: string, since = -Infinity) {
     const report = [...this.reports].find(([, value]) => value.ids.includes(run) && value.at >= since);
     const limit = report?.[1].limit ?? this.now() + WORKER_WAIT_MS;
@@ -48,7 +48,7 @@ export class WakeWorkers {
   adopt(run: string, partner: string) {
     const since = this.now();
     if (this.owned.has(partner)) { this.own(run, since); return; }
-    if ([...this.launches.values()].some(ids => ids.includes(partner))) this.adoptions.set(partner, [...this.adoptions.get(partner) ?? [], { run, since }]);
+    if ([...this.launches.values()].some(({ ids }) => ids.includes(partner))) this.adoptions.set(partner, [...this.adoptions.get(partner) ?? [], { run, since }]);
   }
   queued(report: string, ids: string[]) {
     if (this.reports.has(report)) return;
@@ -95,7 +95,7 @@ export class WakeWorkers {
   /** Runs that wait for model quota report nothing for hours: this wake no longer awaits them. */
   release(ids: string[]) {
     for (const id of ids) this.owned.delete(id);
-    for (const [call, launched] of this.launches) if (launched.every(id => ids.includes(id))) this.launches.delete(call);
+    for (const [call, launched] of this.launches) if (launched.ids.every(id => ids.includes(id))) this.launches.delete(call);
   }
   hasReport(text: string) { return [...this.owned.values()].some(pending => pending.report === text); }
   completedReports() {
