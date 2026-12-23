@@ -4,8 +4,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { atWork, buildContext } from '../src/transcript.ts';
 import { boardView, type BoardRun, type BoardShell } from '../src/waiting-board.ts';
 import { cachePayload } from '../src/cache.ts';
-import { PROMPT } from '../src/recipe-prompt.ts';
-import { MASTER } from '../src/prompts.ts';
+import { PROMPT, TURN_PROMPT } from '../src/recipe-prompt.ts';
 
 const user: AgentMessage = { role: 'user', content: 'question', timestamp: 0 };
 const NOW = Date.parse('2026-11-11T16:49:00Z');
@@ -20,8 +19,8 @@ test('the status line is the waiting board: running agents by id, first task wor
   assert.match(atWork(board([{ task: 'x'.repeat(5_000) }]))!, new RegExp(`${'x'.repeat(43)}… · 1m`), 'a long word is cut too');
   assert.match(PROMPT, /"\[OptChat status\]" is OptChat's own live note/);
   assert.match(PROMPT, /what is pending \(agents, shells, CI, what waits on the user\)/, 'the prompt says what the status note holds');
-  assert.match(MASTER, /what is pending \(agents, shells, CI, what waits on the user\)/, 'the master prompt says it too');
-  assert.match(MASTER, /don't run gh, crew list or shell_status just to learn it/);
+  assert.match(TURN_PROMPT, /what is pending \(agents, shells, CI, what waits on the user\)/, 'the turn prompt says it too');
+  assert.match(TURN_PROMPT, /don't run gh, crew list or shell_status just to learn it/);
 });
 
 test('with no agents running there is no status line at all', () => {
