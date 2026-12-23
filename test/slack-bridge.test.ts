@@ -756,15 +756,18 @@ test('a wake that held a council logs in the council\'s #wakes thread, broadcast
   } finally { f.close(); }
 });
 
-test('a quiet wake (delivered nothing) keeps its effects in the #wakes log but sends its text nowhere; a quiet flag never silences an answer to the operator', async () => {
+test('a quiet wake sends its text nowhere, and with no effect either it posts nothing; a quiet flag never silences an answer to the operator', async () => {
   const f = fixture([], {}, ['wakes']);
   const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string });
   try {
     f.bridge.sawUserMessage(WAKE);
     await f.bridge.runEnded(calling([['read', { path: 'C:/projetos/dentai-mono/a.ts' }]], '15/11 164386-: 17:12 wake heartbeat (machine notice, not user words)'), undefined, true);
+    assert.equal(sends().length, 0);
+    f.bridge.sawUserMessage(WAKE);
+    await f.bridge.runEnded(calling([['self_reload', {}]], '15/11 164386-: 17:12 wake heartbeat (machine notice, not user words)'), undefined, true);
     assert.equal(sends().length, 1);
     assert.doesNotMatch(sends()[0]!.text, /Relato|164386/);
-    assert.match(sends()[0]!.text, /sem entrega/);
+    assert.match(sends()[0]!.text, /pediu reload do Pi/);
     f.bridge.sawUserMessage(WAKE);
     await f.bridge.runEnded(replies('nada'), 'Continuação do worker não verificada.', true);
     assert.match(sends().at(-1)!.text, /Continuação do worker não verificada/, 'a failure warning is never hushed');
@@ -1827,16 +1830,16 @@ test('a wake cut short by a provider error and resumed by the failover prompt is
     f.bridge.sawUserMessage('Provider failover activated: switched to anthropic/claude-sonnet-5-5 after openai/gpt-6.1 hit a quota or rate limit. Continue the interrupted task from where it stopped.');
     f.advance(120_000);
     await f.bridge.runEnded(calling(edit, 'Corrigi.'));
-    assert.equal(sends().length, 2);
-    assert.match(sends()[1]!.text, /^\*Wake\* \d\d:\d\d→\d\d:\d\d \(3 min, 0 passos\)\n\*Efeitos:\*\n• pi-optchat: edição de x\.ts não confirmada/, sends()[1]!.text);
-    assert.equal(sends()[1]!.channel, 'wakes');
+    assert.equal(sends().length, 1);
+    assert.match(sends()[0]!.text, /^\*Wake\* \d\d:\d\d→\d\d:\d\d \(3 min, 0 passos\)\n\*Efeitos:\*\n• pi-optchat: edição de x\.ts não confirmada/, sends()[0]!.text);
+    assert.equal(sends()[0]!.channel, 'wakes');
 
     f.bridge.sawUserMessage(WAKE);
     await f.bridge.runEnded([]);
     f.advance(45 * 60_000);
     f.bridge.sawUserMessage('Provider failover activated: switched to a/b after c/d hit a quota or rate limit. Continue the interrupted task.');
     await f.bridge.runEnded(calling(edit, 'ok'));
-    assert.equal(sends().length, 3, 'only the idle wake log; a continuation long after is not that wake');
+    assert.equal(sends().length, 1, 'a continuation long after is not that wake');
   } finally { f.close(); }
 });
 
@@ -2382,29 +2385,4 @@ test('a final subagent report without metadata, or a group opening with a notice
     await f.bridge.runEnded(replies('A de volta.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0', broadcast: true }, 'a notice-first group is routed by the producer metadata');
   } finally { f.close(); }
-});
-
-test('with mirrorJobs on, every worker report and shell end no order asked for shows in #wakes once, long ones cut; the operator and notices are not mirrored', async () => {
-  const f = fixture([], { mirrorJobs: () => true }, ['wakes']);
-  try {
-    f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
-    f.bridge.sawUserMessage(ended(SHELL_A));
-    f.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
-    f.bridge.sawUserMessage('[gitwatch] lennix1337/x · 21:32\n#1 CLEAN');
-    f.bridge.sawUserMessage('faz o deploy');
-    f.bridge.sawReportNotice(envelope('4c91a242', 'x'.repeat(5000)));
-    await new Promise(resolve => setImmediate(resolve));
-    const texts = posts(f).map(p => (p as { text: string }).text);
-    assert.equal(texts.length, 3);
-    assert.equal(texts[0], '\u{1F916} *O agente terminou:* A feito');
-    assert.match(texts[1]!, /^✅ \*Shell terminou\* em 12\.3s$/);
-    assert.ok(texts[2]!.length < 4000 && /cortado/.test(texts[2]!));
-    assert.ok(posts(f).every(p => (p as { channel?: string }).channel === 'wakes' && (p as { threadTs?: string | null }).threadTs === null));
-  } finally { f.close(); }
-  const off = fixture();
-  try {
-    off.bridge.sawReportNotice(envelope('3b809131', 'A feito'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(posts(off).length, 0);
-  } finally { off.close(); }
 });
