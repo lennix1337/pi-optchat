@@ -320,17 +320,17 @@ test('projecting many outputs scans the quota once', () => {
     assert.equal(store.scans, 1);
   } finally { f.close(); }
 });
-test('outputs under 8 KB stay whole in context', () => {
+test('shell outputs under 16 KB stay whole in context', () => {
   const f = fixture();
   try {
-    const store = new OutputStore(f.dir, 'two-kb'), context = new OutputContext(store);
-    const json3k = JSON.stringify(Array.from({ length: 24 }, (_, i) => ({
+    const store = new OutputStore(f.dir, 'whole'), context = new OutputContext(store);
+    const table = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
       id: i,
       status: i === 12 ? 'failed' : 'ok',
       detail: `entry_${i}_${'x'.repeat(60)}`,
     })), null, 2);
-    assert.ok(Buffer.byteLength(json3k) > 2048 && Buffer.byteLength(json3k) < 8192);
-    const original = toolResultMessage('call-3k', 'bash', json3k, { isError: false, timestamp: 1 });
+    assert.ok(Buffer.byteLength(table) > 8192 && Buffer.byteLength(table) < 16_384);
+    const original = toolResultMessage('call', 'bash', table, { isError: false, timestamp: 1 });
     const [projected] = context.project([original]);
     assert.equal(projected, original);
   } finally { f.close(); }
