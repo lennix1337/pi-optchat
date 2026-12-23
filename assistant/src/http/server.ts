@@ -5,9 +5,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_MAX, SESSION_ALLOW_MAX, SETTING_VALUE, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
-import { validHomeGraph } from '../channels/home-graph.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
 import type { ArtifactRegistry } from '../artifacts/registry.ts';
@@ -85,6 +85,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const after = numberParam(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
     slack.relay.acknowledge(bot ?? profileId, after);
     if (bot !== undefined) slack.bots?.seen(bot, url.searchParams.get('busy') === '1');
+    else slack.poster?.seen();
     const messages = await slack.relay.waitAfter(after, numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: slack.poster?.nameOf(m.channel) ?? names.get(m.channel) ?? null })) }); return;
   }
@@ -132,27 +133,12 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 
 const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
 const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
-// external: Slack button labels fit at most 75 characters.
-const homeChoices = (v: unknown) => Array.isArray(v) && v.length <= 3 && v.every(c => c !== null && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).every(k => k === 'label' || k === 'options')
-  && typeof c.label === 'string' && c.label.length > 0 && c.label.length <= 120 && Array.isArray(c.options) && c.options.length > 0 && c.options.length <= 4
-  && c.options.every((o: unknown) => typeof o === 'string' && o.trim().length > 0 && o.length <= 40));
-const level = (v: unknown) => typeof v === 'string' && /^[a-z]{2,8}$/.test(v);
-const settingRef = (v: unknown) => typeof v === 'string' && SETTING_VALUE.test(v);
-const homeSettings = (v: unknown) => {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const s = v as Record<string, unknown>;
-  return Object.keys(s).every(k => ['model', 'models', 'level', 'levels'].includes(k))
-    && Array.isArray(s.models) && s.models.length <= 100 && s.models.every((m: any) => m !== null && typeof m === 'object' && settingRef(m.value) && typeof m.label === 'string' && m.label.length > 0 && m.label.length <= 75)
-    && (s.model === undefined || settingRef(s.model)) && (s.level === undefined || level(s.level))
-    && (s.levels === undefined || (Array.isArray(s.levels) && s.levels.length <= 7 && s.levels.every(level)));
-};
 
 const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge) => Promise<unknown> }> = {
-  '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(HOME_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
+  '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
-  '/v1/slack/home': { shape: body => ({ text: boundedText(HOME_MAX), ...optionalFields(body, { working: (v: unknown) => typeof v === 'boolean', approval: messageTs, choices: homeChoices, fold: (v: unknown) => v === 'more' || v === 'less', settings: homeSettings, graph: validHomeGraph, ci: (v: unknown) => ['none', 'green', 'red', 'pending', 'unknown'].includes(v as string), production: (v: unknown) => !!v && typeof v === 'object' && ['green', 'red', 'unknown'].includes((v as any).level) && typeof (v as any).detail === 'string' && (v as any).detail.length <= 200, team: (v: unknown) => Array.isArray(v) && v.length <= 30 && v.every(line => typeof line === 'string' && line.length <= 400) }) }), write: 'home',
-    run: (p, b) => p.publishHome(b.text, { working: b.working === true, ...(messageTs(b.approval) ? { approval: b.approval } : {}), ...(b.choices ? { choices: b.choices } : {}), ...(b.fold ? { fold: b.fold } : {}), ...(b.settings ? { settings: b.settings } : {}), ...(b.team ? { team: b.team } : {}), ...(b.ci ? { ci: b.ci } : {}), ...(b.production ? { production: b.production } : {}), ...(b.graph ? { graph: b.graph } : {}) }) },
+  '/v1/slack/home': { shape: homeShape, write: 'home', run: (p, b) => p.publishHome(b as HomeBody) },
   '/v1/slack/upload': { shape: body => ({ path: boundedText(500), ...optionalFields(body, { channel: (v: unknown) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(v), threadTs: messageTs }) }), write: 'upload', run: (p, b) => p.upload(b.path, { ...(b.channel ? { channel: b.channel } : {}), ...(b.threadTs ? { threadTs: b.threadTs } : {}) }) },
   '/v1/slack/download': {
     shape: { url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200) },

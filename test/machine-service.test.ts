@@ -6,7 +6,7 @@ import { retroPrompt } from '../src/daily-retro.ts';
 import { machineTool, mcpReadBytes, mcpSignatures, renderHistory, renderNow, renderTop } from '../src/machine-service.ts';
 import type { LedgerRow } from '../src/machine-ledger.ts';
 import { ShellJobs } from '../src/shells.ts';
-import { tempDir } from './support.ts';
+import { shellEnded, tempDir } from './support.ts';
 
 test('mcp.json entries become the package words their command lines hold, without versions, flags or generic words', () => {
   const { dir, close } = tempDir('optchat-machine-');
@@ -37,7 +37,7 @@ test('the shell inventory tells its observer when any job, foreground or backgro
   jobs.end('tc-1', 'ok', false);
   jobs.end('tc-1', 'again', false);
   const id = jobs.start('sleep 1', '.', async () => ({ output: 'done', failed: false }));
-  await jobs.settle(id, 1000);
+  await shellEnded(jobs, id);
   assert.deepEqual(seen, ['began foreground tc-1', 'ended tc-1 completed', `began background ${id}`, `ended ${id} completed`]);
   jobs.setLifecycleObserver({ began: () => { throw new Error('observer broke'); }, ended: () => { throw new Error('observer broke'); } });
   jobs.begin('tc-2', 'x', '.', 'foreground'); jobs.end('tc-2', 'ok', false);

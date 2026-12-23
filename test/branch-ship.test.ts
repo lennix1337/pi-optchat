@@ -158,7 +158,6 @@ test('Revisor regression: a literal password beside a trailing translation call 
 const CTA = '<a href="/oferta">Ver oferta</a>\n';
 for (const [name, file, text, body, rule, expected] of [
   ['CTA only unit tested', 'offer.html', CTA, 'Evidência: testes unitários passaram.', 'click_evidence_missing', 0],
-  ['tsc success without a SHA-bound receipt', 'app.ts', 'export const item = true;\n', 'tsc limpo\napp.ts(1,2): error TS2322: fixture', 'tsc_evidence_missing', 3],
   ['plaintext password written to a file', 'account.txt', 'password: test-pass-42\n', 'Arquivo de teste.', 'plaintext_password', 2],
   ['deploy before the click', 'offer.html', CTA, 'Deploy: 2026-01-31T12:00:00Z\nClique /oferta: 2026-01-31T12:05:00Z rc=0', 'deploy_before_click', 3],
 ] as const) {
@@ -571,36 +570,6 @@ test('Revisor entrega: a rejected push does not edit the existing PR', t => {
   assert.deepEqual(JSON.parse(readFileSync(fx.statePath, 'utf8')).prs[0], pr);
 });
 
-for (const scenario of ['matching', 'tsc', 'stale', 'other-command', 'uncommitted'] as const) test(`Revisor entrega: typecheck receipt ${scenario}`, t => {
-  const fx = fixture(); t.after(fx.close);
-  commitFile(fx, 'a.txt');
-  git(fx.work, ['add', 'a.txt']);
-  git(fx.work, ['commit', '-qm', 'fixture']);
-  const head = localSha(fx);
-  const receipt = scenario === 'stale' ? `npm run check\nhead: ${'a'.repeat(40)}\nrc: 0`
-    : `${scenario === 'other-command' ? 'npm run typecheck' : scenario === 'tsc' ? 'tsc --noEmit' : 'npm run check'} rc=0 sha=${head}`;
-  const args = ['-b', `Typecheck passou.\n${receipt}`, '--no-auto'];
-  if (scenario === 'uncommitted') {
-    commitFile(fx, 'b.txt');
-    args.push('-m', 'changes', 'b.txt');
-  }
-  const r = ship(fx, args);
-  const valid = scenario === 'matching' || scenario === 'tsc';
-  assert.equal(r.code, valid ? 0 : 3, r.raw + r.err);
-  assert.equal(r.raw.includes('tsc_evidence_missing'), !valid, r.raw);
-});
-
-test('Revisor entrega: a local check without reviewed SHA does not satisfy a typecheck claim', t => {
-  const fx = fixture(); t.after(fx.close);
-  writeFileSync(join(fx.work, 'package.json'), JSON.stringify({ scripts: { check: 'node --version' } }));
-  const log = join(fx.dir, 'reviewer.log');
-  commitFile(fx, 'a.txt');
-  const r = ship(fx, ['-b', 'Typecheck passou.', '-m', 'fixture', 'a.txt', '--no-auto'], { FAKE_REVISOR_LOG: log });
-  assert.equal(r.code, 3, r.raw + r.err);
-  assert.match(readReviewPrompt(log).payload.checkReceipt, /^npm run check\nrc: 0$/);
-  assert.match(r.raw, /tsc_evidence_missing/);
-});
-
 test('a full local model dry-run neither consults GitHub nor changes Git state', t => {
   const fx = fixture(); t.after(fx.close);
   commitFile(fx, 'a.txt', 'Texto da revisão local.\n');
@@ -803,16 +772,6 @@ test('Revisor dogfood: deterministic advisories omit personal folders from the P
   assert.doesNotMatch(body, /private-fixture-user|example\.invalid/);
 });
 
-test('Revisor dogfood: rejects tsc --version as typecheck evidence on the reviewed SHA', t => {
-  const fx = fixture(); t.after(fx.close);
-  commitFile(fx, 'a.txt');
-  git(fx.work, ['add', 'a.txt']);
-  git(fx.work, ['commit', '-qm', 'fixture']);
-  const r = ship(fx, ['-b', `Typecheck passou.\ntsc --version rc=0 sha=${localSha(fx)}`, '--no-auto']);
-  assert.equal(r.code, 3, r.raw + r.err);
-  assert.match(r.raw, /tsc_evidence_missing:major/);
-});
-
 test('Revisor dogfood 4: refuses a binary added and removed in local history', t => {
   const fx = fixture(); t.after(fx.close);
   writeFileSync(join(fx.work, 'cache.bin'), Buffer.from([0, 0xff, 0x81, ...Buffer.from('fixture payload')]));
@@ -852,25 +811,6 @@ test('Revisor dogfood 4: never includes a reserved path in findings', t => {
   assert.doesNotMatch(r.raw + r.err, /internal-account-fixture/);
 });
 
-for (const scenario of ['markdown', 'wrong-sha', 'past-prefix', 'past-suffix', 'mixed'] as const) test(`Revisor dogfood 4: typecheck evidence ${scenario}`, t => {
-  const fx = fixture(); t.after(fx.close);
-  commitFile(fx, 'a.txt');
-  git(fx.work, ['add', 'a.txt']);
-  git(fx.work, ['commit', '-qm', 'fixture']);
-  const receipt = `- \`npm run check rc=0 sha=${scenario === 'wrong-sha' ? 'ba'.repeat(20) : localSha(fx)}\``;
-  const bodies = {
-    markdown: `Typecheck passou.\n${receipt}`,
-    'wrong-sha': `Typecheck passou.\n${receipt}`,
-    'past-prefix': 'Na tentativa anterior, o typecheck passou. Ainda não validei este HEAD.',
-    'past-suffix': 'O tsc ficou limpo na versão anterior.',
-    mixed: 'Na tentativa anterior o typecheck passou; neste HEAD o typecheck passou também.',
-  };
-  const r = ship(fx, ['-b', bodies[scenario], '--no-auto']);
-  const missing = scenario === 'wrong-sha' || scenario === 'mixed';
-  assert.equal(r.code, missing ? 3 : 0, r.raw + r.err);
-  assert.equal(r.raw.includes('tsc_evidence_missing'), missing, r.raw);
-});
-
 for (const files of ['changed', 'unknown', 'wrong-sha', 'empty'] as const) test(`Revisor dogfood 5: validates an empty remote patch with ${files} files`, t => {
   const fx = fixture(); t.after(fx.close);
   const sha = localSha(fx);
@@ -903,27 +843,6 @@ test('Revisor dogfood 5: an aggregate binary diff cancels queued auto-merge', t 
   assert.deepEqual(fx.ghCalls().slice(-2).map(args => args.slice(0, 4)), [['pr', 'merge', '7', '--disable-auto'], ['pr', 'view', '7', '--json']]);
   assert.equal(JSON.parse(readFileSync(fx.statePath, 'utf8')).prs[0].autoMergeRequest, null);
   assert.ok(!existsSync(log));
-});
-
-for (const scope of ['previous-sha', 'historical-section', 'unbound', 'same-sha', 'same-sha-section'] as const) test(`Revisor dogfood 5: typecheck receipt with ${scope} failure`, t => {
-  const fx = fixture(); t.after(fx.close);
-  commitFile(fx, 'a.txt');
-  git(fx.work, ['add', 'a.txt']);
-  git(fx.work, ['commit', '-qm', 'fixture']);
-  const head = localSha(fx);
-  const diagnosis = 'src/a.ts(1,2): error TS2322: fixture';
-  const failures = {
-    'previous-sha': `${diagnosis} sha=${'ab'.repeat(20)}`,
-    'historical-section': `## Tentativa anterior\n\`\`\`text\n${diagnosis}\n\`\`\``,
-    unbound: diagnosis,
-    'same-sha': `npm run check rc=1 sha=${head}`,
-    'same-sha-section': `## Revisão do HEAD\nHead: ${head}\n\`\`\`text\n${diagnosis}\n\`\`\``,
-  };
-  const body = `Typecheck passou.\nnpm run check rc=0 sha=${head}\n\n${failures[scope]}`;
-  const r = ship(fx, ['-b', body, '--no-auto']);
-  const contradicts = scope.startsWith('same-sha');
-  assert.equal(r.code, contradicts ? 3 : 0, r.raw + r.err);
-  assert.equal(r.raw.includes('tsc_claim_failed'), contradicts, r.raw);
 });
 
 const firstHistorySha = '42'.repeat(20);
@@ -1217,14 +1136,14 @@ test('commits only the selected paths, pushes, opens the PR and queues auto-merg
   assert.equal(git(fx.work, ['diff', '--cached', '--name-only']), 'b.txt', 'an unrelated staged file stays staged');
   assert.equal(remoteSha(fx, 'feat/x'), localSha(fx));
   const calls = fx.ghCalls().map(args => args.join(' '));
-  assert.equal(calls[0], 'pr view feat/x --json number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName');
+  assert.equal(calls[0], 'pr view feat/x --json number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName,headRefName');
   const create = fx.ghCalls()[1];
   assert.deepEqual(create, ['pr', 'create', '--title', 'feat: a', '--body-file', create[5], '--base', 'main', '--head', 'feat/x']);
   const state = JSON.parse(readFileSync(fx.statePath, 'utf8'));
   assert.equal(state.prs[0].body, `Problema: a.txt faltava. Mudança: cria a.txt. Evidência: teste.\n\n${reviewModelSection(r.out.review_model)}\n`, 'the PR carries the description and reviewer model');
   assert.equal(existsSync(create[5]), false, 'the description file is removed');
   assert.match(git(fx.work, ['log', '-1', '--format=%b']), /Problema: a.txt faltava/, 'the commit carries it too');
-  assert.equal(calls.at(-1), 'pr view 1 --json number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName');
+  assert.equal(calls.at(-1), 'pr view 1 --json number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName,headRefName');
   assert.ok(calls.includes(`pr merge 1 --squash --auto --match-head-commit ${localSha(fx)}`));
   assert.equal(r.out.gitwatch, 'requested');
   const follow = join(fx.dir, 'gitwatch', 'follow', 'acme__app#1.json');

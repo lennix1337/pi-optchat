@@ -12,7 +12,6 @@ export interface WorkerMetrics {
   reReads: number;
   reReadsByProject: Record<string, number>;
   tellParent: number;
-  tellPeer: number;
   contextPerCall: number | Unavailable;
   firstCallContextMedian: number | Unavailable;
 }

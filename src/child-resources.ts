@@ -18,7 +18,6 @@ const spawnTask = { task: Type.String(), cwd: Type.Optional(Type.String({ descri
     kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Manager-mode worker (requires contract); profile sets model per kind in your provider/account unless model is given.' })),
     model: Type.Optional(Type.String({ description: 'Explicit model as provider/model; overrides kind tier/account (unknown fails).' })),
     project: Type.Optional(Type.String({ description: 'Area (folder, name, or repo) whose specialist briefs the worker; default from cwd.' })),
-    peer: Type.Optional(Type.String({ minLength: 1, description: 'Author run id to pair with via tell_peer (same project, max 6 info-only messages, copied to you).' })),
     mcp: Type.Optional(Type.Boolean({ description: 'true loads external MCP via codemode (default only for hard); false skips.' })) };
 
 /** Static tool schemas are shared; each child still gets fresh tools and session-bound closures. */
@@ -29,7 +28,6 @@ export const childToolSchemas = freezeTree({
   tell: Type.Object({ id: Type.String(), message: Type.String() }, { additionalProperties: false }),
   retarget: Type.Object({ id: Type.String(), message: Type.String(), model: Type.Optional(Type.String({ description: 'Exact provider/model; omitted preserves the saved model.' })), thinking: Type.Optional(stringEnum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const, { description: 'Omitted preserves the saved thinking level.' })) }, { additionalProperties: false }),
   parent: Type.Object({ message: Type.String() }, { additionalProperties: false }),
-  peer: Type.Object({ message: Type.String() }, { additionalProperties: false }),
   specialistMemory: Type.Object({ id: Type.Optional(Type.Integer({ minimum: 0 })), n: Type.Optional(Type.Integer({ minimum: 1 })),
     findText: Type.Optional(Type.String({ minLength: 1, maxLength: FIND.maxText })), offset: Type.Optional(Type.Integer({ minimum: 0 })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE })), run: Type.Optional(Type.String({ minLength: 1, description: 'A run id of your own project: opens its transcript.' })),

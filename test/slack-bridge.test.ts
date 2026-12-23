@@ -4,13 +4,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { HomeBody } from '../assistant/src/channels/home-view.ts';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, clipWords, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
+import { clipWords } from '../src/home-items.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
+import type { RunInfo } from '../src/runs.ts';
 import { AREAS, hookedPi, writeAreas } from './support.ts';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
 import { wakeEffects } from '../src/wake-log.ts';
@@ -26,14 +29,14 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
   const sent: { text: string; options: unknown }[] = [];
-  const requests: { path: string; body?: unknown }[] = [];
+  const requests: { path: string; body?: unknown }[] = [], homes: HomeBody[] = [];
   let now = 1_000_000;
   let fail: Error | undefined;
   const timers: { run: () => void; ms: number }[] = [];
   const bridge = new SlackBridge({ sendUserMessage: ((text: string, options: unknown) => { sent.push({ text, options }); }) as never }, () => owner, {
     now: () => now,
     request: async (_owner, path, body) => {
-
+      if (path === '/v1/slack/home') { homes.push(body as HomeBody); return { ok: true }; }
       if (path === '/v1/slack/send' && (body as { channel?: string }).channel === 'wakes' && !channels.includes('wakes')) throw new HttpError(400);
       if (path === '/v1/slack/send' && (body as { channel?: string }).channel === 'ghost') throw new HttpError(400);
       requests.push({ path, body });
@@ -47,7 +50,7 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
     schedule: (run, ms) => { timers.push({ run, ms }); },
     ...extra,
   });
-  return { dir, owner, bridge, timers, sent, requests, inbox, advance: (ms: number) => { now += ms; }, fail: (error?: Error) => { fail = error; }, close: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, owner, bridge, timers, sent, requests, homes, inbox, advance: (ms: number) => { now += ms; }, fail: (error?: Error) => { fail = error; }, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const replies = (...texts: string[]) => texts.map(text => ({ role: 'assistant', content: [{ type: 'text', text }] }) as unknown as AgentMessage);
@@ -1181,6 +1184,7 @@ test('a DM gets 👀 when it reaches the chat and ✅ when the answer goes out; 
     await f.bridge.poll();
     f.bridge.runStarted();
     f.bridge.sawUserMessage(f.sent[0]!.text);
+    await settle();
     await f.bridge.runEnded(replies('Feito.'));
     await new Promise(done => setImmediate(done));
     const reacts = f.requests.filter(r => r.path === '/v1/slack/react').map(r => r.body);
@@ -1189,9 +1193,8 @@ test('a DM gets 👀 when it reaches the chat and ✅ when the answer goes out; 
       { channel: 'D0OWNER', ts: '1793000000.000100', name: 'eyes', remove: true },
       { channel: 'D0OWNER', ts: '1793000000.000100', name: 'white_check_mark', remove: false },
     ]);
-    const homes = f.requests.filter(r => r.path === '/v1/slack/home').map(r => (r.body as { text: string }).text);
-    assert.match(homes[0]!, /Trabalhando[\s\S]*faz o deploy/);
-    assert.match(homes.at(-1)!, /Livre[\s\S]*Feito\./);
+    assert.ok(f.homes.some(home => /Trabalhando\*: faz o deploy/.test(home.jarvis) && home.working));
+    assert.match(f.homes.at(-1)!.jarvis, /^🟢 \*Livre\*/);
   } finally { f.close(); }
 });
 
@@ -1279,52 +1282,74 @@ test('a voice note he sends arrives transcribed; a failed transcription says why
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('App Home: a run typed in the terminal shows working too, with the live step, elapsed time and what waits for him', async () => {
+test('App Home: a run typed in the terminal shows what was asked and since when, and a secret he pasted never reaches the screen or the disk', async () => {
   const f = fixture();
-  const homes = () => bodiesFor<{ text: string }>('/v1/slack/home')(f).map(body => body.text);
   try {
-    f.bridge.setWaiting(() => ['Rotacionar a chave rk_live do DentAI']);
+    f.bridge.setWaiting(() => [{ text: 'Rotacionar a chave do DentAI', ask: 'Só você tem acesso', since: 40_000 }]);
     f.bridge.runStarted();
-    f.bridge.sawUserMessage('melhora a home do optchat');
+    f.bridge.sawUserMessage('usa Authorization: Bearer tok_live_9876543210fedcbaABCDEF no deploy');
     await settle();
-    assert.match(homes().at(-1)!, /Trabalhando[\s\S]*terminal[\s\S]*melhora a home/);
-    f.bridge.toolStarted('bash', { command: 'cd C:/projetos/pi-optchat && git push -u origin HEAD' });
-    await settle();
-    assert.match(homes().at(-1)!, /Agora: .*git push[\s\S]*1 passo/);
-    f.advance(5_000);
-    f.bridge.toolStarted('read', { path: 'C:/projetos/pi-optchat/src/slack-bridge.ts' });
-    assert.equal(homes().length, 2, 'steps closer than the throttle are not published');
-    f.advance(30_000);
-    f.bridge.toolStarted('edit', { path: 'C:/projetos/pi-optchat/src/slack-bridge.ts' });
-    await settle();
-    assert.match(homes().at(-1)!, /há 0 min[\s\S]*Agora: editando slack-bridge\.ts · rodando há 0s · 3 passos/);
-    await settle();
-    assert.match(homes().at(-1)!, /Esperando você[\s\S]*rk_live/);
+    const { jarvis, working, items } = f.homes.at(-1)!;
+    assert.match(jarvis, /^🔵 \*Trabalhando\*: usa Authorization: Bearer \[segredo:bearer\]/);
+    assert.match(jarvis, /<!date\^1000\^Começou \{ago\}\|Começou às \d\d:\d\d>/, 'the phone counts the age, so it never stands still');
+    assert.equal(working, true);
+    assert.deepEqual(items.map(item => item.title), ['Rotacionar a chave do DentAI']);
+    f.bridge.toolStarted('read', { path: 'a.ts' });
     await f.bridge.runEnded(replies('Pronto.'));
     await settle();
-    assert.match(homes().at(-1)!, /Livre[\s\S]*Pronto\.[\s\S]*Esperando você/);
+    assert.match(f.homes.at(-1)!.jarvis, /^🟢 \*Livre\*\. <!date\^1000\^Terminou o último trabalho \{ago\}/);
+    assert.equal(readDay(f.dir, 1_000_000).length, 1, 'a reload reads the day back');
+    assert.doesNotMatch(readFileSync(join(f.dir, 'home-day.json'), 'utf8'), /deploy|tok_live|segredo/);
+  } finally { f.close(); }
+});
+
+test('App Home: a run that a notice started shows as work too, and counts in the day', async () => {
+  const f = fixture();
+  try {
+    f.bridge.runStarted();
+    f.bridge.sawReportNotice('[gitwatch] o/r #57 MERGED');
+    f.bridge.toolStarted('bash', { command: 'gh pr view 57' });
+    await settle();
+    assert.match(f.homes.at(-1)!.jarvis, /^🔵 \*Trabalhando\* em avisos que chegaram/);
+    await f.bridge.runEnded(replies('Conferido.'));
+    assert.equal(readDay(f.dir, 1_000_000).length, 1);
+  } finally { f.close(); }
+});
+
+test('App Home: it goes out with the first inbox read, then every three minutes with nothing new, and at once when he taps Atualizar', async () => {
+  const f = fixture([{ seq: 1, ts: '1.0', thread: null, text: 'atualizar', channel: 'home' }]);
+  try {
+    f.inbox.length = 0;
+    await f.bridge.poll(); await settle();
+    f.advance(60_000); await f.bridge.poll(); await settle();
+    assert.equal(f.homes.length, 1);
+    f.advance(120_000); await f.bridge.poll(); await settle();
+    assert.equal(f.homes.length, 2);
+    f.inbox.push({ seq: 1, ts: '1.0', thread: null, text: 'atualizar', channel: 'home' });
+    assert.equal(await f.bridge.poll(), 0); await settle();
+    assert.equal(f.homes.length, 3);
+    assert.deepEqual([f.sent.length, f.requests.filter(r => r.path === '/v1/slack/send').length], [0, 0], 'no DM, and the chat never sees the tap');
   } finally { f.close(); }
 });
 
 
 const bodiesFor = <T,>(path: string) => (f: ReturnType<typeof fixture>) => f.requests.filter(r => r.path === path).map(r => r.body as T);
-const homeBodies = bodiesFor<{ text: string; working?: boolean; approval?: string }>('/v1/slack/home');
 
 test('App Home buttons: Parar while working, Aprovar naming the waiting post, and its tap decides that call', async () => {
   const f = fixture([{ seq: 1, ts: '9.0', thread: '1.1', text: 'aprovar', channelName: null }]);
   let ran = 0;
+  const last = async () => { await settle(); return f.homes.at(-1)!; };
   try {
     f.bridge.runStarted();
     f.bridge.sawUserMessage('faz o deploy');
-    assert.equal(homeBodies(f).at(-1)!.working, true);
-    assert.equal(homeBodies(f).at(-1)!.approval, undefined);
+    assert.deepEqual([(await last()).working, (await last()).items], [true, []]);
     await f.bridge.askApproval({ token: 't1', label: 'bash', summary: 'git push --force', expires: 1_000_000 + 600_000, decide: () => (ran++, true) });
-    assert.equal(homeBodies(f).at(-1)!.approval, '1.1', 'the Home offers Aprovar for the waiting post');
+    assert.deepEqual((await last()).items.map(({ title, approval }) => [title, approval]), [['Aprovar: git push --force', '1.1']], 'the Home offers Aprovar for the waiting post');
     assert.equal(await f.bridge.poll(), 0, 'a Home tap arrives as aprovar in the thread of that post');
     assert.equal(ran, 1);
-    assert.equal(homeBodies(f).at(-1)!.approval, undefined, 'decided: the button goes away');
+    assert.deepEqual((await last()).items, [], 'decided: the button goes away');
     await f.bridge.runEnded(replies('ok'));
-    assert.equal(homeBodies(f).at(-1)!.working, false, 'free: no Parar');
+    assert.equal((await last()).working, false, 'free: no Parar');
   } finally { f.close(); }
 });
 
@@ -1342,99 +1367,49 @@ test('parar from the DM or the Home stops the run in progress; idle says there w
   } finally { f.close(); }
 });
 
-test('App Home "Hoje": finished runs survive in home-day.json with totals, an hour bar and the next wake check', async () => {
-  const base = Date.parse('2026-11-02T12:00:00Z');
-  let now = base;
-  const f = fixture([], { now: () => now, nextWake: () => now + 45 * 60_000 });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('arruma o CI');
-    f.bridge.toolStarted('bash', { command: 'npm test' });
-    now += 25 * 60_000;
-    await f.bridge.runEnded(replies('CI verde.'));
-    await settle();
-    const text = homeBodies(f).at(-1)!.text;
-    assert.match(text, /\*Hoje\* · 1 trabalho · 25 min trabalhando · último agora há pouco/);
-    assert.doesNotMatch(text, /`09h/, 'no hour bar: it could not be read on the phone (03/11)');
-    assert.match(text, /^Última resposta: CI verde\.$/m);
-    assert.doesNotMatch(text, /• 09:00/, 'the Home shows work items, not one row per chat run');
-    assert.match(text, /Próximo wake às 10:10 \(antes disso, só se aparecer novidade ou você falar\)/);
-    assert.equal(readDay(f.dir, now).length, 1, 'a reload reads the day back');
-    assert.equal(readDay(f.dir, now + 86_400_000).length, 0, 'tomorrow starts empty');
-  } finally { f.close(); }
-});
-
 test('Home request allows enough time for a bounded render and file upload', async () => {
   const bridge = await import('../src/slack-bridge.ts');
   assert.equal(bridge.slackRequestTimeout('/v1/slack/home'), 120_000);
   assert.equal(bridge.slackRequestTimeout('/v1/slack/send'), 20_000);
 });
 
-test('App Home sends structured worker details and their explicit connections to the service', async () => {
-  const f = fixture([], { items: () => ({ prs: [], commitments: [], jobs: [], agents: [], workers: [{ id: 'w', kind: 'agy', model: 'account/Neon', label: 'GX18MCP', started: 640000, target: { repo: 'GX18MCP' } }] }) });
-  try {
-    f.bridge.sawUserMessage('oi');
-    await settle();
-    const body = f.requests.find(r => r.path === '/v1/slack/home')!.body as { team: string[]; graph: { nodes: { id: string }[]; edges: { from: string; to: string }[] } };
-    assert.equal(body.team[0], 'agy · account/Neon · GX18MCP → GX18MCP · há 6 min');
-    assert.ok(body.graph.nodes.some(node => node.id === 'worker0'));
-    assert.deepEqual(body.graph.edges, [{ from: 'session', to: 'worker0' }]);
-    assert.ok(!('mermaid' in body));
-  } finally { f.close(); }
-});
-
-test('App Home reports the active model when it is not in the model menu', async () => {
-  const f = fixture([], { model: () => 'openai-codex-account-2/gpt-6.2-sol', models: () => [{ provider: 'anthropic', id: 'claude-opus-5-5' }] });
-  try {
-    f.bridge.sawUserMessage('oi');
-    await settle();
-    const body = homeBodies(f).at(-1)!;
-    assert.ok(body.text.includes('*Modelo:* gpt-6.2-sol · Codex conta 2'));
-  } finally { f.close(); }
-});
-
-test('App Home: a service from before the buttons refuses the new fields; the text alone still goes out', async () => {
-
-  const calls: Record<string, unknown>[] = [], warnings: string[] = [];
-  const f = fixture([], { warn: (m: string) => warnings.push(m), request: async (_o: unknown, path: string, body: Record<string, unknown>) => {
-    if (path !== '/v1/slack/home') return { parts: 1, ts: '1.1', channel: 'D1' };
-    calls.push(body);
-    if ('working' in body) throw new HttpError(400);
-    return { ok: true };
+test('App Home: a service older than this view refuses it, and the warning says what to do, once', async () => {
+  const warnings: string[] = [];
+  const f = fixture([], { warn: (m: string) => warnings.push(m), request: async (_o: unknown, path: string) => {
+    if (path === '/v1/slack/home') throw new HttpError(400);
+    return { parts: 1, ts: '1.1', channel: 'D1' };
   } });
   try {
     f.bridge.runStarted();
     f.bridge.sawUserMessage('oi');
-    await new Promise(done => setTimeout(done, 10));
-    assert.equal(calls.length, 2);
-    assert.deepEqual(Object.keys(calls[1]!), ['text']);
+    await settle();
     f.bridge.sawUserMessage('[Slack] de novo');
-    await new Promise(done => setTimeout(done, 10));
-    assert.equal(warnings.filter(w => /Restart the service/.test(w)).length, 1, 'said once, with what to do');
+    await settle();
+    assert.equal(warnings.filter(w => /Restart it/.test(w)).length, 1);
   } finally { f.close(); }
 });
 
 test('App Home keeps the newest visible state when an older publication is delayed', async () => {
-  const pending: { text: string; finish: (error?: Error) => void }[] = [];
-  let visible = '';
-  const warnings: string[] = [];
-  const f = fixture([], { warn: (m: string) => warnings.push(m), request: async (_owner: unknown, path: string, body: { text: string }) => {
+  const pending: { body: HomeBody; finish: (error?: Error) => void }[] = [], warnings: string[] = [];
+  let visible: HomeBody | undefined;
+  const f = fixture([], { warn: (m: string) => warnings.push(m), request: async (_owner: unknown, path: string, body: HomeBody) => {
     if (path !== '/v1/slack/home') return { parts: 1, ts: '1.1', channel: 'D1' };
-    return new Promise((resolve, reject) => pending.push({ text: body.text, finish: error => { if (error) return reject(error); visible = body.text; resolve({}); } }));
+    return new Promise((resolve, reject) => pending.push({ body, finish: error => { if (error) return reject(error); visible = body; resolve({}); } }));
   } });
   try {
-    await f.bridge.runEnded(replies('anterior concluído'));
-    f.bridge.sawUserMessage('novo trabalho');
-    await f.bridge.runEnded(replies('segundo concluído'));
+    f.bridge.sawUserMessage('primeiro trabalho');
+    await settle();
+    await f.bridge.runEnded(replies('ok'));
+    f.bridge.sawUserMessage('segundo trabalho');
+    await settle();
     assert.equal(pending.length, 1, 'a later publication waits for the one in flight');
-    assert.match(pending[0]!.text, /Livre/);
     pending[0]!.finish(new Error('Slack timeout'));
-    await settle();
-    assert.equal(pending.length, 2, 'the newest view goes out after the first ends, even a failed one; the middle one is dropped');
+    await settle(); await settle();
+    assert.equal(pending.length, 2, 'one more goes out after the first ends, even a failed one, however much changed meanwhile');
     pending[1]!.finish();
-    await settle();
+    await settle(); await settle();
     assert.equal(pending.length, 2);
-    assert.match(visible, /Livre[\s\S]*segundo concluído/);
+    assert.match(visible!.jarvis, /segundo trabalho/);
     assert.equal(warnings.length, 1);
   } finally { f.close(); }
 });
@@ -1472,7 +1447,7 @@ test('App Home: a profile without the assistant publishes nothing and warns noth
 function slowEnrichment(ms: number) {
   let inFlight = 0, peak = 0;
   const request = async (_o: unknown, path: string, body: any) => {
-    if (path === '/v1/slack/react') return { ok: true };
+    if (path === '/v1/slack/react' || path === '/v1/slack/home') return { ok: true };
     if (path.startsWith('/v1/slack/inbox')) return { messages: [] };
     inFlight++; peak = Math.max(peak, inFlight);
     await new Promise(resolve => setTimeout(resolve, ms));
@@ -1575,34 +1550,18 @@ test('a message read just before stop() is not sent and stays in the inbox for t
   } finally { f.close(); }
 });
 
-const WORK = { prs: [{ repo: 'lennix1337/pi-optchat', number: 13, title: 'Assistente', url: 'https://github.com/lennix1337/pi-optchat/pull/13', checks: 'verdes' as const }],
-  commitments: [{ text: 'Revisar o #13', status: 'em aberto', url: 'https://github.com/lennix1337/pi-optchat/pull/13' }], jobs: ['bash-3 \u00b7 npm test'] };
-
-test('App Home shows the work as items: open PRs and commitments with links, running jobs; the Home is the only write', async () => {
-  const f = fixture([], { items: () => WORK });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('arruma o CI');
-    await f.bridge.runEnded(replies('CI verde.'));
-    const text = homeBodies(f).at(-1)!.text;
-    assert.match(text, /\*PRs abertas\* \(1\)/);
-    assert.match(text, /<https:\/\/github\.com\/lennix1337\/pi-optchat\/pull\/13\|pi-optchat#13 Assistente> \u00b7 \ud83d\udfe2 checks verdes/);
-    assert.match(text, /\*Compromissos abertos\* \(1\)\n\u2022 <https:\/\/github\.com\/lennix1337\/pi-optchat\/pull\/13\|Revisar o #13> \u00b7 em aberto/);
-    assert.match(text, /\*Rodando agora\* \(1\)\n\u2022 bash-3 \u00b7 npm test/);
-    assert.deepEqual([...new Set(f.requests.map(r => r.path))], ['/v1/slack/home'], 'reads only; nothing is sent to Slack for the items');
-  } finally { f.close(); }
-});
-
-test('App Home: a work reader that throws leaves the Home to go out without the items', async () => {
+test('App Home: a work reader that throws says so instead of showing nothing open', async () => {
   const f = fixture([], { items: () => { throw new Error('pr-watch unreadable'); } });
   try {
+    f.bridge.setWaiting(() => { throw new Error('commitments unreadable'); });
     f.bridge.runStarted();
     f.bridge.sawUserMessage('arruma o CI');
     await f.bridge.runEnded(replies('CI verde.'));
     await settle();
-    const text = homeBodies(f).at(-1)!.text;
-    assert.match(text, /\u2705 \*Livre\*/);
-    assert.doesNotMatch(text, /PRs abertas/);
+    const { jarvis, items, details } = f.homes.at(-1)!;
+    assert.match(jarvis, /Livre/);
+    assert.match(items[0]!.title, /Não consegui ler o que espera você/);
+    assert.match(details.join('\n'), /PRs abertas\*\nsem leitura/);
   } finally { f.close(); }
 });
 
@@ -1659,156 +1618,6 @@ test('a Slack message tells the model the reply budget of its own channel', asyn
     await f.bridge.poll();
     assert.match(f.sent[0]!.text, /até 60 palavras/);
     assert.match(f.sent[1]!.text, /até 100 palavras/);
-  } finally { f.close(); }
-});
-
-type HomeBody = { text: string; working?: boolean; choices?: { label: string; options: string[] }[]; fold?: string };
-const homes$ = bodiesFor<HomeBody>('/v1/slack/home');
-
-test('App Home: só a manchete do pensamento aparece, e a duração avança durante um comando e para no fim', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const f = fixture();
-  const thought = (...texts: string[]) => ({ role: 'assistant', content: texts.map(thinking => ({ type: 'thinking', thinking })) }) as unknown as AgentMessage;
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('tarefa no terminal');
-    f.bridge.assistantSaid(thought('**Lendo a rotina de envio**\nprimeiro detalhe interno que não interessa no celular'));
-    f.bridge.toolStarted('bash', { command: 'npm test' });
-    await settle();
-    let text = homes$(f).at(-1)!.text;
-    assert.match(text, /\*Pensando:\* Lendo a rotina de envio\n[\s\S]*Agora:.*rodando há 0s/);
-    assert.doesNotMatch(text, /detalhe interno/);
-    f.bridge.assistantSaid(thought('Vou rodar os testes agora. Depois confiro o resultado com calma.'));
-    f.advance(20_000); t.mock.timers.tick(20_000);
-    await settle();
-    text = homes$(f).at(-1)!.text;
-    assert.match(text, /\*Pensando:\* Vou rodar os testes agora\.\n[\s\S]*Agora:.*rodando há 20s/);
-    assert.doesNotMatch(text, /Lendo a rotina|confiro o resultado/);
-    f.bridge.assistantSaid(thought(`${'palavra '.repeat(30)}sem ponto final`));
-    f.advance(20_000); t.mock.timers.tick(20_000);
-    await settle();
-    assert.ok(homes$(f).at(-1)!.text.match(/\*Pensando:\* (.*)\n/)![1]!.length <= 91, 'a long thought is cut to a short headline');
-    f.bridge.assistantSaid(thought('Authorization: Bearer tok_live_9876543210fedcbaABCDEF'));
-    f.advance(40_000); t.mock.timers.tick(40_000);
-    await settle();
-    text = homes$(f).at(-1)!.text;
-    assert.match(text, /Authorization: Bearer \[segredo:bearer\]/);
-    assert.doesNotMatch(text, /tok_live_9876543210fedcbaABCDEF/);
-    assert.match(text, /rodando há 1min 20s/);
-    await f.bridge.runEnded([]);
-    await settle();
-    const count = homes$(f).length;
-    f.advance(20_000); t.mock.timers.tick(20_000);
-    await settle();
-    assert.equal(homes$(f).length, count);
-  } finally { f.bridge.stop(); f.close(); }
-});
-const MANY = { ...WORK, prs: Array.from({ length: 7 }, (_, i) => ({ ...WORK.prs[0]!, number: i + 1 })) };
-
-test('App Home: pensamento do wake anterior ao início mantém a origem e stop cancela o timer', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const f = fixture();
-  try {
-    f.bridge.sawUserMessage(WAKE);
-    f.bridge.runStarted();
-    f.bridge.assistantSaid({ role: 'assistant', content: [{ type: 'thinking', thinking: '   wake\n  em andamento  ' }] } as unknown as AgentMessage);
-    f.bridge.toolStarted('bash', { command: 'true' });
-    await settle();
-    assert.match(homes$(f).at(-1)!.text, /wake[\s\S]*\*Pensando:\* wake em andamento[\s\S]*Agora:/);
-    f.bridge.stop();
-    const count = homes$(f).length;
-    f.advance(20_000); t.mock.timers.tick(20_000);
-    await settle();
-    assert.equal(homes$(f).length, count);
-  } finally { f.bridge.stop(); f.close(); }
-});
-
-test('App Home: idle in the chat with a shell or a subagent still running says so instead of "Livre"', async () => {
-  const f = fixture([], { items: () => ({ ...WORK, agents: ['subagente a1 \u00b7 revisar #830'] }) });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('arruma o CI');
-    await f.bridge.runEnded(replies('Rodando os testes.'));
-    await settle();
-    const text = homes$(f).at(-1)!.text;
-    assert.match(text, /^\u23f3 \*Em segundo plano\* \(1 subagente e 1 comando rodando\) desde/);
-    assert.doesNotMatch(text, /Livre\*/);
-    assert.match(text, /\*Rodando agora\* \(2\)/);
-  } finally { f.close(); }
-});
-
-test('App Home: idle with a PR whose CI is pending says what it waits for, not "Livre"', async () => {
-  const pending = { ...WORK, jobs: [], prs: [{ ...WORK.prs[0]!, repo: 'lennix1337/Genexus18MCP', number: 840, checks: 'pendentes' as const }] };
-  const f = fixture([], { items: () => pending });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('faz a release');
-    await f.bridge.runEnded(replies('Esperando o CI da #840.'));
-    await settle();
-    const text = homes$(f).at(-1)!.text;
-    assert.match(text, /^\u23f3 \*Parado, esperando CI de Genexus18MCP#840\* desde/);
-    assert.doesNotMatch(text, /Livre\*|chat livre/);
-  } finally { f.close(); }
-});
-
-test('App Home: "Última resposta" is the reply\'s opening paragraph, clipped, not the whole answer (03/11)', async () => {
-  const f = fixture([]);
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('arruma a Home');
-    await f.bridge.runEnded(replies(`Feito: a Home volta a atualizar.\n\n**Por que travou:** ${'detalhe '.repeat(200)}`));
-    await settle();
-    const text = homes$(f).at(-1)!.text;
-    assert.match(text, /^Última resposta: Feito: a Home volta a atualizar\.$/m);
-    assert.doesNotMatch(text, /Por que travou/);
-  } finally { f.close(); }
-});
-
-test('App Home: idle with nothing running nor pending CI still says "Livre"', async () => {
-  const f = fixture([], { items: () => ({ ...WORK, jobs: [] }) });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('oi');
-    await f.bridge.runEnded(replies('Pronto.'));
-    await settle();
-    assert.match(homes$(f).at(-1)!.text, /^\u2705 \*Livre\* desde/);
-  } finally { f.close(); }
-});
-
-test('App Home: what waits on him shows what is asked, its answers as buttons, and Ver tudo when items were folded', async () => {
-  const f = fixture([], { items: () => MANY });
-  try {
-    f.bridge.setWaiting(() => ['Aprovação pendente: git push', { text: 'Resumo das 07:00 v2', ask: 'Confirmar se o DM chegou', choices: ['chegou', 'não chegou'] }]);
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('oi');
-    await f.bridge.runEnded(replies('ok'));
-    const body = homes$(f).at(-1)!;
-    assert.match(body.text, /\u2022 Resumo das 07:00 v2\n   \u21b3 _Confirmar se o DM chegou_/);
-    assert.deepEqual(body.choices, [{ label: 'Resumo das 07:00 v2', options: ['chegou', 'não chegou'] }]);
-    assert.equal(body.fold, 'more');
-  } finally { f.close(); }
-});
-
-test('App Home: Ver tudo / Ver menos from the Home change the Home only: no DM, no message to the chat', async () => {
-  const f = fixture([{ seq: 1, ts: '1.0', thread: null, text: 'tudo', channel: 'home' }, { seq: 2, ts: '2.0', thread: null, text: 'menos', channel: 'home' }], { items: () => MANY });
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('oi');
-    await f.bridge.runEnded(replies('ok'));
-    f.inbox.splice(1);
-    assert.equal(await f.bridge.poll(), 0);
-    await settle();
-    let body = homes$(f).at(-1)!;
-    assert.equal(body.fold, 'less');
-    assert.equal((body.text.match(/pi-optchat#\d/g) ?? []).length, 7, 'every PR listed');
-    f.inbox.push({ seq: 2, ts: '2.0', thread: null, text: 'menos', channel: 'home' });
-    await f.bridge.poll();
-    await settle();
-    body = homes$(f).at(-1)!;
-    assert.equal(body.fold, 'more');
-    assert.equal(f.sent.length, 0, 'the chat never sees the taps');
-    await settle();
-    assert.equal(f.requests.filter(r => r.path === '/v1/slack/send').length, 0);
   } finally { f.close(); }
 });
 
@@ -1915,25 +1724,6 @@ test('slack_send choices go to the service as buttons, in the topic thread too',
     await f.bridge.report('Só aviso.', 'dm');
     assert.equal((f.requests.filter(r => r.path === '/v1/slack/send').at(-1)!.body as { choices?: string[] }).choices, undefined);
   } finally { f.close(); }
-});
-
-test('App Home: passos de exploração, edição e testes viram uma linha de contagens', async () => {
-  const f = fixture();
-  const home = () => bodiesFor<{ text: string }>('/v1/slack/home')(f).at(-1)!.text;
-  try {
-    f.bridge.runStarted();
-    f.bridge.sawUserMessage('arruma a rotina');
-    for (const tool of ['read', 'grep', 'read_many']) f.bridge.toolStarted(tool, { path: 'C:/projetos/pi-optchat/src/a.ts' });
-    f.bridge.toolStarted('edit', { path: 'C:/projetos/pi-optchat/src/a.ts' });
-    f.bridge.toolStarted('edit', { path: 'C:/projetos/pi-optchat/src/a.ts' });
-    f.bridge.toolStarted('write', { path: 'C:/projetos/pi-optchat/src/b.ts' });
-    f.advance(30_000);
-    f.bridge.toolStarted('bash', { command: 'npm run -s test:one -- test/a.test.ts' });
-    await settle();
-    const text = home();
-    assert.match(text, /\u{1f50d} Explorou 3 · ✏️ editou 2 arquivos · \u{1f9ea} 1 teste\n/u);
-    assert.match(text, /Agora: rodando `npm run` · rodando há 0s · 7 passos/);
-  } finally { f.bridge.stop(); f.close(); }
 });
 
 const posts = (f: ReturnType<typeof fixture>) => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body);
@@ -2384,5 +2174,29 @@ test('a final subagent report without metadata, or a group opening with a notice
     f.bridge.sawReportNotice(only);
     await f.bridge.runEnded(replies('A de volta.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0', broadcast: true }, 'a notice-first group is routed by the producer metadata');
+  } finally { f.close(); }
+});
+
+test('the words of the Revisor go out once, in the thread of the job, and its PR goes on there', async () => {
+  const f = fixture();
+  try {
+    const run = { id: 'ab12cd34', project: 'harness', kind: 'code', model: 'x/y', state: 'running' } as unknown as RunInfo;
+    const pr = 'url: "https://github.com/acme/pi-optchat/pull/9"\n';
+    const round = (review: string, n: number, rest = '') => `status: refused\n${rest}review: ${review}\nreview_model: x/y\nreview_round: ${n}\n${n > 1 ? 'review_previous: stopped\n' : ''}`;
+    const blocked = `${round('block', 1)}review_findings: "[model_review:blocker] src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura"\nrc: 2`;
+    f.bridge.say(run, 'order', 'Corrige a fila.');
+    f.bridge.reviewed(blocked, run, { own: true });
+    f.bridge.reviewed(blocked.slice(0, -20), run, { own: true });
+    f.bridge.reviewed(round('approve', 2, pr), run);
+    f.bridge.reviewed(round('approve', 1), run);
+    f.bridge.reviewed(blocked, undefined);
+    await settle();
+    await f.bridge.post('✅ CI verde', 'harness', 'pr:acme/pi-optchat#9');
+    assert.deepEqual(posts(f).map(p => { const { text, threadTs, channel, persona } = p as Record<string, unknown>; return [persona, channel, threadTs, text]; }), [
+      [undefined, 'harness', null, '*Forja* · código · y\nCorrige a fila.'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Passou* (rodada 2 de 3)'],
+      [undefined, 'harness', '1.1', '✅ CI verde'],
+    ]);
   } finally { f.close(); }
 });

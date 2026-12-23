@@ -8,8 +8,7 @@ import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
-import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
-import { homeShell, workerHome } from './home-dashboard.ts';
+import { NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
 import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -138,6 +137,7 @@ import { OutputContext, outputReadTool } from './output-context.ts';
 import { PerformanceMetrics, registerPerformance, performanceTool } from './performance.ts';
 import { heapReportTool, noteReload, reloadCount } from './heap-report.ts';
 import { logBackgroundFailure, registerExecLog } from './exec-log.ts';
+import { worktreeOf } from './crew-accept.ts';
 import { profilePhase, type ProfilePhase } from './profile-phase.ts';
 import { housekeepingBoundary } from './housekeeping.ts';
 import { loadedCodeProbe } from './loaded-code-health.ts';
@@ -150,6 +150,7 @@ import { Collector, Situation } from './situation.ts';
 import { realSources } from './situation-sources.ts';
 
 const binding = 'optchat.profile';
+const STARTS_WORKERS = new Set(['spawn', 'tell', 'retarget', 'crew']);
 
 
 const HEAD_ENTRY = 'optchat.head';
@@ -212,7 +213,7 @@ export default function optchat(host: ExtensionAPI) {
 
   const canStartShell = () => { required(); if (stopping) throw new Error('Profile is closing'); };
   const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells'), wake: () => runContext?.sourceRef === 'wake' };
-  registerReapingBash(pi, longCommandMover(shells, shellSettings, () => active !== undefined && !stopping));
+  registerReapingBash(pi, longCommandMover(pi, shells, shellSettings, () => active !== undefined && !stopping));
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
   let operatorTurn = false, pendingOperatorInput: string | undefined;
@@ -412,9 +413,6 @@ export default function optchat(host: ExtensionAPI) {
   let claimRetried = false;
   const CLAIM_HISTORY = 400;
   const wakeWorkers = new WakeWorkers();
-  /** Peer-message copies that arrived while a manager run was in progress (see `peerCopy`). */
-  let peerCopies: string[] = [];
-  const appendPeerCopies = () => { for (const text of peerCopies.splice(0)) active?.memory.append('work', text); };
   let wakeWorkerTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeWorkerContext: ExtensionContext | undefined;
   let heldWakeMessages: AgentMessage[] = [];
@@ -773,7 +771,7 @@ export default function optchat(host: ExtensionAPI) {
     try {
       await closeWindows?.(); closeWindows = undefined;
       await recovery;
-      await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); for (const text of peerCopies.splice(0)) old.memory.append('work', text); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
+      await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
       await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await checkpoints;
       await checkpoint(old.dir);
     } finally {
@@ -850,18 +848,11 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); },
+          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
-          onPark: ids => wakeWorkers.release(ids),
-
-          peerCopy: text => { if (active?.memory === memory && !idle()) peerCopies.push(text); else memory.append('work', text); },
-          peerResumed: (resumed, partner) => {
-            if (!heartbeat?.waking) return;
-            wakeWorkers.adopt(resumed, partner);
-            if (wakeWorkerContext) watchWakeWorkers(wakeWorkerContext);
-          } }));
+          onPark: ids => wakeWorkers.release(ids) }));
       outage?.close();
       reportDispatch?.close();
       reportDispatch = new ReportDispatcher<Report>({ idle: () => ctx.isIdle(), send: sendToPi,
@@ -936,6 +927,7 @@ export default function optchat(host: ExtensionAPI) {
         main: (text, once, job) => deliverReport(text, { once, fromWake: job.wake, ...once && wakeWorkers.owns(job.id) ? { runIds: [job.id] } : {} }),
         agent: (id, text) => children.shellNotice(id, text),
         failed: (what, job, error) => ctx.ui.notify(`Could not ${what} ${job.id}: ${errorText(error)}`, 'error'),
+        ended: job => showReview(job.output, job),
       }));
       try { spanned('open:shells', () => resumeDurableShells(shells, shellSettings)); } catch (error) { ctx.ui.notify(`Could not follow durable shells again: ${errorText(error)}`, 'error'); }
       startMachineSense(ctx, memory);
@@ -1105,28 +1097,30 @@ export default function optchat(host: ExtensionAPI) {
     return active.memory;
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
 
       items: () => {
         const a = active;
         if (!a || !inPhase('open', 'import-paused')) return NO_WORK;
-        const now = Date.now();
         const runs = a.children.ids.flatMap(id => a.children.live(id)?.info ?? []).filter(r => r.state === 'running');
-        const jobs = runningShells(shells);
-        const agents = runs.map(r => runningItem(`subagente ${r.id} \u00b7 ${oneLine(r.task)}`, r.started, now));
-        const workers = runs.map(r => ({ id: r.id, kind: r.kind ?? 'subagente', model: r.model, started: r.started, ...workerHome(r.task, r.cwd) }));
-        const homeJobs = jobs.map(job => homeShell(job, now));
-        workers.push(...homeJobs.map(job => job.worker));
-        return { ...readHomeWork(a.dir, homeJobs.map(job => job.job), now, agents), workers };
+        return readHomeWork(a.dir, [...runs.map(r => ({ id: r.id, started: r.started, repo: repoOf(r.cwd) })), ...runningShells(shells).map(({ id, started }) => ({ id, started, shell: true as const }))], Date.now());
       } });
 
-  slack.setWaiting(() => {
-    if (!active) return [];
-    const approvals$ = approvals?.pendingFor(active.sessionId) ?? [];
-    return [...approvals$.map(p => `Aprovação pendente: ${p.summary}`), ...stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir))];
+  /** Shows on Slack what the Revisor said in a command's output: in the job of the worker that ran it (`agent`), else of the one whose worktree it ran in. */
+  const showReview = (output: string, { agent, command = '', cwd = '', own = agent !== undefined, back }: { agent?: string; command?: string; cwd?: string; own?: boolean; back?: boolean }) => {
+    const a = active;
+    if (!a || !/^(?:review_round|url): /m.test(output) || !existsSync(join(a.dir, 'assistant.json'))) return;
+    const ship = command.lastIndexOf('ship.mjs'), before = ship < 0 ? command : command.slice(0, ship);
+    try { slack.reviewed(output, agent === undefined ? a.children.runAt(worktreeOf('bash', { command: before }, cwd)) : a.children.threaded(agent), { own, back }); }
+    catch (error) { logBackgroundFailure(a.dir, 'Revisor on Slack', error); }
+  };
+  pi.on('tool_result', (event, ctx) => {
+    if (event.toolName === 'bash' || event.toolName === 'powershell') showReview(textContent(event.content, false), { command: String(event.input.command ?? ''), cwd: ctx.cwd });
   });
+
+  slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
@@ -1262,9 +1256,9 @@ export default function optchat(host: ExtensionAPI) {
       const original = event.message;
       if (original.role === 'assistant') {
 
-        for (const block of original.content) if (block.type === 'toolCall' && (block.name === 'spawn' || block.name === 'tell' || block.name === 'retarget')) wakeWorkers.called(block.id);
+        for (const block of original.content) if (block.type === 'toolCall' && STARTS_WORKERS.has(block.name)) wakeWorkers.called(block.id);
         if (original.stopReason === 'stop') wakeWorkers.replied();
-      } else if (original.role === 'toolResult' && (original.toolName === 'spawn' || original.toolName === 'tell' || original.toolName === 'retarget')) {
+      } else if (original.role === 'toolResult' && STARTS_WORKERS.has(original.toolName)) {
         wakeWorkers.result(original.toolCallId, (original.details as { runIds?: unknown } | undefined)?.runIds, original.isError);
         for (const report of reports) if (wakeWorkers.hasReport(report.text) && !report.awaitingProcessing) {
           report.awaitingProcessing = true; saveReports();
@@ -1539,7 +1533,7 @@ export default function optchat(host: ExtensionAPI) {
     const settledStarted = performance.now();
     collectUsage(ctx);
     const persistenceStarted = performance.now();
-    try { flush(); appendPeerCopies(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
+    try { flush(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     finally { active?.metrics.record('persistence', performance.now() - persistenceStarted); }
     const retryReports = reports.filter(r => !r.batch && !r.workerRecovery &&
       (r.steered && !wakeWorkers.hasReport(r.text) || _event.aborted && r.awaitingProcessing && (r.steered || r.observed)));
@@ -1642,7 +1636,7 @@ export default function optchat(host: ExtensionAPI) {
     ...active.children.sizes(), ...machineService()?.sense.sizes?.(),
     shellJobs: shells.list().length, shellOutputChars: shells.list().reduce((sum, job) => sum + job.output.length, 0),
     receipts: receipts.size, bundles: bundles.size, runMessages: run.length, previousMessages: previous.length, reports: reports.length,
-    heldWakeMessages: heldWakeMessages.length, peerCopies: peerCopies.length } }), defaultActive: false });
+    heldWakeMessages: heldWakeMessages.length } }), defaultActive: false });
   registerToolInventory(pi, lazy, { skillBudgetBytes: () => active?.config.skillBudgetBytes ?? DEFAULT_SETTINGS.skillBudgetBytes });
   if (bot?.mcp === undefined) registerLiveResources(pi);
   registerSkillStocktake(pi, { defaultDays: () => active?.config.skillStocktakeDays });
@@ -1665,7 +1659,17 @@ export default function optchat(host: ExtensionAPI) {
     toggle('search', memorySearch); toggle('crew', managerMode);
     if (tools !== before) pi.setActiveTools(tools);
   };
-  pi.registerTool({ ...crewTool(() => required().crew, () => ({ commitmentsDir: required().dir })), defaultActive: false });
+  /** Tells a worker something for a tool call of the main agent: `runIds` when that resumed it, and a wake then waits for its report. */
+  const tellWorker = async (call: string, id: string, message: string): Promise<{ text: string; runIds?: string[] }> => {
+    const { children } = required(), before = children.live(id) ? undefined : children.info(id)?.started;
+    const text = await children.tell(id, message), after = children.info(id);
+    if (before === undefined || after === undefined || !children.live(id) && after.started === before) return { text };
+    if (heartbeat?.waking) wakeWorkers.launched(call, [id]);
+    return { text, runIds: [id] };
+  };
+  pi.registerTool({ ...crewTool(() => required().crew, call => ({ commitmentsDir: required().dir,
+    tell: (id, message) => tellWorker(call, id, message),
+    shipped: (id, out, back) => showReview(out, { agent: id, own: false, back }) })), defaultActive: false });
   pi.registerTool({ name: 'spawn', label: 'Spawn background agents',
     description: 'Start background subagents (returns IDs). Use when asked or in manager mode: `kind` requires a contract (Goal:, Acceptance:, Evidence:, Authority:) and loads project charter/memory instead of chat. Reports arrive automatically; never poll or sleep.',
     parameters: childToolSchemas.spawn,
@@ -1681,13 +1685,9 @@ export default function optchat(host: ExtensionAPI) {
   pi.registerTool({ name: 'tell', label: 'Tell background agent', description: 'Message a subagent: running gets it at its next tool boundary, finished resumes and reports.',
     parameters: childToolSchemas.tell,
     async execute(_id, args) {
-      const children = required().children, before = children.live(args.id) ? undefined : children.info(args.id)?.started;
-      const text = await children.tell(args.id, args.message), after = children.info(args.id);
-      children.said(args.id, 'tell', args.message);
-
-      const resumed = before !== undefined && after !== undefined && (children.live(args.id) !== undefined || after.started !== before);
-      if (resumed && heartbeat?.waking) wakeWorkers.launched(_id, [args.id]);
-      return { ...result(text), details: resumed ? { runIds: [args.id] } : {} };
+      const { text, runIds } = await tellWorker(_id, args.id, args.message);
+      required().children.said(args.id, 'tell', args.message);
+      return { ...result(text), details: runIds ? { runIds } : {} };
     },
   });
 

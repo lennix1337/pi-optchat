@@ -219,7 +219,7 @@ test('a real Pi turn records pi_pre_request and pi_boundary, and heap_report rea
     assert.equal(report.optchat.reloads, 0);
 
     const sizes = report.optchat.collections;
-    for (const name of ['childrenRunning', 'childrenRunMessages', 'runHistory', 'shellJobs', 'shellOutputChars', 'receipts', 'bundles', 'runMessages', 'heldWakeMessages', 'peerCopies'])
+    for (const name of ['childrenRunning', 'childrenRunMessages', 'runHistory', 'shellJobs', 'shellOutputChars', 'receipts', 'bundles', 'runMessages', 'heldWakeMessages'])
       assert.equal(typeof sizes[name], 'number', `${name} in ${JSON.stringify(sizes)}`);
     assert.ok(sizes.runMessages >= 1);
     if (process.env.HEAP_REPORT_SAMPLE) writeFileSync(process.env.HEAP_REPORT_SAMPLE, heap);

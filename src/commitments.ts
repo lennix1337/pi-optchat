@@ -378,10 +378,10 @@ export function summaryLines(items: readonly Commitment[], now: number) {
 }
 
 /** What waits on the operator, as the App Home lists it: the item, what is asked of him and the answers he can tap. */
-export type WaitingItem = { text: string; ask?: string; choices?: string[] };
+export type WaitingItem = { text: string; ask?: string; choices?: string[]; since?: number };
 export function waitingItems(items: readonly Commitment[], now: number): WaitingItem[] {
   return openCommitments(items, now).filter(c => c.owner === 'operator' || c.status === 'waiting_operator')
-    .map(c => ({ text: c.text, ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
+    .map(c => ({ text: c.text, since: Date.parse(c.createdAt), ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
 }
 
 /**

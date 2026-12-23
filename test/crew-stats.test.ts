@@ -89,7 +89,7 @@ test('crewMetrics counts re-reads by later workers of the same project', () => {
 
     addRun(dir, 'b', { kind: 'code', project: 'harness', started: T0 + 2 * HOUR }, [
       assistant(10, 20, 30, [read('/wt2/src/a.ts'), read('/wt2/src/a.ts'), read('/wt2/src/new.ts'), read('/wt2/test/B.test.ts')]),
-      assistant(1, 2, 3, [{ name: 'tell_parent', arguments: {} }, { name: 'tell_peer', arguments: {} }, { name: 'bash', arguments: {} }]),
+      assistant(1, 2, 3, [{ name: 'tell_parent', arguments: {} }, { name: 'bash', arguments: {} }]),
     ]);
 
     addRun(dir, 'c', { kind: 'code', project: 'dentai', started: T0 + 3 * HOUR }, [assistant(0, 0, 0, [read('/wt3/src/a.ts')])]);
@@ -103,8 +103,7 @@ test('crewMetrics counts re-reads by later workers of the same project', () => {
     assert.equal(w.reReads, 2);
     assert.deepEqual(w.reReadsByProject, { harness: 2 });
     assert.equal(w.tellParent, 1);
-    assert.equal(w.tellPeer, 1);
-    assert.equal(w.toolCalls, 11);
+    assert.equal(w.toolCalls, 10);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
