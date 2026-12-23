@@ -158,7 +158,7 @@ async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords
   if (words.round >= REVISOR_MAX_ROUNDS) return { back: false, text: `Round ${words.round}: do not send it back to be patched again. Cut the scope, drop the change, or order one more try with tell.\n${said}` };
   try {
     if (!tell) throw new Error('it cannot be told from here');
-    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é o Jarvis. Se um ponto estiver errado, não mude o código por ele: rode a revisão local (ship.mjs --dry-run --review-model) com --answer "motivo e teste".`);
+    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é o Jarvis. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship.mjs --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
     return { back: true, text: `voltou para ${runId} com os pontos do Revisor; nada a fazer até o relatório dele.` };
   } catch (error) { return { back: false, text: `Could not send it back to ${runId} (${oneLine(error instanceof Error ? error.message : String(error))}). The points are yours:\n${said}` }; }
 }

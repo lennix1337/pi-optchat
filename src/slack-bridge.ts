@@ -919,7 +919,7 @@ export class SlackBridge {
       const post = (text: string, persona?: Face) => this.inTopic(owner.dir, topic, channel, open =>
         this.machinePost(run || open ? text : `<${pr!.url}|${pr!.key.split('/')[1]}>\n${text}`, open, channel, persona, owner));
       if (news?.answer && (author || !own)) await post(talkPost(news.answer), author);
-      const posted = news && await post(talkPost(revisorText(news)), faceOf(join(owner.dir, 'crew'), REVISOR) ?? { name: REVISOR_NAME });
+      const posted = news && await post(talkPost(revisorText(news, true)), faceOf(join(owner.dir, 'crew'), REVISOR) ?? { name: REVISOR_NAME });
       if (posted?.channel && back) await this.mark(owner, posted.channel, posted.thread);
       const thread = run && pr && openTopic(owner.dir, topic, channel, this.options.now());
       if (thread) keepTopic(owner.dir, `${PR_TOPIC}${pr.key}`, channel, thread, this.options.now());
