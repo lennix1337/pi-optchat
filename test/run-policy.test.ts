@@ -67,6 +67,10 @@ const allowed = (ctx: RunContext, tool: string, input?: unknown) => toolVerdict(
 test('one table: reads and passes everywhere, internal writes only for routine/act in scope, nothing else without a person', () => {
   for (const ctx of [person, read, act, wake]) for (const tool of ['read', 'grep', 'zoom', 'output_read', 'specialist_memory', 'tell_parent', 'tell_peer', 'bot_handoff', 'hand_off'])
     assert.equal(allowed(ctx, tool), true, `${ctx.kind} ${tool}`);
+  for (const input of [{ append: '- a fact' }, { edits: [{ oldText: 'a', newText: '' }] }]) {
+    assert.equal(allowed(person, 'specialist_memory', input), true);
+    for (const ctx of [read, act, wake, derive({ source: 'worker', parent: person, patrol: true }, 'p1')]) assert.equal(allowed(ctx, 'specialist_memory', input), false, `${ctx.kind}: only a person's run writes the memory`);
+  }
   for (const ctx of [read, act, wake]) assert.equal(allowed(ctx, 'self_reload'), true, 'reload keeps its own wake arbitration, which the table does not replace');
   assert.equal(allowed(read, 'commitments'), false);
   assert.equal(allowed(act, 'commitments'), true);

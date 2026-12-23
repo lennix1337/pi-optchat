@@ -209,9 +209,9 @@ function labelWakeEvents(run: AgentMessage[]): AgentMessage[] {
 }
 
 /** Keep one completed exchange plus the current run; all other history comes from the view.
- * `state` follows the view; `status` goes last after cached content and only with new input. */
+ * `state` follows the view; `status` holds the status line that goes after each input it was sent with. */
 export function buildContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
-  previous: readonly AgentMessage[] = [], state?: string, status?: string, focus?: string): AgentMessage[] {
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string): AgentMessage[] {
 
   const system = getCurrentSystemMessage(canonical);
   const head: SystemMessage = { role: 'system', content: prompt, toolsAdded: system?.toolsAdded, timestamp: 0 };
@@ -219,10 +219,10 @@ export function buildContext(canonical: AgentMessage[], run: AgentMessage[], vie
 
   if (!run.some(m => m.role === 'user' || m.role === 'custom'))
     throw new Error('OptChat has no current input message; refusing to send historical context.');
-  const inputs = labelWakeEvents(run);
+  const inputs = labelWakeEvents(run), notes = new Map(run.map((message, i) => [inputs[i], status?.get(message)]));
   const history = [...previous, ...inputs].filter(m => m.role !== 'system');
   const anchor = history.find(m => m.role === 'user' && previous.includes(m)) ?? currentTask(inputs);
-  const messages = history.map(message => {
+  const withView = (message: AgentMessage): AgentMessage => {
     if (message !== anchor || message.role !== 'user' && message.role !== 'custom') return message;
     // external: OpenAI joins text blocks without a separator.
     const content = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content;
@@ -231,8 +231,11 @@ export function buildContext(canonical: AgentMessage[], run: AgentMessage[], vie
     return { ...message, content: [{ type: 'text' as const, text: view }, ...(focus ? [{ type: 'text' as const, text: `\n\n${focus}` }] : []),
       ...(state ? [{ type: 'text' as const, text: `\n\n${state}` }] : []),
       ...(first ? [paragraph(first)] : []), ...rest] };
-  });
-  return [head, ...messages, ...status && messages.at(-1)?.role !== 'toolResult' ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: status }], timestamp: 0 }] : []];
+  };
+  return [head, ...history.flatMap(message => {
+    const note = notes.get(message);
+    return note ? [withView(message), { role: 'user' as const, content: [{ type: 'text' as const, text: note }], timestamp: message.timestamp }] : [withView(message)];
+  })];
 }
 
 const VIEW_OPEN = '<chat>\n';
@@ -257,7 +260,7 @@ function viewParts(view: string) {
 }
 /** Estimates the complete assembled request and coarsens only through already-built summary nodes. */
 export function budgetContext(memory: Memory, canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string, inputBudget: number,
-  previous: readonly AgentMessage[] = [], state?: string, status?: string, focus?: string): { messages: AgentMessage[]; tokens: number; fits: boolean } {
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string): { messages: AgentMessage[]; tokens: number; fits: boolean } {
 
   if (focus) {
     const messages = buildContext(canonical, run, view, prompt, previous, state, status, focus);

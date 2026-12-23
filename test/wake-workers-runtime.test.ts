@@ -93,6 +93,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     await session.prompt('Initialize synthetic session.');
     assert.ok(fire); fire();
     await wakeSettled;
+    const wakeReports = () => requests.filter(r => r.path === '/v1/slack/send' && r.body?.channel === 'wakes' && String(r.body.text).startsWith('*Wake*')).length;
     assert.ok(workerStarted || shell, `spawn did not launch worker: ${observed.join('\n')} / ${errors.join('\n')}`);
     const original = manager.getBranch().find(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'spawn-one');
     assert.ok(original && original.type === 'message' && original.message.role === 'toolResult' && !original.message.isError, 'the original spawn tool call must succeed');
@@ -100,17 +101,17 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     else {
       assert.equal(existsSync(flag), false);
       assert.equal(observed.some(text => text.includes('This wake is about to end')), false, 'its shell still runs: the wake is working, not idle');
-      assert.equal(requests.filter(r => r.path === '/v1/slack/send' && r.body?.channel === 'wakes').length, 0);
+      assert.equal(wakeReports(), 0);
     }
     if (criterion === 'second spawn') assert.equal(manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'spawn-two').length, 0, 'retry must not lead to a second spawn');
-    if (criterion === 'Slack final') assert.equal(requests.filter(r => r.path === '/v1/slack/send' && r.body?.channel === 'wakes').length, 0, 'wake is still in progress, not a final Slack report');
+    if (criterion === 'Slack final') assert.equal(wakeReports(), 0, 'wake is still in progress, not a final Slack report');
     if (criterion === 'Home idle') assert.notEqual(requests.filter(r => r.path === '/v1/slack/home').at(-1)?.body?.working, false, 'Home must not show idle while this wake is waiting');
     if (criterion === 'empty retry') assert.equal(observed.some(text => text.includes('This wake is about to end without delivering a change')), false, 'owned worker must hold this wake instead of injecting empty retry');
     if (criterion === 'human input') {
       human = true;
       await session.prompt('[Slack] Human input during hold.');
       assert.ok(observed.some(text => text.includes('Human input during hold.')));
-      assert.equal(requests.filter(r => r.path === '/v1/slack/send' && r.body?.channel === 'wakes').length, 0);
+      assert.equal(wakeReports(), 0);
       assert.ok(requests.some(r => r.path === '/v1/slack/send' && r.body?.channel !== 'wakes' && JSON.stringify(r.body).includes('Worker is running.')), 'human receives a reply during the hold');
     }
     released = true;
@@ -120,10 +121,10 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     await wakeFinished;
     assert.ok(observed.some(text => text.includes('Worker report processed.')));
     assert.equal(manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'spawn-two').length, 0);
-    const wakeReports = () => requests.filter(r => r.path === '/v1/slack/send' && r.body?.channel === 'wakes' && String(r.body.text).startsWith('*Wake*')).length;
-    for (let waited = 0; waited < 5000 && !wakeReports(); waited += 25) await new Promise(resolve => timer(resolve, 25));
-    assert.equal(wakeReports(), 1);
-    assert.equal(requests.filter(r => r.path === '/v1/slack/send' && !r.body?.channel && /O agente terminou|Shell terminou/.test(String(r.body?.text))).length, 0, 'the end of a wake job stays out of the DM');
+    const told = criterion === 'lost report' ? 1 : 0;
+    for (let waited = 0; waited < 5000 && wakeReports() < told; waited += 25) await new Promise(resolve => timer(resolve, 25));
+    assert.equal(wakeReports(), told, 'a wake with no effect and nothing to say is not posted');
+    assert.equal(requests.filter(r => r.path === '/v1/slack/send' && !r.body?.channel && /Child finished|terminou/.test(String(r.body?.text))).length, 0, 'the end of a wake job stays out of the DM');
     if (criterion === 'lost report') assert.match(JSON.stringify(requests), /Continuação do worker não verificada/);
   } finally {
     if (shell) writeFileSync(flag, '');

@@ -5,7 +5,7 @@ import { previewOutput } from './output-preview.ts';
 import type { OutputQuery } from './output-query.ts';
 import { FULL_OUTPUT_PARAM } from './rtk.ts';
 
-const MIN_BYTES = 8192;
+const SHELL_MIN_BYTES = 16_384, REPORT_MIN_BYTES = 8192;
 const REPORT_TOOLS = new Set(['mcp__google_analytics__run_report', 'mcp__google_analytics__run_realtime_report']);
 const ACTIONABLE = /error|fail|exception|warning|panic|fatal|status|exit.?code|truncat|limit reached/i;
 
@@ -57,7 +57,7 @@ function prepareOutput(message: AgentMessage): PreparedOutput | undefined {
   const textPart = eligibleText(message, shell);
   if (!textPart) return;
   const size = Buffer.byteLength(textPart.text);
-  if (size < MIN_BYTES) return;
+  if (size < (shell ? SHELL_MIN_BYTES : REPORT_MIN_BYTES)) return;
   const shellPreview = shell ? previewOutput(textPart.text) : undefined;
   const preview = shell ? (shellPreview?.useful ? shellPreview.text : undefined) : safePreview(message.toolName, textPart.text);
   return { message, textPart, size, preview };

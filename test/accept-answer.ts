@@ -29,14 +29,12 @@ const cleanBranch: GitRunner = async (_cwd, [command, ...rest]) => {
 
 /**
  * What the real `crew` tool answers to ACCEPT_CALL for a finished code worker when scripts/ship.mjs prints `out` and exits
- * `code` (null: killed): the tool result as the session logs it, an error result when accept throws. `proposal` is the
- * pending memory proposal of that run, which a successful answer quotes after its own lines.
+ * `code` (null: killed): the tool result as the session logs it, an error result when accept throws.
  */
-export async function acceptResult(shipped: { code: number | null; out: string }, proposal?: string): Promise<{ text: string; isError: boolean }> {
+export async function acceptResult(shipped: { code: number | null; out: string }): Promise<{ text: string; isError: boolean }> {
   const temp = tempDir('accept-answer-'), crew = new Crew(join(temp.dir, 'crew'));
   const run: RunInfo = { id: ACCEPT_CALL.run, task: 'x', cwd: temp.dir, model: 'm', thinking: 'high', parentSession: 'p', started: 1, depth: 0, state: 'completed', kind: 'code', project: 'harness', guidance: [] };
   crew.bindRuns(() => [run]);
-  if (proposal) crew.propose('harness', run.id, proposal);
   const tool = crewTool(() => crew, () => ({ commitmentsDir: join(temp.dir, 'profile'), git: cleanBranch, ship: async () => ({ ...shipped, err: '' }) }));
   try { return { text: (await tool.execute('accept', ACCEPT_CALL)).content[0].text, isError: false }; }
   catch (error) { return { text: error instanceof Error ? error.message : String(error), isError: true }; }

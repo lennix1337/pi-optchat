@@ -48,7 +48,7 @@
     "tolerancePct": 5
   },
   "prefix.extension_tool_count": {
-    "value": 27,
+    "value": 26,
     "unit": "count",
     "lowerIsBetter": true,
     "tolerancePct": 0

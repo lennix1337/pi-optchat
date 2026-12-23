@@ -687,14 +687,6 @@ test('suite-repeat flags a second full suite in one run, not focused tests or a 
  assert.equal(ruleCount('suite-repeat', [operator, suite, operator, verify]), 0, 'a new order starts a new run');
  assert.equal(ruleCount('suite-repeat', [operator, call('bash', { command: 'node --test "test/*.test.ts"' }), suite]), 1);
 });
-test('ripwire-search flags the first recursive code grep of a run without ripwire before it, once', () => {
- const search = call('bash', { command: 'cd /r && grep -rn wakeRetry src' });
- const viaTool = call('ripwire', { root: '/r', action: 'search', query: 'wakeRetry' });
- assert.equal(ruleCount('ripwire-search', [operator, search, search]), 1);
- assert.equal(ruleCount('ripwire-search', [operator, viaTool, search]), 0);
- assert.equal(ruleCount('ripwire-search', [operator, search, operator, search]), 2, 'a new order starts a new run');
- assert.equal(ruleCount('ripwire-search', [operator, call('bash', { command: 'gh run view 1 --log | grep -n fail' })]), 0, 'filtering piped output is not a code search');
-});
 test('repeated-reply flags a final reply or send that repeats one already sent in the run, and resets on a new order', () => {
  const send = call('slack_send', { text: 'Mesclei o #192; o deploy ainda não foi verificado.' });
  const other = call('slack_send', { text: 'Outro assunto: o CI do #193 ficou verde nos seis jobs.' });

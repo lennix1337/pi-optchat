@@ -15,11 +15,11 @@ const freezeTree = <T>(value: T): T => {
 };
 
 const spawnTask = { task: Type.String(), cwd: Type.Optional(Type.String({ description: CWD_DOC })),
-    kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Worker tier: code (mid), mechanical (small), hard (top), plan (read-only scout, top). Requires a contract.' })),
+    kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Manager-mode worker (requires contract); profile sets model per kind in your provider/account unless model is given.' })),
     model: Type.Optional(Type.String({ description: 'Explicit model as provider/model; overrides kind tier/account (unknown fails).' })),
     project: Type.Optional(Type.String({ description: 'Area (folder, name, or repo) whose specialist briefs the worker; default from cwd.' })),
     peer: Type.Optional(Type.String({ minLength: 1, description: 'Author run id to pair with via tell_peer (same project, max 6 info-only messages, copied to you).' })),
-    mcp: Type.Optional(Type.Boolean({ description: 'true loads external MCP for plan/mechanical; false skips for any.' })) };
+    mcp: Type.Optional(Type.Boolean({ description: 'true loads external MCP via codemode (default only for hard); false skips.' })) };
 
 /** Static tool schemas are shared; each child still gets fresh tools and session-bound closures. */
 export const childToolSchemas = freezeTree({
@@ -32,5 +32,6 @@ export const childToolSchemas = freezeTree({
   peer: Type.Object({ message: Type.String() }, { additionalProperties: false }),
   specialistMemory: Type.Object({ id: Type.Optional(Type.Integer({ minimum: 0 })), n: Type.Optional(Type.Integer({ minimum: 1 })),
     findText: Type.Optional(Type.String({ minLength: 1, maxLength: FIND.maxText })), offset: Type.Optional(Type.Integer({ minimum: 0 })),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE })), run: Type.Optional(Type.String({ minLength: 1, description: 'A run id of your own project: opens its transcript.' })) }, { additionalProperties: false }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE })), run: Type.Optional(Type.String({ minLength: 1, description: 'A run id of your own project: opens its transcript.' })),
+    append: Type.Optional(Type.String({ minLength: 1 })), edits: Type.Optional(Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() }, { additionalProperties: false }), { minItems: 1 })) }, { additionalProperties: false }),
 });
