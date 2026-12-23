@@ -104,7 +104,8 @@ test('the crew keeps charters and memories under their caps, and briefs workers 
     assert.match(brief, /<project-charter project="dentai">\nDentAI: Next\.js/);
     assert.match(brief, /Stripe webhooks need the raw body/);
     assert.match(brief, /yours to keep, with specialist_memory[\s\S]*Never change a line marked \(operator\)[\s\S]*<project-charter/);
-    assert.match(brief, /Use ripwire first, always/);
+    assert.match(brief, /You are a code worker\. Ripwire comes first for who calls a symbol/);
+    assert.doesNotMatch(crew.brief('mechanical', undefined), /ripwire/i, 'it has no ripwire tool');
     assert.doesNotMatch(brief, /You are a scout/);
     assert.match(crew.brief('plan', undefined), /You are a scout: read and investigate, change nothing but your memory/);
     assert.doesNotMatch(crew.brief('mechanical', undefined), /project-memory|yours to keep/);
