@@ -15,8 +15,8 @@ const dir = mkdtempSync(join(tmpdir(), 'usage-bench-'));
 for (const file of ['usage.jsonl', 'usage.db']) if (existsSync(join(source, file))) copyFileSync(join(source, file), join(dir, file));
 const mb = (n: number) => Math.round(n / 104857.6) / 10;
 const line = (label: string) => { globalThis.gc!(); globalThis.gc!(); const m = process.memoryUsage(); console.log(`label=${label} heapMB=${mb(m.heapUsed)} rssMB=${mb(m.rss)} externalMB=${mb(m.external)}`); };
-const entry = (n: number): UsageEntry => ({ id: randomUUID(), date: new Date().toISOString(), role: 'main', model: 'bench', provider: 'fixture', session: 'bench', kind: 'turn', failed: false,
-  usage: { ...emptyUsage(), input: n, output: 1, totalTokens: n + 1 } } as UsageEntry);
+const entry = (n: number): UsageEntry => ({ id: randomUUID(), date: new Date().toISOString(), role: 'main', model: 'bench', provider: 'fixture', session: 'bench', kind: 'conversation', failed: false,
+  usage: { ...emptyUsage(), input: n, output: 1, totalTokens: n + 1 } });
 let t0 = performance.now();
 line('baseline'); const first = new UsageLedger(dir); line(`opened (${Math.round(performance.now() - t0)} ms)`);
 for (let n = 1; n <= rounds; n++) {
