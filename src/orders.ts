@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { jobIdsOf, kindOf, workerWords } from './message-kind.ts';
-import { LAST_WORDS, NO_REPORT, type JobTalk, type RunInfo } from './runs.ts';
+import { LAST_WORDS, NO_REPORT, NOT_BACK, type JobTalk, type RunInfo } from './runs.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { slackSafe, shellOutcome } from './shell-digest.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
@@ -90,13 +90,14 @@ type JobRun = Pick<RunInfo, 'kind' | 'model' | 'state'>;
 function reportWords({ state }: JobRun, report: string): string {
   if (state === 'completed') return report === NO_REPORT ? 'Terminei sem escrever um relatório.' : report;
   if (state === 'stopped') return ['Parei antes de terminar.', report.split(LAST_WORDS)[1]?.trim()].filter(Boolean).join('\n');
+  if (report.includes(NOT_BACK)) return 'A cota voltou, mas não consegui retomar o trabalho. O motivo está com o Jarvis.';
   return `Parei com erro: ${report.replace(/^(?:Task \w+|Launch failed|failed): /, '').replace(/\s+/g, ' ').slice(0, ERROR_CHARS)}`;
 }
 /** What was said in a job, as its thread shows it: the words the other one got. The order opens with whose job it is; an end the program wrote is told in Portuguese. */
 export function jobPost(run: JobRun, talk: JobTalk, text: string, name: string): string {
   const clean = scrubSecrets(text), words = (talk === 'report' ? reportWords(run, clean) : clean).trim(), max = talk === 'order' ? ORDER_CHARS : TALK_CHARS;
   const head = talk === 'order' ? `*${slackSafe(name)}* · ${[KINDS[run.kind ?? ''], run.model.split('/').at(-1)].filter(Boolean).join(' · ')}\n` : '';
-  return head + slackSafe(words.length > max ? `${words.slice(0, max)}\n… (cortado)` : words);
+  return head + slackSafe(words.length > max ? `${words.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}\n… (cortado)` : words);
 }
 
 const PUBLISHING = /\bship\.mjs\b|\bgit\s+push\b|\bgh\s+pr\s+(?:create|merge)\b/, REMOTE_CHECKS = /\bgh\s+(?:run\s+(?:watch|view)|pr\s+checks)\b/;

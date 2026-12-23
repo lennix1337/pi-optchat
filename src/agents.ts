@@ -16,7 +16,7 @@ import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
 import { markBriefPrefix, relativeContext } from './worker-prefix.ts';
-import { CUT_OFF, LAST_WORDS, NO_REPORT, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
+import { CUT_OFF, LAST_WORDS, NO_REPORT, NOT_BACK, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
 import { ExternalRuns, SubagentRpc, type SubagentEvents } from './external-runs.ts';
 import { requestInterrupt, requestSteer, requestStop } from './external-control.ts';
 import { UsageLedger } from './usage.ts';
@@ -1267,8 +1267,9 @@ export class Children {
         this.savePark(run); this.arm(id); this.changed();
         return;
       }
+      if (run.parked.queued) this.said(id, 'order', orderOf(run.task));
       delete run.parked;
-      transition(run, 'failed'); run.ended = this.now(); run.report = `Task error: could not start again after the quota came back: ${why}`;
+      transition(run, 'failed'); run.ended = this.now(); run.report = `Task error: ${NOT_BACK}: ${why}`;
     } else if (run.state !== 'failed') return;
 
     try { this.save(run); } catch (saveError) { this.warn(`Could not save run metadata: ${String(saveError)}`); }

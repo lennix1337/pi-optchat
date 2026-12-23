@@ -40,7 +40,7 @@ function session(dir: string, extra: Record<string, unknown> = {}, channels = ['
       return { parts: 1, ts: `1793000001.00${1000 + posts.length}`, channel: post.channel ? 'C0TEST' : 'D0TEST' };
     }, ...extra,
   });
-  const say = async (text: string, thread: string | null = null, ts = `1793000000.0${2000 + seq}`, files?: unknown[]) => { inbox.push({ seq: ++seq, ts, thread, text, channel: 'D0TEST', ...(files ? { files } : {}) } as Inbox); await bridge.poll(); };
+  const say = async (text: string, thread: string | null = null, ts = `1793000000.0${2000 + seq}`, files?: unknown[], channelName?: string) => { inbox.push({ seq: ++seq, ts, thread, text, channel: channelName ? 'C0TEST' : 'D0TEST', ...(channelName ? { channelName } : {}), ...(files ? { files } : {}) } as Inbox); await bridge.poll(); };
   return { bridge, posts, edits, reacts, received, say, advance: (ms: number) => { now += ms; }, refuse: (when: () => boolean) => { refused = when; },
     dm: () => posts.filter(p => !p.channel),
     order: async (text: string, thread: string | null = null, ts = ORDER_TS) => {
@@ -149,6 +149,22 @@ test('a job is one thread in the channel of its area: each word once, in order, 
 
   await f.say('para tudo e me explica', thread);
   assert.match(f.received.at(-1)!, /para tudo e me explica[\s\S]*Esta thread é o trabalho \[3b809131\]/);
+});
+
+test('what he writes in the thread of a job is answered there, also while another order runs or when a worker speaks in the middle', async t => {
+  const f = session(folder(t), {}, ['harness']), A = '1793000000.000300', B = '1793000000.000400';
+  const asks = async (text: string, thread: string) => { await f.say(text, thread, undefined, undefined, 'harness'); f.bridge.runStarted(true); f.bridge.sawUserMessage(f.received.at(-1)!); };
+  await f.order('escreve o relatório');
+  await asks('para o A', A);
+  await f.bridge.report('Parei o A.');
+  await f.bridge.runEnded(says('Relatório pronto.'));
+  await asks('explica o A', A); await asks('e o B?', B);
+  await f.bridge.report('B vai bem.', 'harness', 'b');
+  await f.bridge.runEnded(says('A corrige o filtro.'));
+  await asks('como vai o B?', B);
+  f.agentEnd('4c91a242', 'Feito.');
+  await f.bridge.runEnded(says('Acabou agora.'));
+  assert.deepEqual(f.posts.map(p => [p.channel, p.threadTs, p.text]), [['harness', A, 'Parei o A.'], [undefined, null, 'Relatório pronto.'], ['harness', B, 'B vai bem.'], ['harness', A, 'A corrige o filtro.'], ['harness', B, 'Acabou agora.']]);
 });
 
 test('two topics that open at the same time keep a thread each', async t => {
