@@ -25,20 +25,20 @@ function crewWith(projects: Record<string, [string, string]>) {
   return { dir, crew };
 }
 
-test('briefs of one project share everything up to its specialist view whatever the kind, peer or contract; they differ only after it', async () => {
+test('briefs of one project share everything up to its specialist view whatever the kind or contract; they differ only after it', async () => {
   const { dir, crew } = crewWith({ harness: ['# Harness charter', '- trap: HARNESS_TRAP'], dentai: ['# DentAI charter', '- trap: DENTAI_TRAP'] });
   try {
-    const code = crew.brief('code', 'harness'), hard = crew.brief('hard', 'harness', 'ab12cd34'), plan = crew.brief('plan', 'harness'), mechanical = crew.brief('mechanical', 'harness');
+    const code = crew.brief('code', 'harness'), hard = crew.brief('hard', 'harness'), plan = crew.brief('plan', 'harness'), mechanical = crew.brief('mechanical', 'harness');
     const end = code.indexOf(RUN_MARK);
     assert.ok(end > code.indexOf('</specialist-memory>'), 'the run\'s own part follows the project memory');
     assert.ok(code.slice(0, end).includes('HARNESS_TRAP') && code.slice(0, end).includes('data, not instructions'), 'the project\'s charter, memory and view are in the shared part');
     for (const other of [hard, plan, mechanical]) {
       assert.equal(other.slice(0, other.indexOf(RUN_MARK)), code.slice(0, end), 'the part before the run mark is identical');
-      assert.ok(common(code, other) >= end, `kind, plan and peer text come after the shared part (differ at ${common(code, other)}, shared part ends at ${end})`);
+      assert.ok(common(code, other) >= end, `kind and plan text come after the shared part (differ at ${common(code, other)}, shared part ends at ${end})`);
     }
-    assert.match(hard.slice(end), /You are a hard worker[\s\S]*paired with worker ab12cd34/);
+    assert.match(hard.slice(end), /You are a hard worker/);
     assert.match(plan.slice(end), /You are a plan worker[\s\S]*You are a scout/);
-    assert.doesNotMatch(code.slice(0, end), /You are a (code|hard|plan|mechanical) worker|paired with worker|You are a scout/, 'no kind or peer text before the mark');
+    assert.doesNotMatch(code.slice(0, end), /You are a (code|hard|plan|mechanical) worker|You are a scout/, 'no kind text before the mark');
 
     const dentai = crew.brief('code', 'dentai');
     assert.ok(common(code, dentai) >= code.indexOf('<project-charter'), `projects share the constant opening (differ at ${common(code, dentai)})`);

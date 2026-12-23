@@ -112,7 +112,7 @@ const round = (value, digits = 0) => Math.round(value * 10 ** digits) / 10 ** di
 function readSession(sessionFile) {
   const lines = readLines(sessionFile);
   if (!lines) return undefined;
-  const session = { toolCalls: 0, reads: 0, files: new Set(), tellParent: 0, tellPeer: 0, contexts: [] };
+  const session = { toolCalls: 0, reads: 0, files: new Set(), tellParent: 0, contexts: [] };
   for (const line of lines) {
     const message = parseJson(line)?.message;
     if (message?.role !== 'assistant') continue;
@@ -122,7 +122,6 @@ function readSession(sessionFile) {
       if (part?.type !== 'toolCall') continue;
       session.toolCalls++;
       if (part.name === 'tell_parent') session.tellParent++;
-      else if (part.name === 'tell_peer') session.tellPeer++;
       else if (part.name === 'read') {
         session.reads++;
         const path = part.arguments?.path;
@@ -166,7 +165,6 @@ function workerMetrics(profileDir, sinceMs, untilMs) {
     reReads,
     reReadsByProject,
     tellParent: read.reduce((s, r) => s + r.session.tellParent, 0),
-    tellPeer: read.reduce((s, r) => s + r.session.tellPeer, 0),
     contextPerCall: contexts.length ? round(contexts.reduce((s, c) => s + c, 0) / contexts.length) : UNAVAILABLE,
     firstCallContextMedian: median(read.filter(r => r.session.contexts.length).map(r => r.session.contexts[0])),
   };

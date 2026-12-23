@@ -413,9 +413,6 @@ export default function optchat(host: ExtensionAPI) {
   let claimRetried = false;
   const CLAIM_HISTORY = 400;
   const wakeWorkers = new WakeWorkers();
-  /** Peer-message copies that arrived while a manager run was in progress (see `peerCopy`). */
-  let peerCopies: string[] = [];
-  const appendPeerCopies = () => { for (const text of peerCopies.splice(0)) active?.memory.append('work', text); };
   let wakeWorkerTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeWorkerContext: ExtensionContext | undefined;
   let heldWakeMessages: AgentMessage[] = [];
@@ -774,7 +771,7 @@ export default function optchat(host: ExtensionAPI) {
     try {
       await closeWindows?.(); closeWindows = undefined;
       await recovery;
-      await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); for (const text of peerCopies.splice(0)) old.memory.append('work', text); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
+      await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
       await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await checkpoints;
       await checkpoint(old.dir);
     } finally {
@@ -855,14 +852,7 @@ export default function optchat(host: ExtensionAPI) {
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
-          onPark: ids => wakeWorkers.release(ids),
-
-          peerCopy: text => { if (active?.memory === memory && !idle()) peerCopies.push(text); else memory.append('work', text); },
-          peerResumed: (resumed, partner) => {
-            if (!heartbeat?.waking) return;
-            wakeWorkers.adopt(resumed, partner);
-            if (wakeWorkerContext) watchWakeWorkers(wakeWorkerContext);
-          } }));
+          onPark: ids => wakeWorkers.release(ids) }));
       outage?.close();
       reportDispatch?.close();
       reportDispatch = new ReportDispatcher<Report>({ idle: () => ctx.isIdle(), send: sendToPi,
@@ -1543,7 +1533,7 @@ export default function optchat(host: ExtensionAPI) {
     const settledStarted = performance.now();
     collectUsage(ctx);
     const persistenceStarted = performance.now();
-    try { flush(); appendPeerCopies(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
+    try { flush(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     finally { active?.metrics.record('persistence', performance.now() - persistenceStarted); }
     const retryReports = reports.filter(r => !r.batch && !r.workerRecovery &&
       (r.steered && !wakeWorkers.hasReport(r.text) || _event.aborted && r.awaitingProcessing && (r.steered || r.observed)));
@@ -1646,7 +1636,7 @@ export default function optchat(host: ExtensionAPI) {
     ...active.children.sizes(), ...machineService()?.sense.sizes?.(),
     shellJobs: shells.list().length, shellOutputChars: shells.list().reduce((sum, job) => sum + job.output.length, 0),
     receipts: receipts.size, bundles: bundles.size, runMessages: run.length, previousMessages: previous.length, reports: reports.length,
-    heldWakeMessages: heldWakeMessages.length, peerCopies: peerCopies.length } }), defaultActive: false });
+    heldWakeMessages: heldWakeMessages.length } }), defaultActive: false });
   registerToolInventory(pi, lazy, { skillBudgetBytes: () => active?.config.skillBudgetBytes ?? DEFAULT_SETTINGS.skillBudgetBytes });
   if (bot?.mcp === undefined) registerLiveResources(pi);
   registerSkillStocktake(pi, { defaultDays: () => active?.config.skillStocktakeDays });
