@@ -387,7 +387,8 @@ Findings:
 ## 31. Operational state grants — `src/operational-state.ts:247,318`
 
 Append-only validated log (ids are content hashes, lineage checked, size bounded). A grant is *active* until superseded
-(explicit or by a newer overlapping record of the same action) or expired (`until`). Everything is derived on read.
+(explicit or by a newer overlapping record of the same action) or expired (`until`). `inForce` is what a turn sees: limits,
+prohibitions and the orders of the last 12 hours. Only authorizations and constraints are written. Everything is derived on read.
 Findings: none.
 
 ## 32. Compactor retry and cache priming — `src/compactor.ts:129` (`createCompressor`), `:56` (`primeFirst`)

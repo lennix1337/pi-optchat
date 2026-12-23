@@ -77,18 +77,17 @@ test('an edit or write over the cap names current, resulting and excess bytes an
     assert.equal(listed[1], `line 3: ${Buffer.byteLength(`- long: ${'l'.repeat(300)}`)} B: - long: ${'l'.repeat(52)}`);
     assert.equal(listed[2].slice(0, 7), 'line 2:');
     assert.equal(crew.read('harness', 'memory').includes('fill'), false);
-    const whole = await refused(run({ action: 'write', part: 'missions', text: 'x'.repeat(MEMORY_BYTES + 5) }));
-    assert.match(whole, new RegExp(`would be ${MEMORY_BYTES + 5} B \\(now 0 B\\): 5 B over its ${MEMORY_BYTES} B cap`));
+    const whole = await refused(run({ action: 'write', project: 'harness', part: 'charter', text: charterOf({ name: 'Forja', repos: ['pi-*'] }, 'x'.repeat(CHARTER_BYTES)) }));
+    assert.match(whole, new RegExp(`harness charter would be .* over its ${CHARTER_BYTES} B cap`));
   } finally { done(); }
 });
 
-test('a successful write reports its bytes over the cap, for a memory, a charter and the missions', async () => {
+test('a successful write reports its bytes over the cap, for a memory and a charter', async () => {
   const { run, done } = setup('');
   try {
     assert.equal(await run({ action: 'write', project: 'harness', part: 'memory', text: '- ação' }), `Wrote harness memory: 8/${MEMORY_BYTES} B.`);
     const charter = charterOf({ name: 'Forja', repos: ['pi-*'] }, '# h');
     assert.equal(await run({ action: 'write', project: 'harness', part: 'charter', text: charter }), `Wrote harness charter: ${charter.length}/${CHARTER_BYTES} B.`);
-    assert.equal(await run({ action: 'write', part: 'missions', text: '- [harness] m' }), `Wrote missions.md: 13/${MEMORY_BYTES} B.`);
-    assert.equal(await run({ action: 'edit', part: 'missions', edits: [{ oldText: 'm', newText: 'mm' }], append: '- two' }), `Wrote missions.md: 20/${MEMORY_BYTES} B.`);
+    assert.equal(await run({ action: 'edit', project: 'harness', edits: [{ oldText: 'ação', newText: 'ato' }], append: '- two' }), `Wrote harness memory: 11/${MEMORY_BYTES} B.`);
   } finally { done(); }
 });

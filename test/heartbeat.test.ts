@@ -842,7 +842,7 @@ test('daily counters tell wakes, errors and quiet check verdicts apart, and keep
 
 
 const triageRadar = (n: number, red: string[] = []) => `# Wake radar 2026-10-30T00:${String(n % 60).padStart(2, '0')}Z\n\n## Main CI red\n${red.map(repo => `- o/${repo} main: CI failure abc1234 (${n}h ago)`).join('\n')}\n\n## Own open pull requests\n- o/pi-gitwatch#9 fix x (updated ${n}h ago): mergeable, checks failing\n\n## Disk\n- C:/ ${200 - n}.5 GiB free of 953 GiB\n`;
-const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, missions: '', lastRuns: {}, areas: AREAS, ...extra });
+const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, areas: AREAS, ...extra });
 
 test('with wakeTriage a tick with no project signal starts no wake; the build cadence starts one', async () => {
   let reads = 0;
@@ -893,16 +893,7 @@ test('with wakeTriage a signal that could not wake (24 h cap) stays pending for 
   rmSync(h.dir, { recursive: true, force: true });
 });
 
-test('with wakeTriage a stalled mission signals once; without it heartbeat.json gains nothing', async () => {
-  const missions = '- [dentai] fix login\n- keep the radar honest';
-  const h = harness({ always: true, minutes: 15, wakes: 100, radar: async () => triageRadar(1), triage: at => triaged({ missions, stallHours: 1, lastRuns: { dentai: at - 120 * MIN } }) });
-  h.beat.arm(); await h.advance(15 * MIN);
-  assert.equal(h.woken.length, 1, 'stalled since the first tick (a baseline never hides a stall)');
-  assert.deepEqual(h.beats[0].signals?.map(s => s.project), ['dentai']);
-  h.beat.turnSettled(turn);
-  h.beat.arm(); await h.advance(15 * MIN);
-  assert.equal(h.woken.length, 1, 'once per stall, not every tick');
-  rmSync(h.dir, { recursive: true, force: true });
+test('without wakeTriage heartbeat.json gains nothing', async () => {
   const plain = harness({ always: true, minutes: 15, wakes: 100, radar: async () => triageRadar(1) });
   plain.beat.arm(); await plain.advance(15 * MIN);
   assert.equal(plain.woken.length, 1);

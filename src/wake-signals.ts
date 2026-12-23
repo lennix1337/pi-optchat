@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { errorCategory } from './compactor-diagnostics.ts';
 import { dueFindings, type DueItem, type DueState, type ProjectPatterns } from './commitment-due.ts';
-import { missionProjects } from './crew.ts';
 import { areaOfRepo, type Area } from './projects.ts';
 import type { RunInfo } from './runs.ts';
 
@@ -9,14 +8,8 @@ import type { RunInfo } from './runs.ts';
 export interface Triage {
   /** A wake with no signal still starts every this many minutes, to build something new. */
   buildMinutes: number;
-  /** A tagged mission whose project had no worker run for this long counts as stalled (default 24). */
-  stallHours?: number;
-  /** The crew's missions.md. */
-  missions: string;
   /** The crew's areas: a radar line about one of their repos is that area's signal, any other is global. */
   areas?: readonly Area[];
-  /** area -> when its last worker run was last active (ms). */
-  lastRuns: Record<string, number>;
   /** How the last turn ended, when it was not a normal stop. */
   lastStop?: string;
   /** The profile's commitments: a due time that passes, and an item overdue for a day, are signals (see commitment-due.ts). Absent: none. */
@@ -29,8 +22,6 @@ export interface Signal { project: string; lines: string[]; lastRun?: string }
 export const GLOBAL = 'global';
 
 const STOP_KEY = 'global:stop';
-const DEFAULT_STALL_HOURS = 24;
-const HOUR = 3_600_000;
 
 
 const RADAR_VOLATILE: [RegExp, string][] = [
@@ -102,28 +93,15 @@ export function projectDigests(radar: string | undefined, lastStop?: string, are
   return digests;
 }
 
-/** The open missions that are stalled now, as their text: tagged with a project that had no worker run for `stallHours`. */
-export function stalledMissions({ missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS }:
-  { missions: string; lastRuns: Record<string, number>; now: number; stallHours?: number }): string[] {
-  return missionProjects(missions).flatMap(({ project, text }) => project && now - (lastRuns[project] ?? -Infinity) >= stallHours * HOUR ? [text] : []);
-}
-
-/** Projects with something new since `previous`: a digest that differs (a project with none before counts), a tagged mission that
- * has stalled since `stalled` was taken, and the last turn's error. Projects that disappeared signal nothing. */
-export function signals({ radar, previous, missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS, stalled = [], lastStop, areas = [] }: {
-  radar: string | undefined; previous: Record<string, string>; missions: string; lastRuns: Record<string, number>; now: number;
-  stallHours?: number;   stalled?: readonly string[]; lastStop?: string; areas?: readonly Area[] }): Signal[] {
+/** Projects with something new since `previous`: a digest that differs (a project with none before counts) and the last turn's error.
+ * Projects that disappeared signal nothing. */
+export function signals({ radar, previous, lastStop, areas = [] }: {
+  radar: string | undefined; previous: Record<string, string>; lastStop?: string; areas?: readonly Area[] }): Signal[] {
   const found = new Map<string, string[]>();
   const add = (project: string, lines: string[]) => found.set(project, [...found.get(project) ?? [], ...lines]);
   for (const [project, lines] of radarLines(radar, areas)) if (previous[project] !== sha(lines)) add(project, lines);
   const stop = stopLine(lastStop);
   if (stop && previous[STOP_KEY] !== sha([stop])) add(GLOBAL, [stop]);
-  for (const text of stalledMissions({ missions, lastRuns, now, stallHours })) {
-    if (stalled.includes(text)) continue;
-    const project = missionProjects(missions).find(mission => mission.text === text)!.project!;
-    const last = lastRuns[project];
-    add(project, [`mission stalled: ${text} (${last === undefined ? `no ${project} worker run yet` : `no ${project} worker run for ${Math.round((now - last) / HOUR)} h`})`]);
-  }
   return [...found].map(([project, lines]) => ({ project, lines }));
 }
 
@@ -144,8 +122,8 @@ export function invalidTriage(value: unknown) {
   if (value === undefined) return undefined;
   const plan = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0;
-  return plan && positive(plan.buildMinutes) && (plan.stallHours === undefined || positive(plan.stallHours)) ? undefined
-    : 'wakeTriage must be { "buildMinutes": minutes, "stallHours": hours (optional) }, each a positive number.';
+  return plan && positive(plan.buildMinutes) ? undefined
+    : 'wakeTriage must be { "buildMinutes": minutes }, a positive number.';
 }
 
 export type TriageDecision = 'drop' | 'react';

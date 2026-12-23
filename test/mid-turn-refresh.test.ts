@@ -238,7 +238,7 @@ test('a token cap below the window share refreshes the turn at the cap', async (
   await refreshesAtFourThousandChars({ OPTCHAT_REFRESH_AT: undefined, OPTCHAT_REFRESH_TOKENS: '1000' });
 });
 
-test('what a refresh sent is sent again as it was, though a minute passed and an open commitment shows its age', async t => {
+test('what a refresh sent is sent again as it was, though a minute passed and an open commitment shows its time left', async t => {
   const clock = Date.now;
   let late = 0;
   t.mock.method(Date, 'now', () => clock() + late);
@@ -258,7 +258,7 @@ async function refreshesAtFourThousandChars(env: Record<'OPTCHAT_REFRESH_AT' | '
     createProfile('fixture');
     const config = loadConfig(profilePath('fixture'));
     saveConfig(profilePath('fixture'), { ...config, compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
-    if (aged) addCommitment(profilePath('fixture'), { text: 'Send the invented menu', source: '1' });
+    if (aged) addCommitment(profilePath('fixture'), { text: 'Send the invented menu', source: '1', dueInMinutes: 90 });
     const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', {
       baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
@@ -313,7 +313,7 @@ async function refreshesAtFourThousandChars(env: Record<'OPTCHAT_REFRESH_AT' | '
     const view = refreshed.slice(0, refreshed.indexOf('</chat>'));
     assert.ok(view.includes('|tool: zoom {"id":0,"n":1}') && view.includes('2+1|echo: Summary.'), 'the moved steps are view lines with the original message kind');
     assert.deepEqual(captured[5].messages.slice(0, captured[4].messages.length), captured[4].messages);
-    if (aged) assert.match(refreshed, / 4m old\] Send the invented menu/);
+    if (aged) assert.match(refreshed, / \(in 1h26m\)\] Send the invented menu/);
     const ids = captured.map(c => c.messages.flatMap(m => m.role === 'assistant' ? m.content.flatMap(b => b.type === 'toolCall' ? [b.id] : []) : []).join(' '));
     assert.deepEqual([ids[4], ids[8]], ['zoom-4', 'zoom-8']);
     const main = join(dir, 'profiles', 'fixture', 'main');
