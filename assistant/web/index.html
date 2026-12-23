@@ -56,7 +56,7 @@
                   <button type="button" data-filter="attention" aria-pressed="true">Precisa de você <span id="attention-count">0</span></button>
                   <button type="button" data-filter="active" aria-pressed="false">Em andamento</button>
                   <button type="button" data-filter="all" aria-pressed="false">Todas as tarefas</button>
-                  <button type="button" data-filter="archive" aria-pressed="false">Arquivo</button>
+                  <button type="button" data-filter="archive" aria-pressed="false">Arquivo <span id="archive-count">0</span></button>
                 </nav>
                 <div id="project-field" hidden><label for="project">Projeto</label><select id="project" hidden><option value="">Todos os projetos</option></select></div>
                 <label for="channel">Assunto</label><select id="channel"><option value="">Todos os assuntos</option></select>
@@ -70,7 +70,7 @@
               </div>
             </details>
           </aside>
-          <div class="inbox"><div id="bulk-bar" class="bulk-bar" hidden role="region" aria-label="Ações em lote"><label class="bulk-select-all"><input id="bulk-select-all" type="checkbox"> <span>Selecionar elegíveis</span></label><span id="bulk-count" class="muted"></span><div class="bulk-actions"><button id="bulk-archive" type="button" hidden>Arquivar</button><button id="bulk-dismiss" type="button" hidden>Recusar</button><button id="bulk-clear" type="button" hidden>Limpar seleção</button></div></div><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" type="button" hidden>Carregar mais tarefas</button></section></div>
+          <div class="inbox"><div id="bulk-bar" class="bulk-bar" hidden role="region" aria-label="Ações em lote"><label class="bulk-select-all"><input id="bulk-select-all" type="checkbox"> <span>Selecionar elegíveis</span></label><span id="bulk-count" class="muted"></span><div class="bulk-actions"><button id="bulk-reopen" type="button" class="primary" hidden>Reabrir</button><button id="bulk-archive" type="button" hidden>Arquivar</button><button id="bulk-dismiss" type="button" hidden>Recusar</button><button id="bulk-clear" type="button" hidden>Limpar seleção</button></div></div><section id="tasks-section" aria-labelledby="tasks-heading"><h2 id="tasks-heading" class="sr-only">Tarefas</h2><div id="task-list"></div><button id="more" type="button" hidden>Carregar mais tarefas</button></section></div>
           <aside class="evidence" aria-labelledby="evidence-heading"><h2 id="evidence-heading" tabindex="-1">Fontes e histórico</h2><p id="evidence-intro" class="muted">Selecione “Ver fontes” em uma tarefa. Consultar não aprova nem resolve nada.</p><ol id="evidence-list"></ol><button id="more-events" type="button" hidden>Carregar mais eventos</button></aside>
         </div>
       </section>

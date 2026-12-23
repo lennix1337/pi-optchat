@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PanelState, splitChannel, subjectLabel } from '../web/src/state.js';
+import { PanelState, actions, canUndoTransition, reopenTargetStatus, splitChannel, subjectLabel } from '../web/src/state.js';
 
 test('event resume is contiguous, deduplicated and cannot roll back a newer snapshot', () => {
   const state = new PanelState('p');
@@ -58,4 +58,32 @@ test('platform conversation ids read as names; other subjects are shown as writt
   assert.equal(subjectLabel('slack:C0ABC123'), 'Slack · canal C0ABC123');
   assert.equal(subjectLabel('Slack #harness'), 'Slack #harness');
   assert.equal(subjectLabel('Pessoal'), 'Pessoal');
+});
+
+test('actions, reopenTargetStatus, and canUndoTransition support reversible archive and dismiss recovery', () => {
+  assert.deepEqual(actions.resolved, [['reopen', 'Reabrir']]);
+  assert.deepEqual(actions.cancelled, [['reopen', 'Reabrir'], ['resolved', 'Arquivar']]);
+
+  const events = [
+    { event: { taskId: 't1', sequence: 1 }, task: { taskId: 't1', status: 'queued' } },
+    { event: { taskId: 't1', sequence: 2 }, task: { taskId: 't1', status: 'working' } },
+    { event: { taskId: 't1', sequence: 3 }, task: { taskId: 't1', status: 'succeeded' } },
+    { event: { taskId: 't1', sequence: 4 }, task: { taskId: 't1', status: 'resolved' } },
+    { event: { taskId: 't2', sequence: 5 }, task: { taskId: 't2', status: 'queued' } },
+    { event: { taskId: 't2', sequence: 6 }, task: { taskId: 't2', status: 'cancelled' } },
+  ];
+
+  assert.equal(reopenTargetStatus({ taskId: 't1', status: 'resolved' }, events), 'succeeded');
+  assert.equal(reopenTargetStatus({ taskId: 't2', status: 'cancelled' }, events), 'queued');
+  assert.equal(reopenTargetStatus({ taskId: 'unknown', status: 'resolved' }, events), 'suggested');
+  assert.equal(reopenTargetStatus({ taskId: 'unknown', status: 'cancelled' }, events), 'suggested');
+  assert.equal(reopenTargetStatus({ taskId: 't1', status: 'working' }, events), null);
+
+  assert.equal(canUndoTransition('succeeded', 'resolved'), true);
+  assert.equal(canUndoTransition('failed', 'resolved'), true);
+  assert.equal(canUndoTransition('cancelled', 'resolved'), true);
+  assert.equal(canUndoTransition('suggested', 'cancelled'), true);
+  assert.equal(canUndoTransition('queued', 'cancelled'), true);
+  assert.equal(canUndoTransition('working', 'cancelled'), false);
+  assert.equal(canUndoTransition('resolved', 'succeeded'), false);
 });

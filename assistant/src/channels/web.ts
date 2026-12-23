@@ -26,8 +26,8 @@ export const operatorTransitions: Readonly<Record<TaskStatus, readonly TaskStatu
   ready_for_review: ['succeeded', 'failed', 'cancelled'],
   succeeded: ['resolved'],
   failed: ['queued', 'resolved'],
-  cancelled: ['resolved'],
-  resolved: [],
+  cancelled: ['resolved', 'suggested', 'queued'],
+  resolved: ['suggested', 'succeeded', 'failed', 'cancelled'],
 };
 const statuses = oneOf('suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled', 'resolved');
 const requestId = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);

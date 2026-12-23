@@ -61,8 +61,8 @@ const transitions: Record<TaskStatus, readonly TaskStatus[]> = {
   ready_for_review: ['working', 'succeeded', 'failed', 'cancelled', 'resolved'],
   succeeded: ['resolved'],
   failed: ['queued', 'resolved'],
-  cancelled: ['resolved'],
-  resolved: [],
+  cancelled: ['resolved', 'suggested', 'queued'],
+  resolved: ['suggested', 'succeeded', 'failed', 'cancelled'],
 };
 export function assertTaskTransition(value: unknown, next: unknown, profileId: string, expectedRevision: number): void {
   const task = parseTask(value);

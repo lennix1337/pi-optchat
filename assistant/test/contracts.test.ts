@@ -78,3 +78,21 @@ test('nested validation identifies fields and preserves programming errors', () 
   const error = new Error('rule bug');
   assert.throws(() => object({ nested: { field: 'x' } }, { nested: { field: () => { throw error; } } }), value => value === error);
 });
+
+test('reopen transitions allow resolved and cancelled recovery while rejecting disallowed jumps', () => {
+  const resolved = { ...task, status: 'resolved' as const, revision: 4 };
+  for (const next of ['suggested', 'succeeded', 'failed', 'cancelled'] as const) {
+    assert.doesNotThrow(() => assertTaskTransition(resolved, next, 'profile-a', 4), `resolved -> ${next}`);
+  }
+  for (const disallowed of ['working', 'needs_input', 'ready_for_review', 'queued', 'resolved'] as const) {
+    assert.throws(() => assertTaskTransition(resolved, disallowed, 'profile-a', 4), `resolved -> ${disallowed}`);
+  }
+
+  const cancelled = { ...task, status: 'cancelled' as const, revision: 2 };
+  for (const next of ['resolved', 'suggested', 'queued'] as const) {
+    assert.doesNotThrow(() => assertTaskTransition(cancelled, next, 'profile-a', 2), `cancelled -> ${next}`);
+  }
+  for (const disallowed of ['working', 'needs_input', 'ready_for_review', 'succeeded', 'failed', 'cancelled'] as const) {
+    assert.throws(() => assertTaskTransition(cancelled, disallowed, 'profile-a', 2), `cancelled -> ${disallowed}`);
+  }
+});

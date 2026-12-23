@@ -1,4 +1,4 @@
-import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel } from './state.js';
+import { PanelState, PanelLifecycle, ResponseQueue, ChannelArchive, DeclinedSources, setupLabels, coordinatedWrite, coordinatedVerify, mutationHash, coordinatedReplay, coordinatedDiscard, coordinatedDiscardIfAbsent, channelMark, deepLinkTask, taskLink, originalAccess, actions, attention, labels, subjectLabel, reopenTargetStatus, canUndoTransition } from './state.js';
 import { startArtifacts, stopArtifacts } from './artifacts/artifacts.js';
 import { startVoice, stopVoice, cancelVoiceCapture } from './voice/voice-ui.js';
 import { startBriefing, stopBriefing } from './briefing.js';
@@ -37,7 +37,7 @@ let searchTimer;
 let searchController;
 let searchLoading = false;
 let lastVisibleEligible = [];
-let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], selectedCount: 0, allSelected: false, partiallySelected: false };
+let lastSelectionSummary = { eligible: [], archivable: [], dismissible: [], reopenable: [], selectedCount: 0, allSelected: false, partiallySelected: false };
 
 const prompts = new Map();
 const uncertain = () => Boolean(lifecycle?.marker);
@@ -76,12 +76,14 @@ function showMismatchNotice(marker, unverifiable = false, prefix = '') {
     { label: 'Descartar aviso', recovery: 'dismiss', onClick: () => { void dismissMismatch(marker, unverifiable); } },
   ]);
 }
-function notice(message, actionOrActions) {
+function notice(message, actionOrActions, { tone } = {}) {
   const box = $('#notice');
   if (!message) {
+    box.classList.remove('notice-success');
     box.replaceChildren();
     return;
   }
+  box.classList.toggle('notice-success', tone === 'success');
   const nodes = [el('p', message, 'notice-message')];
   const list = (Array.isArray(actionOrActions) ? actionOrActions : [actionOrActions])
     .filter(item => item?.label && typeof item.onClick === 'function');
@@ -91,6 +93,7 @@ function notice(message, actionOrActions) {
       const button = el('button', action.label, action.primary ? 'notice-action primary' : 'notice-action');
       button.type = 'button';
       if (action.recovery) button.dataset.recoveryAction = action.recovery;
+      if (action.undo) button.dataset.undoAction = action.undo;
       button.addEventListener('click', action.onClick);
       group.append(button);
     }
@@ -201,7 +204,7 @@ function signedOut() {
   $('#project').value = ''; $('#project').hidden = true; $('#project-field').hidden = true;
   $('#channel').replaceChildren(new Option('Todos os assuntos', ''));
   $('#channel').value = ''; $('#archive-channel').hidden = true;
-  $('#attention-count').textContent = '0'; updateFilterSummary('0');
+  $('#attention-count').textContent = '0'; $('#archive-count').textContent = '0'; updateFilterSummary('0');
   $('#setup-list').replaceChildren(); $('#capability-list').replaceChildren(); $('#fleet-list').replaceChildren();
   $('#setup-status').textContent = ''; $('#fleet-status').textContent = '';
   $('#search').value = ''; $('#search-clear').hidden = true; $('#search-status').textContent = ''; $('#bulk-bar').hidden = true;
@@ -323,6 +326,7 @@ function cardSignature(task, last) {
     uncertain(),
     mutationPending,
     selectedIds.has(task.taskId),
+    filter === 'archive' || Boolean(searchQuery),
     promptSignature,
     draft ? [draft.revision, draft.inputRevision] : null,
     queued,
@@ -348,6 +352,10 @@ function updateBulkBar(summary) {
   $('#bulk-count').textContent = summary.selectedCount
     ? `${summary.selectedCount} ${summary.selectedCount === 1 ? 'selecionada' : 'selecionadas'}`
     : `${summary.eligible.length} ${summary.eligible.length === 1 ? 'elegível' : 'elegíveis'}`;
+  const reopenButton = $('#bulk-reopen');
+  reopenButton.hidden = summary.reopenable.length === 0;
+  reopenButton.textContent = `Reabrir (${summary.reopenable.length})`;
+  reopenButton.disabled = uncertain() || mutationPending;
   const archiveButton = $('#bulk-archive');
   archiveButton.hidden = summary.archivable.length === 0;
   archiveButton.textContent = `Arquivar (${summary.archivable.length})`;
@@ -374,7 +382,9 @@ function render() {
   for (const entry of state.events) latest.set(entry.event.taskId, entry.event);
   const updated = task => latest.get(task.taskId)?.sequence ?? 0;
   const attentionCount = String(tasks.filter(attention).length);
+  const archiveCount = String(tasks.filter(task => task.status === 'resolved').length);
   $('#attention-count').textContent = attentionCount;
+  $('#archive-count').textContent = archiveCount;
   updateFilterSummary(attentionCount);
   const selected = $('#channel').value, project = $('#project').value;
   const sourceTasks = searchQuery
@@ -390,11 +400,12 @@ function render() {
     if (filter === 'archive') return task.status === 'resolved';
     return task.status !== 'resolved';
   }).sort((a, b) => Number(attention(b)) - Number(attention(a)) || updated(b) - updated(a) || a.title.localeCompare(b.title, 'pt-BR'));
-  const eligibleIds = new Set(visible.filter(task => bulkActionForTask(task) !== null).map(task => task.taskId));
+  const bulkOptions = { allowReopen: filter === 'archive' || Boolean(searchQuery) };
+  const eligibleIds = new Set(visible.filter(task => bulkActionForTask(task, bulkOptions) !== null).map(task => task.taskId));
   for (const id of [...selectedIds]) {
     if (!eligibleIds.has(id)) selectedIds.delete(id);
   }
-  updateBulkBar(summarizeSelection(visible, selectedIds));
+  updateBulkBar(summarizeSelection(visible, selectedIds, bulkOptions));
   const list = $('#task-list');
   const active = document.activeElement;
   const focusInsideList = Boolean(active && list.contains(active));
@@ -457,7 +468,7 @@ function render() {
 function card(task, last) {
   const article = el('article', undefined, 'task'); article.dataset.taskId = task.taskId;
   const meta = el('div', undefined, 'task-meta');
-  if (bulkActionForTask(task)) {
+  if (bulkActionForTask(task, { allowReopen: filter === 'archive' || Boolean(searchQuery) })) {
     const selectLabel = el('label', undefined, 'task-select');
     const checkbox = el('input');
     checkbox.type = 'checkbox';
@@ -501,9 +512,11 @@ function card(task, last) {
   if (task.status === 'needs_input') article.append(responseForm(task));
   if (task.status === 'ready_for_review') article.append(el('p', 'Aceitar muda o estado da tarefa; não autoriza um envio nem verifica um efeito externo.', 'hint'));
   const controls = el('div', undefined, 'task-actions');
-  for (const [nextStatus, label] of actions[task.status] ?? []) {
-    const button = el('button', label); button.disabled = uncertain() || mutationPending; button.dataset.focusKey = `action:${nextStatus}`;
-    button.addEventListener('click', () => mutate(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { expectedRevision: task.revision, nextStatus }));
+  for (const [actionKey, label] of actions[task.status] ?? []) {
+    const nextStatus = actionKey === 'reopen' ? reopenTargetStatus(task, state.events) : actionKey;
+    if (!nextStatus) continue;
+    const button = el('button', label); button.type = 'button'; button.disabled = uncertain() || mutationPending; button.dataset.focusKey = `action:${actionKey}`;
+    button.addEventListener('click', () => mutate(`/web/api/tasks/${encodeURIComponent(task.taskId)}/transition`, { expectedRevision: task.revision, nextStatus }, actionKey === 'reopen' ? { mode: 'reopen' } : undefined));
     controls.append(button);
   }
   const evidence = el('button', 'Ver fontes'); evidence.dataset.focusKey = 'evidence';
@@ -624,21 +637,47 @@ async function drainQueue() {
     if (!done && queue.pending().length) notice('A fila parou porque uma resposta não foi confirmada. As próximas continuam guardadas; revise antes de enviar.');
   } finally { draining = false; renderedKey = undefined; render(); }
 }
-async function mutate(path, input) {
+async function mutate(path, input, options = {}) {
   if (uncertain() || mutationPending) return false;
   let confirmed = false;
   mutationPending = true;
-  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button, #notice .notice-action').forEach(button => { button.disabled = true; });
   try {
     const requestId = crypto.randomUUID();
     const match = /^\/web\/api\/tasks\/([^/]+)\/(transition|respond)$/.exec(path);
+    const taskId = match ? decodeURIComponent(match[1]) : undefined;
+    const previousStatus = match?.[2] === 'transition' && taskId ? state.tasks.get(taskId)?.status ?? null : null;
     const payload = { channelId, ...input };
-    const marker = { requestId, action: match?.[2] ?? 'create', ...(match ? { taskId: decodeURIComponent(match[1]) } : {}), path, payload };
+    const marker = { requestId, action: match?.[2] ?? 'create', ...(taskId ? { taskId } : {}), path, payload };
     const result = await coordinatedWrite(lifecycle, navigator.locks, marker, () => request(path, { requestId, ...payload }), events);
     state.upsert(result.task);
     if (marker.action === 'respond') lifecycle.clearDraft(marker.taskId);
-    if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', refreshAction);
-    else notice('Estado salvo. Nenhum efeito externo foi autorizado.');
+    const canUndo = marker.action === 'transition' && !options.isUndo && canUndoTransition(previousStatus, input.nextStatus);
+    const undoAction = canUndo
+      ? {
+          label: 'Desfazer',
+          primary: true,
+          undo: 'undo',
+          onClick: () => {
+            void mutate(
+              `/web/api/tasks/${encodeURIComponent(result.task.taskId)}/transition`,
+              { expectedRevision: result.task.revision, nextStatus: previousStatus },
+              { isUndo: true },
+            );
+          },
+        }
+      : undefined;
+    let message = 'Estado salvo. Nenhum efeito externo foi autorizado.';
+    if (options.isUndo) message = 'Ação desfeita. Nenhum efeito externo foi autorizado.';
+    else if (options.mode === 'reopen') message = 'Tarefa reaberta. Nenhum efeito externo foi autorizado.';
+    else if (canUndo && input.nextStatus === 'resolved') message = 'Tarefa arquivada. Nenhum efeito externo foi autorizado.';
+    else if (canUndo && input.nextStatus === 'cancelled') {
+      message = previousStatus === 'suggested'
+        ? 'Sugestão recusada. Nenhum efeito externo foi autorizado.'
+        : 'Tarefa cancelada. Nenhum efeito externo foi autorizado.';
+    }
+    if (result.historyError) notice('Estado salvo, mas o histórico está indisponível. Atualize para consultá-lo.', undoAction ? [undoAction, refreshAction] : refreshAction);
+    else notice(message, undoAction, { tone: 'success' });
     if (path === '/web/api/tasks') { $('#title').value = ''; filter = 'active'; updateFilters(); }
     confirmed = true;
   } catch (error) {
@@ -666,15 +705,21 @@ async function mutate(path, input) {
   }
   return confirmed;
 }
-async function bulkMutate(targets, nextStatus) {
+async function bulkMutate(targets, targetStatusOrResolver, options = {}) {
   if (!state || uncertain() || mutationPending || !targets.length) return false;
+  const { batch, remaining } = bulkBatch(targets);
+  const resolveStatus = typeof targetStatusOrResolver === 'function' ? targetStatusOrResolver : () => targetStatusOrResolver;
+  const entries = batch
+    .map(task => ({ task, nextStatus: resolveStatus(task) }))
+    .filter(entry => typeof entry.nextStatus === 'string' && entry.nextStatus.length > 0);
+  if (!entries.length) return false;
   let confirmed = false;
   mutationPending = true;
-  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button').forEach(button => { button.disabled = true; });
+  document.querySelectorAll('.task-actions button, .response-form button, #create-form button, .bulk-actions button, #notice .notice-action').forEach(button => { button.disabled = true; });
   try {
     const requestId = crypto.randomUUID();
-    const { batch, remaining } = bulkBatch(targets);
-    const items = batch.map(task => ({ taskId: task.taskId, expectedRevision: task.revision, nextStatus }));
+    const previousStatuses = new Map(entries.map(entry => [entry.task.taskId, entry.task.status]));
+    const items = entries.map(entry => ({ taskId: entry.task.taskId, expectedRevision: entry.task.revision, nextStatus: entry.nextStatus }));
     const path = '/web/api/tasks/bulk-transition';
     const payload = { channelId, items };
     const marker = { requestId, action: 'bulk-transition', path, payload };
@@ -684,12 +729,28 @@ async function bulkMutate(targets, nextStatus) {
       state.upsert(task);
       selectedIds.delete(task.taskId);
     }
-    const summary = nextStatus === 'resolved'
-      ? `${updated.length} ${updated.length === 1 ? 'tarefa arquivada' : 'tarefas arquivadas'}.`
-      : `${updated.length} ${updated.length === 1 ? 'sugestão recusada' : 'sugestões recusadas'}.`;
+    const mode = options.mode ?? (targetStatusOrResolver === 'resolved' ? 'archive' : targetStatusOrResolver === 'cancelled' ? 'dismiss' : 'reopen');
+    const canUndo = (mode === 'archive' || mode === 'dismiss')
+      && updated.length > 0
+      && updated.every(task => canUndoTransition(previousStatuses.get(task.taskId), task.status));
+    const undoAction = canUndo
+      ? {
+          label: 'Desfazer',
+          primary: true,
+          undo: 'undo',
+          onClick: () => {
+            void bulkMutate(updated, task => previousStatuses.get(task.taskId), { mode: 'undo' });
+          },
+        }
+      : undefined;
+    let summary;
+    if (mode === 'archive') summary = `${updated.length} ${updated.length === 1 ? 'tarefa arquivada' : 'tarefas arquivadas'}.`;
+    else if (mode === 'dismiss') summary = `${updated.length} ${updated.length === 1 ? 'sugestão recusada' : 'sugestões recusadas'}.`;
+    else if (mode === 'undo') summary = `${updated.length} ${updated.length === 1 ? 'tarefa restaurada' : 'tarefas restauradas'}.`;
+    else summary = `${updated.length} ${updated.length === 1 ? 'tarefa reaberta' : 'tarefas reabertas'}.`;
     const rest = remaining ? ` Restam ${remaining} selecionadas: repita a ação para processá-las.` : '';
-    if (result.historyError) notice(`${summary}${rest} Histórico indisponível; atualize para consultá-lo.`, refreshAction);
-    else notice(`${summary}${rest} Nenhum efeito externo foi autorizado.`);
+    if (result.historyError) notice(`${summary}${rest} Histórico indisponível; atualize para consultá-lo.`, undoAction ? [undoAction, refreshAction] : refreshAction);
+    else notice(`${summary}${rest} Nenhum efeito externo foi autorizado.`, undoAction, { tone: 'success' });
     announceStatus(`${summary}${rest}`, { politeness: 'polite' });
     confirmed = true;
   } catch (error) {
@@ -1212,8 +1273,9 @@ $('#bulk-select-all').addEventListener('change', event => {
   renderedKey = undefined;
   render();
 });
-$('#bulk-archive').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.archivable, 'resolved'); });
-$('#bulk-dismiss').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.dismissible, 'cancelled'); });
+$('#bulk-reopen').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.reopenable, task => reopenTargetStatus(task, state.events), { mode: 'reopen' }); });
+$('#bulk-archive').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.archivable, 'resolved', { mode: 'archive' }); });
+$('#bulk-dismiss').addEventListener('click', () => { void bulkMutate(lastSelectionSummary.dismissible, 'cancelled', { mode: 'dismiss' }); });
 $('#bulk-clear').addEventListener('click', () => {
   selectedIds.clear();
   renderedKey = undefined;

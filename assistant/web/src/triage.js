@@ -56,31 +56,35 @@ export function resolveKeyAction(event, context = {}) {
 }
 
 /** Returns the bulk transition target status for an eligible task, or null if not bulk-eligible. */
-export function bulkActionForTask(task) {
+export function bulkActionForTask(task, { allowReopen = false } = {}) {
   if (!task || typeof task.status !== 'string') return null;
   if (ARCHIVABLE_STATUSES.has(task.status)) return 'resolved';
   if (task.status === 'suggested') return 'cancelled';
+  if (allowReopen && task.status === 'resolved') return 'reopen';
   return null;
 }
 
 /** Summarizes eligible and selected tasks for the contextual bulk action bar. */
-export function summarizeSelection(visibleTasks, selectedIds) {
+export function summarizeSelection(visibleTasks, selectedIds, options = {}) {
   const eligible = [];
   const archivable = [];
   const dismissible = [];
+  const reopenable = [];
   for (const task of visibleTasks) {
-    const action = bulkActionForTask(task);
+    const action = bulkActionForTask(task, options);
     if (!action) continue;
     eligible.push(task);
     if (!selectedIds.has(task.taskId)) continue;
     if (action === 'resolved') archivable.push(task);
     else if (action === 'cancelled') dismissible.push(task);
+    else if (action === 'reopen') reopenable.push(task);
   }
-  const selectedCount = archivable.length + dismissible.length;
+  const selectedCount = archivable.length + dismissible.length + reopenable.length;
   return {
     eligible,
     archivable,
     dismissible,
+    reopenable,
     selectedCount,
     allSelected: eligible.length > 0 && selectedCount === eligible.length,
     partiallySelected: selectedCount > 0 && selectedCount < eligible.length,

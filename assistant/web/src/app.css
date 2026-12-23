@@ -52,7 +52,7 @@ main { padding: 2.5rem 3vw 4rem; }
 .sidebar nav { display: grid; gap: .25rem; margin-bottom: 1.75rem; }
 .sidebar nav button { display: flex; align-items: center; justify-content: space-between; text-align: left; border-color: transparent; background: none; padding: .5rem; font-size: .875rem; }
 .sidebar nav button[aria-pressed="true"] { background: var(--wash); color: var(--accent); font-weight: 650; }
-#attention-count { font-variant-numeric: tabular-nums; }
+#attention-count, #archive-count { font-variant-numeric: tabular-nums; }
 .sidebar select { width: 100%; margin-bottom: .6rem; }
 .new-task { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: .75rem; }
 .new-task summary { padding: .5rem 0; font-weight: 600; }
@@ -111,6 +111,7 @@ main { padding: 2.5rem 3vw 4rem; }
 .empty p { max-width: 45ch; color: var(--muted); }
 #more, #more-events { margin: 1rem 0; }
 #notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1.25rem; padding: .75rem 1rem; border: 1px solid var(--danger); border-left-width: 4px; border-radius: 4px; background: var(--surface); color: var(--danger); }
+#notice.notice-success { border-color: var(--line); border-left-color: var(--accent); color: var(--ink); }
 #notice .notice-message { margin: 0; max-width: 75ch; }
 #notice .notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 #notice .notice-action { flex-shrink: 0; font-size: .875rem; }

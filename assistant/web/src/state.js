@@ -230,8 +230,32 @@ export const actions = {
   working: [['cancelled', 'Cancelar']], needs_input: [['cancelled', 'Cancelar']],
   ready_for_review: [['succeeded', 'Aceitar resultado'], ['failed', 'Pedir correção']],
   succeeded: [['resolved', 'Arquivar']], failed: [['queued', 'Tentar novamente'], ['resolved', 'Arquivar']],
-  cancelled: [['resolved', 'Arquivar']], resolved: [],
+  cancelled: [['reopen', 'Reabrir'], ['resolved', 'Arquivar']], resolved: [['reopen', 'Reabrir']],
 };
+const REOPEN_TARGETS = {
+  resolved: new Set(['suggested', 'succeeded', 'failed', 'cancelled']),
+  cancelled: new Set(['suggested', 'queued']),
+};
+/** Resolves the last eligible non-resolved status for reopening a resolved or cancelled task, defaulting to suggested. */
+export function reopenTargetStatus(task, events = []) {
+  if (!task || typeof task.status !== 'string') return null;
+  const allowed = REOPEN_TARGETS[task.status];
+  if (!allowed) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const entry = events[i];
+    if (entry?.event?.taskId !== task.taskId) continue;
+    const status = entry?.task?.status;
+    if (typeof status === 'string' && status !== task.status && allowed.has(status)) return status;
+  }
+  return 'suggested';
+}
+/** Returns true when archiving or dismissing a task can be reverted to its prior status. */
+export function canUndoTransition(previousStatus, nextStatus) {
+  if (typeof previousStatus !== 'string' || typeof nextStatus !== 'string') return false;
+  if (nextStatus === 'resolved') return REOPEN_TARGETS.resolved.has(previousStatus);
+  if (nextStatus === 'cancelled') return REOPEN_TARGETS.cancelled.has(previousStatus);
+  return false;
+}
 export function channelMark(name) {
   const trimmed = name.trim();
   let hash = 0;

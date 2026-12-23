@@ -523,3 +523,86 @@ test('POST /web/api/tasks/bulk-transition commits atomically, rolls back on conf
   });
   assert.equal(missing.status, 404);
 }));
+
+test('single and bulk reopen transitions increment revision monotonically, preserve metadata, and reject conflicts or disallowed jumps', async () => fixture(async f => {
+  const session = await f.login();
+  const post = f.poster(session);
+  const seed = (taskId: string, status: 'suggested' | 'queued') => {
+    const entry = event(f.store, taskId);
+    f.store.create({ version: 1, profileId: 'panel-test', taskId, title: `Tarefa ${taskId}`, status, verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: entry.source.sourceEventId }, entry);
+    return entry.source.sourceEventId;
+  };
+
+  const srcSucceeded = seed('reopen-ok', 'queued');
+  f.store.transition('reopen-ok', 1, 'working', event(f.store, 'reopen-ok'));
+  f.store.transition('reopen-ok', 2, 'succeeded', event(f.store, 'reopen-ok'));
+  f.store.transition('reopen-ok', 3, 'resolved', event(f.store, 'reopen-ok'));
+
+  const srcFailed = seed('reopen-fail', 'queued');
+  f.store.transition('reopen-fail', 1, 'working', event(f.store, 'reopen-fail'));
+  f.store.transition('reopen-fail', 2, 'failed', event(f.store, 'reopen-fail'));
+  f.store.transition('reopen-fail', 3, 'resolved', event(f.store, 'reopen-fail'));
+
+  const srcSuggested = seed('reopen-sugg', 'suggested');
+  f.store.transition('reopen-sugg', 1, 'cancelled', event(f.store, 'reopen-sugg'));
+
+  const srcQueued = seed('reopen-queued', 'queued');
+  f.store.transition('reopen-queued', 1, 'cancelled', event(f.store, 'reopen-queued'));
+
+  for (const bad of ['working', 'needs_input', 'ready_for_review', 'queued'] as const) {
+    const res = await post('/web/api/tasks/reopen-ok/transition', { expectedRevision: 4, nextStatus: bad });
+    assert.equal(res.status, 400, `resolved -> ${bad}`);
+  }
+  for (const bad of ['working', 'needs_input', 'ready_for_review', 'succeeded', 'failed'] as const) {
+    const res = await post('/web/api/tasks/reopen-sugg/transition', { expectedRevision: 2, nextStatus: bad });
+    assert.equal(res.status, 400, `cancelled -> ${bad}`);
+  }
+
+  const eventsBefore = f.store.events(0, 100).length;
+  const reopenedSingle = await post('/web/api/tasks/reopen-sugg/transition', { expectedRevision: 2, nextStatus: 'suggested' });
+  assert.equal(reopenedSingle.status, 200);
+  const singleTask = await reopenedSingle.json() as { status: string; revision: number; sourceEventId: string; verification: string };
+  assert.equal(singleTask.status, 'suggested');
+  assert.equal(singleTask.revision, 3);
+  assert.equal(singleTask.sourceEventId, srcSuggested);
+  assert.equal(singleTask.verification, 'not_verified');
+  assert.equal(f.store.events(0, 100).length, eventsBefore + 1);
+
+  const reopenedQueued = await post('/web/api/tasks/reopen-queued/transition', { expectedRevision: 2, nextStatus: 'queued' });
+  assert.equal(reopenedQueued.status, 200);
+  const queuedTask = await reopenedQueued.json() as { status: string; revision: number; sourceEventId: string };
+  assert.equal(queuedTask.status, 'queued');
+  assert.equal(queuedTask.revision, 3);
+  assert.equal(queuedTask.sourceEventId, srcQueued);
+
+  const staleSingle = await post('/web/api/tasks/reopen-sugg/transition', { expectedRevision: 2, nextStatus: 'suggested' });
+  assert.equal(staleSingle.status, 409);
+  const staleSingleBody = await staleSingle.json() as { task: { revision: number; status: string } };
+  assert.equal(staleSingleBody.task.revision, 3);
+  assert.equal(staleSingleBody.task.status, 'suggested');
+
+  const eventsBeforeBulk = f.store.events(0, 100).length;
+  const bulkReopen = await post('/web/api/tasks/bulk-transition', {
+    items: [
+      { taskId: 'reopen-ok', expectedRevision: 4, nextStatus: 'succeeded' },
+      { taskId: 'reopen-fail', expectedRevision: 4, nextStatus: 'failed' },
+    ],
+  });
+  assert.equal(bulkReopen.status, 200);
+  const bulkBody = await bulkReopen.json() as { tasks: Array<{ taskId: string; status: string; revision: number; sourceEventId: string; verification: string }> };
+  assert.deepEqual(bulkBody.tasks.map(t => [t.taskId, t.status, t.revision, t.sourceEventId, t.verification]), [
+    ['reopen-ok', 'succeeded', 5, srcSucceeded, 'not_verified'],
+    ['reopen-fail', 'failed', 5, srcFailed, 'not_verified'],
+  ]);
+  assert.equal(f.store.events(0, 100).length, eventsBeforeBulk + 2);
+
+  const bulkStale = await post('/web/api/tasks/bulk-transition', {
+    items: [
+      { taskId: 'reopen-ok', expectedRevision: 4, nextStatus: 'suggested' },
+      { taskId: 'reopen-fail', expectedRevision: 5, nextStatus: 'resolved' },
+    ],
+  });
+  assert.equal(bulkStale.status, 409);
+  assert.equal(f.store.get('reopen-ok')?.revision, 5);
+  assert.equal(f.store.get('reopen-fail')?.status, 'failed');
+}));

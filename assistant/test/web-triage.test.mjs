@@ -114,3 +114,25 @@ test('bulkBatch caps a request at the server limit and reports what is left', ()
   assert.equal(remaining, 7);
   assert.deepEqual(bulkBatch(targets.slice(0, 3)), { batch: targets.slice(0, 3), remaining: 0 });
 });
+
+test('bulkActionForTask and summarizeSelection support selecting and reopening resolved tasks in archive view', () => {
+  const archived = [
+    { taskId: 'r1', status: 'resolved' },
+    { taskId: 'r2', status: 'resolved' },
+    { taskId: 'r3', status: 'resolved' },
+  ];
+  assert.equal(bulkActionForTask(archived[0], { allowReopen: true }), 'reopen');
+
+  const partial = summarizeSelection(archived, new Set(['r1', 'r2']), { allowReopen: true });
+  assert.equal(partial.eligible.length, 3);
+  assert.deepEqual(partial.reopenable.map(t => t.taskId), ['r1', 'r2']);
+  assert.deepEqual(partial.archivable, []);
+  assert.deepEqual(partial.dismissible, []);
+  assert.equal(partial.selectedCount, 2);
+  assert.equal(partial.allSelected, false);
+  assert.equal(partial.partiallySelected, true);
+
+  const all = summarizeSelection(archived, new Set(['r1', 'r2', 'r3']), { allowReopen: true });
+  assert.equal(all.allSelected, true);
+  assert.equal(all.partiallySelected, false);
+});
