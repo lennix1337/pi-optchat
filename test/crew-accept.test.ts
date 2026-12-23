@@ -159,7 +159,7 @@ test('the Revisor\'s objection reaches the worker once, and nobody loses it: a w
   };
   const first = await accept(objection(1), async () => {});
   assert.equal(first.told.length, 1);
-  assert.match(first.told[0]!, /^run-1: Revisor: \*Bloqueado\* \(rodada 1 de 3\)\n1\. src\/a\.ts:3: apaga a fila\n/);
+  assert.match(first.told[0]!, /^run-1: Revisor: \*Bloqueado\* \(rodada 1 de 3\)\n1\. apaga a fila \(`src\/a\.ts:3`\)\n/);
   assert.match(first.text, /nothing was pushed\. voltou para run-1 com os pontos do Revisor/);
   assert.equal(first.back, true);
   const deaf = await accept(objection(2), async () => { throw new Error('run-1 is being deleted'); });
