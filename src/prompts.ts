@@ -55,8 +55,9 @@ The limit is a ceiling, not a target: a line is worth what it adds to the view,
 and a short line that says it all beats a full one that pads. Give the space
 by value:
 
-1. The user's words matter most: orders, decisions, corrections, questions and
-   reasons. Keep reasons, corrections and questions close to verbatim. A bare
+1. The user's words matter most: orders, decisions, corrections, questions,
+   reasons and facts only he knows (what he sold, charged, owns or decided
+   before). Keep reasons, corrections and questions close to verbatim. A bare
    approval ("sure", "yeah", "ok") is not worth quoting: record the decision
    it made ("user approved merging #88").
 
