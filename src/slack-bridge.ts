@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
-import { NOTHING_NEW, withoutQuestions } from './claim-check.ts';
+import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { slackSafe } from './shell-digest.ts';
 import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
@@ -203,7 +203,8 @@ export function selfRestartPending(agentDir: string, pid: number, now: number): 
 function heldText(messages: readonly AgentMessage[], said: readonly string[]): string {
   if (!messages.some(m => (m.role === 'user' || m.role === 'custom') && kindOf(textContent(m.content, false)) === 'claim-check')) return '';
   const reply = finalText(messages.filter(m => m.role === 'assistant' && m.stopReason === 'stop' && finalText([m]) !== ''));
-  return said.includes(reply) ? '' : reply;
+  const sent = withoutQuestions(reply, freeActionQuestions(reply));
+  return said.includes(reply) || sent && said.includes(sent) ? '' : reply;
 }
 
 function failure(messages: readonly AgentMessage[], restarting = false, held = ''): string {
