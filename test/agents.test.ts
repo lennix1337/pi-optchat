@@ -579,6 +579,13 @@ test('children can message their parent mid-run: the main agent, an idle parent,
     await until(() => !children.active);
     assert.ok(heard(busy, busyChild), 'busy parent sees the message after its current turn');
     assert.equal(reports.length, 4);
+
+    await children.spawn([{ task: 'asker-open "x"? Meanwhile I go on.' }], dir);
+    await until(() => releases.has('asker-open "x"? Meanwhile I go on.'));
+    releases.get('asker-open "x"? Meanwhile I go on.')!();
+    await until(() => !children.active);
+    assert.equal(reports.length, 6);
+    assert.equal(quiet.length, 1, 'a question wakes the main agent also when the worker goes on to say what it does meanwhile');
     assert.deepEqual(warnings, []);
   } finally { for (const release of releases.values()) release(); await children.close(); await memory.close(); removeDir(dir); }
 });

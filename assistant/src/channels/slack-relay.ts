@@ -500,7 +500,10 @@ export function preview(text: string, max = 120): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}\u2026` : line;
 }
 
-const outsideInlineCode = (text: string): string => text.split(/(`[^`\n]+`)/).map((piece, at) => at % 2 ? piece : inlineMrkdwn(piece)).join('');
+const outsideInlineCode = (text: string): string => {
+  const code: string[] = [], held = text.replace(/`[^`\n]+`/g, piece => `\uE000${code.push(piece) - 1}\uE001`);
+  return inlineMrkdwn(held).replace(/\uE000(\d+)\uE001/g, (_, at: string) => code[Number(at)]!);
+};
 
 /**
  * Markdown from the agent to Slack mrkdwn: bold, headings, links, strikethrough, task lists, file links and tables as

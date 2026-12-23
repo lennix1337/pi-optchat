@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ChildProcess, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkpoint, CheckpointQueue, looseObjectsExceed, packingRun } from '../src/checkpoint.ts';
 import { removeDir } from './support.ts';
@@ -56,10 +56,11 @@ test('a checkpoint whose commit lands resolves even when git cannot pack afterwa
   const dir = mkdtempSync(join(tmpdir(), 'optchat-checkpoint-'));
   try {
     execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']);
-    writeFileSync(join(dir, '.git', 'gc.pid'), `${process.pid} ${hostname()}`);
+    execFileSync('git', ['-C', dir, 'config', 'pack.indexVersion', '9']);
     writeFileSync(join(dir, 'big.bin'), randomBytes(17_000_000));
     await checkpoint(dir);
     assert.equal(execFileSync('git', ['-C', dir, 'log', '--format=%s'], { encoding: 'utf8' }).trim(), 'Save OptChat memory');
+    assert.match(execFileSync('git', ['-C', dir, 'count-objects', '-v'], { encoding: 'utf8' }), /^packs: 0$/m);
   } finally { removeDir(dir); }
 });
 

@@ -43,7 +43,7 @@ test('briefs of one project share everything up to its specialist view whatever 
     const dentai = crew.brief('code', 'dentai');
     assert.ok(common(code, dentai) >= code.indexOf('<project-charter'), `projects share the constant opening (differ at ${common(code, dentai)})`);
     assert.match(code, /^\[Worker brief\] You are a worker of the manager/);
-    assert.match(code, /Report: lead with the outcome[\s\S]*yours to keep[\s\S]*<project-charter/, 'report and memory rules come before the project\'s data');
+    assert.match(code, /Report: open with 2 to 4 sentences[\s\S]*yours to keep[\s\S]*<project-charter/, 'report and memory rules come before the project\'s data');
     assert.doesNotMatch(code.slice(0, code.indexOf('<project-charter')), /harness/i, 'the constant opening names no project');
     assert.doesNotMatch(crew.brief('code', undefined), /yours to keep|project-memory/);
   } finally { await crew.closeAll(); removeDir(dir); }

@@ -84,7 +84,9 @@ export function endedAs({ jobs }: Orders, order: Order): Outcome {
   return ends.some(end => end.startsWith('❌')) ? 'failed' : ends.some(end => end.startsWith('⏹️')) ? 'interrupted' : 'done';
 }
 
-const ORDER_CHARS = 1500, TALK_CHARS = 3000, ERROR_CHARS = 300;
+const ORDER_CHARS = 700, TALK_CHARS = 3000, ERROR_CHARS = 300;
+const DETAILS = /^[\s#*_]*detalhes[*_ ]*(?::|$)/im;
+const MANAGER = 'o Jarvis';
 const KINDS: Record<string, string> = { code: 'código', mechanical: 'tarefa simples', hard: 'trabalho difícil', plan: 'plano' };
 type JobRun = Pick<RunInfo, 'kind' | 'model' | 'state'>;
 function reportWords({ state }: JobRun, report: string): string {
@@ -93,15 +95,18 @@ function reportWords({ state }: JobRun, report: string): string {
   if (report.includes(NOT_BACK)) return 'A cota voltou, mas não consegui retomar o trabalho. O motivo está com o Jarvis.';
   return `Parei com erro: ${report.replace(/^(?:Task \w+|Launch failed|failed): /, '').replace(/\s+/g, ' ').slice(0, ERROR_CHARS)}`;
 }
-/** Words of an agent as a post: without secrets or mentions, and cut when long. */
-export function talkPost(text: string, told: (clean: string) => string = clean => clean, max = TALK_CHARS): string {
-  const words = told(scrubSecrets(text)).trim();
-  return slackSafe(words.length > max ? `${words.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}\n… (cortado)` : words);
+/** Words of an agent as a post: without secrets or mentions, without what comes under a line "Detalhes:", and cut at the end of a line or sentence when long. `reader`: who got them whole. */
+export function talkPost(text: string, { told = clean => clean, max = TALK_CHARS, reader }: { told?: (clean: string) => string; max?: number; reader?: string } = {}): string {
+  const words = told(scrubSecrets(text)).trim(), details = DETAILS.exec(words)?.index || words.length, opening = words.slice(0, details).trim();
+  if (opening.length <= max) return slackSafe(details < words.length ? `${opening}\n${restWith(reader)}` : opening);
+  const cut = opening.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''), end = Math.max(cut.lastIndexOf('\n'), cut.search(/[.!?](?=\s[^.!?]*$)/) + 1);
+  return slackSafe(`${(end > max / 2 ? cut.slice(0, end) : cut).trimEnd()}\n${restWith(reader)}`);
 }
+const restWith = (reader?: string) => reader ? `_… o resto ficou com ${reader}_` : '… (cortado)';
 /** What was said in a job, as its thread shows it: the words the other one got. The order opens with whose job it is; an end the program wrote is told in Portuguese. */
 export function jobPost(run: JobRun, talk: JobTalk, text: string, name: string): string {
   const head = talk === 'order' ? `*${slackSafe(name)}* · ${[KINDS[run.kind ?? ''], run.model.split('/').at(-1)].filter(Boolean).join(' · ')}\n` : '';
-  return head + (talk === 'report' ? talkPost(text, clean => reportWords(run, clean)) : talkPost(text, undefined, talk === 'order' ? ORDER_CHARS : TALK_CHARS));
+  return head + talkPost(text, talk === 'report' ? { told: clean => reportWords(run, clean), reader: MANAGER } : talk === 'note' ? { reader: MANAGER } : { max: talk === 'order' ? ORDER_CHARS : TALK_CHARS, reader: slackSafe(name) });
 }
 
 const PUBLISHING = /\bship\.mjs\b|\bgit\s+push\b|\bgh\s+pr\s+(?:create|merge)\b/, REMOTE_CHECKS = /\bgh\s+(?:run\s+(?:watch|view)|pr\s+checks)\b/;

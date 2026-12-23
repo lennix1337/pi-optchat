@@ -34,7 +34,8 @@ import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-polic
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
-import { WAKE_LOG_CHANNEL, councilThread, wakeEffects, wakeLogPost } from './wake-log.ts';
+import { WAKE_LOG_CHANNEL, wakeEffects, wakeLogPost } from './wake-log.ts';
+import { afterWake } from './wake-model.ts';
 import type { WaitingItem } from './commitments.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
@@ -683,15 +684,18 @@ export class SlackBridge {
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }
     const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
-      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings() }));
+      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }));
   }
 
-  /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command. */
-  private settings(): { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] } | undefined {
+  /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command.
+   * While an automatic turn borrows the session for a cheaper model, they show what answers the operator, not the borrowed one. */
+  private settings(dir: string): { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] } | undefined {
     const refs = this.options.models().map(m => `${m.provider}/${m.id}`).filter(ref => HOME_SETTING_VALUE.test(ref)).slice(0, 100);
     if (!refs.length) return undefined;
-    const model = this.options.model(), thinking = this.options.thinking?.();
-    return { ...(model && refs.includes(model) ? { model } : {}), models: refs.map(value => ({ value, label: modelName(value).slice(0, 75) })), ...(thinking ? { level: thinking.level, levels: thinking.levels } : {}) };
+    const current = this.options.model(), thinking = this.options.thinking?.(), slash = current?.indexOf('/') ?? -1;
+    const back = current ? afterWake(dir, { provider: current.slice(0, slash), id: current.slice(slash + 1) }) : undefined;
+    const model = back ? `${back.provider}/${back.model}` : current;
+    return { ...(model && refs.includes(model) ? { model } : {}), models: refs.map(value => ({ value, label: modelName(value).slice(0, 75) })), ...(thinking ? { level: back?.thinking ?? thinking.level, levels: thinking.levels } : {}) };
   }
 
   private homeWarn(message: string): void {
@@ -906,7 +910,7 @@ export class SlackBridge {
       const post = (text: string, persona?: Face) => this.inTopic(owner.dir, topic, channel, open =>
         this.machinePost(run || open ? text : `<${pr!.url}|${pr!.key.split('/')[1]}>\n${text}`, open, channel, persona, owner));
       if (news?.answer && (author || !own)) await post(talkPost(news.answer), author);
-      const posted = news && await post(talkPost(revisorText(news)), faceOf(join(owner.dir, 'crew'), REVISOR) ?? { name: REVISOR_NAME });
+      const posted = news && await post(talkPost(revisorText(news, true)), faceOf(join(owner.dir, 'crew'), REVISOR) ?? { name: REVISOR_NAME });
       if (posted?.channel && back) await this.mark(owner, posted.channel, posted.thread);
       const thread = run && pr && openTopic(owner.dir, topic, channel, this.options.now());
       if (thread) keepTopic(owner.dir, `${PR_TOPIC}${pr.key}`, channel, thread, this.options.now());
@@ -1357,11 +1361,11 @@ export class SlackBridge {
 
 
     if (!text && !wakeEffects(messages).length) { this.wakeTopic = ''; return 'done'; }
-    const council = councilThread(messages), topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
+    const topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
     this.wakeTopic = '';
     try {
-      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), council ?? null, WAKE_LOG_CHANNEL, council ? { broadcast: true } : {});
-      if (owner && !council && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
+      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), null, WAKE_LOG_CHANNEL);
+      if (owner && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
       catch (error) { this.options.warn(`Wake post not recorded: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
     }

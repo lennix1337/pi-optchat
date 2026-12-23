@@ -94,6 +94,7 @@ export function nextSeen(before: PrSeen | undefined, sig: string, now: number): 
 export const PRS = 'pr-watch.json';
 const PR_KEEP_MS = 14 * 86_400_000;
 
+const OPENED = '🆕 PR aberto';
 /** What changed between two sightings of one PR, as a post; undefined when nothing worth saying. */
 export function prChange(before: string | undefined, pr: { state: string; ci: string; createdAt: number }, now: number): string | undefined {
   const [state, ci] = before?.split(':') ?? [];
@@ -101,7 +102,7 @@ export function prChange(before: string | undefined, pr: { state: string; ci: st
     if (pr.state === 'MERGED') return '🟣 Mergeado';
     if (pr.state === 'CLOSED') return '⚪ Fechado sem merge';
   }
-  if (before === undefined && pr.state === 'OPEN' && now - pr.createdAt < 6 * 3_600_000) return '🆕 PR aberto';
+  if (before === undefined && pr.state === 'OPEN' && now - pr.createdAt < 6 * 3_600_000) return OPENED;
   if (pr.state === 'OPEN' && pr.ci !== ci && before !== undefined) {
     if (pr.ci === 'SUCCESS') return '✅ CI verde';
     if (pr.ci === 'FAILURE' || pr.ci === 'ERROR') return '❌ CI vermelho';
@@ -115,7 +116,7 @@ const URGENT = /^❌/u;
 export const COALESCE_FROM = 3;
 
 /**
- * What one pass posts, as `[channel, text, topic]`: an urgent change, or one of a PR that has a thread, is its own post there; a burst of
+ * What one pass posts, as `[channel, text, topic]`: an urgent change, or one of a PR that has a thread, is its own post there, without the title the thread already shows; a burst of
  * other low-priority changes in one channel is one post whose first line says how many and what (that is what the phone
  * shows), the details under it.
  */
@@ -123,7 +124,8 @@ export function coalescePrChanges(changes: readonly PrChange[], threaded: (key: 
   const out: [string, string, string][] = [];
   const low = new Map<string, PrChange[]>();
   for (const c of changes) {
-    if (URGENT.test(c.change) || threaded(c.key)) { out.push([c.channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
+    if (threaded(c.key)) { out.push([c.channel, c.change.startsWith(OPENED) ? c.line : c.line.replace(/(\|[^>]+>) .*$/s, '$1'), `${PR_TOPIC}${c.key}`]); continue; }
+    if (URGENT.test(c.change)) { out.push([c.channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
     low.set(c.channel, [...low.get(c.channel) ?? [], c]);
   }
   for (const [channel, list] of low) {

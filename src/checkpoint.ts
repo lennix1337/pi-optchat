@@ -31,10 +31,11 @@ export async function looseObjectsExceed(directory: string, limitBytes: number):
   return false;
 }
 
+// external: `git gc` rewrites the whole repository every time; a geometric repack joins the loose objects and the small packs only.
 function pack(directory: string, git: (args: string[]) => Promise<unknown>) {
   let run = packing.get(directory);
   if (!run) {
-    run = git(['-c', 'gc.cruftPacks=true', 'gc', '--quiet']).then(() => {}, () => {}).finally(() => packing.delete(directory));
+    run = git(['repack', '-d', '-q', '--geometric=2']).then(() => {}, () => {}).finally(() => packing.delete(directory));
     packing.set(directory, run);
   }
   return run;
@@ -63,8 +64,6 @@ export async function checkpoint(directory: string, options: { background?: bool
     if (!(await git(['diff', '--cached', '--name-only'])).stdout.trim()) return;
     throw error;
   }
-  // external: Git defaults to cruft packs from version 2.40.
-
   const packed = await looseObjectsExceed(directory, LOOSE_LIMIT_BYTES) ? pack(directory, git) : packing.get(directory);
   if (!options.background) await packed;
 }
