@@ -1002,7 +1002,8 @@ export class SlackBridge {
       if (id && (end || talk === 'tell' && thread !== ts)) for (const mark of [DONE, FAILED]) await this.react(owner, id, thread, mark, mark !== end);
     }).catch(error => {
       if (refused(error)) { if (this.refusedChannels.has(channel)) return; this.refusedChannels.add(channel); }
-      this.options.warn(`Job ${run.id} not shown on Slack #${channel}: ${error instanceof Error ? error.message : String(error)}`);
+      const why = refused(error) ? 'the assistant service has no such channel, or runs older code and needs a restart' : error instanceof HttpError ? `HTTP ${error.status}` : String(error);
+      this.options.warn(`Job ${run.id} not shown on Slack #${channel}: ${why}.`);
     });
   }
 
