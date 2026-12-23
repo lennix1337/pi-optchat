@@ -34,7 +34,7 @@ import { DEFER, Memory } from './memory.ts';
 import { automaticTurn, briefView, viewUpTo } from './brief-view.ts';
 import { fromMachine, kindOf } from './message-kind.ts';
 import { Focus } from './focus.ts';
-import { atomicWrite, storeFor } from './store.ts';
+import { atomicWrite, atomicWriteAsync, storeFor } from './store.ts';
 import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
@@ -169,9 +169,30 @@ function readHeadFile(dir: string, sessionId: string): unknown {
     return saved?.sessionId === sessionId ? saved.head : undefined;
   } catch { return undefined; }
 }
-function writeHeadFile(dir: string, sessionId: string, head: SavedHead) {
-  try { atomicWrite(join(dir, HEAD_FILE), JSON.stringify({ sessionId, head })); }
-  catch { console.error(`OptChat could not write ${HEAD_FILE}; after /reload the request head is built again.`); }
+/** Coalesced async writer for `head.json`: drops superseded snapshots while a write is in flight and drains on shutdown/reload. */
+export function createHeadWriter(warn: (message: string) => void = console.error) {
+  let writing: Promise<void> | undefined;
+  let pending: { file: string; payload: string } | undefined;
+  const drain = async () => {
+    while (pending) {
+      const next = pending;
+      pending = undefined;
+      try { await atomicWriteAsync(next.file, next.payload); }
+      catch { warn(`OptChat could not write ${HEAD_FILE}; after /reload the request head is built again.`); }
+    }
+  };
+  return {
+    write(dir: string, sessionId: string, head: SavedHead) {
+      pending = { file: join(dir, HEAD_FILE), payload: JSON.stringify({ sessionId, head }) };
+      if (!writing) {
+        const run = drain().finally(() => { if (writing === run) writing = undefined; });
+        writing = run;
+      }
+    },
+    async flush() {
+      while (writing) await writing;
+    },
+  };
 }
 const toggle = (prompt: string, line: string, on: boolean, after: string) => on === prompt.includes(line) ? prompt : on ? prompt.replace(after, after + line) : prompt.replace(line, '');
 
@@ -214,6 +235,7 @@ export default function optchat(host: ExtensionAPI) {
   registerReapingBash(pi, longCommandMover(pi, shells, shellSettings, () => active !== undefined && !stopping));
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
+  const headWriter = createHeadWriter();
   let operatorTurn = false, pendingOperatorInput: string | undefined;
   /** Who this run acts for (run-policy.ts): derived at each prompt from what the runtime observed, never from its text. A report or notice keeps the context it arrives in. */
   let runContext: RunContext | undefined;
@@ -503,9 +525,13 @@ export default function optchat(host: ExtensionAPI) {
       const carried = bundled.get(message);
       if (carried) { logBundle(active, message, carried); receipts.delete(message); logged++; continue; }
       const receipt = receipts.get(message);
-      if (!isReplayedReport(message, receipt)) logMessage(active.memory, message, receipt, fullToolResults.get(message), slack.memoryKey(message));
+      let persisted: Promise<void> | undefined;
+      if (!isReplayedReport(message, receipt)) {
+        logMessage(active.memory, message, receipt, fullToolResults.get(message), slack.memoryKey(message));
+        persisted = active.memory.appended();
+      }
       logged++;
-      if (receipt && !receipt.startsWith(REPORT_RECEIPT)) active.inbox.acknowledge(receipt);
+      if (receipt && !receipt.startsWith(REPORT_RECEIPT)) active.inbox.acknowledge(receipt, persisted);
       receipts.delete(message);
       if (message.role === 'user') {
         const text = textContent(message.content), index = reports.findIndex(r => !r.batch && r.text === text);
@@ -768,10 +794,10 @@ export default function optchat(host: ExtensionAPI) {
       await closeWindows?.(); closeWindows = undefined;
       await recovery;
       await old.children.close(); await old.crew.closeAll(); if (!handOff) shells.clear(); flush(); if (!pendingImport(old.dir)) old.inbox.recover(old.memory);
-      await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await checkpoints;
+      await old.sync.close(); await old.memory.close(reason === 'reload' ? 'reload' : reason ? 'shutdown' : 'memory_close'); await old.inbox.flush(); await headWriter.flush(); await checkpoints;
       await checkpoint(old.dir);
     } finally {
-      await old.crew.closeAll(); await old.memory.close(); old.usage.close(); await old.unlock(); active = undefined;
+      await old.crew.closeAll(); await old.memory.close(); await old.inbox.flush().catch(() => {}); await headWriter.flush().catch(() => {}); old.usage.close(); await old.unlock(); active = undefined;
       run = []; previous = []; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
       records = undefined;
       untitle?.(); untitle = undefined; title.clear(); working = false;
@@ -1423,7 +1449,7 @@ export default function optchat(host: ExtensionAPI) {
       const head = stableHead.saved();
 
       if (head && head !== savedHead) {
-        if (!savedHead || JSON.stringify(head) !== JSON.stringify(savedHead)) writeHeadFile(a.dir, a.sessionId, head);
+        if (!savedHead || JSON.stringify(head) !== JSON.stringify(savedHead)) headWriter.write(a.dir, a.sessionId, head);
         savedHead = head;
       }
       a.metrics.record('assemble', performance.now() - assembleStarted);
@@ -1531,7 +1557,7 @@ export default function optchat(host: ExtensionAPI) {
     const settledStarted = performance.now();
     collectUsage(ctx);
     const persistenceStarted = performance.now();
-    try { flush(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
+    try { flush(); active?.inbox.dropReturned(); await active?.memory.flushed(); await active?.inbox.flush(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     finally { active?.metrics.record('persistence', performance.now() - persistenceStarted); }
     const retryReports = reports.filter(r => !r.batch && !r.workerRecovery &&
       (r.steered && !wakeWorkers.hasReport(r.text) || _event.aborted && r.awaitingProcessing && (r.steered || r.observed)));
@@ -1774,7 +1800,7 @@ export default function optchat(host: ExtensionAPI) {
           const plan = await chooseImport(ctx, a.name, a.memory, `${a.config.compactor.provider}/${a.config.compactor.model} (${a.config.compactor.thinking})`, signal);
           if (!plan) return;
           signal.throwIfAborted();
-          flush(); a.inbox.recover(a.memory); await checkpoints; await a.memory.close('import'); closed = true;
+          flush(); a.inbox.recover(a.memory); await checkpoints; await a.memory.close('import'); await a.inbox.flush(); await headWriter.flush(); closed = true;
           signal.throwIfAborted();
           job = prepareImport(a.dir, a.memory, plan.entries, plan.mode);
           if (!job) return;

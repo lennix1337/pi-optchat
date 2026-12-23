@@ -73,8 +73,8 @@ test('startup does not activate a summary whose source children are missing', as
   const store = new FileStore(dir, text => warnings.push(text));
   try {
     store.load();
-    store.append({ i: 0, kind: 'user', text: 'original one', size: 12, date: '2026-10-09T12:00:00.000Z' });
-    store.append({ i: 1, kind: 'user', text: 'original two', size: 12, date: '2026-10-09T12:00:00.000Z' });
+    await store.append({ i: 0, kind: 'user', text: 'original one', size: 12, date: '2026-10-09T12:00:00.000Z' });
+    await store.append({ i: 1, kind: 'user', text: 'original two', size: 12, date: '2026-10-09T12:00:00.000Z' });
     store.appendNode({ l: 0, i: 0, text: 'user: original one', size: 18 });
     store.appendNode({ l: 1, i: 0, text: 'orphan parent', size: 13 });
     const memory = new Memory({ directory: dir, store, saved: store.load() }, async () => 'rebuilt', text => warnings.push(text));
@@ -384,13 +384,16 @@ test('torn final line is reported and the next append remains readable', async (
 
 test('a second writer on one profile is refused before it writes, and the profile still opens', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-test-')), compress = async () => 'summary';
-  const first = new Memory(dir, compress, () => {}), second = new Memory(dir, compress, () => {});
+  const warnings: string[] = [];
+  const first = new Memory(dir, compress, () => {}), second = new Memory(dir, compress, text => warnings.push(text));
   try {
     first.append('user', 'from the first writer');
+    await first.appended();
     const file = join(dir, 'main', `${localDay()}.jsonl`), before = readFileSync(file, 'utf8');
-    assert.throws(() => second.append('user', 'from the second writer'), /Another process wrote .*nothing was written/);
+    second.append('user', 'from the second writer');
+    await assert.rejects(async () => second.appended(), /Another process wrote .*nothing was written/);
+    assert.match(warnings.join('\n'), /Another process wrote .*nothing was written/);
     assert.equal(readFileSync(file, 'utf8'), before);
-    assert.equal(second.root.length, 0);
     assert.throws(() => second.append('user', 'a retry'), /Another process wrote/);
   } finally { await first.close(); await second.close(); }
   const reopened = new Memory(dir, compress, () => {});
@@ -400,11 +403,12 @@ test('a second writer on one profile is refused before it writes, and the profil
 
 test('a second writer that has seen today\'s file is refused after the other appends to it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-test-')), compress = async () => 'summary';
-  const first = new Memory(dir, compress, () => {}); first.append('user', 'one');
+  const first = new Memory(dir, compress, () => {}); first.append('user', 'one'); await first.appended();
   const second = new Memory(dir, compress, () => {});
   try {
-    first.append('user', 'two');
-    assert.throws(() => second.append('user', 'three'), /Another process wrote .*nothing was written/);
+    first.append('user', 'two'); await first.appended();
+    second.append('user', 'three');
+    await assert.rejects(async () => second.appended(), /Another process wrote .*nothing was written/);
   } finally { await first.close(); await second.close(); }
   const reopened = new Memory(dir, compress, () => {});
   try { assert.deepEqual(reopened.root.map(e => e.text), ['one', 'two']); }
@@ -417,14 +421,15 @@ test('a day file that another process created first is caught, and an ordinary m
   const opened: Memory[] = [];
   try {
     const lone = new Memory(dir, compress, () => {}); opened.push(lone);
-    lone.append('user', 'before midnight');
+    lone.append('user', 'before midnight'); await lone.appended();
     mock.timers.setTime(new Date(2026, 0, 2, 0, 1).getTime());
-    lone.append('user', 'after midnight');
+    lone.append('user', 'after midnight'); await lone.appended();
     const a = new Memory(dir, compress, () => {}), b = new Memory(dir, compress, () => {}); opened.push(a, b);
     mock.timers.setTime(new Date(2026, 0, 3, 0, 1).getTime());
-    b.append('user', 'b on the third');
-    assert.throws(() => a.append('user', 'a on the third'), /Another process wrote .*2026-01-03\.jsonl/);
-    b.append('user', 'b again');
+    b.append('user', 'b on the third'); await b.appended();
+    a.append('user', 'a on the third');
+    await assert.rejects(async () => a.appended(), /Another process wrote .*2026-01-03\.jsonl/);
+    b.append('user', 'b again'); await b.appended();
   } finally { mock.timers.reset(); await Promise.all(opened.map(m => m.close())); }
   const reopened = new Memory(dir, compress, () => {});
   try { assert.deepEqual(reopened.root.map(e => e.text), ['before midnight', 'after midnight', 'b on the third', 'b again']); }
@@ -437,10 +442,10 @@ test('a second writer whose first write starts a new day file is refused when th
   const opened: Memory[] = [];
   try {
     const a = new Memory(dir, compress, () => {}), b = new Memory(dir, compress, () => {}); opened.push(a, b);
-    a.append('user', 'a on the first');
+    a.append('user', 'a on the first'); await a.appended();
     mock.timers.setTime(new Date(2026, 0, 2, 12).getTime());
-    assert.throws(() => b.append('user', 'b on the second'), /Another process wrote .*2026-01-02\.jsonl.*nothing was written/);
-    assert.equal(b.root.length, 0);
+    b.append('user', 'b on the second');
+    await assert.rejects(async () => b.appended(), /Another process wrote .*2026-01-02\.jsonl.*nothing was written/);
   } finally { mock.timers.reset(); await Promise.all(opened.map(m => m.close())); }
   const reopened = new Memory(dir, compress, () => {});
   try { assert.deepEqual(reopened.root.map(e => e.text), ['a on the first']); }
@@ -744,8 +749,8 @@ test('the view is saved and loaded as it was, and rebuilt only when the saved on
     assert.deepEqual(parts(memory), saved);
     memory.append('user', 'one more');
     assert.deepEqual(parts(memory), [...saved, [0, 16]]);
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8')), { parts: saved, merging: false }, 'a line added without a merge is not saved');
     await memory.close();
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8')), { parts: saved, merging: false }, 'a line added without a merge is not saved');
     const warnings: string[] = [];
     for (const invalid of [[[0, 0], [0, 2]], { version: 99 }, { parts: saved, merging: 'unknown' }]) {
       warnings.length = 0;
@@ -753,8 +758,9 @@ test('the view is saved and loaded as it was, and rebuilt only when the saved on
       memory = new Memory(dir, compress, text => warnings.push(text), 3000);
       assert.match(warnings.join('\n'), /Rebuilt the memory view/);
       assert.equal(start(memory.view[0]), 0); assert.equal(end(memory.view.at(-1)!), 17);
-      assert.deepEqual(JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8')), { parts: parts(memory), merging: false });
+      const expected = parts(memory);
       await memory.close();
+      assert.deepEqual(JSON.parse(readFileSync(join(dir, 'view.json'), 'utf8')), { parts: expected, merging: false });
     }
   } finally { await memory.close(); removeDir(dir); }
 });
@@ -768,7 +774,7 @@ test('a process killed mid-batch resumes the chat view to the same lines as an u
     process.on('message', () => resume());
     const memory = new Memory(process.argv[1], async ({ part }) => {
       if (part.l === 1 && part.i === 1) {
-        setImmediate(() => process.send({ view: memory.view, size: memory.size }));
+        setImmediate(async () => { await memory.flushed(); process.send({ view: memory.view, size: memory.size }); });
         await paused;
       }
       return 's'.repeat(300);
@@ -920,9 +926,11 @@ test('crash recovery saves unconsumed inputs once, including append-before-ack c
     inbox.record('queued while the agent was working');
     assert.equal(inbox.claim('unrelated extension message'), undefined);
     const delivered = inbox.record('delivered, but crashed before the journal acknowledgment');
+    await inbox.flush();
     memory.append('user', 'delivered, but crashed before the journal acknowledgment', new Date().toISOString(), delivered);
     inbox = new Inbox(dir);
     assert.equal(inbox.recover(memory), 1);
+    await inbox.flush();
     assert.equal(memory.root.length, 2);
     assert.equal(new Inbox(dir).recover(memory), 0);
     assert.equal(memory.root.length, 2);
@@ -1057,10 +1065,10 @@ test('a message whose node keeps failing is queued, so later messages never scan
   } finally { await memory.close(); removeDir(dir); }
 });
 
-test('an expanded /skill: command claims the input it came from, and only that one', () => {
+test('an expanded /skill: command claims the input it came from, and only that one', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-inbox-'));
+  const inbox = new Inbox(dir);
   try {
-    const inbox = new Inbox(dir);
     const plain = inbox.record('/skill:demox');
     const skill = inbox.record('/skill:demox  go');
     assert.equal(inbox.claimSkill('demo', 'go'), undefined, 'a skill name must match whole');
@@ -1068,7 +1076,7 @@ test('an expanded /skill: command claims the input it came from, and only that o
     assert.equal(inbox.claimSkill('demox', 'go'), skill);
     assert.equal(inbox.claimSkill('demox', 'go'), undefined, 'an input is claimed once');
     assert.equal(inbox.claimSkill('demox'), plain);
-  } finally { removeDir(dir); }
+  } finally { await inbox.flush(); removeDir(dir); }
 });
 
 test('a parent whose source leaf is missing is ignored and rebuilt without inflating the view size', async () => {
@@ -1171,10 +1179,12 @@ test('a torn tail that another process wrote is refused, not repaired', async ()
   const dir = mkdtempSync(join(tmpdir(), 'optchat-torn-')), memory = new Memory(dir, async () => 'summary', () => {});
   try {
     memory.append('user', 'first');
+    await memory.appended();
     const file = join(dir, 'main', `${localDay()}.jsonl`);
     appendFileSync(file, '{"i":1,"kind":"user","te');
     const before = readFileSync(file, 'utf8');
-    assert.throws(() => memory.append('user', 'second'), /Another process wrote .*nothing was written/);
+    memory.append('user', 'second');
+    await assert.rejects(async () => memory.appended(), /Another process wrote .*nothing was written/);
     assert.equal(readFileSync(file, 'utf8'), before);
   } finally { await memory.close(); removeDir(dir); }
 });

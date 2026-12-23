@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, rm, stat, truncate, type FileHandle } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { runSync } from './sliced.ts';
@@ -123,6 +123,44 @@ export function atomicWrite(file: string, text: string | Uint8Array) {
   const parent = openSync(resolve(file, '..'), 'r');
   try { fsyncSync(parent); } finally { closeSync(parent); }
 }
+let asyncTmpSeq = 0;
+// external: Windows file sharing can transiently block rename with Defender or an indexer.
+async function renameRetryingWindowsLocksAsync(temporary: string, file: string) {
+  const started = Date.now();
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try { await rename(temporary, file); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      const occupiedDir = code === 'EPERM' && await lstat(file).then(s => s.isDirectory(), () => false);
+      if (occupiedDir || !WINDOWS_LOCKS.has(code) || Date.now() - started >= RENAME_RETRY_MS) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  }
+}
+export async function atomicWriteAsync(file: string, text: string | Uint8Array) {
+  const parentDir = resolve(file, '..');
+  await mkdir(parentDir, { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.${++asyncTmpSeq}.tmp`;
+  // external: Windows cannot fsync read-only handles or open a directory for fsync.
+  let fh: FileHandle | undefined;
+  try {
+    fh = await open(temporary, 'w+', 0o600);
+    await fh.writeFile(text);
+    await fh.sync();
+  } catch (error) {
+    if (fh) { await fh.close().catch(() => {}); fh = undefined; }
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    if (fh) await fh.close();
+  }
+  if (process.platform === 'win32') { await renameRetryingWindowsLocksAsync(temporary, file); return; }
+  try { await rename(temporary, file); } catch (error) { await rm(temporary, { force: true }).catch(() => {}); throw error; }
+  const parent = await open(parentDir, 'r');
+  try { await parent.sync(); } finally { await parent.close(); }
+}
 const otherWriter = (file: string) => new Error(`Another process wrote ${file}. Close every other Pi on this profile and restart Pi; nothing was written.`);
 
 
@@ -159,6 +197,45 @@ export function appendJson(file: string, value: unknown, size?: number) {
     fsyncSync(fd);
     return fstatSync(fd).size;
   } finally { closeSync(fd); }
+}
+
+async function completeLengthAsync(fh: FileHandle, length: number) {
+  const block = Buffer.alloc(4096);
+  for (let end = length; end > 0;) {
+    const start = Math.max(0, end - block.length);
+    const { bytesRead } = await fh.read(block, 0, end - start, start);
+    const newline = block.lastIndexOf(0x0a, bytesRead - 1);
+    if (newline >= 0) return start + newline + 1;
+    end = start;
+  }
+  return 0;
+}
+/** Async variant of `appendJson`: preserves conflict detection, torn-tail truncation, and `fsync` off the main thread. */
+export async function appendJsonAsync(file: string, value: unknown, size?: number, serialized?: string) {
+  const fh = await open(file, 'a+', 0o600);
+  try {
+    let length = (await fh.stat()).size;
+    if (size !== undefined && length !== size) throw otherWriter(file);
+    if (length > 0) {
+      const last = Buffer.alloc(1);
+      const { bytesRead } = await fh.read(last, 0, 1, length - 1);
+      if (bytesRead === 1 && last[0] !== 0x0a) {
+        length = await completeLengthAsync(fh, length);
+        // external: Windows cannot truncate through an append handle.
+        await truncate(file, length);
+      }
+    }
+    const data = Buffer.from((serialized ?? JSON.stringify(value)) + '\n');
+    try {
+      const { bytesWritten } = await fh.write(data);
+      if (bytesWritten !== data.length) throw new Error(`Incomplete write: ${file}`);
+    } catch (error) {
+      await truncate(file, length).catch(() => {});
+      throw error;
+    }
+    await fh.sync();
+    return (await fh.stat()).size;
+  } finally { await fh.close(); }
 }
 
 type Located = (value: unknown, file: string, offset: number, length: number) => void;
@@ -279,11 +356,16 @@ export class FileStore implements Store {
   private extraNodes?: Map<number, number>;
   private readonly nodeFiles: string[] = [];
   private cached?: { file: string; data: Buffer; timer: ReturnType<typeof setTimeout> };
+  private readonly pendingEntries = new Map<number, Entry>();
+  private appendQueue: Promise<void> = Promise.resolve();
+  private viewWriting = false;
+  private pendingView?: { view: string; promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void };
   constructor(readonly directory: string, private readonly warn: (s: string) => void = console.error) {}
   private clearIndex() {
     this.lineFiles.length = 0; this.lineSlots = new Uint16Array(0); this.lineOffsets = new Float64Array(0);
     this.lineLengths = new Uint32Array(0); this.lineCount = 0; this.extraLines = undefined;
     this.nodeLevels.length = 0; this.extraNodes = undefined; this.nodeFiles.length = 0;
+    this.pendingEntries.clear();
   }
   private fileSlot(files: string[], file: string) {
     const slot = files.lastIndexOf(file);
@@ -509,22 +591,37 @@ export class FileStore implements Store {
     }
     return rows;
   }
-  append(entry: Entry): undefined {
+  append(entry: Entry): Promise<void> {
     const file = join(this.directory, 'main', `${localDay()}.jsonl`);
-    if (!this.lastSeenBytes.has(file)) this.checkLog(file);
     const clean = entry.kind === 'echo' ? scrubSecrets(entry.text) : entry.text;
     const record = clean === entry.text ? entry : { ...entry, text: clean, size: Buffer.byteLength(`${entry.kind}: ${clean}`, 'utf8') };
-    const length = Buffer.byteLength(JSON.stringify(record)), size = appendJson(file, record, this.lastSeenBytes.get(file) ?? 0);
-    this.lastSeenBytes.set(file, size);
-    this.setLine(record.i, file, size - length - 1, length);
-    if (this.cached?.file === file) this.drop();
+    const serialized = JSON.stringify(record);
+    const length = Buffer.byteLength(serialized);
+    this.pendingEntries.set(record.i, record);
+    const run = this.appendQueue.then(async () => {
+      try {
+        if (!this.lastSeenBytes.has(file)) await this.checkLogAsync(file);
+        const size = await appendJsonAsync(file, record, this.lastSeenBytes.get(file) ?? 0, serialized);
+        this.lastSeenBytes.set(file, size);
+        this.setLine(record.i, file, size - length - 1, length);
+        if (this.cached?.file === file) this.drop();
+      } finally {
+        if (this.pendingEntries.get(record.i) === record) this.pendingEntries.delete(record.i);
+      }
+    });
+    this.appendQueue = run.catch(() => {});
+    return run;
   }
   lineIndexSize() { return this.lineCount; }
   reader(i: number) {
+    const pending = this.pendingEntries.get(i);
+    if (pending) return () => pending.text;
     const line = this.getLine(i);
     return line && (() => lineText(this.readAt(line.file, line.offset, line.length), 0, line.length, i, line.file));
   }
   readRecord(i: number): Record<string, unknown> | undefined {
+    const pending = this.pendingEntries.get(i);
+    if (pending) return { ...pending } as Record<string, unknown>;
     const line = this.getLine(i);
     if (!line) return undefined;
     try { return JSON.parse(this.readAt(line.file, line.offset, line.length).toString('utf8')) as Record<string, unknown>; }
@@ -579,9 +676,12 @@ export class FileStore implements Store {
     } finally { closeSync(fd); }
   }
   close() { this.drop(); }
-  private checkLog(next: string) {
-    const main = dirname(next), names = readdirSync(main).filter(n => n.endsWith('.jsonl'));
-    if (names.length !== this.lastSeenBytes.size || names.some(n => statSync(join(main, n)).size !== this.lastSeenBytes.get(join(main, n)))) throw otherWriter(next);
+  private async checkLogAsync(next: string) {
+    const main = dirname(next), names = (await readdir(main)).filter(n => n.endsWith('.jsonl'));
+    if (names.length !== this.lastSeenBytes.size) throw otherWriter(next);
+    for (const n of names) {
+      if ((await stat(join(main, n))).size !== this.lastSeenBytes.get(join(main, n))) throw otherWriter(next);
+    }
   }
   appendNode(node: Summary | TerminalRecord): undefined {
     const file = join(this.directory, 'tree', `${localDay()}.jsonl`);
@@ -598,7 +698,30 @@ export class FileStore implements Store {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
   }
   saveHidden(state: HiddenState): void { atomicWrite(join(this.directory, 'hidden.json'), JSON.stringify(state)); }
-  saveView(view: string): undefined { atomicWrite(join(this.directory, 'view.json'), view); }
+  saveView(view: string): Promise<void> {
+    if (this.viewWriting) {
+      if (this.pendingView) {
+        this.pendingView.view = view;
+        return this.pendingView.promise;
+      }
+      let resolve!: () => void, reject!: (error: unknown) => void;
+      const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+      this.pendingView = { view, promise, resolve, reject };
+      return promise;
+    }
+    this.viewWriting = true;
+    const file = join(this.directory, 'view.json');
+    const drain = async () => {
+      while (this.pendingView) {
+        const next = this.pendingView;
+        this.pendingView = undefined;
+        try { await atomicWriteAsync(file, next.view); next.resolve(); }
+        catch (error) { next.reject(error); }
+      }
+      this.viewWriting = false;
+    };
+    return atomicWriteAsync(file, view).finally(() => { void drain(); });
+  }
   putImage(name: string, mimeType: Mime, data: Uint8Array): undefined { atomicWrite(join(this.directory, 'images', `${name}.${EXTENSIONS[mimeType]}`), data); }
   image(name: string) {
     let file: string | undefined;

@@ -54,27 +54,27 @@ function contract(name: string, open: (dir: string, warn: (s: string) => void) =
 }
 contract('FileStore', (dir, warn) => new FileStore(dir, warn));
 
-test('FileStore: a line torn by a crash is skipped with a warning, and the next append starts on a fresh line', () => {
+test('FileStore: a line torn by a crash is skipped with a warning, and the next append starts on a fresh line', async () => {
   const dir = temp();
   try {
     new FileStore(dir).load();
-    const first = new FileStore(dir); first.load(); first.append(entry(0, 'kept'));
+    const first = new FileStore(dir); first.load(); await first.append(entry(0, 'kept'));
     appendFileSync(join(dir, 'main', `${localDay()}.jsonl`), '{"i":1,"kind":"us');
     const warnings: string[] = [], reopened = new FileStore(dir, text => warnings.push(text));
     assert.deepEqual(reopened.load().entries, [entry(0, 'kept')]);
     assert.match(warnings.join('\n'), /Skipped damaged JSON at .*:2/);
-    reopened.append(entry(1, 'after the crash'));
+    await reopened.append(entry(1, 'after the crash'));
     assert.deepEqual(new FileStore(dir, () => {}).load().entries, [entry(0, 'kept'), entry(1, 'after the crash')]);
   } finally { removeDir(dir); }
 });
 
-test('a process interrupted before the JSONL commit newline cannot activate or later promote a summary', () => {
+test('a process interrupted before the JSONL commit newline cannot activate or later promote a summary', async () => {
   const dir = temp(), originals = [entry(0, 'first original'), entry(1, 'second original')];
   const leaves = [node(0, 'first summary'), { ...node(1, 'second summary'), i: 1 }];
   const parent = { l: 1, i: 0, text: 'parent summary', size: 0 };
   try {
     const store = new FileStore(dir, () => {}); store.load();
-    for (const original of originals) store.append(original);
+    for (const original of originals) await store.append(original);
     for (const leaf of leaves) store.appendNode(leaf);
     const file = join(dir, 'tree', `${localDay()}.jsonl`);
     const interrupted = spawnSync(process.execPath, ['-e',
@@ -171,12 +171,12 @@ test('a timed log past its size keeps only the records younger than the window, 
   assert.deepEqual(readJsonl<{ at: number }>(file, () => true).map(e => e.at), [90, 100], 'past the cap: old records and the torn line go');
 }));
 
-test('FileStore: a message text is read back from its line, loaded or appended, with accents intact, and a moved line is refused', () => {
+test('FileStore: a message text is read back from its line, loaded or appended, with accents intact, and a moved line is refused', async () => {
   const dir = temp();
   try {
-    const first = new FileStore(dir); first.load(); first.append(entry(0, 'já carregada')); first.append(entry(1, 'segunda'));
+    const first = new FileStore(dir); first.load(); await first.append(entry(0, 'já carregada')); await first.append(entry(1, 'segunda'));
     const store = new FileStore(dir); store.load();
-    store.append(entry(2, 'acrescentada ção'));
+    await store.append(entry(2, 'acrescentada ção'));
     assert.equal(store.reader(0)?.(), 'já carregada');
     assert.equal(store.reader(1)?.(), 'segunda');
     assert.equal(store.reader(2)?.(), 'acrescentada ção');

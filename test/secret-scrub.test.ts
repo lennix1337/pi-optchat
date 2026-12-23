@@ -102,11 +102,11 @@ test('Memory scrubs echo leaves before persisting to FileStore and before compac
 });
 
 test('FileStore.append scrubs echo entries directly', async () => {
-  await withTempDir(dir => {
+  await withTempDir(async dir => {
     const store = new FileStore(dir);
     store.load();
     const secret = 'xo' + 'xb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx';
-    store.append({ i: 0, kind: 'echo', text: `slack=${secret}`, date: '2026-11-18T00:00:00.000Z', size: 80 });
+    await store.append({ i: 0, kind: 'echo', text: `slack=${secret}`, date: '2026-11-18T00:00:00.000Z', size: 80 });
     store.close();
 
     const mainDir = join(dir, 'main');

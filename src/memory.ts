@@ -576,6 +576,8 @@ export class Memory {
   get searchScans() { return this.scans; }
   /** The last store write still running, if any. Once an append fails, later writes are skipped and appends throw, as after a failed file write. */
   private writing?: Promise<void>;
+  private lastAppend?: { settled: Promise<void>; failed: () => boolean };
+  private viewSaveQueued = false;
   private failed?: string;
   /** Where this memory's local files live: all of it for a FileStore, and the browser page, runs and imports for any store. */
   readonly directory: string;
@@ -770,12 +772,26 @@ export class Memory {
     const entry: Entry = { i: this.root.length, kind, text: clean, date, size: textBytes + kind.length + 2, ...(receipt ? { receipt } : {}), ...(origin ? { origin } : {}), ...(slack ? { slack } : {}) };
 
     if (Date.now() >= this.quotaCooldownUntil) this.retryAt.clear();
-    void this.enqueue(() => this.store.append(entry), error => {
+    let appendFailed = false;
+    const appended = this.enqueue(() => this.store.append(entry), error => {
+      appendFailed = true;
       this.failed ??= error instanceof Error ? error.message : String(error);
       this.warn(`Memory could not be saved: ${this.failed}`);
     });
+    this.lastAppend = appended ? { settled: appended, failed: () => appendFailed } : undefined;
+    appended?.then(() => { if (!this.stopped) this.chillHot(); });
     this.root.push(entry); this.hotBytes += textBytes; this.unbuiltHotBytes += textBytes; this.push(entry.i); this.chillHot(); if (this.fit()) this.save(); this.schedule();
     return entry;
+  }
+  /** Settles when the most recent `append` completes on disk, or rejects if it failed. */
+  appended(): Promise<void> | undefined {
+    const last = this.lastAppend;
+    if (!last) return undefined;
+    return last.settled.then(() => { if (last.failed() || this.failed) throw new Error(this.failed ?? 'Memory could not be saved.'); });
+  }
+  /** Waits for all queued store writes (appends, summary nodes, and view saves) to finish on disk. */
+  async flushed(): Promise<void> {
+    while (this.writing) await this.writing;
   }
   /** Drops a summarized message's text from RAM when the store can read it back: the entry keeps a `text` that reads it. */
   private chill(i: number) {
@@ -863,7 +879,7 @@ export class Memory {
   }
   handledSlackCommand(seq: number | undefined) { return seq !== undefined && seq <= this.slackSeq; }
   private changeHidden(batches: HiddenBatch[], seq: number | undefined, at = this.safeAfter) {
-    if (this.stopped || this.failed || this.writing || !this.store.saveHidden) throw new Error('OptChat memory is not ready to change visibility.');
+    if (this.stopped || this.failed || !this.store.saveHidden) throw new Error('OptChat memory is not ready to change visibility.');
     const slackSeq = seq ?? this.slackSeq;
     const savedAt = batches.length && Number.isFinite(at) ? at : undefined;
     this.store.saveHidden({ batches, slackSeq, ...(savedAt !== undefined ? { at: savedAt } : {}) });
@@ -1007,10 +1023,18 @@ export class Memory {
   /** Saved when it merges or changes batch state: a view that only grew is the saved one plus later messages, as `load` replays it.
    * The log stays authoritative, so a failed save only warns. */
   private save() {
-    if (this.hasHidden) return;
+    if (this.hasHidden || this.viewSaveQueued) return;
+    this.viewSaveQueued = true;
     const failed = (error: unknown) => { this.warn(`Could not save the memory view: ${error instanceof Error ? error.message : String(error)}`); };
-    try { void this.enqueue(() => this.store.saveView(JSON.stringify({ parts: this.view.map(p => [p.l, p.i]), merging: this.chat.merging })), failed); }
-    catch (error) { failed(error); }
+    try {
+      void this.enqueue(() => {
+        this.viewSaveQueued = false;
+        return this.store.saveView(JSON.stringify({ parts: this.view.map(p => [p.l, p.i]), merging: this.chat.merging }));
+      }, failed);
+    } catch (error) {
+      this.viewSaveQueued = false;
+      failed(error);
+    }
   }
   private push(i: number) {
     const part = { l: 0, i };
@@ -1216,8 +1240,16 @@ export class Memory {
     const node = { ...part, text, size: lineBytes(text) };
 
     if (this.canPersist(part)) {
-      const written = this.enqueue(() => this.store.appendNode(node), error => { throw error; });
-      if (written) await written;
+      const written = this.enqueue(() => this.store.appendNode(node), error => {
+        if (!signal.aborted && !this.stopped) {
+          this.tree.delete(key(part));
+          if (!part.l) this.unbuilt.add(part.i);
+          else this.merges.set(key(part), part);
+          void this.handleFailure(part, error);
+          this.schedule();
+        }
+      });
+      written?.then(() => { if (!this.stopped) this.chillUnshownTree(); });
       this.tree.set(key(part), node);
     } else this.projected.set(key(part), node);
     if (signal.aborted) return;
@@ -1280,7 +1312,10 @@ export class Memory {
       : until === 'ahead' ? this.unbuilt.size + this.merges.size < this.jobs
       : this.readyBefore(before) || this.stalled || graceOver && this.view.every(p => p.l === 0 || this.node(p));
     const blockedError = () => new Error('Memory wait blocked by policy refusal; explicit retry required.');
-    if (done()) return;
+    if (done()) {
+      if (until === 'tree') await this.flushed();
+      return;
+    }
     if (this.stopped || signal?.aborted) throw new Error('Memory wait cancelled.');
     if (this.isWaitBlocked(until)) throw blockedError();
     const flush = until !== 'ahead';
@@ -1296,6 +1331,7 @@ export class Memory {
       };
       this.events.on('change', check); signal?.addEventListener('abort', abort, { once: true }); check();
     });
+    if (until === 'tree') await this.flushed();
   }
   private expectedNodes() {
     let count = 0;
