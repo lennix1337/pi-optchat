@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { homeShape } from '../assistant/src/channels/home-view.ts';
+import { homeShape, slackAgo } from '../assistant/src/channels/home-view.ts';
 import { object } from '../assistant/src/contracts/validation.ts';
 import { homeBody, type HomeState } from '../src/home-dashboard.ts';
 import { missionHome } from '../src/mission-brief.ts';
@@ -82,4 +82,61 @@ test('what waits on him keeps his answers, opens its link and never lets a text 
   assert.deepEqual([items[0]!.url, items[0]!.choices], ['https://loja.example/x?a=1', ['Já comprei', 'Depois']]);
   const odd = home({ waiting: [{ text: 'https://loja.example/y.' }, { text: '😀'.repeat(200) }] }).items;
   assert.deepEqual([odd[0]!.title, odd[0]!.url], ['Ver o link', 'https://loja.example/y'], 'one odd item never makes the service refuse the whole Home');
+});
+
+test('homeBody slices approvals, waiting, PRs, and commitments before formatting and keeps overflow counts', () => {
+  let waitingFormatted = 0, commitmentsFormatted = 0, prsFormatted = 0;
+  const waiting = Array.from({ length: 200 }, (_, i) => ({
+    get text() { waitingFormatted++; return `Item ${i}`; },
+    ask: `Pergunta ${i}`,
+    since: NOW - (i + 1) * 60_000,
+  }));
+  const commitments = Array.from({ length: 200 }, (_, i) => ({
+    get text() { commitmentsFormatted++; return `Compromisso ${i}`; },
+    due: NOW + (i + 1) * HOUR,
+  }));
+  const prs = Array.from({ length: 200 }, (_, i) => ({
+    repo: 'o/site',
+    number: i + 1,
+    get title() { prsFormatted++; return `PR ${i + 1}`; },
+    url: `https://github.com/o/site/pull/${i + 1}`,
+    checks: 'verdes' as const,
+  }));
+  const body = home({ waiting, work: { prs, commitments } });
+  assert.equal(body.items.length, 10);
+  assert.equal(waitingFormatted, 10);
+  assert.equal(commitmentsFormatted, 10);
+  assert.equal(prsFormatted, 10);
+  assert.match(body.details[0]!, /^\*PRs abertas \(200\)\*[\s\S]*\ne mais 190$/);
+  assert.match(body.details[1]!, /^\*Marcado para depois\*[\s\S]*\ne mais 190$/);
+
+  let partialWaiting = 0;
+  const approvals3 = Array.from({ length: 3 }, (_, i) => ({ ts: `1.${i + 1}`, summary: `Aprovar ${i}`, expires: NOW + HOUR }));
+  const waiting20 = Array.from({ length: 20 }, (_, i) => ({ get text() { partialWaiting++; return `Espera ${i}`; } }));
+  const mixed = home({ approvals: approvals3, waiting: waiting20 });
+  assert.equal(mixed.items.length, 10);
+  assert.equal(partialWaiting, 7);
+
+  let cappedWaiting = 0, cappedApprovals = 0;
+  const approvals12 = Array.from({ length: 12 }, (_, i) => ({ ts: `2.${i + 1}`, get summary() { cappedApprovals++; return `Aprovar ${i}`; }, expires: NOW + HOUR }));
+  const waiting20b = Array.from({ length: 20 }, (_, i) => ({ get text() { cappedWaiting++; return `Espera ${i}`; } }));
+  const full = home({ approvals: approvals12, waiting: waiting20b });
+  assert.equal(full.items.length, 10);
+  assert.equal(cappedApprovals, 10);
+  assert.equal(cappedWaiting, 0);
+});
+
+test('slackAgo matches toLocaleTimeString across timestamps', () => {
+  const samples = [
+    0,
+    NOW,
+    Date.parse('2026-01-15T00:00:00Z'),
+    Date.parse('2026-06-15T12:34:56Z'),
+    Date.parse('2026-11-15T08:48:00Z'),
+    Date.parse('2026-12-31T23:59:59Z'),
+  ];
+  for (const at of samples) {
+    const expected = `<!date^${Math.floor(at / 1000)}^Conferido {ago}|Conferido às ${new Date(at).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}>`;
+    assert.equal(slackAgo(at, 'Conferido'), expected);
+  }
 });

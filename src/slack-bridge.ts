@@ -120,7 +120,8 @@ type Post = { request: ApprovalRequest; channel: string | null };
 const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISOR_NAME = 'Revisor';
 const author = ({ user, username }: { user?: unknown; username?: unknown }) => typeof user === 'string' && user ? `<@${user}>` : typeof username === 'string' ? username : 'autor desconhecido';
 
-const clock = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+const clock = (ms: number) => BRASILIA_TIME.format(ms);
 
 const CARD_STEP_MS = 20_000;
 const HOME_AT_LEAST_EVERY_MS = 3 * 60_000;
@@ -227,6 +228,7 @@ export class SlackBridge {
   /** Something changed while a Home was on its way: one more goes out after it. */
   private homeAgain = false;
   private homeAt = 0;
+  private homeDisabledDir: string | undefined;
   /** A `[WhatsApp]` message entered the current run: its answer goes back there as each turn ends, before a check could hold it, and not to Slack. */
   whatsapp = false;
   /** Every message of this run so far was a machine notice: its answer is not news for the DM. */
@@ -359,6 +361,7 @@ export class SlackBridge {
    */
   start(): void {
     this.stop();
+    this.homeDisabledDir = undefined;
     this.startedAt = this.options.now(); this.recoverAt = this.startedAt + RECOVER_AFTER_MS;
     this.retryMs = CARD_RETRY_MS; this.carriedOn = false;
     this.cycle(++this.generation);
@@ -667,20 +670,39 @@ export class SlackBridge {
    * Publishes the operator's App Home as things are now. Never blocks. One at a time, each written from the state when its turn
    * comes: requests that overlap can finish out of order and leave an older view on screen.
    */
+  private homeAvailable(owner: SlackOwner): boolean {
+    if (this.homeDisabledDir !== undefined && this.homeDisabledDir !== owner.dir) this.homeDisabledDir = undefined;
+    if (this.homeDisabledDir === owner.dir) return false;
+    if (this.options.request === defaultRequest) {
+      try { assistantConfig(owner); }
+      catch (error) {
+        if (error instanceof Error && error.message.startsWith('Assistant disabled.')) {
+          this.homeDisabledDir = owner.dir;
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private refreshHome(): void {
     const owner = this.owner();
-    if (!owner || owner.bot) return;
+    if (!owner || owner.bot || !this.homeAvailable(owner)) return;
     if (this.homeInflight) { this.homeAgain = true; return; }
     this.homeInflight = true; this.homeAt = this.options.now();
     void this.publishHome(owner)
       .then(() => { this.homeFailure = undefined; }, error => {
-        if (error instanceof Error && error.message.startsWith('Assistant disabled.')) return;
+        if (error instanceof Error && error.message.startsWith('Assistant disabled.')) {
+          this.homeDisabledDir = owner.dir;
+          return;
+        }
         this.homeWarn(refused(error) ? 'App Home not published: the assistant service does not know this view (older than this extension). Restart it to load its new code.' : `App Home not published: ${error instanceof Error ? error.message : String(error)}`);
       })
       .finally(() => { this.homeInflight = false; if (this.homeAgain) { this.homeAgain = false; this.refreshHome(); } });
   }
 
   private async publishHome(owner: SlackOwner): Promise<void> {
+    if (!this.homeAvailable(owner)) return;
     const numbers = await missionHome(owner.dir), now = this.options.now();
     let waiting: readonly WaitingItem[] = [];
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }

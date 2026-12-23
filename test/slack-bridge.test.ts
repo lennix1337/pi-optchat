@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -1422,6 +1422,97 @@ test('App Home: a profile without the assistant publishes nothing and warns noth
     await new Promise(done => setTimeout(done, 10));
     assert.deepEqual(warnings.filter(w => /App Home/.test(w)), []);
   } finally { f.close(); }
+});
+
+test('App Home: default request skips missionHome, waiting, and readWork when assistant.json is absent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-home-disabled-'));
+  const marker = join(dir, 'mission-ran');
+  const warnings: string[] = [];
+  let itemsReads = 0, waitingReads = 0;
+  try {
+    writeFileSync(join(dir, 'mission.md'), `Goal: Test.\nHome: \`node -e "require('node:fs').writeFileSync(${JSON.stringify(marker)}, '1')"\`\n`);
+    const bridge = new SlackBridge({ sendUserMessage: (() => {}) as never }, () => ({ dir, name: 'p', bot: false }), {
+      warn: m => warnings.push(m),
+      items: () => { itemsReads++; return { prs: [], commitments: [] }; },
+    });
+    bridge.setWaiting(() => { waitingReads++; return []; });
+    bridge.runStarted();
+    bridge.sawUserMessage('oi');
+    bridge.toolStarted('bash', { command: 'echo hi' });
+    await bridge.runEnded(replies('feito'));
+    bridge.modelSelected();
+    await new Promise(done => setTimeout(done, 30));
+    assert.equal(itemsReads, 0);
+    assert.equal(waitingReads, 0);
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(warnings, []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('App Home: Assistant disabled latches per profile and resumes on profile switch or start()', async () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'slack-home-a-'));
+  const dirB = mkdtempSync(join(tmpdir(), 'slack-home-b-'));
+  const warnings: string[] = [], homes: HomeBody[] = [];
+  let owner = { dir: dirA, name: 'a', bot: false };
+  let disabled = true, homeCalls = 0, itemsReads = 0, waitingReads = 0;
+  try {
+    const bridge = new SlackBridge({ sendUserMessage: (() => {}) as never }, () => owner, {
+      warn: m => warnings.push(m),
+      schedule: () => {},
+      items: () => { itemsReads++; return { prs: [], commitments: [] }; },
+      request: async (_o, path, body) => {
+        if (path === '/v1/slack/home') {
+          homeCalls++;
+          if (disabled) throw new Error('Assistant disabled. Add assistant.json to the active profile to enable it.');
+          homes.push(body as HomeBody);
+          return { ok: true };
+        }
+        return { messages: [] };
+      },
+    });
+    bridge.setWaiting(() => { waitingReads++; return []; });
+
+    bridge.sawUserMessage('primeiro turno');
+    await settle(); await settle();
+    assert.equal(homeCalls, 1);
+    assert.equal(itemsReads, 1);
+    assert.equal(waitingReads, 1);
+
+    await bridge.runEnded(replies('ok'));
+    bridge.sawUserMessage('segundo turno');
+    bridge.modelSelected();
+    await settle(); await settle();
+    assert.equal(homeCalls, 1);
+    assert.equal(itemsReads, 1);
+    assert.equal(waitingReads, 1);
+    assert.deepEqual(warnings, []);
+
+    owner = { dir: dirB, name: 'b', bot: false };
+    disabled = false;
+    bridge.modelSelected();
+    await settle(); await settle();
+    assert.equal(homeCalls, 2);
+    assert.equal(homes.length, 1);
+    assert.deepEqual(warnings, []);
+
+    owner = { dir: dirA, name: 'a', bot: false };
+    disabled = true;
+    bridge.modelSelected();
+    await settle(); await settle();
+    assert.equal(homeCalls, 3);
+
+    disabled = false;
+    bridge.start();
+    bridge.stop();
+    bridge.modelSelected();
+    await settle(); await settle();
+    assert.equal(homeCalls, 4);
+    assert.equal(homes.length, 2);
+    assert.deepEqual(warnings, []);
+  } finally {
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
 });
 
 
