@@ -51,7 +51,7 @@ test('missing dispatch evidence stays unknown and never clears an interrupted/er
 
 test('unhelpful large output is analyzed once per immutable message without altering its text', t => {
   const outputs = new OutputContext(new OutputStore(temporary(t), 'fixture'));
-  const message = { role: 'toolResult', toolName: 'bash', toolCallId: 'x', content: [{ type: 'text', text: 'x'.repeat(16000) }],
+  const message = { role: 'toolResult', toolName: 'bash', toolCallId: 'x', content: [{ type: 'text', text: 'x'.repeat(20_000) }],
     isError: false, timestamp: 1 } as AgentMessage;
   assert.equal(outputs.project([message])[0], message);
   assert.equal(outputs.project([message])[0], message);
