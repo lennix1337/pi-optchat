@@ -1,11 +1,12 @@
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { COMMITMENT_ID, SCREEN_ACTIONS, screenLine, type ScreenTap } from '../../../src/pending-screen.ts';
 import { profileId as validProfileId } from '../../../src/bot-config.ts';
 import type { SlackBots } from '../channels/slack-bots.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
@@ -88,6 +89,14 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     else slack.poster?.seen();
     const messages = await slack.relay.waitAfter(after, numberParam(url, 'limit', 20, 1, 100), numberParam(url, 'wait', 0, 0, 15_000), slack.bots?.inboxScope(bot));
     send(res, 200, { messages: messages.map(m => ({ ...m, channelName: slack.poster?.nameOf(m.channel) ?? names.get(m.channel) ?? null })) }); return;
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/slack/pending') {
+    query(url, []);
+    const body = await readBody(req);
+    shape(body, { key: v => typeof v === 'string' && /^[\w-]{8,64}$/.test(v), action: oneOf(...SCREEN_ACTIONS), id: v => typeof v === 'string' && COMMITMENT_ID.test(v), text: v => typeof v === 'string' && v.length <= 2_000 });
+    const { key, ...tap } = body as ScreenTap & { key: string };
+    if (tap.action === 'responder' && !tap.text.trim()) throw new BadRequest();
+    send(res, 200, { outcome: slack.relay.enqueue({ delivery: `tela:${key}`, sender: 'tela', channel: HOME_CHANNEL, ts: `${Math.floor(Date.now() / 1000)}.000000`, text: screenLine(tap) }) }); return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {
     query(url, []);
