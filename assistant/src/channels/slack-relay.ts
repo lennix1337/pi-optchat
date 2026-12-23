@@ -7,7 +7,9 @@ import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
 import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
-import { renderGraph, type HomeGraph } from './home-graph.ts';
+import { renderCard } from './home-card.ts';
+import { homeBlocks, type HomeBody } from './home-view.ts';
+import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
 
 
@@ -405,6 +407,7 @@ const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERAT
 const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const PART = 3900;
+const SESSION_SILENT_AFTER_MS = 5 * 60_000;
 // external: Slack section block text is limited to 3,000 characters.
 const SECTION_MAX = 3000;
 /** The button ids `SlackChannel` turns into the operator's `aprovar`/`negar` in the post's thread. */
@@ -413,137 +416,8 @@ export const APPROVAL_ACTIONS: Readonly<Record<string, ApprovalAnswer>> = { optc
 /** The answer buttons of a question post: `optchat_choice_<n>`, each carrying its own label as value. */
 export const CHOICE_ACTION = 'optchat_choice';
 export const CHOICE_MIN = 2, CHOICE_MAX = 5, CHOICE_LABEL_MAX = 75, SESSION_ALLOW_MAX = 150;
-/** App Home buttons, each queued as the DM text the operator could have typed (`optchat_home_approve` in the approval's thread). */
-export const HOME_ACTIONS: Readonly<Record<string, 'status' | 'parar' | 'aprovar' | 'tudo' | 'menos'>> = {
-  optchat_home_status: 'status', optchat_home_stop: 'parar', optchat_home_approve: 'aprovar', optchat_home_more: 'tudo', optchat_home_less: 'menos' };
-/** The Home's Fleet button: opens a modal with every bot of the fleet, without going through the chat. */
-export const HOME_FLEET = 'optchat_home_fleet';
-// external: Slack caps a modal at 100 blocks.
-const FLEET_MAX = 90;
-export type FleetBot = { id: string; name: string; channels: string[]; running: boolean | null; busy?: boolean | null; unread: boolean | null };
-
-/** The Fleet modal: one line per bot with its process state, channels and unread messages. */
-export function fleetView(bots: readonly FleetBot[]): Record<string, unknown> {
-  const state = (b: FleetBot) => b.running === false ? ':red_circle: parado' : b.running === null ? ':white_circle: desconhecido'
-    : b.busy === true ? ':large_green_circle: trabalhando' : ':large_yellow_circle: ocioso, esperando mensagem';
-  const line = (b: FleetBot) => [`*${homeEscape(b.name)}* \`${homeEscape(b.id)}\` · ${state(b)}`,
-    `Canais: ${b.channels.length ? b.channels.map(c => /^[A-Z0-9]+$/.test(c) ? `<#${c}>` : `\`${homeEscape(c)}\``).join(' ') : 'nenhum'}${b.unread ? ' · mensagens não lidas' : ''}`].join('\n');
-  const shown = bots.slice(0, FLEET_MAX).map(b => homeSection(line(b)));
-  const blocks = !bots.length ? [homeSection('Nenhum bot configurado: só o coordenador está ativo.')]
-    : bots.length > FLEET_MAX ? [...shown, homeSection(`E mais ${bots.length - FLEET_MAX} bots: veja o painel Fleet no navegador.`)] : shown;
-  return { type: 'modal', title: plain('Fleet'), close: plain('Fechar'), blocks };
-}
-/** An answer the operator taps under an item that waits on him: queued as his DM reply, the button's value. */
-export const HOME_CHOICE = 'optchat_home_choice';
-/** The Home's text budget, split into Slack sections of at most SECTION_MAX. */
-export const HOME_MAX = 12_000;
-export type HomeChoice = { label: string; options: string[] };
-/** The Home's menus, each pick queued as the DM command that changes it (`modelo <provider/id>`, `thinking <level>`). */
-export const HOME_SETTINGS: Readonly<Record<string, 'modelo' | 'thinking'>> = { optchat_home_model: 'modelo', optchat_home_thinking: 'thinking' };
-export const SETTING_VALUE = /^[\w./:-]{1,80}$/;
-export type HomeSettings = { model?: string; models: { value: string; label: string }[]; level?: string; levels?: string[] };
-export type HomeProduction = { level: 'green' | 'red' | 'unknown'; detail: string };
-export type HomeOptions = { working?: boolean; approval?: string; choices?: HomeChoice[]; fold?: 'more' | 'less'; settings?: HomeSettings; team?: string[]; graph?: HomeGraph; imageFile?: string; ci?: 'none' | 'green' | 'red' | 'pending' | 'unknown'; production?: HomeProduction };
-
-
-const homeEscape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-const homeSection = (value: string) => ({ type: 'section', text: { type: 'mrkdwn', text: value.slice(0, SECTION_MAX) || ' ' } });
-const homeHeader = (value: string) => ({ type: 'header', text: { type: 'plain_text', text: value } });
-const WAITING = /\*Esperando você\*\n([\s\S]*?)(?=\n\n|$)/;
-const QUOTA = /🔋 \*Cota\* \(cache\):\n([\s\S]*?)(?=\n_|\n\n|$)/;
-
-function statusLine(options: HomeOptions): string {
-  const ci = options.ci === 'red' ? '🔴 CI' : options.ci === 'pending' ? '🟡 CI' : options.ci === 'none' ? '🟢 CI (sem PRs abertos)' : options.ci === 'green' ? '🟢 CI' : '🟡 CI (sem leitura)';
-  const production = options.production ?? { level: 'unknown', detail: 'sem leitura' };
-  const color = production.level === 'green' ? '🟢' : production.level === 'red' ? '🔴' : '🟡';
-  return `🟢 Pi (processo ativo) · ${ci} · ${color} Produção (${homeEscape(production.detail)})`;
-}
-
-function runningBlocks(team: string[] | undefined): unknown[] {
-  const blocks: unknown[] = [homeHeader('Rodando agora')];
-  for (const line of (team ?? []).slice(0, 30)) {
-    const parts = line.split(' · ');
-    const elapsed = parts.length > 1 && /^há /.test(parts.at(-1)!) ? parts.pop()! : '';
-    const kind = parts.shift() ?? '';
-    const model = parts.length > 1 ? parts.shift()! : '';
-    let label = parts.join(' · ') || kind;
-    label = /you are a subagent/i.test(label) ? 'Trabalho em andamento' : label.replace(/\s+/g, ' ').trim();
-    label = label.length > 60 ? `${label.slice(0, 59)}…` : label;
-    blocks.push(homeSection(`*${homeEscape(label || 'Trabalho em andamento')}*\n${homeEscape([elapsed, kind, model].filter(Boolean).join(' · '))}`));
-  }
-  if (!team?.length) blocks.push(homeSection('Nenhum worker rodando.'));
-  return blocks;
-}
-
-function quotaBlocks(text: string): unknown[] {
-  const quota = QUOTA.exec(text)?.[1];
-  if (!quota) return [];
-  const blocks: unknown[] = [homeHeader('Cotas das contas')];
-  const gauge = (title: string, match: RegExpExecArray | null) => {
-    if (!match) return undefined;
-    const used = Math.max(0, Math.min(100, Number(match[1]))), count = Math.round(used / 10);
-    const color = used >= 80 ? '🔴' : used >= 50 ? '🟡' : '🟢';
-    return { type: 'mrkdwn', text: `*${title}*\n${color} \`${'▰'.repeat(count)}${'▱'.repeat(10 - count)}\` ${used}%\n_${homeEscape(match[2] ?? '')}_` };
-  };
-  for (const line of quota.split('\n').slice(0, 30)) {
-    const fields = [gauge('5 horas', /5h (\d+)% \(([^)]*)\)/.exec(line)), gauge('Semana', /7d (\d+)% \(([^)]*)\)/.exec(line))].filter(Boolean);
-    const name = line.replace(/^•\s*/, '').split(/`|5h |7d /)[0]!.trim(), stale = /_leitura de [^_]+_/.exec(line)?.[0];
-    blocks.push(fields.length ? { type: 'section', text: { type: 'mrkdwn', text: `*${homeEscape(name)}*${stale ? ` · ${stale}` : ''}` }, fields } : homeSection(homeEscape(line)));
-  }
-  return blocks;
-}
-
-function remainingBlocks(text: string): unknown[] {
-  const remaining = text.replace(WAITING, '').replace(QUOTA, '').trim();
-  const chunks: string[] = [];
-  let current = '';
-  for (const line of remaining.split('\n')) {
-    let rest = /you are a subagent/i.test(line) ? '• Trabalho em andamento' : line;
-    while (rest.length > SECTION_MAX) {
-      if (current) { chunks.push(current); current = ''; }
-      chunks.push(rest.slice(0, SECTION_MAX)); rest = rest.slice(SECTION_MAX);
-    }
-    const next = current ? `${current}\n${rest}` : rest;
-    if (next.length > SECTION_MAX) { chunks.push(current); current = rest; } else current = next;
-  }
-  if (current.trim()) chunks.push(current);
-  return chunks.map(homeSection);
-}
-
-/** The existing Home payload, arranged around actions and current work. */
-export function homeBlocks(text: string, options: HomeOptions = {}): unknown[] {
-  const button = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: { type: 'plain_text', text: label.slice(0, 75) }, ...extra });
-  const waiting = WAITING.exec(text)?.[1]?.trim();
-  const blocks: unknown[] = [homeHeader('OptChat · Painel'), homeSection(statusLine(options)), homeHeader('Precisa de você')];
-  if (waiting) blocks.push(homeSection(waiting));
-  if (options.approval) blocks.push({ type: 'actions', elements: [button('optchat_home_approve', 'Aprovar pendente', { style: 'primary', value: options.approval })] });
-  for (const [i, choice] of (options.choices ?? []).slice(0, 3).entries()) {
-    if (!waiting?.split('\n').some(line => line.replace(/^\s*•\s*/, '').trim() === choice.label.trim())) blocks.push(homeSection(homeEscape(choice.label.slice(0, 200))));
-    blocks.push({ type: 'actions', elements: choice.options.slice(0, 5).map((option, j) => button(HOME_CHOICE, option, { action_id: `${HOME_CHOICE}_${i}_${j}`, value: `Sobre "${choice.label}": ${option}`.slice(0, 2000) })) });
-  }
-  if (!waiting && !options.approval && !options.choices?.length) blocks.push(homeSection('Nada esperando você'));
-  blocks.push(...runningBlocks(options.team), ...remainingBlocks(text), ...quotaBlocks(text));
-  blocks.push(...settingBlocks(options.settings));
-  const actions = [button('optchat_home_status', 'Status agora'), button(HOME_FLEET, 'Fleet'), ...options.fold === 'more' ? [button('optchat_home_more', 'Ver tudo')] : options.fold === 'less' ? [button('optchat_home_less', 'Ver menos')] : [], ...options.working ? [button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { title: { type: 'plain_text', text: 'Parar o trabalho?' }, text: { type: 'plain_text', text: 'Interrompe o que estou fazendo agora, como Esc no terminal.' }, confirm: { type: 'plain_text', text: 'Parar' }, deny: { type: 'plain_text', text: 'Continuar' } } })] : []];
-  blocks.push({ type: 'actions', elements: actions });
-  if (options.imageFile) blocks.push(homeHeader('Equipe'), { type: 'image', slack_file: { id: options.imageFile }, alt_text: 'Diagrama dos trabalhos em andamento' });
-  return blocks.slice(0, 100);
-}
-
-function settingBlocks(settings: HomeSettings | undefined): unknown[] {
-  if (!settings?.models.length) return [];
-  const option = (o: { value: string; label: string }) => ({ text: { type: 'plain_text', text: o.label }, value: o.value });
-  const select = (action_id: string, placeholder: string, options: { value: string; label: string }[], current: string | undefined) => {
-    const initial = options.find(o => o.value === current);
-    return { type: 'static_select', action_id, placeholder: { type: 'plain_text', text: placeholder }, options: options.map(option), ...(initial ? { initial_option: option(initial) } : {}) };
-  };
-  const levels = (settings.levels ?? []).map(l => ({ value: l, label: `Thinking ${l}` }));
-  return [
-    { type: 'context', elements: [{ type: 'mrkdwn', text: '*Configura\u00e7\u00f5es* (como /model e /thinking no Pi)' }] },
-    { type: 'actions', elements: [select('optchat_home_model', 'Modelo / conta', settings.models, settings.model), ...levels.length ? [select('optchat_home_thinking', 'Thinking', levels, settings.level)] : []] },
-  ];
-}
+/** The longest text of a plan card. */
+export const PLAN_MAX = 12_000;
 
 const plain = (text: string) => ({ type: 'plain_text', text });
 
@@ -647,19 +521,25 @@ function parts(text: string): string[] {
   return out;
 }
 
-type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
-
 /** Posts to the operator’s DM or a configured project channel. */
 export class SlackPoster {
-  private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity };
-  private graphCache: { key: string; file: string } | undefined;
-  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; persona?: PosterIdentity }) {
+  private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity };
+  private cardCache: { key: string; file: string } | undefined;
+  /** This workspace refused the Home's container block: its details go out laid open. */
+  private flatHome = false;
+  private home: HomeBody | undefined;
+  private lastSeen = 0;
+  private silence: NodeJS.Timeout | undefined;
+  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
     this.options = { fetch: globalThis.fetch, channels: {}, ...options };
   }
 
   get operator(): string { return this.options.operator; }
+
+  /** The name a post carries when it brings none of its own. */
+  get name(): string | undefined { return this.options.persona?.name; }
 
   /** The configured name of a project channel id, or null. */
   nameOf(id: string): string | null {
@@ -688,10 +568,11 @@ export class SlackPoster {
   /**
    * With `approval`, a one-part post also carries Aprovar/Negar buttons (and, with `sessionAllow`, the session button);
    * with `choices`, its last part carries one answer button each.
+   * `persona` is the name and icon of this post; what it leaves out stays the poster's own.
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
-  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
-    const { name, icon } = this.options.persona ?? {};
+  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+    const { name, icon } = { ...this.options.persona, ...options.persona };
     const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
     const destination = channel !== undefined ? this.destination(channel) : name || icon ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
@@ -803,49 +684,58 @@ export class SlackPoster {
   }
 
   /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */
-  async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; text: string; files: SlackFile[] }> {
+  async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
     const message = body.messages?.find(m => m.ts === ts);
     if (!message) throw new Error('message_not_found');
-    return { user: typeof message.user === 'string' ? message.user : '', text: typeof message.text === 'string' ? message.text : '', files: slackFiles(message.files) };
+    return { user: typeof message.user === 'string' ? message.user : '', ...(!message.user && typeof message.username === 'string' ? { username: message.username } : {}), text: typeof message.text === 'string' ? message.text : '', files: slackFiles(message.files) };
   }
 
-  /** The operator's App Home: what the assistant is doing now. */
-  async publishHome(markdown: string, options: HomeOptions = {}): Promise<void> {
-    const text = slackText(markdown).slice(0, HOME_MAX);
-    let imageFile: string | undefined;
-    let replaced: string | undefined;
-    if (options.graph) {
-      const key = JSON.stringify(options.graph);
+  /**
+   * The operator's App Home. The card is drawn and uploaded only when it changes. When Slack refuses the view, it goes out without
+   * the picture, then without the container block, so one part it does not take never costs him the whole screen.
+   */
+  async publishHome(body: HomeBody, silentSince?: number): Promise<void> {
+    if (!silentSince) { this.home = body; this.seen(); }
+    let image: string | undefined, replaced: string | undefined;
+    if (body.card) {
+      const key = JSON.stringify(body.card);
       try {
-        if (this.graphCache?.key === key) imageFile = this.graphCache.file;
+        if (this.cardCache?.key === key) image = this.cardCache.file;
         else {
-          const png = await renderGraph(options.graph, this.options.dotPath);
-          if (png) { imageFile = await this.uploadBytes(png, 'home.png'); replaced = this.graphCache?.file; this.graphCache = { key, file: imageFile }; }
+          const png = await renderCard(body.card, this.options.dotPath);
+          if (png) { image = await this.uploadBytes(png, 'home.png'); replaced = this.cardCache?.file; this.cardCache = { key, file: image }; }
         }
-      } catch (error) { console.warn('App Home diagram unavailable:', error instanceof Error ? error.message.slice(0, 120) : 'render_or_upload_failed'); }
+      } catch (error) { console.warn('App Home card unavailable:', error instanceof Error ? error.message.slice(0, 120) : 'render_or_upload_failed'); }
     }
-    const publish = (file?: string) => this.call(`${API}views.publish`, { user_id: this.options.operator, view: { type: 'home', blocks: homeBlocks(text, { ...options, imageFile: file }) } });
-    // external: Slack rejects a just-uploaded file as invalid_arguments until it finishes processing (about 3 s).
-    for (let attempt = 0; imageFile; attempt++) {
-      try { await publish(imageFile); break; } catch (error) {
-        if (!(error instanceof OutboxRefused) || error.message !== 'slack_invalid_arguments') throw error;
-        if (attempt >= 5) { imageFile = undefined; this.graphCache = undefined; break; }
-        await new Promise(resolve => setTimeout(resolve, this.options.imageRetryMs ?? 1500));
-      }
+    const publish = async (picture: string | undefined, flat: boolean) => {
+      const blocks = homeBlocks(body, { image: picture, flat, ...silentSince ? { silentSince } : {} });
+      try { await this.call(`${API}views.publish`, { user_id: this.options.operator, view: { type: 'home', blocks } }); }
+      catch (error) { if (error instanceof OutboxRefused && /^slack_invalid_(?:arguments|blocks)$/.test(error.message)) return false; throw error; }
+      console.info(`${new Date().toISOString()} App Home published, ${body.card ? `card ${picture ? 'attached' : 'in words'}, ` : ''}${blocks.length} blocks${silentSince ? ', session silent' : ''}`);
+      return true;
+    };
+    // external: Slack refuses a just-uploaded file as invalid_arguments until it finishes processing (about 3 s).
+    let shown = false;
+    for (let attempt = 0; image && !shown && attempt < 6; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, this.options.imageRetryMs ?? 1500));
+      shown = await publish(image, this.flatHome);
     }
-    if (!imageFile) await publish();
-    const blocks = homeBlocks(text, options) as Array<{ fields?: unknown }>;
-    const cards = blocks.filter(block => Array.isArray(block.fields)).length;
-    console.info(`${new Date().toISOString()} App Home published, ${options.graph ? `diagram ${imageFile ? 'attached' : 'missing'}, ` : ''}${blocks.length} blocks, ${cards} quota cards`);
-    if (replaced) await this.call(`${API}files.delete`, { file: replaced }).catch(() => console.warn('App Home: previous diagram not deleted'));
+    if (!shown) {
+      if (await publish(undefined, this.flatHome)) { if (image) this.cardCache = undefined; }
+      else if (!this.flatHome && await publish(undefined, true)) this.flatHome = true;
+      else throw new OutboxRefused('slack_invalid_blocks');
+    }
+    if (replaced) await this.call(`${API}files.delete`, { file: replaced }).catch(() => console.warn('App Home: previous card not deleted'));
   }
 
-  /** Opens a modal for the button tap whose `trigger_id` Slack sent (valid for 3 s). */
-  async openView(triggerId: string, view: Record<string, unknown>): Promise<void> {
-    await this.call(`${API}views.open`, { trigger_id: triggerId, view });
+  /** The session read its inbox: it is alive. When it stops, the Home it published says so instead of staying green. */
+  seen(): void {
+    this.lastSeen = Date.now();
+    this.silence ??= setTimeout(() => { if (this.home) this.publishHome(this.home, this.lastSeen).catch(() => console.warn('App Home: silent session not shown')); }, this.options.silentMs ?? SESSION_SILENT_AFTER_MS).unref();
+    this.silence.refresh();
   }
 
   /** Saves a Slack-hosted file under `<dir>/slack-files`, so the agent can read an image or transcribe audio. */

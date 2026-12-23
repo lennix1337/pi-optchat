@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { jobIdsOf, kindOf, workerWords } from './message-kind.ts';
+import { LAST_WORDS, NO_REPORT, NOT_BACK, type JobTalk, type RunInfo } from './runs.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { slackSafe, shellOutcome } from './shell-digest.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
-import { withoutFullChat } from './transcript.ts';
 import { phaseOf } from './waiting-board.ts';
 
 /** The profile file with what he is still owed: the jobs his Slack orders started, the cards still open and the order a self reload interrupted. */
@@ -84,12 +84,20 @@ export function endedAs({ jobs }: Orders, order: Order): Outcome {
   return ends.some(end => end.startsWith('❌')) ? 'failed' : ends.some(end => end.startsWith('⏹️')) ? 'interrupted' : 'done';
 }
 
-const REPORT_CHARS = 3000;
-/** A worker's report as he reads it: one line that says what it is and how it ended, then its own words. */
-export function workerPost(text: string): string {
-  const { note, body: words } = workerWords(withoutFullChat(text)), body = words.trim();
-  const head = note ? 'Recado do agente' : WORKER_FAILED.test(body) ? 'O agente parou com erro' : 'O agente terminou';
-  return `🤖 *${head}:* ${body.length > REPORT_CHARS ? `${body.slice(0, REPORT_CHARS)}\n… (cortado)` : body}`;
+const ORDER_CHARS = 1500, TALK_CHARS = 3000, ERROR_CHARS = 300;
+const KINDS: Record<string, string> = { code: 'código', mechanical: 'tarefa simples', hard: 'trabalho difícil', plan: 'plano' };
+type JobRun = Pick<RunInfo, 'kind' | 'model' | 'state'>;
+function reportWords({ state }: JobRun, report: string): string {
+  if (state === 'completed') return report === NO_REPORT ? 'Terminei sem escrever um relatório.' : report;
+  if (state === 'stopped') return ['Parei antes de terminar.', report.split(LAST_WORDS)[1]?.trim()].filter(Boolean).join('\n');
+  if (report.includes(NOT_BACK)) return 'A cota voltou, mas não consegui retomar o trabalho. O motivo está com o Jarvis.';
+  return `Parei com erro: ${report.replace(/^(?:Task \w+|Launch failed|failed): /, '').replace(/\s+/g, ' ').slice(0, ERROR_CHARS)}`;
+}
+/** What was said in a job, as its thread shows it: the words the other one got. The order opens with whose job it is; an end the program wrote is told in Portuguese. */
+export function jobPost(run: JobRun, talk: JobTalk, text: string, name: string): string {
+  const clean = scrubSecrets(text), words = (talk === 'report' ? reportWords(run, clean) : clean).trim(), max = talk === 'order' ? ORDER_CHARS : TALK_CHARS;
+  const head = talk === 'order' ? `*${slackSafe(name)}* · ${[KINDS[run.kind ?? ''], run.model.split('/').at(-1)].filter(Boolean).join(' · ')}\n` : '';
+  return head + slackSafe(words.length > max ? `${words.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}\n… (cortado)` : words);
 }
 
 const PUBLISHING = /\bship\.mjs\b|\bgit\s+push\b|\bgh\s+pr\s+(?:create|merge)\b/, REMOTE_CHECKS = /\bgh\s+(?:run\s+(?:watch|view)|pr\s+checks)\b/;

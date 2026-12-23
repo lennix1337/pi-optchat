@@ -6,15 +6,15 @@ const BOILERPLATE = [
   /^\s*\[This run\]\s*/i,
   /^\s*You are an? [^.\n]*?\b(?:subagent|worker)\b[^.\n]*\.\s*/i,
   /^\s*Don'?t (?:write memory pages|run memo)\.?\s*/i,
-  /^\s*(?:Goal|Context|Task|Objective|Contract)\s*:\s*/i,
+  /^\s*(?:Goal|Objetivo|Context|Task|Objective|Contract)\s*:\s*/i,
 ];
 const MIN_SENTENCE = 12;
 
 /** The run's own description: the contract's "Goal:" line without its tag, else the first line that is not the shared brief prefix; empty when the task is only prefix. */
 export function taskLine(task: string) {
   const all = task.split('\n').map(l => l.trim());
-  const goal = all.findIndex(l => /^Goal\s*:/i.test(l));
-  const goalText = goal < 0 ? '' : all[goal].replace(/^Goal\s*:\s*/i, '') || all.slice(goal + 1).find(Boolean) || '';
+  const goal = all.findIndex(l => /^(?:Goal|Objetivo)\s*:/i.test(l));
+  const goalText = goal < 0 ? '' : all[goal].replace(/^(?:Goal|Objetivo)\s*:\s*/i, '') || all.slice(goal + 1).find(Boolean) || '';
   let text = task;
   for (let pass = 0; pass < 8 && !goalText; pass++) {
     const stripped = BOILERPLATE.reduce((t, pattern) => t.replace(pattern, ''), text);

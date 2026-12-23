@@ -729,7 +729,9 @@ export class Memory {
       if ((i & 255) === 0) yield;
     }
     yield* sortSteps(originals, (a, b) => a.l - b.l || a.i - b.i);
-    yield* this.loadSummaries(originals);
+    const refused = new Set<number>();
+    for (const record of terminal) { if (record.type === 'terminal') refused.add(key(record)); else refused.delete(key(record)); }
+    yield* this.loadSummaries(originals, refused);
     originals.length = 0;
     for (let i = 0; i < revisions.length; i++) {
       if ((i & 255) === 0) yield;
@@ -740,11 +742,12 @@ export class Memory {
     }
     yield* this.loadTerminalRecords(terminal);
   }
-  private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[]): Generator<void, void> {
+  private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[], refused: ReadonlySet<number>): Generator<void, void> {
+    const built = (l: number, i: number) => this.tree.hasPart(l, i) || refused.has(key({ l, i }));
     for (let i = 0; i < summaries.length; i++) {
       if ((i & 255) === 0) yield;
       const value = summaries[i];
-      const children = value.l === 0 || (this.tree.hasPart(value.l - 1, 2 * value.i) && this.tree.hasPart(value.l - 1, 2 * value.i + 1));
+      const children = value.l === 0 || (built(value.l - 1, 2 * value.i) && built(value.l - 1, 2 * value.i + 1));
       if (value.l < 0 || value.i < 0 || (!isColdSummary(value) && !value.text.trim()) || end(value) > this.root.length || !children || this.tree.hasPart(value.l, value.i)) {
         this.warn('Skipped an incomplete or invalid OptChat summary record.');
         continue;
@@ -1080,7 +1083,9 @@ export class Memory {
     return warm;
   }
   render(parts: readonly Part[] = this.view) { return `${VIEW_OPEN}${parts.map(p => `${start(p)}+${2 ** p.l}|${flat(this.viewNode(p)?.text ?? (p.l === 0 ? this.unbuiltText(p.i) : UNBUILT))}`).join('\n')}\n</chat>`; }
-  get ready() { return this.view.every(p => this.node(p) || p.l === 0 && this.terminal.has(key(p))); }
+  get ready() { return this.readyBefore(Infinity); }
+  /** Every line of the view that starts before message `before` is summarized, or refused for good. */
+  readyBefore(before: number) { return this.view.every(p => start(p) >= before || this.node(p) || p.l === 0 && this.terminal.has(key(p))); }
   get pending() { return this.unbuilt.size; }
   get active() { return this.busy.size; }
   get size() { return this.chat.size; }
@@ -1323,12 +1328,13 @@ export class Memory {
       || until === 'ahead' && this.busy.size === 0 && !this.scheduled && !this.retryTimer);
   }
   /** `graceMs` (turn only): past it, a turn stops waiting for summaries of single messages, which it shows as not summarized yet
-   * (zoomable); a merged line still waits, since its placeholder would hide several. */
-  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn', graceMs?: number): Promise<void> {
+   * (zoomable); a merged line still waits, since its placeholder would hide several. `before` (turn only): lines from that message
+   * on are not waited for, because the request holds those messages whole. */
+  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn', graceMs?: number, before = Infinity): Promise<void> {
     let graceOver = false;
     const done = () => until === 'tree' ? this.ready && this.busy.size === 0 && (this.hasHidden ? this.owed() === 0 : this.tree.size === this.expectedNodes())
       : until === 'ahead' ? this.unbuilt.size + this.merges.size < this.jobs
-      : this.ready || this.stalled || graceOver && this.view.every(p => p.l === 0 || this.node(p));
+      : this.readyBefore(before) || this.stalled || graceOver && this.view.every(p => p.l === 0 || this.node(p));
     const blockedError = () => new Error('Memory wait blocked by policy refusal; explicit retry required.');
     if (done()) return;
     if (this.stopped || signal?.aborted) throw new Error('Memory wait cancelled.');

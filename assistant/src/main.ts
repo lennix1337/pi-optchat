@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './store/privacy.ts';
 import { remoteOrigins } from './channels/origins.ts';
+import { validPersona } from './channels/persona.ts';
 import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
 import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
@@ -132,15 +133,6 @@ function validNotifications(value: unknown): value is NotificationsConfig {
 }
 
 const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, webOrigins: validWebOrigins, voice: validVoiceConfig, executor: validExecutorConfig, routines: value => value === true, events: validEvents, learning: value => value === true, signals: value => value === true };
-
-function validPersona(value: unknown): value is { name?: string; icon?: string } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const p = value as Record<string, unknown>;
-  if (!Object.keys(p).every(key => key === 'name' || key === 'icon') || (p.name === undefined && p.icon === undefined)) return false;
-  const name = p.name === undefined || (typeof p.name === 'string' && p.name.trim() !== '' && p.name === p.name.trim() && p.name.length <= 80);
-  const icon = p.icon === undefined || (typeof p.icon === 'string' && p.icon.length <= 2048 && (/^:[\w+.-]+:$/.test(p.icon) || URL.canParse(p.icon) && new URL(p.icon).protocol === 'https:'));
-  return name && icon;
-}
 
 function validSlack(value: unknown): value is SlackConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -404,7 +396,6 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   const { ChannelLedger } = await import('./channels/inbound.ts');
   const { SlackChannel } = await import('./channels/slack.ts');
   const { SlackSocket } = await import('./channels/slack-socket.ts');
-  const { fleetView } = await import('./channels/slack-relay.ts');
   const ledgerPath = join(dirname(config.databasePath), 'channels.sqlite');
   prepareDatabase(ledgerPath);
 
@@ -413,7 +404,6 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
   ledger.replaceSenders('slack', settings.team, settings.operators, 'operador', authority);
   let botProcesses: { stop(): void } | undefined;
   let bridge: import('./http/server.ts').SlackBridge | undefined;
-  let openFleet: ((triggerId: string) => void) | undefined;
   let held: string[] = [];
   let openRelay: { close(): void } | undefined;
   try {
@@ -432,14 +422,10 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       held = heldByFleet(relay, fleet, message => console.warn(message));
       poster.adopt(held);
       relay.attach(poster);
-      openFleet = (trigger: string) => {
-        const failed = (error: unknown) => console.warn('Fleet modal not opened:', error instanceof Error ? error.message.slice(0, 120) : 'views_open_failed');
-        try { void poster.openView(trigger, fleetView(bots?.status() ?? [])).catch(failed); } catch (error) { failed(error); }
-      };
       bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
     }
     const relayChannels = new Set(Object.values(settings.channels ?? {}));
-    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}), ...(openFleet ? { openFleet } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
+    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
     const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
     socket.start();
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];

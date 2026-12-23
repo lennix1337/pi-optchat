@@ -33,7 +33,7 @@ test('crew edit replaces one unique text, deletes a whole line with an empty new
 });
 
 test('crew edit refuses a missing or repeated oldText, an overlap and an empty call, and writes nothing', async () => {
-  const { crew, edit, run, done } = setup('- a: x\n- b: x\n- c: y');
+  const { crew, edit, done } = setup('- a: x\n- b: x\n- c: y');
   const before = crew.read('harness', 'memory');
   try {
     assert.match(await refused(edit([{ oldText: 'nowhere', newText: 'z' }])), /edit 1: oldText not found.*Nothing was written/s);
@@ -41,7 +41,6 @@ test('crew edit refuses a missing or repeated oldText, an overlap and an empty c
     assert.match(await refused(edit([{ oldText: '', newText: 'z' }])), /edit 1: oldText is empty/);
     assert.match(await refused(edit([{ oldText: '- a: x\n- b', newText: 'q' }, { oldText: 'b: x', newText: 'r' }])), /edit 2: overlaps edit 1/);
     assert.match(await refused(edit([])), /edit needs edits or append/);
-    assert.match(await refused(run({ action: 'edit', project: 'harness', part: 'proposals', edits: [{ oldText: 'a', newText: 'b' }] })), /read-only/);
     assert.equal(crew.read('harness', 'memory'), before, 'a refused edit leaves the memory untouched');
   } finally { done(); }
 });
@@ -78,13 +77,13 @@ test('an edit or write over the cap names current, resulting and excess bytes an
     assert.equal(listed[1], `line 3: ${Buffer.byteLength(`- long: ${'l'.repeat(300)}`)} B: - long: ${'l'.repeat(52)}`);
     assert.equal(listed[2].slice(0, 7), 'line 2:');
     assert.equal(crew.read('harness', 'memory').includes('fill'), false);
-    const whole = await refused(run({ action: 'write', project: 'harness', part: 'memory', text: 'x'.repeat(MEMORY_BYTES + 5) }));
-    assert.match(whole, new RegExp(`would be ${MEMORY_BYTES + 5} B \\(now ${current} B\\): 5 B over its ${MEMORY_BYTES} B cap`));
+    const whole = await refused(run({ action: 'write', part: 'missions', text: 'x'.repeat(MEMORY_BYTES + 5) }));
+    assert.match(whole, new RegExp(`would be ${MEMORY_BYTES + 5} B \\(now 0 B\\): 5 B over its ${MEMORY_BYTES} B cap`));
   } finally { done(); }
 });
 
 test('a successful write reports its bytes over the cap, for a memory, a charter and the missions', async () => {
-  const { run, done } = setup('- a');
+  const { run, done } = setup('');
   try {
     assert.equal(await run({ action: 'write', project: 'harness', part: 'memory', text: '- ação' }), `Wrote harness memory: 8/${MEMORY_BYTES} B.`);
     const charter = charterOf({ name: 'Forja', repos: ['pi-*'] }, '# h');

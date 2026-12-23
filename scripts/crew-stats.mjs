@@ -7,14 +7,16 @@
 
 
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readTail } from '../src/file-tail.ts';
 
 const USAGE = 'usage: crew-stats.mjs <profileDir> [sinceISO] [untilISO] [--metrics] [--wakes <file>] [--compare <baseline.json>]';
 const UNAVAILABLE = 'unavailable';
 const DAY_MS = 86_400_000;
 const REREAD_WINDOW_MS = DAY_MS;
+const LEDGER_ORDER_SLACK_MS = 3_600_000;
 const BRASILIA_OFFSET_MS = 3 * 3_600_000;
 const QUOTA_ERROR = /usage limit|insufficient_credits|\b429\b|credit balance|rate.?limit|quota|billing/i;
 const PROJECT_PREFIX = /^(?:.*?\/)?(?=(?:src|test|scripts|apps|packages)\/)/;
@@ -81,6 +83,14 @@ function readJson(path) {
 
 function readLines(path) {
   try { return readFileSync(path, 'utf8').split('\n').filter(Boolean); } catch { return undefined; }
+}
+
+function ledgerLinesSince(profileDir, sinceMs) {
+  const file = join(profileDir, 'usage.jsonl');
+  for (let bytes = 16 << 20; ; bytes *= 2) {
+    const lines = readTail(file, bytes).split('\n').filter(Boolean);
+    if (bytes >= statSync(file).size || Date.parse(parseJson(lines[0])?.date) < sinceMs - LEDGER_ORDER_SLACK_MS) return lines;
+  }
 }
 
 function parseJson(line) {
@@ -212,7 +222,7 @@ function managerMetrics(profileDir, sinceMs, untilMs) {
 }
 
 export function crewMetrics(profileDir, sinceMs = 0, untilMs = Infinity, options = {}) {
-  const usage = readLines(join(profileDir, 'usage.jsonl'));
+  const usage = existsSync(join(profileDir, 'usage.jsonl')) ? ledgerLinesSince(profileDir, sinceMs) : undefined;
   return {
     ...(usage ? crewStats(usage, sinceMs, untilMs) : { opusMain: UNAVAILABLE, total: UNAVAILABLE, rows: UNAVAILABLE }),
     workers: workerMetrics(profileDir, sinceMs, untilMs),
@@ -276,7 +286,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       console.log(JSON.stringify(options.metrics ? { metrics, compare } : { compare }, null, 2));
     }
   } else {
-    const lines = readFileSync(join(profileDir, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean);
-    console.log(JSON.stringify(crewStats(lines, since, until), null, 2));
+    console.log(JSON.stringify(crewStats(ledgerLinesSince(profileDir, since), since, until), null, 2));
   }
 }

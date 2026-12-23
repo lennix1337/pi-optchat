@@ -190,7 +190,7 @@ try {
 
   for (let r = 0; r < 50; r++) {
     renderStatus({ profile: 'bench', model: 'fixture/model', memory, operationalFile: join(dir, 'operational-state.json') });
-    readHomeWork(dir, ['job-1 · npm test'], Date.now(), ['worker-1']);
+    readHomeWork(dir, [{ id: 'job-1', started: Date.now(), shell: true }, { id: 'worker-1', started: Date.now() }], Date.now());
   }
   const afterStatus = sample('after 50 status+Home');
 

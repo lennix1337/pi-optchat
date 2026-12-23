@@ -10,6 +10,7 @@ import { patrolBashRefusal } from './patrol.ts';
  *
  * | tool class                                   | person | routine/read | routine/act | unattended |
  * | read (files, memory, evidence, status)       |   yes  |     yes      |     yes     |     yes    |
+ * | specialist_memory with append or edits       |   yes  |      no      |     no      |     no     |
  * | pass (tell_parent, bot_handoff, hand_off)    |   yes  |     yes      |     yes     |     yes    |
  * | bash                                         |   yes  |  reads only  |  reads only |  reads only|
  * | internal write (commitments, state, memory)  |   yes  |      no      |  in scope   |     no     |
@@ -84,7 +85,7 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
 
 type ToolClass = 'read' | 'pass' | 'bash' | 'delegate' | 'external' | 'internal-write' | 'path-write';
 const CLASSES: Record<ToolClass, readonly string[]> = {
-  read: ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'search', 'specialist_memory', 'project_evidence', 'context_metrics', 'heap_report', 'catchup_report', 'shell_status', 'tool_inventory', 'ripwire', 'date', 'predictions', 'skills_on_disk', 'lsp',
+  read: ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'search', 'specialist_memory', 'project_evidence', 'context_metrics', 'heap_report', 'catchup_report', 'shell_status', 'tool_inventory', 'ripwire', 'date', 'skills_on_disk', 'lsp',
     'web_search', 'source_check', 'fetch_content', 'get_search_content'],
   pass: ['tell_parent', 'tell_peer', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
   bash: ['bash'],
@@ -101,6 +102,7 @@ const deny = (ctx: RunContext, why: string): Verdict => ({ allow: false, reason:
 const OK: Verdict = { allow: true };
 
 const pathOf = (input: unknown) => input && typeof input === 'object' && 'path' in input && typeof input.path === 'string' ? input.path : undefined;
+const writesMemory = (input: unknown) => !!input && typeof input === 'object' && ('append' in input || 'edits' in input);
 const underScope = (path: string, scopes: readonly string[]) => scopes.some(scope => {
   if (!scope.startsWith('path:')) return false;
   const root = resolve(scope.slice(5)), target = resolve(path);
@@ -116,6 +118,7 @@ export function toolVerdict(ctx: RunContext, tool: string, input?: unknown, agen
   if (ctx.kind === 'person') return agentAllows && !agentAllows(tool) ? deny(ctx, `${tool} is not among this agent's tools.`) : OK;
   const cls = CLASS_OF.get(tool);
   if (!cls) return deny(ctx, `${tool} is not in the policy table, so it is not assumed to be read-only.`);
+  if (tool === 'specialist_memory' && writesMemory(input)) return deny(ctx, 'only a run that acts for a person writes the memory; here you read it. Put what the next job should know in your report.');
   if (cls === 'read' || cls === 'pass') return OK;
   if (cls === 'bash') {
     const command = input && typeof input === 'object' && 'command' in input && typeof input.command === 'string' ? input.command : undefined;
