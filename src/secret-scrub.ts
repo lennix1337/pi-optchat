@@ -5,7 +5,7 @@
 
 
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-const URL_AUTH_RE = /(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi;
+const URL_AUTH_RE = /(\b[a-z][a-z0-9+.-]{1,20}:\/\/)([^:@\s/]*):([^@\s/]+)@/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const SLACK_RE = /\b(?:xox[bpars]-[0-9A-Za-z-]{10,}|xapp-\d-[A-Za-z0-9-]{10,})\b/g;
 const GITHUB_RE = /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
@@ -13,6 +13,7 @@ const SENTRY_RE = /\bsntry[su]_[A-Za-z0-9+/=_-]{20,}/g;
 const AWS_RE = /\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b/g;
 const GOOGLE_API_RE = /\bAIza[0-9A-Za-z_-]{35,}\b/g;
 const SK_KEY_RE = /\b(?:sk-(?:proj-|svcacct-|admin-|ant-api\d+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,})\b/g;
+const PAYMENT_RE = /\$?\baact_[\w:$=+/-]{20,}|\bwhsec_[A-Za-z0-9+/=]{20,}|\bre_(?=\w*\d)(?=\w*[A-Z])[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}/g;
 const BEARER_RE = /(\bBearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})/gi;
 const BASIC_RE = /(\bBasic[ \t]+)([A-Za-z0-9+/=]{16,})/g;
 const ENV_LINE_RE = /^([ \t]*(?:(?:\d+[:|]|[-*])[ \t]*)?(?:export[ \t]+)?)([A-Z][A-Z0-9_]{2,})([ \t]*=[ \t]*)(.+)$/gm;
@@ -123,6 +124,7 @@ export function scrubSecrets(text: string): string {
   if (out.includes('sk-') || out.includes('sk_') || out.includes('rk_')) {
     out = out.replace(SK_KEY_RE, token => isLikelySkKey(token) ? '[segredo:api_key]' : token);
   }
+  if (/aact_|whsec_|\bre_/.test(out)) out = out.replace(PAYMENT_RE, '[segredo:api_key]');
   if (/bearer/i.test(out)) {
     out = out.replace(BEARER_RE, (full, prefix: string, token: string) =>
       token.startsWith('[segredo:') ? full : `${prefix}[segredo:bearer]`);

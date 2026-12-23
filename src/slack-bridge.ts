@@ -349,6 +349,8 @@ export class SlackBridge {
   private handed = '';
   /** An order whose turn died in a wake that goes on: he is told, unless something resumes it. */
   private stalled: Origin | undefined;
+  /** What he wrote in a channel while the run works for another order: the next slack_send to that channel answers it, where he wrote it. */
+  private aside: Origin | undefined;
   /** The latest assistant message ended in an error. */
   private broke = false;
   private readonly threads = new Map<string, Origin>();
@@ -456,7 +458,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.takeOrder(); this.handed = ''; this.orders = { jobs: {}, cards: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
+    this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
   }
@@ -976,8 +978,7 @@ export class SlackBridge {
   }
 
   /** A post that is not an answer of Jarvis to the operator, so no answer count and no daily summary sees it. */
-  private async machinePost(text: string, threadTs: string | null, channel: string | null, persona?: Face): Promise<{ ts: string; channel?: string }> {
-    const owner = this.owner();
+  private async machinePost(text: string, threadTs: string | null, channel: string | null, persona?: Face, owner = this.owner()): Promise<{ ts: string; channel?: string }> {
     if (!owner) throw new Error('No active profile.');
     return await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...(persona ? { persona } : {}) }) as { ts: string; channel?: string };
   }
@@ -998,7 +999,7 @@ export class SlackBridge {
     const persona = talk === 'note' || talk === 'report' ? { name, ...(icon ? { icon } : {}) } : undefined;
     const post = jobPost(run, talk, text, name), end = talk !== 'report' ? undefined : run.state === 'completed' ? DONE : FAILED;
     this.talking = this.talking.then(async () => {
-      const { ts, thread, channel: id } = await this.inTopic(owner.dir, `${JOB_TOPIC}${run.id}`, channel, open => this.machinePost(post, open, channel, persona));
+      const { ts, thread, channel: id } = await this.inTopic(owner.dir, `${JOB_TOPIC}${run.id}`, channel, open => this.machinePost(post, open, channel, persona, owner));
       if (id && (end || talk === 'tell' && thread !== ts)) for (const mark of [DONE, FAILED]) await this.react(owner, id, thread, mark, mark !== end);
     }).catch(error => {
       if (refused(error)) { if (this.refusedChannels.has(channel)) return; this.refusedChannels.add(channel); }
@@ -1108,7 +1109,11 @@ export class SlackBridge {
     if (this.card && this.card.order.ts! < (origin.ts ?? '')) this.dropWaiting();
     this.follow(origin);
     if (this.card?.order === origin) { this.card.live = true; this.showCard(); if (!this.workTimer) this.scheduleWork(); }
-    if (this.answering?.opensRun) return;
+    const { answering } = this;
+    if (answering && (answering.opensRun || this.slackStarted && origin.channel)) {
+      if (origin.channel && (!origin.thread || origin.thread !== answering.thread || origin.channel !== answering.channel)) this.aside = origin;
+      return;
+    }
     this.answering = origin; this.taskOrigin = this.slackStarted = origin;
     this.sentToOrigin = '';
   }
@@ -1133,7 +1138,7 @@ export class SlackBridge {
     const bound = named.flatMap(({ id, linked }): Origin[] => { const job = linked ? this.job(id!) : undefined; return job ? [job.order] : []; });
     const [first] = bound, foreign = bound.length < named.length;
     if (slackRun) {
-      if (foreign || bound.some(o => o.channel !== slackRun.channel || o.thread !== slackRun.thread)) this.answering = this.claimed = { thread: null, channel: null };
+      if (slackRun.channel === null && (foreign || bound.some(o => o.channel !== null || o.thread !== slackRun.thread))) this.answering = this.claimed = { thread: null, channel: null };
       return;
     }
     if (!first) {
@@ -1249,7 +1254,7 @@ export class SlackBridge {
   }
 
   private progressThread(channel: string | null): string | null {
-    const origin = this.answering;
+    const origin = this.aside?.channel === channel ? this.aside : this.answering;
     if (!origin || origin.channel !== channel) return null;
     if (origin.thread || !origin.ts || channel !== null && !origin.id) return origin.thread;
     origin.threaded = true;
@@ -1372,7 +1377,7 @@ export class SlackBridge {
     const { handed, whatsapp } = this, order = this.takeOrder(), { answering, delivered, spoken } = order, ready = order.replied === delivered ? '' : order.replied, waking = this.waking || wake, machineOnly = this.machineOnly === true;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.machineOnly = undefined; this.continuationOnly = undefined;
-    this.waking = false; this.whatsapp = false; this.handed = '';
+    this.waking = false; this.whatsapp = false; this.handed = ''; this.aside = undefined;
     this.running = false;
     clearTimeout(this.workTimer); this.workTimer = undefined;
     const steps = this.work?.steps ?? 0, work = this.work, owner = this.owner();
@@ -1567,16 +1572,17 @@ export class SlackBridge {
    */
   async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
     const named = channel ?? this.workChannel(topic), to = named === 'dm' ? null : named;
-    const opts = { broadcast: true as const, ...(choices ? { choices } : {}) };
+    const opts = { broadcast: true as const, ...(choices ? { choices } : {}) }, aside = this.aside?.channel === to ? this.aside : undefined;
     let posted = to;
     let thread: string;
-    try { ({ thread } = await this.post(text, to, topic, opts)); }
+    try { ({ thread } = await this.post(text, to, aside ? undefined : topic, opts)); }
     catch (error) {
       if (to === null || !(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) throw error;
       posted = null;
       ({ thread } = await this.post(`*#${to}* (esse canal não está configurado, então veio para cá)\n${text}`, null, topic, opts));
     }
-    if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; await this.settle(this.takeEnds(), true); }
+    if (aside) { if (this.aside === aside) this.aside = undefined; }
+    else if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; await this.settle(this.takeEnds(), true); }
     for (const path of files) await this.attach(path, thread, posted);
     return { channel: posted };
   }
@@ -1594,7 +1600,8 @@ export class SlackBridge {
   }
 
   private workChannel(topic?: string): string | null {
-    if (this.answering) return this.answering.channel;
+    const order = this.aside ?? this.answering;
+    if (order) return order.channel;
     const areas = areasOf(this.owner());
     return ((topic ? areaOfRepo(areas, topic) : undefined) ?? areaOfWork(areas, ...this.touched))?.channel ?? null;
   }
@@ -1686,7 +1693,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   });
 
   pi.on('model_select', event => { model = named(event.model); selected = event.model; bridge.modelSelected(); });
-  pi.on('session_shutdown', () => { unsubInvalidated?.(); unsubInvalidated = undefined; if (ownsLogin) remoteLogin.stop(); bridge.stop(); });
+  pi.on('session_shutdown', () => { unsubInvalidated?.(); unsubInvalidated = undefined; if (ownsLogin) remoteLogin.stop(); bridge.stop(); warn = () => {}; });
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);
     if (text !== undefined) bridge.sawUserMessage(text, message);

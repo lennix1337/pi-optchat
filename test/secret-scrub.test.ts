@@ -28,6 +28,11 @@ test('scrubSecrets masks all supported secret formats with [segredo:tipo] and is
     ['env line', 'DATABASE_SECRET=my_super_secret_db_pass_9911', /DATABASE_SECRET=\[segredo:env\]/],
     ['export env', 'export SENTRY_AUTH_TOKEN="sntrys_AbCdEf1234567890"', /export SENTRY_AUTH_TOKEN=\[segredo:env\]/],
     ['url auth', 'https://deploy:s3cr3tP4ssw0rd@registry.example.com/pkg', /https:\/\/\[segredo:url_auth\]@registry\.example\.com\/pkg/],
+    ['database url', 'DATABASE_URL=postgresql://app:s3cr3tP4ssw0rd@db.example.com:5432/loja', /=postgresql:\/\/\[segredo:url_auth\]@db\.example\.com:5432\/loja$/],
+    ['redis url', 'redis://:s3cr3tP4ssw0rd@cache:6379/0', /^redis:\/\/\[segredo:url_auth\]@cache:6379\/0$/],
+    ['asaas', 'usa $aa' + 'ct_prod_000MzkwODA2MWY2OGM3MWRlMDU2NWM3::$aach_1234 aqui', /^usa \[segredo:api_key\] aqui$/],
+    ['webhook', 'wh' + 'sec_1234567890abcdefABCDEF1234567890', /^\[segredo:api_key\]$/],
+    ['resend', 'r' + 'e_123Abc45_9xYz8wVu7tSr6qPo5nMl', /^\[segredo:api_key\]$/],
     ['private key', '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', /\[segredo:private_key\]/],
     ['high entropy', 'key is 9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA end', /key is \[segredo:entropy\] end/],
   ];
@@ -50,6 +55,7 @@ test('scrubSecrets preserves paths, 40-hex commit hashes, UUIDs, PR IDs, and cre
     'https://github.com/jonaslsaa/pi-optchat/pull/288?w=1&tab=files',
     'PWD=/home/user/pi-optchat\nNODE_ENV=production\nPORT=3000\nSSL_KEY_PATH=/etc/ssl/key.pem\nMAX_TOKENS=4096',
     'package sk-configuration-manager-service loaded',
+    'postgres://localhost:5432/loja e re_export_all_the_things em src/re_render_everything_twice.ts',
   ];
 
   for (const sample of safeInputs) {
