@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ModelChoice } from './compactor.ts';
@@ -209,11 +208,6 @@ If that wake left something open or unconfirmed (a CI run still running, a PR no
 export const DELIVERY_RULE = 'Choose useful work within the operator’s instructions, and verify any change before reporting it.';
 
 
-/** The council script path is substituted into configured wake instructions. */
-export const COUNCIL_SCRIPT = fileURLToPath(new URL('../scripts/council.mjs', import.meta.url));
-
-export const BRAINSTORM_NOTE = 'Consider alternative work and choose based on evidence, impact, and the operator’s priorities.';
-
 /** Default notice when the radar has not moved since the last wake. */
 export const NEW_WORK_NOTE = 'The radar is unchanged since the last wake: nothing pending moved.';
 
@@ -221,7 +215,7 @@ export const NEW_WORK_NOTE = 'The radar is unchanged since the last wake: nothin
 export const WAKE_SILENCE = 'This call is a turn, not a compaction. Do not repeat questions already waiting on the operator.';
 
 /** The whole text of a woken turn: the wake text from wakeText(), the previous wake to close first (when there is one), and the report language. */
-export interface HeartbeatInstructions { delivery?: string; brainstorm?: string; newWork?: string; silence?: string }
+export interface HeartbeatInstructions { delivery?: string; newWork?: string; silence?: string }
 
 export function wakeTurn(wake: string, previous?: WakeRecord, unchanged = false, instructions: HeartbeatInstructions = {}) {
   return [wake, ...previous ? [previousWakeNote(previous)] : [], ...unchanged ? [instructions.newWork ?? NEW_WORK_NOTE] : [],
@@ -250,7 +244,6 @@ Read the backlog to inspect other open items before choosing, within the limits 
   return `${backlog ? `${intro}\n${backlog}\n${opening}` : `${intro} ${opening}`}${radar ? `\n${RADAR_NOTE}\n${radar}\n` : ''}${obligationsBlock ? `\n${obligationsBlock}\n` : ''}${nightShift ? `\n${nightShift}\n` : ''}${ideas ? `\n${ideas}\n` : ''}
 A question you left for the operator does not wait on them when their earlier words already answer it: a broad order ("merge all the PRs", "fix everything") covers fixing whatever blocks it, within the limits below. Answer it from the view and do the work; ask only what no earlier word of theirs settles.
 Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers, including recent outcomes and new information. Explicit current operator priorities prevail; list order, a queued item, the cheap suggestion or category rotation do not decide the result. Choose one useful, feasible delivery and state why it wins now, its user-visible result and acceptance evidence before tools. Tests validate that delivery, not a default agenda. Stop at acceptance. ${instructions.delivery ?? DELIVERY_RULE}
-${(instructions.brainstorm ?? BRAINSTORM_NOTE).replaceAll('{{councilScript}}', COUNCIL_SCRIPT)}
 The operator's jobs for idle time (candidates, not a priority order):
 ${list(plan.jobs)}
 Allowed, unattended:
@@ -278,7 +271,6 @@ export function signalWakeText(idleMinutes: number, plan: HeartbeatPlan, note: s
   return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. Project signals woke you (no model check ran): the projects below moved since the last wake.
 ${note}${obligationsBlock}
 Settle each signal first, with the evidence you read from its project now, not from the line alone. A signal that needs the operator waits for him: do not guess it and do not report it again. When settling them left no commit or PR, the wake is not done: ${instructions.delivery ?? DELIVERY_RULE}
-${(instructions.brainstorm ?? BRAINSTORM_NOTE).replaceAll('{{councilScript}}', COUNCIL_SCRIPT)}
 Allowed, unattended:
 ${list(plan.allowed)}
 Never, unless the operator already asked for exactly that:
