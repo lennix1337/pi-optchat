@@ -17,12 +17,12 @@ test('a package committed after the session loaded its code is a problem naming 
   assert.match(result.problem!, /pi-optchat \(commit 20\/11 20:51\)/);
   assert.match(result.problem!, /carregou às 20\/11 19:00/);
   assert.doesNotMatch(result.problem!, /pi-gitwatch|not-git/);
-  assert.equal(mergedCode, 'pi-optchat', 'what the idle restart reads');
+  assert.equal(mergedCode(), 'pi-optchat', 'what the idle restart reads');
 });
 
 test('code loaded after the newest commit, or no repositories, is fine', async () => {
   assert.equal((await loadedCodeProbe(() => ['/p/a'], LOADED, () => sec('2026-11-20T22:00:00Z'), offline).check() as { ok: boolean }).ok, true);
-  assert.equal(mergedCode, undefined);
+  assert.equal(mergedCode(), undefined);
   assert.equal((await loadedCodeProbe(() => [], LOADED, () => undefined, offline).check() as { ok: boolean }).ok, true);
 });
 

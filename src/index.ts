@@ -590,7 +590,7 @@ export default function optchat(host: ExtensionAPI) {
       try {
         const busy = stopping || !active || !ctx.isIdle() || working || reports.length > 0 || !!importing || pendingImport(active.dir) !== undefined || active.children.active
           || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0 || !!approvals?.pendingFor(active.sessionId).length;
-        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy, merged: mergedCode });
+        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy, merged: mergedCode() });
         if (reason) { ctx.ui.notify(reason, 'warning'); slack.stop(); ctx.shutdown(); return; }
         rotateSessionWhenIdle(ctx);
       } catch (error) { console.error(`OptChat session rotation skipped: ${error instanceof Error ? error.message : String(error)}`); }
