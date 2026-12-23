@@ -128,7 +128,7 @@ test('the recap lists what was sent since the last message, keeps the links and 
     logSent(f.dir, null, PR(9, '\u{1F195} PR aberto'), NOW - 2 * HOUR);
     logSent(f.dir, null, PR(9, '\u2705 CI verde'), NOW - HOUR);
     logSent(f.dir, 'dentai', PR(10, '\u{1F7E3} Mergeado'), NOW - 30 * 60_000);
-    recordRun(f.dir, { start: NOW - 150 * 60_000, end: NOW - 90 * 60_000, about: 'x', origin: 'slack', steps: 3 });
+    recordRun(f.dir, { start: NOW - 150 * 60_000, end: NOW - 90 * 60_000, origin: 'slack', steps: 3 });
     const text = awayRecap(f.dir, NOW);
     assert.match(text, /^\*Desde sua última mensagem\* \u00b7 01\/11 12:00 \(há 3h00\)/, 'times in Brasília');
     assert.match(text, /1 trabalho \u00b7 1h00 trabalhando \u00b7 2 avisos enviados/, 'the PR that opened and went green counts once');

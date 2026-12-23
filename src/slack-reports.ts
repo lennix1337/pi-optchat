@@ -68,6 +68,19 @@ type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MER
 export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number };
 
 const VERDICT = new Set(['SUCCESS', 'FAILURE', 'ERROR']);
+/** The CI state of a PR whose failed checks never ran a step: GitHub refused to start them (no Actions minutes, a spending limit), so nothing failed. */
+export const CI_NOT_RUN = 'NOT_RUN';
+const STEPS_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{conclusion steps(first:1){totalCount}}}}}}}}}}}`;
+const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+type Check = { __typename?: string; conclusion?: string | null; steps?: { totalCount?: number } };
+async function neverRan(gh: Gh, pr: PrNode): Promise<boolean> {
+  const [owner, name] = pr.repository.nameWithOwner.split('/');
+  try {
+    const out = JSON.parse(await gh(['api', 'graphql', '-f', `query=${STEPS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]));
+    const checks: Check[] = out.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes, failed = checks.filter(check => !PASSED.has(check.conclusion ?? ''));
+    return failed.length > 0 && failed.every(check => check.__typename === 'CheckRun' && !!check.conclusion && check.steps?.totalCount === 0);
+  } catch { return false; }
+}
 /**
  * The next record of a PR: `since` survives while its state and CI hold; `flips` counts changes of CI verdict, so
  * green, pending, red is one flip (the pending run in between does not hide it).
@@ -169,7 +182,8 @@ export class PrWatch {
       const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
       if (!channel || prs === 'off') continue;
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
-      const ci = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
+      const state = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
+      const ci = pr.state === 'OPEN' && state === 'FAILURE' && await neverRan(this.gh, pr) ? CI_NOT_RUN : state;
       const sig = `${pr.state}:${ci}`;
       const change = known && prChange(known[key]?.sig, { state: pr.state, ci, createdAt: Date.parse(pr.createdAt) }, now);
       next[key] = { sig, seen: now, title: one(pr.title, 120), url: pr.url, channel, ...nextSeen(known?.[key], sig, now), ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}) };

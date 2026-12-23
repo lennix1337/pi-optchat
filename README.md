@@ -621,6 +621,7 @@ Orders up to: 1840
 Scope: /srv/shop
 Numbers: `node /srv/shop/numbers.mjs`
 Brief: `node /srv/shop/numbers.mjs --short`
+Home: `node /srv/shop/numbers.mjs --home`
 
 ## Standing orders
 - At most $10 a day on ads (#1702)
@@ -629,12 +630,14 @@ Brief: `node /srv/shop/numbers.mjs --short`
 - [ ] Shorten the checkout; done when the live form asks for two fields
 
 ## Results
-- 22/12 12:05 page live, 13 carts before; read again on 23/12
+- 22/12 12:05 The page is live — https://shop.example, 13 carts before; read again on 23/12
 ```
 
 The wake reads the goal, the output of the read-only `Numbers:` command, your standing orders, your open grants for `Scope`, the last results and the next tasks. It takes the first open task to its live result, writes one line under `Results`, and goes on to the next; with fewer than three open it adds tasks from what the numbers show. A new result line counts as a delivery, with or without a commit; an old one updated does not. `Numbers:` runs in the same bash as the agent's `bash` tool. `Orders up to` says which messages of yours are already in the list, so a limit you set on one task long ago does not come back from memory as a rule.
 
 `Brief:` prints the same for you. The Slack command `vendas`, or a short question such as `como estamos de vendas?` or `teve alguma compra?`, answers with its output at once, without a model turn and also while the agent works; a message that asks for work still goes to the agent.
+
+`Home:` prints the card at the top of the Slack App Home, as JSON, read every few minutes: `{"card": {"title": "Today", "figures": [{"value": "3", "label": "sales", "tone": "good"}], "rows": [{"name": "Shop", "detail": "3 sales", "value": "$0.21/visit", "note": "under the limit"}], "foot": "…"}, "caption": "…", "down": ["…"], "up": "1 shop"}`. A `tone` is `good`, `warn` or `bad`; `rows` may be empty; the fields after `card` are optional Slack mrkdwn. When the command fails, the Home says the numbers were not read. It keeps being read after `Until`. The Home shows a result of today up to its ` — `, so put what changed for you first and the evidence after.
 
 ## How it follows the recipe
 

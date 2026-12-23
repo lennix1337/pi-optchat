@@ -8,8 +8,7 @@ import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
-import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
-import { homeShell, workerHome } from './home-dashboard.ts';
+import { NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
 import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -1108,21 +1107,15 @@ export default function optchat(host: ExtensionAPI) {
     return active.memory;
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
 
       items: () => {
         const a = active;
         if (!a || !inPhase('open', 'import-paused')) return NO_WORK;
-        const now = Date.now();
         const runs = a.children.ids.flatMap(id => a.children.live(id)?.info ?? []).filter(r => r.state === 'running');
-        const jobs = runningShells(shells);
-        const agents = runs.map(r => runningItem(`subagente ${r.id} \u00b7 ${oneLine(r.task)}`, r.started, now));
-        const workers = runs.map(r => ({ id: r.id, kind: r.kind ?? 'subagente', model: r.model, started: r.started, ...workerHome(r.task, r.cwd) }));
-        const homeJobs = jobs.map(job => homeShell(job, now));
-        workers.push(...homeJobs.map(job => job.worker));
-        return { ...readHomeWork(a.dir, homeJobs.map(job => job.job), now, agents), workers };
+        return readHomeWork(a.dir, [...runs.map(r => ({ id: r.id, started: r.started, repo: repoOf(r.cwd) })), ...runningShells(shells).map(({ id, started }) => ({ id, started, shell: true as const }))], Date.now());
       } });
 
   /** Shows on Slack what the Revisor said in a command's output: in the job of the worker that ran it (`agent`), else of the one whose worktree it ran in. */
@@ -1137,11 +1130,7 @@ export default function optchat(host: ExtensionAPI) {
     if (event.toolName === 'bash' || event.toolName === 'powershell') showReview(textContent(event.content, false), { command: String(event.input.command ?? ''), cwd: ctx.cwd });
   });
 
-  slack.setWaiting(() => {
-    if (!active) return [];
-    const approvals$ = approvals?.pendingFor(active.sessionId) ?? [];
-    return [...approvals$.map(p => `Aprovação pendente: ${p.summary}`), ...stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir))];
-  });
+  slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
