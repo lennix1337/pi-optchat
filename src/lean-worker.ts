@@ -3,7 +3,7 @@ import type { WorkerKind } from './crew.ts';
 
 
 
-const BASE = ['bash', 'read', 'edit', 'write', 'output_read', 'shell_start', 'shell_status', 'tell_parent', 'tell_peer', 'specialist_memory'];
+const BASE = ['bash', 'read', 'edit', 'write', 'output_read', 'shell_start', 'shell_status', 'tell_parent', 'specialist_memory'];
 const CODE = [...BASE, 'shell_stop', 'operation_state', 'project_checks', 'project_evidence', 'zoom', 'ripwire'];
 const WEB = ['web_enable', 'web_search', 'source_check', 'fetch_content', 'get_search_content'];
 const HARD = [...CODE, 'lsp', 'codemode', ...WEB];

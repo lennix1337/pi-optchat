@@ -128,7 +128,7 @@ test('patrol bash: reads pass; writes, redirections, substitutions and unknown p
 });
 
 test('a patrol worker has no edit, write or spawn tool', () => {
-  for (const tool of ['edit', 'write', 'shell_start', 'spawn', 'tell', 'tell_parent', 'tell_peer']) assert.ok(!PATROL_TOOLS.includes(tool), tool);
+  for (const tool of ['edit', 'write', 'shell_start', 'spawn', 'tell', 'tell_parent']) assert.ok(!PATROL_TOOLS.includes(tool), tool);
   assert.ok(PATROL_TOOLS.includes('commitments') && PATROL_TOOLS.includes('bash') && PATROL_TOOLS.includes('read'));
 });
 
