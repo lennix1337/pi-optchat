@@ -49,12 +49,12 @@ O Jarvis precisa fazer a escolha abaixo e pediu o seu voto. Ela gasta dinheiro o
 
 ${facts}
 `;
-const FORM = 'Escreva para ele em português, em até 90 palavras, sem cumprimento, lista ou título. Comece com "Voto: X", com a letra da opção.';
+const FORM = 'Escreva para ele em português, em até 90 palavras, sem cumprimento, lista ou título.';
 
 /** A counsellor's first turn: who it is and the facts. It never holds the leaning or the other's vote, so the two votes are independent. */
 export const votePrompt = (charter: string, facts: string) => `${about(charter, facts)}
 Antes de votar, confira o plano inteiro, não só a diferença entre as opções: o erro mais caro costuma estar no que todas dão como certo.
-${FORM} Depois diga o motivo: o fato que mais pesa e onde o dinheiro ou a chance se perde. Vote na melhor da lista, mesmo que queira um ajuste nela. Letra nova só quando todas repetem o mesmo erro: diga qual é e o que fazer.`;
+${FORM} Comece com "Voto: X", com a letra da opção. Depois diga o motivo: o fato que mais pesa e onde o dinheiro ou a chance se perde. Vote na melhor da lista, mesmo que queira um ajuste nela. Letra nova só quando todas repetem o mesmo erro: escreva "Voto: D, nenhuma destas.", com a letra seguinte à última, e diga qual é o erro e o que fazer.`;
 
 /** The second and last turn, only when the letters differ: the other's words, and keep or change. */
 export const answerPrompt = (charter: string, facts: string, own: string, other: { name: string; text: string }) => `${about(charter, facts)}
@@ -62,7 +62,7 @@ Você disse: ${own}
 
 ${other.name} votou diferente: ${other.text}
 
-${FORM} Repita a sua letra se mantém o voto, ou troque. Responda ao ponto mais forte de ${other.name} e diga o que ele muda, ou por que não muda. Não troque para agradar.`;
+${FORM} Comece com "Mantenho o voto: X." ou "Mudo o voto: X.", com a letra. Responda ao ponto mais forte de ${other.name} e diga o que ele muda, ou por que não muda. Não troque para agradar.`;
 
 /** The votes: everyone at the same time, then one answer each when they differ. `said` gets each turn as it arrives. */
 export async function holdCouncil(members: readonly Counsellor[], facts: string, said: (name: string, text: string) => void): Promise<Vote[]> {
@@ -107,7 +107,7 @@ export function askAdvisor(args: string[], options: { command?: string; timeoutM
 /** What Jarvis reads: every turn whole, one per line, then the exact command that records the decision. */
 export function councilReport(votes: readonly Vote[], next: string): string {
   const lines = votes.flatMap(({ name, said, error }) => error ? [`${name} não respondeu: ${error}`] : said.map((text, i) => `${name}${i ? ', depois de ler o outro voto' : ''}: ${text.trim().replace(/\s*\n\s*/g, ' ')}`));
-  return [...lines, `decida (nenhum voto obriga) e rode, com a decisão e o motivo em português no stdin: ${next}`].join('\n');
+  return [...lines, `decida (nenhum voto obriga) e rode, com a decisão e o motivo no stdin, em português, ditos a quem votou, em até 90 palavras e sem lista: ${next}`].join('\n');
 }
 
 /** The decision's post: Jarvis's words under the letter he takes and the one he leaned to before the votes. */

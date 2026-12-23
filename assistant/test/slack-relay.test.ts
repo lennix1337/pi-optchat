@@ -204,6 +204,7 @@ test('slack text leaves fenced and inline code untouched', () => {
   const fenced = 'antes **negrito**\n```\n**nao** ~~risca~~ [x](https://x.test) | a | b |\n| --- | --- |\n# titulo\n```\ndepois **negrito**';
   assert.equal(slackText(fenced), 'antes *negrito*\n```\n**nao** ~~risca~~ [x](https://x.test) | a | b |\n| --- | --- |\n# titulo\n```\ndepois *negrito*');
   assert.equal(slackText('use `**x**` e `[a](https://x.test)` mas **y**'), 'use `**x**` e `[a](https://x.test)` mas *y*');
+  assert.equal(slackText('- **Gate em `a**b`: vermelho.**'), '- *Gate em `a**b`: vermelho.*');
   assert.equal(slackText('```\n**aberto sem fim**'), '```\n**aberto sem fim**');
 });
 

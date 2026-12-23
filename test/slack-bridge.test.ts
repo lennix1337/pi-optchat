@@ -2175,7 +2175,7 @@ test('the words of the Revisor go out once, in the thread of the job, and its PR
     await f.bridge.post('✅ CI verde', 'harness', 'pr:acme/pi-optchat#9');
     assert.deepEqual(posts(f).map(p => { const { text, threadTs, channel, persona } = p as Record<string, unknown>; return [persona, channel, threadTs, text]; }), [
       [undefined, 'harness', null, '*Forja* · código · y\nCorrige a fila.'],
-      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. apaga a fila quando o arquivo some no meio da leitura (`src/a.ts:3`)'],
       [{ name: 'Revisor' }, 'harness', '1.1', '*Passou* (rodada 2 de 3)'],
       [undefined, 'harness', '1.1', '✅ CI verde'],
     ]);
