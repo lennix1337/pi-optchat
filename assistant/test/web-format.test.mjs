@@ -71,6 +71,8 @@ test('formatVoiceError maps every known voice error code without leaking raw Eng
     'consent_requires_human_gesture',
     'not_recording',
     'stop_requires_human_gesture',
+    'no_audio_to_retry',
+    'retry_requires_human_gesture',
     'not_reviewing',
     'confirmation_requires_human_gesture',
     'transcript_invalid',

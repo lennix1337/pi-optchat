@@ -616,3 +616,338 @@ test('web inbox exposes top-of-main #notice with inline Refresh and inline Retry
     rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('centralized 401 handling recovers all secondary views to #login and voice recovers from transient status and transcription failures', async t => {
+  const chromeBinary = findChromeBinary();
+  if (!chromeBinary) {
+    t.skip('No headless Chromium binary available');
+    return;
+  }
+
+  let sessionAuthed = false;
+  let unauthorizedPath = null;
+  let failVoiceStatus = false;
+  let failVoiceTranscribe = false;
+  let voiceStatusCalls = 0;
+  let voiceTranscribeCalls = 0;
+
+  const artifact = {
+    artifactId: 'art-1',
+    artifactVersion: 2,
+    type: 'document',
+    fileName: 'relatorio.md',
+    review: 'not_reviewed',
+    producerId: 'worker:test',
+    provenance: 'fixture://relatorio.md',
+    hash: 'abc123',
+    createdAt: '2026-12-20T12:00:00.000Z',
+  };
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(body));
+    };
+
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(readFileSync(join(webRoot, 'index.html')));
+      return;
+    }
+    if (url.pathname.startsWith('/app/')) {
+      const rel = url.pathname.slice('/app/'.length);
+      const target = resolve(webRoot, 'src', rel);
+      if (target.startsWith(resolve(webRoot, 'src')) && existsSync(target)) {
+        res.writeHead(200, { 'content-type': contentTypeFor(target) });
+        res.end(readFileSync(target));
+        return;
+      }
+      res.writeHead(404); res.end(); return;
+    }
+    if (url.pathname === '/web/session') {
+      if (req.method === 'POST') {
+        const chunks = [];
+        req.on('data', chunk => chunks.push(chunk));
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          if (body.token === 'ok-token') {
+            sessionAuthed = true;
+            return json(200, { profileId: 'recovery-test', csrf: 'csrf-token' });
+          }
+          return json(401, { error: 'invalid_token' });
+        });
+        return;
+      }
+      if (!sessionAuthed) return json(401, { error: 'unauthenticated' });
+      return json(200, { profileId: 'recovery-test', csrf: 'csrf-token' });
+    }
+    if (unauthorizedPath && url.pathname === unauthorizedPath) {
+      return json(401, { error: 'session_expired' });
+    }
+    if (url.pathname === '/web/api/tasks') return json(200, { tasks: [], channels: {}, nextCursor: null });
+    if (url.pathname === '/web/api/events') return json(200, []);
+    if (url.pathname === '/web/api/setup') return json(200, { items: [], capabilities: [] });
+    if (url.pathname === '/web/api/fleet') return json(200, { coordinator: 'local', bots: [] });
+    if (url.pathname === '/web/api/briefing') {
+      return json(200, { kind: 'daily', localDate: '2026-12-23', timeZone: 'America/Sao_Paulo', createdAt: '2026-12-23T10:00:00Z', sources: [], items: [], distractions: 0 });
+    }
+    if (url.pathname === '/web/api/inspection') {
+      return json(200, { learning: null, restored: [], notices: [] });
+    }
+    if (url.pathname === '/web/api/artifacts') {
+      return json(200, { artifacts: [artifact], more: false });
+    }
+    if (url.pathname === '/web/api/artifacts/art-1') {
+      return json(200, { versions: [{ ...artifact, artifactVersion: 1 }, artifact] });
+    }
+    if (url.pathname === '/web/api/artifacts/art-1/versions/2/review') {
+      return json(200, { ok: true });
+    }
+    if (url.pathname === '/web/api/artifacts/art-1/versions/2/preview') {
+      return json(200, { url: 'about:blank' });
+    }
+    if (url.pathname === '/web/api/voice/status') {
+      voiceStatusCalls++;
+      if (failVoiceStatus) return json(503, { error: 'voice_down' });
+      return json(200, { version: 1, state: 'available', languages: ['pt-BR'] });
+    }
+    if (url.pathname === '/web/api/voice/transcribe') {
+      voiceTranscribeCalls++;
+      if (failVoiceTranscribe) return json(503, { error: 'transcribe_timeout' });
+      return json(200, { text: 'Revisar entrega do cliente', language: 'pt-BR', complete: true });
+    }
+    return json(404, { error: 'not_found' });
+  });
+
+  await new Promise(resolvePromise => server.listen(0, '127.0.0.1', resolvePromise));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}/`;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'web-auth-voice-chrome-'));
+  const chrome = spawn(chromeBinary, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let cdp;
+
+  try {
+    const debugPort = await new Promise((resolvePromise, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome: ${stderr}`)), 15_000);
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString();
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match) { clearTimeout(timer); resolvePromise(Number(match[1])); }
+      });
+      chrome.once('exit', code => { clearTimeout(timer); reject(new Error(`Chrome exited ${code}: ${stderr}`)); });
+    });
+    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json());
+    const pageTarget = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        window.__voiceRecordings = 0;
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+        });
+        window.MediaRecorder = class FakeRecorder extends EventTarget {
+          constructor() { super(); this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+          start() { window.__voiceRecordings++; this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: new Blob(['abc'], { type: 'audio/webm' }) }));
+            this.dispatchEvent(new Event('stop'));
+          }
+        };
+        window.AudioContext = class FakeAudioContext {
+          async decodeAudioData() { return { duration: 1 }; }
+          async close() {}
+        };
+        window.OfflineAudioContext = class FakeOfflineAudioContext {
+          createBufferSource() { return { connect() {}, start() {} }; }
+          async startRendering() { return { getChannelData: () => new Float32Array(16000) }; }
+        };
+      `,
+    });
+    await cdp.send('Page.navigate', { url: baseUrl });
+
+    const evalJson = async expression => {
+      const res = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails));
+      return res.result.value;
+    };
+    const waitFor = async (predicateExpr, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await evalJson(predicateExpr)) return;
+        await new Promise(r => setTimeout(r, 40));
+      }
+      throw new Error(`Timed out waiting for: ${predicateExpr}`);
+    };
+    const clickTrusted = async selector => {
+      const box = await evalJson(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return null;
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      assert.ok(box, `Element not found for trusted click: ${selector}`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    };
+    const signIn = async () => {
+      await waitFor('!document.getElementById("login").hidden');
+      await evalJson(`(() => {
+        document.getElementById('token').value = 'ok-token';
+        document.getElementById('login-form').requestSubmit();
+      })()`);
+      await waitFor('!document.getElementById("workspace").hidden && document.getElementById("notice").childElementCount === 0');
+    };
+    const assertSignedOutRecovery = async label => {
+      await waitFor('document.getElementById("workspace").hidden && !document.getElementById("login").hidden');
+      const state = await evalJson(`({
+        workspaceHidden: document.getElementById('workspace').hidden,
+        loginHidden: document.getElementById('login').hidden,
+        activeId: document.activeElement?.id ?? null,
+        noticeText: document.querySelector('#notice .notice-message')?.textContent ?? '',
+      })`);
+      assert.equal(state.workspaceHidden, true, label);
+      assert.equal(state.loginHidden, false, label);
+      assert.equal(state.activeId, 'login-heading', label);
+      assert.equal(state.noticeText, 'Sessão encerrada. Entre novamente.', label);
+    };
+
+    await waitFor('!document.getElementById("login").hidden && document.activeElement?.id === "login-heading"');
+    assert.equal(await evalJson('document.getElementById("notice").textContent'), '');
+
+    await evalJson(`(() => {
+      document.getElementById('token').value = 'wrong-token';
+      document.getElementById('login-form').requestSubmit();
+    })()`);
+    await waitFor('/Não foi possível entrar/.test(document.getElementById("notice").textContent)');
+
+    await signIn();
+    unauthorizedPath = '/web/api/briefing';
+    await clickTrusted('#workspace-nav [data-view="briefing"]');
+    await assertSignedOutRecovery('briefing 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    unauthorizedPath = '/web/api/inspection';
+    await clickTrusted('#workspace-nav [data-view="setup"]');
+    await assertSignedOutRecovery('inspection 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    unauthorizedPath = '/web/api/artifacts';
+    await clickTrusted('#workspace-nav [data-view="artifacts"]');
+    await assertSignedOutRecovery('artifacts list 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    await clickTrusted('#workspace-nav [data-view="artifacts"]');
+    await waitFor('Boolean(document.querySelector(".artifact-versions summary"))');
+    unauthorizedPath = '/web/api/artifacts/art-1';
+    await clickTrusted('.artifact-versions summary');
+    await assertSignedOutRecovery('artifact versions 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    await clickTrusted('#workspace-nav [data-view="artifacts"]');
+    await waitFor('Boolean(document.querySelector(".artifact-card .task-actions button"))');
+    unauthorizedPath = '/web/api/artifacts/art-1/versions/2/review';
+    await evalJson(`Array.from(document.querySelectorAll('.artifact-card button')).find(b => b.textContent === 'Aprovar revisão').click()`);
+    await assertSignedOutRecovery('artifact review 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    await clickTrusted('#workspace-nav [data-view="artifacts"]');
+    await waitFor('Boolean(document.querySelector(".artifact-card .task-actions button"))');
+    unauthorizedPath = '/web/api/artifacts/art-1/versions/2/preview';
+    await evalJson(`Array.from(document.querySelectorAll('.artifact-card button')).find(b => b.textContent === 'Abrir prévia').click()`);
+    await assertSignedOutRecovery('artifact preview 401');
+
+    unauthorizedPath = null;
+    await signIn();
+    unauthorizedPath = '/web/api/voice/status';
+    await clickTrusted('#workspace-nav [data-view="voice"]');
+    await assertSignedOutRecovery('voice status 401');
+
+    unauthorizedPath = null;
+    failVoiceStatus = true;
+    voiceStatusCalls = 0;
+    await signIn();
+    await clickTrusted('#workspace-nav [data-view="voice"]');
+    await waitFor('!document.getElementById("voice-status-recovery").hidden');
+    assert.equal(voiceStatusCalls, 1);
+    assert.equal(await evalJson('document.getElementById("voice-record").disabled'), true);
+    assert.match(await evalJson('document.getElementById("voice-status").textContent'), /Não foi possível verificar o transcritor local/);
+
+    await clickTrusted('#workspace-nav [data-view="tasks"]');
+    await clickTrusted('#workspace-nav [data-view="voice"]');
+    await waitFor('!document.getElementById("voice-status-recovery").hidden');
+    assert.ok(voiceStatusCalls >= 2, `Expected tab re-entry to retry voice status, got ${voiceStatusCalls}`);
+
+    failVoiceStatus = false;
+    await clickTrusted('#voice-status-retry');
+    await waitFor('document.getElementById("voice-status-recovery").hidden && !document.getElementById("voice-record").disabled');
+
+    failVoiceTranscribe = true;
+    voiceTranscribeCalls = 0;
+    await clickTrusted('#voice-record');
+    await waitFor('!document.getElementById("voice-stop").hidden');
+    await clickTrusted('#voice-stop');
+    await waitFor('!document.getElementById("voice-recovery").hidden');
+    assert.equal(voiceTranscribeCalls, 1);
+    assert.equal(await evalJson('window.__voiceRecordings'), 1);
+    assert.equal(await evalJson('document.getElementById("voice-record").disabled'), true);
+    assert.equal(await evalJson('document.getElementById("voice-retry").textContent'), 'Tentar transcrever novamente');
+    assert.equal(await evalJson('document.getElementById("voice-recovery-discard").textContent'), 'Descartar áudio');
+
+    failVoiceTranscribe = false;
+    await clickTrusted('#voice-retry');
+    await waitFor('!document.getElementById("voice-review").hidden');
+    assert.equal(voiceTranscribeCalls, 2);
+    assert.equal(await evalJson('window.__voiceRecordings'), 1, 'retry must not re-record');
+    assert.equal(await evalJson('document.getElementById("voice-transcript").value'), 'Revisar entrega do cliente');
+    assert.equal(await evalJson('document.getElementById("voice-recovery").hidden'), true);
+
+    await clickTrusted('#voice-discard');
+    await waitFor('document.getElementById("voice-review").hidden && !document.getElementById("voice-record").disabled');
+    failVoiceTranscribe = true;
+    await clickTrusted('#voice-record');
+    await waitFor('!document.getElementById("voice-stop").hidden');
+    await clickTrusted('#voice-stop');
+    await waitFor('!document.getElementById("voice-recovery").hidden');
+    await clickTrusted('#voice-recovery-discard');
+    await waitFor('document.getElementById("voice-recovery").hidden && !document.getElementById("voice-record").disabled');
+
+    failVoiceTranscribe = false;
+    unauthorizedPath = '/web/api/voice/transcribe';
+    await clickTrusted('#voice-record');
+    await waitFor('!document.getElementById("voice-stop").hidden');
+    await clickTrusted('#voice-stop');
+    await assertSignedOutRecovery('voice transcribe 401');
+  } finally {
+    cdp?.close();
+    const exited = chrome.exitCode !== null
+      ? Promise.resolve()
+      : new Promise(resolvePromise => {
+          chrome.once('close', () => resolvePromise());
+          setTimeout(resolvePromise, 2000);
+        });
+    chrome.kill('SIGKILL');
+    await exited;
+    await new Promise(resolvePromise => server.close(() => resolvePromise()));
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

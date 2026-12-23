@@ -126,7 +126,7 @@ function showUncertainNotice(reason = pendingReason) {
 class RequestError extends Error {
   constructor(status, body) { super(`request_${status}`); this.status = status; this.body = body; }
 }
-async function request(path, body, { signal } = {}) {
+async function rawRequest(path, body, { signal } = {}) {
   const timeout = AbortSignal.timeout(path === '/web/api/voice/transcribe' ? 150_000 : 8000);
   const options = { credentials: 'same-origin', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
   if (body !== undefined) {
@@ -138,6 +138,17 @@ async function request(path, body, { signal } = {}) {
   const value = await res.json();
   if (!res.ok) throw new RequestError(res.status, value);
   return value;
+}
+async function request(path, body, options) {
+  try {
+    return await rawRequest(path, body, options);
+  } catch (error) {
+    if (error?.status === 401) {
+      signedOut();
+      notice('Sessão encerrada. Entre novamente.');
+    }
+    throw error;
+  }
 }
 function syncFilterDrawer() {
   const drawer = $('#filter-drawer');
@@ -175,9 +186,14 @@ function activateView(view, { focus = true } = {}) {
     if (activeView === 'briefing') startBriefing(request);
     else if (activeView === 'artifacts') startArtifacts(request);
     else if (activeView === 'voice') {
+      const currentState = state;
       void startVoice(request, async ({ text }) => {
         if (uncertain() || mutationPending) throw new Error('panel busy');
         await mutate('/web/api/tasks', { title: text, channelId: 'Voz' });
+      }, {
+        onStatusReady: () => { if (state === currentState) initializedViews.add('voice'); },
+      }).then(ready => {
+        if (ready === false && state === currentState) initializedViews.delete('voice');
       });
     }
   }
@@ -1186,7 +1202,7 @@ $('#more').addEventListener('click', async () => {
   try {
     const page = await request(`/web/api/tasks?limit=100&cursor=${encodeURIComponent(lifecycle.cursor)}`);
     page.tasks.forEach(task => state.upsert(task)); state.seedChannels(page.channels); lifecycle.nextPage(page.nextCursor); render();
-  } catch { notice('Não foi possível carregar a próxima página. Use Atualizar.', refreshAction); }
+  } catch (error) { if (error?.status !== 401) notice('Não foi possível carregar a próxima página. Use Atualizar.', refreshAction); }
 });
 $('#search').addEventListener('input', event => {
   const value = event.target.value;
@@ -1258,7 +1274,7 @@ document.addEventListener('keydown', event => {
     openEvidenceForFocusedCard();
   }
 });
-$('#more-events').addEventListener('click', async () => { try { await events(); render(); } catch { notice('Histórico indisponível. O cursor não avançou. Use Atualizar.', refreshAction); } });
+$('#more-events').addEventListener('click', async () => { try { await events(); render(); } catch (error) { if (error?.status !== 401) notice('Histórico indisponível. O cursor não avançou. Use Atualizar.', refreshAction); } });
 $('#create-form').addEventListener('submit', event => {
   event.preventDefault(); const title = $('#title').value.trim(); const channel = $('#new-channel').value.trim();
   if (title && channel) void mutate('/web/api/tasks', { title, channelId: channel });
@@ -1266,19 +1282,19 @@ $('#create-form').addEventListener('submit', event => {
 $('#login-form').addEventListener('submit', async event => {
   event.preventDefault(); const input = $('#token'); const value = input.value; input.value = '';
   const button = $('#login-form button'); button.disabled = true;
-  try { await start(await request('/web/session', { token: value })); }
+  try { await start(await rawRequest('/web/session', { token: value })); }
   catch { notice('Não foi possível entrar. Confira a chave e o serviço local. Muitas tentativas exigem aguardar um minuto.'); }
   finally { button.disabled = false; }
 });
 $('#logout').addEventListener('click', async () => {
   stopVoice();
   try { await request('/web/session/logout', {}); signedOut(); notice('Sessão encerrada neste navegador.'); }
-  catch { notice('Saída não confirmada. Feche o navegador ou tente sair novamente; a sessão pode continuar ativa.'); }
+  catch (error) { if (error?.status !== 401) notice('Saída não confirmada. Feche o navegador ou tente sair novamente; a sessão pode continuar ativa.'); }
 });
 $('#theme').addEventListener('change', event => {
   const value = event.target.value;
   if (value === 'auto') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = value;
 });
-try { await start(await request('/web/session')); }
+try { await start(await rawRequest('/web/session')); }
 catch (error) { signedOut(); if (error.status !== 401) notice('Serviço local indisponível. Confira se ele foi iniciado por você.'); }

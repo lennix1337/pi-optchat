@@ -82,9 +82,9 @@ async function load() {
     renderBriefing($('#briefing-content'), value);
     $('#briefing-status').textContent = 'Dados guardados; podem estar desatualizados. Nenhuma nova leitura do Google foi feita.';
   } catch (error) {
-    if (current !== generation) return;
+    if (current !== generation || error?.status === 401) return;
     $('#briefing-content').replaceChildren();
-    $('#briefing-status').textContent = error.status === 404 ? 'Nenhum resumo guardado ou Google não configurado neste serviço.' : error.status === 401 ? 'Sessão encerrada. Entre novamente para ler.' : 'Não foi possível ler o resumo. Tente novamente; nada foi iniciado.';
+    $('#briefing-status').textContent = error.status === 404 ? 'Nenhum resumo guardado ou Google não configurado neste serviço.' : 'Não foi possível ler o resumo. Tente novamente; nada foi iniciado.';
   } finally { if (current === generation) button.disabled = false; }
 }
 export function startBriefing(transport) { stopBriefing(); request = transport; void load(); }

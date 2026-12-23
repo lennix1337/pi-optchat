@@ -37,8 +37,8 @@ async function load() {
     const count = page.artifacts.length;
     status(count ? `${count} artefato${count > 1 ? 's' : ''}${page.more ? ' (os mais recentes; há outros)' : ''}. Revisar não autoriza envio.` : 'Nenhum artefato registrado neste filtro.');
   } catch (error) {
-    if (current !== generation) return;
-    status(error.status === 503 ? 'Artefatos não configurados neste serviço.' : error.status === 401 ? 'Sessão encerrada. Entre novamente.' : 'Não foi possível carregar os artefatos. Nada foi alterado.');
+    if (current !== generation || error?.status === 401) return;
+    status(error.status === 503 ? 'Artefatos não configurados neste serviço.' : 'Não foi possível carregar os artefatos. Nada foi alterado.');
   }
 }
 function card(artifact) {
@@ -96,8 +96,8 @@ async function loadVersions(artifact, details, body) {
     }
     body.replaceChildren(list);
     details.dataset.versionsState = 'loaded';
-  } catch {
-    if (current !== generation) return;
+  } catch (error) {
+    if (current !== generation || error?.status === 401) return;
     details.dataset.versionsState = 'error';
     const errorBox = el('div', undefined, 'artifact-versions-error');
     errorBox.setAttribute('role', 'status');
@@ -109,26 +109,35 @@ async function loadVersions(artifact, details, body) {
   }
 }
 async function review(artifact, decision, controls) {
+  if (!request) return;
+  const current = generation;
   controls.querySelectorAll('button').forEach(button => { button.disabled = true; });
   let message;
   try {
     await request(`${versionPath(artifact)}/review`, { decision });
+    if (current !== generation) return;
     message = `Revisão registrada para ${describe(artifact)}. Isso não autoriza nenhum envio.`;
   } catch (error) {
+    if (current !== generation || error?.status === 401) return;
     message = error.status === 409 ? 'Esta versão já foi revisada. Confira o estado atual.' : 'Revisão não confirmada. Atualize antes de tentar outra vez.';
   }
   await load();
+  if (current !== generation) return;
   status(message);
 }
 async function openPreview(artifact, button) {
+  if (!request) return;
+  const current = generation;
   try {
     const { url } = await request(`${versionPath(artifact)}/preview`, {});
+    if (current !== generation) return;
     opener = button;
     $('#preview-title').textContent = `Prévia: ${describe(artifact)}`;
     $('#preview-frame').src = url;
     $('#artifact-preview').hidden = false;
     focusOnTransition({ target: $('#preview-title') });
   } catch (error) {
+    if (current !== generation || error?.status === 401) return;
     status(error.status === 409 ? 'Este arquivo mudou ou saiu do local registrado; a prévia foi recusada.' : 'Não foi possível abrir a prévia.');
   }
 }

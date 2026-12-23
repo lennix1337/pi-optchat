@@ -79,9 +79,9 @@ async function load() {
     if (current !== generation) return;
     render(value); $('#inspection-status').textContent = 'Consulta somente de leitura. Nenhuma proposta aprovada ou aviso reenviado.';
   } catch (error) {
-    if (current !== generation) return;
+    if (current !== generation || error?.status === 401) return;
     $('#learning-content').replaceChildren(); $('#delivery-content').replaceChildren(); $('#restored-content').replaceChildren(); $('#workspace-note').textContent = '';
-    $('#inspection-status').textContent = error.status === 401 ? 'Sessão encerrada. Entre novamente.' : 'Estado indisponível. Nada foi alterado; tente consultar novamente.';
+    $('#inspection-status').textContent = 'Estado indisponível. Nada foi alterado; tente consultar novamente.';
   } finally { if (current === generation) $('#inspection-load').disabled = false; }
 }
 export function startInspection(request) { stopInspection(); transport = request; void load(); }

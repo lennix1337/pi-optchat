@@ -1,15 +1,27 @@
 /** Explanations for every state in which nothing is recorded or sent. */
 export const voiceMessages = {
   provider_unavailable: 'Voz indisponível: nenhum transcritor local em português está configurado neste serviço. Nada é gravado nem enviado.',
+  status_check_failed: 'Não foi possível verificar o transcritor local. Tente novamente; nada foi gravado nem enviado.',
   language_unsupported: 'O transcritor local não oferece português. Nada foi gravado.',
   microphone_unavailable: 'Nenhum microfone disponível neste navegador. Nada foi gravado.',
   microphone_denied: 'O acesso ao microfone foi negado. Nada foi gravado.',
   capture_failed: 'A gravação falhou. O áudio foi descartado e nada foi enviado.',
   transcription_failed: 'A transcrição falhou. O áudio foi descartado e nenhum texto foi enviado.',
+  transcription_retryable: 'A transcrição falhou por erro temporário. Seu áudio continua guardado na memória desta aba.',
   transcription_incomplete: 'A transcrição ficou incompleta. O texto parcial e o áudio foram descartados; nada foi enviado.',
   no_speech: 'Nenhuma fala reconhecida (silêncio ou ruído). O áudio foi descartado e nada foi enviado.',
   language_mismatch: 'A transcrição não veio em português. O áudio foi descartado e nada foi enviado.',
 };
+const nonRetryableErrors = new Set(['voice_audio_too_long', 'voice_audio_empty']);
+function isRetryableTranscriptionError(error) {
+  if (!error) return false;
+  if (typeof error.message === 'string' && nonRetryableErrors.has(error.message)) return false;
+  if (typeof error.status === 'number') {
+    if (error.status === 401) return false;
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  return true;
+}
 const gestures = new Set(['click', 'keydown', 'keyup', 'pointerup', 'submit']);
 /** Consent and confirmation come only from trusted local input events, never from audio, transcript text or script. */
 export function humanGesture(event) { return event?.isTrusted === true && gestures.has(event.type); }
@@ -30,11 +42,22 @@ export class VoiceDraft {
   async start(gesture) {
     if (!restartable.has(this.state)) throw new Error('voice_busy');
     if (!humanGesture(gesture)) throw new Error('consent_requires_human_gesture');
-    this.reason = null; this.transcript = ''; this.confirmed = null;
+    this.reason = null; this.transcript = ''; this.confirmed = null; this.audio = null;
     if (this.status?.state !== 'available' || !this.provider) return this.end('blocked', 'provider_unavailable');
     if (!this.status.languages?.includes(this.language)) return this.end('blocked', 'language_unsupported');
     if (!this.media?.getUserMedia) return this.end('blocked', 'microphone_unavailable');
     return requestCapture(this);
+  }
+  async retryTranscribe(gesture) {
+    if (this.state !== 'failed' || !this.audio) throw new Error('no_audio_to_retry');
+    if (!humanGesture(gesture)) throw new Error('retry_requires_human_gesture');
+    if (this.status?.state !== 'available' || !this.provider) return this.end('blocked', 'provider_unavailable');
+    const audio = this.audio;
+    const generation = ++this.captureGeneration;
+    this.controller = new AbortController();
+    this.reason = null; this.transcript = ''; this.confirmed = null;
+    this.state = 'transcribing';
+    return transcribeCapture(this, audio, generation, this.controller.signal);
   }
   async stop(gesture) {
     if (this.state !== 'recording' && this.state !== 'captured') throw new Error('not_recording');
@@ -106,10 +129,21 @@ async function finishCapture(draft) {
 async function transcribeCapture(draft, audio, generation, signal) {
   draft.audio = audio;
   let result;
+  let error;
   try { result = await draft.provider.transcribe(audio, draft.language, signal); }
-  catch { result = null; }
-  finally { if (draft.captureGeneration === generation) draft.audio = null; }
-  if (draft.state !== 'transcribing' || draft.captureGeneration !== generation) return;
+  catch (caught) { error = caught; result = null; }
+  if (draft.state !== 'transcribing' || draft.captureGeneration !== generation) {
+    if (draft.captureGeneration === generation) draft.audio = null;
+    return;
+  }
+  if (error && isRetryableTranscriptionError(error)) {
+    draft.state = 'failed';
+    draft.reason = 'transcription_failed';
+    draft.transcript = '';
+    draft.confirmed = null;
+    return;
+  }
+  draft.audio = null;
   return reviewTranscription(draft, result);
 }
 

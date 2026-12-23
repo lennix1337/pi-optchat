@@ -3,6 +3,8 @@ const VOICE_ERROR_MESSAGES = {
   consent_requires_human_gesture: 'Clique diretamente no botão para iniciar a gravação. Nada foi enviado.',
   not_recording: 'Nenhuma gravação ativa para encerrar. Nada foi enviado.',
   stop_requires_human_gesture: 'Clique diretamente no botão para parar e transcrever. Nada foi enviado.',
+  no_audio_to_retry: 'Não há áudio guardado para tentar transcrever novamente. Nada foi enviado.',
+  retry_requires_human_gesture: 'Clique diretamente no botão para tentar transcrever novamente. Nada foi enviado.',
   not_reviewing: 'Não há transcrição aberta para revisar ou enviar. Nada foi enviado.',
   confirmation_requires_human_gesture: 'Clique diretamente no botão de envio para confirmar o texto. Nada foi enviado.',
   transcript_invalid: 'A transcrição precisa ter entre 1 e 200 caracteres antes do envio. Nada foi enviado.',

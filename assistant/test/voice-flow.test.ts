@@ -83,11 +83,12 @@ test('Portuguese transcript is reviewed and sent once only after a human confirm
   assert.equal('approve' in h.draft || 'transition' in h.draft, false, 'voice only produces messages');
 });
 
-test('noise, partial or failed transcription and wrong language discard audio and send nothing', async () => {
+test('noise, partial or non-retryable failed transcription and wrong language discard audio and send nothing', async () => {
   for (const [transcript, reason] of [
     [{ text: '   ', language: 'pt-BR', complete: true }, 'no_speech'],
     [{ text: 'Marcar cons', language: 'pt-BR', complete: false }, 'transcription_incomplete'],
-    [new Error('provider crashed'), 'transcription_failed'],
+    [Object.assign(new Error('bad request'), { status: 400 }), 'transcription_failed'],
+    [new Error('voice_audio_empty'), 'transcription_failed'],
     [{ text: 'Book a meeting', language: 'en-US', complete: true }, 'language_mismatch'],
   ] as const) {
     const h = harness({ transcript });
@@ -96,6 +97,16 @@ test('noise, partial or failed transcription and wrong language discard audio an
     assert.throws(() => h.draft.confirm(click), /not_reviewing/);
     assert.ok(voiceMessages[reason], reason);
   }
+});
+
+test('retryable transcription failure retains audio in memory without sending until retried or cancelled', async () => {
+  const h = harness({ transcript: new Error('provider crashed') });
+  await h.draft.start(click); await h.draft.stop(click);
+  assert.deepEqual([h.draft.state, h.draft.reason, h.draft.transcript, h.sent.length], ['failed', 'transcription_failed', '', 0]);
+  assert.notEqual(h.draft.audio, null);
+  assert.throws(() => h.draft.confirm(click), /not_reviewing/);
+  h.draft.cancel();
+  assert.deepEqual([h.draft.state, h.draft.audio], ['cancelled', null]);
 });
 
 test('cancel stops capture, drops audio and ignores a late transcript', async () => {

@@ -22,7 +22,7 @@ const variants = [
   ['review-in-flight-revocation', 'src/channels/web.ts', 'stillCurrent: () => this.stillCurrent(req, id!, session)', 'stillCurrent: () => true', /200 !== 401/],
   ['confirmation-before-send', 'web/src/voice/voice.js', "if (this.state !== 'confirmed') throw new Error('confirmation_required');", '', /confirmation_required/],
   ['human-gesture', 'web/src/voice/voice.js', 'return event?.isTrusted === true && gestures.has(event.type);', 'return gestures.has(event?.type);', /human_gesture/],
-  ['audio-retention', 'web/src/voice/voice.js', 'finally { if (draft.captureGeneration === generation) draft.audio = null; }', '', /fixture-audio/],
+  ['audio-retention', 'web/src/voice/voice.js', '  draft.audio = null;\n  return reviewTranscription(draft, result);', '  return reviewTranscription(draft, result);', /fixture-audio/],
   ['cancelled-microphone', 'web/src/voice/voice.js', "if (draft.state !== 'requesting' || draft.captureGeneration !== generation) { stopTracks(stream); return; }", '', /cancellation while microphone/],
   ['cancel-before-upload', 'web/src/voice/media.js', '    signal?.throwIfAborted();\n    return request', '    return request', /cancel or logout during conversion/],
   ['cancel-signal-forwarding', 'web/src/voice/voice.js', 'draft.provider.transcribe(audio, draft.language, signal)', 'draft.provider.transcribe(audio, draft.language)' , /cancel or logout during conversion/],

@@ -98,6 +98,14 @@
         <h2 id="voice-heading" tabindex="-1">Mensagem por voz</h2>
         <p id="voice-status" class="muted" role="status">Consultando o transcritor local…</p>
         <p class="hint">Ao gravar, o áudio fica só na memória desta aba e é descartado após a transcrição ou ao cancelar. O texto só vira tarefa depois que você revisa e envia.</p>
+        <div id="voice-status-recovery" class="voice-recovery" hidden role="alert">
+          <p id="voice-status-recovery-text">Não foi possível verificar o transcritor local. Tente novamente; nada foi gravado nem enviado.</p>
+          <div class="voice-recovery-actions"><button id="voice-status-retry" class="primary" type="button">Tentar novamente</button></div>
+        </div>
+        <div id="voice-recovery" class="voice-recovery" hidden role="alert">
+          <p id="voice-recovery-text">A transcrição falhou por erro temporário. Seu áudio continua guardado na memória desta aba.</p>
+          <div class="voice-recovery-actions"><button id="voice-retry" class="primary" type="button">Tentar transcrever novamente</button><button id="voice-recovery-discard" type="button">Descartar áudio</button></div>
+        </div>
         <div class="voice-actions"><button id="voice-record" type="button" disabled aria-describedby="voice-status">Gravar mensagem</button><button id="voice-stop" type="button" hidden>Parar e transcrever</button><button id="voice-cancel" type="button" hidden>Cancelar e descartar</button></div>
         <form id="voice-review" hidden>
           <label for="voice-transcript">Transcrição para revisar</label><textarea id="voice-transcript" maxlength="200"></textarea>

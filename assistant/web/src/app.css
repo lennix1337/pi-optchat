@@ -146,6 +146,9 @@ footer { border-top: 1px solid var(--line); padding: 1rem 3vw; font-size: .8125r
 .preview-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; margin-bottom: .75rem; }
 #preview-frame { display: block; width: 100%; height: min(70vh, 640px); border: 1px solid var(--control-border); background: #fff; }
 .voice > p { margin-top: .6rem; max-width: 75ch; }
+.voice-recovery { margin-top: 1.25rem; max-width: 60ch; padding: 1.25rem 1.5rem; border: 1px solid var(--line); border-left: 4px solid var(--danger); border-radius: 4px; background: var(--surface); }
+.voice-recovery p { color: var(--danger); }
+.voice-recovery-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
 .voice-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 #voice-review { margin-top: 1rem; max-width: 60ch; }
 .technical-details { margin-top: .5rem; font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
