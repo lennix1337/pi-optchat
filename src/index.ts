@@ -542,7 +542,7 @@ export default function optchat(host: ExtensionAPI) {
 
 
 
-    if (quiet && !stopping && active && idle()) {
+    if (quiet && !stopping && active && idle() && !(runIds && heartbeat?.waking)) {
       logMessage(active.memory, { role: 'user', content: text, timestamp: Date.now() }, reportReceipt(text));
       pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true }, { triggerTurn: false });
       return;
