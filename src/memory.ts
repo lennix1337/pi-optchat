@@ -718,7 +718,9 @@ export class Memory {
       if ((i & 255) === 0) yield;
     }
     yield* sortSteps(originals, (a, b) => a.l - b.l || a.i - b.i);
-    yield* this.loadSummaries(originals);
+    const refused = new Set<number>();
+    for (const record of terminal) { if (record.type === 'terminal') refused.add(key(record)); else refused.delete(key(record)); }
+    yield* this.loadSummaries(originals, refused);
     originals.length = 0;
     for (let i = 0; i < revisions.length; i++) {
       if ((i & 255) === 0) yield;
@@ -729,11 +731,12 @@ export class Memory {
     }
     yield* this.loadTerminalRecords(terminal);
   }
-  private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[]): Generator<void, void> {
+  private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[], refused: ReadonlySet<number>): Generator<void, void> {
+    const built = (l: number, i: number) => this.tree.hasPart(l, i) || refused.has(key({ l, i }));
     for (let i = 0; i < summaries.length; i++) {
       if ((i & 255) === 0) yield;
       const value = summaries[i];
-      const children = value.l === 0 || (this.tree.hasPart(value.l - 1, 2 * value.i) && this.tree.hasPart(value.l - 1, 2 * value.i + 1));
+      const children = value.l === 0 || (built(value.l - 1, 2 * value.i) && built(value.l - 1, 2 * value.i + 1));
       if (value.l < 0 || value.i < 0 || (!isColdSummary(value) && !value.text.trim()) || end(value) > this.root.length || !children || this.tree.hasPart(value.l, value.i)) {
         this.warn('Skipped an incomplete or invalid OptChat summary record.');
         continue;
