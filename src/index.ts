@@ -1094,7 +1094,7 @@ export default function optchat(host: ExtensionAPI) {
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
-      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
+      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
 
       items: () => {

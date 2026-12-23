@@ -72,6 +72,8 @@ type Inbound = { seq: number; ts: string; thread: string | null; text: string; c
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
 const orderOf = ({ thread, channel, id, ts, threaded, about }: Origin): Order => ({ thread, channel, id, ts, threaded, about });
 const REAL_CHANNEL = /^[CDG][A-Z0-9]{2,20}$/;
+const FOR_JARVIS = /^\W*jarvis\b/i;
+const jobOfThread = (dir: string, thread: string) => Object.entries(readTopics(dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0].slice(JOB_TOPIC.length);
 
 const FILE_READS = 4;
 
@@ -323,6 +325,8 @@ export class SlackBridge {
     everyAnswer?: () => boolean;
     /** On: a shell that ends while its order's own run works also shows as a line in the thread of that order. */
     mirrorJobs?: () => boolean;
+    /** Hands his reply in a job's thread to the worker of that job; false when it cannot take it now. */
+    toWorker?: (id: string, text: string) => Promise<boolean>;
     taskThreadAfterMs?: () => number | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
@@ -579,6 +583,12 @@ export class SlackBridge {
           catch (error) { this.options.warn(`Wake refusal not recorded: ${error instanceof Error ? error.message : String(error)}`); }
         }
         if (id) void this.react(owner, id, m.ts, SEEN);
+        const job = typeof m.thread === 'string' && !m.files?.length && !FOR_JARVIS.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
+        if (job && await this.options.toWorker?.(job, m.text)) {
+          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          this.options.onInbound?.(channel, this.options.now());
+          continue;
+        }
         const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: !!chase };
         this.follow(origin);
         const extras = await this.enrich(owner, m, id);
@@ -622,8 +632,7 @@ export class SlackBridge {
 
   /** A reply in a thread is about that thread: the message that opened it is quoted, so the answer keeps that subject. */
   private async threadParent(owner: SlackOwner, channel: string, thread: string): Promise<string> {
-    const topic = Object.entries(readTopics(owner.dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0];
-    const job = topic ? `\n\nEsta thread é o trabalho [${topic.slice(JOB_TOPIC.length)}]: o que for para quem trabalha nele, passe com tell.` : '';
+    const id = jobOfThread(owner.dir, thread), job = id ? `\n\nEsta thread é o trabalho [${id}]: o que for para quem trabalha nele, passe com tell.` : '';
     try {
       const found = await this.options.request(owner, '/v1/slack/fetch', { channel, ts: thread, thread }) as { user?: unknown; username?: unknown; text?: unknown };
       const raw = typeof found.text === 'string' && found.text.trim() ? found.text : '(sem texto: só anexo ou bloco)';
@@ -1586,7 +1595,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; mirrorJobs?: () => boolean; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
