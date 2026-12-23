@@ -26,6 +26,8 @@ export interface Mission {
   numbers?: string;
   /** Command that prints the same for the operator, short; the `vendas` command shows it. */
   brief?: string;
+  /** Command that prints the App Home's card as JSON (HomeNumbers). */
+  home?: string;
   orders: string[];
   open: string[];
   blocked: string[];
@@ -42,8 +44,8 @@ export function parseMission(markdown: string): Mission | undefined {
   const bullets = (text: string) => text.split('\n').flatMap(line => /^[-*]\s+(\S.*?)\s*$/.exec(line)?.[1] ?? []);
   const goal = field('Goal'), tasks = parseQueue(section(/^tasks/i));
   if (!goal) return undefined;
-  const until = field('Until'), ordersUpTo = /\d+/.exec(field('Orders up to') ?? '')?.[0], scope = field('Scope'), command = (name: string) => field(name)?.replace(/^`(.*)`$/, '$1'), numbers = command('Numbers'), brief = command('Brief');
-  return { goal, ...until && { until }, ...ordersUpTo && { ordersUpTo }, ...scope && { scope }, ...numbers && { numbers }, ...brief && { brief },
+  const until = field('Until'), ordersUpTo = /\d+/.exec(field('Orders up to') ?? '')?.[0], scope = field('Scope'), command = (name: string) => field(name)?.replace(/^`(.*)`$/, '$1'), numbers = command('Numbers'), brief = command('Brief'), home = command('Home');
+  return { goal, ...until && { until }, ...ordersUpTo && { ordersUpTo }, ...scope && { scope }, ...numbers && { numbers }, ...brief && { brief }, ...home && { home },
     orders: bullets(section(/^standing orders/i)), results: bullets(section(/^results/i)),
     open: tasks.filter(task => task.state === 'open').map(task => task.text), blocked: tasks.filter(task => task.state === 'blocked').map(task => task.text) };
 }
@@ -88,9 +90,9 @@ export function missionWakeText({ path, mission, idleMinutes, plan, numbers, gra
 Goal: ${goal}${until ? ` (until ${until})` : ''}
 ${numbers ? `\nNumbers, read just now:\n${numbers}\n` : ''}${block(`His standing orders for it. This list is complete${ordersUpTo ? ` up to message ${ordersUpTo}: an earlier order about this mission that is not here was for one occasion or was replaced, so it does not hold you back, whatever the memory says. A newer order of his wins over the list` : '; a newer order of his wins over it'}.`, orders)}${block('What he has granted for it:', grants)}${block('Last results:', results.slice(-6))}${block(`Open tasks, in order${open.length > shown.length ? ` (first ${shown.length} of ${open.length})` : ''}:`, shown)}${block('Blocked (take one back when its reason is gone):', blocked.slice(0, 5))}
 How this wake works:
-1. Take the first open task you can do now. No candidate list, no scoring, no council. Skip one only when it is truly blocked: mark it \`- [!]\` with the reason, and if only he can solve it, ask him that one question in Slack once.
+1. Take the first open task you can do now. No candidate list, no scoring, no council. Skip one only when it is truly blocked: mark it \`- [!]\` with the reason, and if only he can solve it, ask him once with a commitment of status waiting_operator, which reaches his Slack and stays on his Home until he answers: \`text\` is the question in plain Portuguese, 60 characters at most; \`next\` is the one sentence he needs to answer it, with the link; \`choices\` are the answers he can tap.
 2. Carry it to where the goal feels it (a live page, a running ad, a published post, a customer who received it) and check it there. A commit or a PR is a step on the way, not the result.
-3. In ${path}, mark it \`- [x]\` and add one line under \`## Results\`: date and time, what changed, the link, the number before and when to read it again.
+3. In ${path}, mark it \`- [x]\` and add one line under \`## Results\`: date and time, then what changed for him in one plain Portuguese sentence of 70 characters at most (his Home shows only that), then \` — \`, the link, the number before and when to read it again.
 4. Take the next task. Go on while there is one you can do; give independent ones to workers at the same time and finish them in this wake.
 5. Fewer than 3 open tasks left: find in the numbers the step that loses the most, and add up to 5 tasks that attack it, most effect first, each with "done when". An experiment changes one thing and names the number that decides it.
 Do not re-measure what the numbers above already say, and do not repeat what the results say was done.
