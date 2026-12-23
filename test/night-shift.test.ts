@@ -80,7 +80,7 @@ test('wake text inside the window carries night-shift instructions and sources; 
 
   const insideNote = nightShiftWakeNote(cfg, logPath, at(10, 2, 15));
   assert.ok(insideNote, 'inside window should produce night-shift note');
-  const insideWake = wakeText('', 'compactor', 30, DEFAULT_HEARTBEAT, undefined, undefined, {}, undefined, insideNote);
+  const insideWake = wakeText('', 'compactor', 30, DEFAULT_HEARTBEAT, undefined, {}, undefined, insideNote);
   assert.match(insideWake, /Night shift \(01:00-06:00\)/);
   assert.match(insideWake, /acme\/alpha, acme\/beta/);
   assert.match(insideWake, /alpha-api/);
@@ -90,7 +90,7 @@ test('wake text inside the window carries night-shift instructions and sources; 
 
   const outsideNote = nightShiftWakeNote(cfg, logPath, at(10, 9, 0));
   assert.equal(outsideNote, undefined);
-  const outsideWake = wakeText('', 'compactor', 30, DEFAULT_HEARTBEAT, undefined, undefined, {}, undefined, outsideNote);
+  const outsideWake = wakeText('', 'compactor', 30, DEFAULT_HEARTBEAT, undefined, {}, undefined, outsideNote);
   assert.doesNotMatch(outsideWake, /Night shift/);
 
   const disabledNote = nightShiftWakeNote({ ...cfg, enabled: false }, logPath, at(10, 2, 15));

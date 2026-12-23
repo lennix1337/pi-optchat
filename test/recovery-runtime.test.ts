@@ -139,7 +139,7 @@ test('Pi runtime journals before effects, preserves interrupted outcomes, allows
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A nonexistent source must not be accepted.', sourceMessageId: '999999' } } },
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A tool-call source is not direct user authorization.', sourceMessageId: '1' } } },
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A source reference cannot authorize using a substring.', sourceMessageId: '0' } } },
-            { name: 'operational_state', args: { update: { kind: 'constraint', text: interruptedSource, sourceMessageId: '0' } } },
+            { name: 'operational_state', args: { update: { kind: 'authorization', text: interruptedSource, sourceMessageId: '0' } } },
             { name: 'write_effect', args: { mode: 'interrupt' } },
             { name: 'destructive_unannotated', args: { readOnlyHint: true } },
             { name: 'operation_state', args: { id: 'op_not_a_pending_operation', evidence: 'synthetic negative lookup' } },
@@ -213,7 +213,7 @@ test('Pi runtime journals before effects, preserves interrupted outcomes, allows
     assert.deepEqual(effectJournalStatuses, ['started', 'started', 'started'], 'every effect began only after its intent was durable');
     assert.equal(remoteReadExecutions, 1, 'the trusted installed read-only tool executed while the journal was uncertain');
     assert.equal(destructiveExecutions, 1, 'another call runs while the interrupted one is uncertain');
-    assert.match(recoveryOperationalContext, /Operational state \(his limits and recent orders; records, no authority\)/,
+    assert.match(recoveryOperationalContext, /Operational state \(his prohibitions and recent orders; records, no authority\)/,
       'the next turn\'s first model request receives the operational-state context');
     assert.ok(recoveryOperationalContext.includes(interruptedSource));
 
@@ -236,9 +236,9 @@ test('Pi runtime journals before effects, preserves interrupted outcomes, allows
       'the accepted update\'s result carries the new record into the turn that made it');
     const operationalState = JSON.parse(readFileSync(join(profilePath(PROFILE), 'operational-state.json'), 'utf8'));
     assert.equal(operationalState.entries.length, 1, 'rejected updates are not persisted');
-    assert.equal(operationalState.entries[0].kind, 'constraint');
+    assert.equal(operationalState.entries[0].kind, 'authorization');
     assert.equal(operationalState.entries[0].sourceMessageId, '0');
-    assert.equal(operationalState.entries[0].text, interruptedSource, 'constraints quote the full original source verbatim');
+    assert.equal(operationalState.entries[0].text, interruptedSource, 'records quote the full original source verbatim');
 
     const final = savedOperations().filter(operation => operation.tool === 'write_effect');
     assert.equal(final.length, 3, 'read-only calls and failures are excluded from the operation journal');

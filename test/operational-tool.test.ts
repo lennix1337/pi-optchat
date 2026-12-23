@@ -19,17 +19,17 @@ test('operational tool validates original provenance and never treats assistant/
   try {
     await assert.rejects(tool.execute('a', { update: { kind: 'authorization', text: 'Push approved', sourceMessageId: '1' } }), /direct non-imported user/);
     await assert.rejects(tool.execute('b', { update: { kind: 'authorization', text: 'Push approved', sourceMessageId: '2' } }), /direct non-imported user/);
-    await assert.rejects(tool.execute('c', { update: { kind: 'constraint', text: 'Invalid source', sourceMessageId: '9999' } }), /original message/);
+    await assert.rejects(tool.execute('c', { update: { kind: 'authorization', text: 'Invalid source', sourceMessageId: '9999' } }), /original message/);
     await assert.rejects(tool.execute('fabricated', { update: { kind: 'authorization', text: 'Production deploy approved', sourceMessageId: '0' } }), /must quote message 0/);
 
-    await assert.rejects(tool.execute('hint', { update: { kind: 'constraint', text: 'Implement locally; do pull.', sourceMessageId: '0' } }),
+    await assert.rejects(tool.execute('hint', { update: { kind: 'authorization', text: 'Implement locally; do pull.', sourceMessageId: '0' } }),
       /reads "Implement locally; do not push\."/);
-    const recorded = await tool.execute('d', { update: { kind: 'constraint', text: 'Implement locally; do not push.', sourceMessageId: '0' } });
+    const recorded = await tool.execute('d', { update: { kind: 'authorization', text: 'Implement locally; do not push.', sourceMessageId: '0' } });
     const reply = JSON.parse(recorded.content[0]!.text) as { recorded: { id: string; text: string }; entries: number; version?: number };
     assert.equal(reply.recorded.text, 'Implement locally; do not push.');
     assert.equal(reply.entries, 1);
     assert.equal(reply.version, undefined, 'an update answers with the new record, not the whole document');
-    const again = await tool.execute('d2', { update: { kind: 'constraint', text: 'Implement locally; do not push.', sourceMessageId: '0' } });
+    const again = await tool.execute('d2', { update: { kind: 'authorization', text: 'Implement locally; do not push.', sourceMessageId: '0' } });
     assert.match(again.content[0]!.text, /already recorded/);
     const inspected = await tool.execute('e', {});
     assert.match(JSON.stringify(inspected.content), /do not push/);
@@ -48,9 +48,9 @@ test('operational state cannot quote a hidden source and latest skips it', async
     memory.append('user', 'Visible request');
     memory.append('user', 'Hidden quote canary');
     memory.undo();
-    await assert.rejects(tool.execute('hidden', { update: { kind: 'constraint', text: 'Guess', sourceMessageId: '1' } }),
+    await assert.rejects(tool.execute('hidden', { update: { kind: 'authorization', text: 'Guess', sourceMessageId: '1' } }),
       (error: Error) => /original message/.test(error.message) && !error.message.includes('Hidden quote canary'));
-    const latest = await tool.execute('latest', { update: { kind: 'constraint', text: 'Visible request', sourceMessageId: 'latest' } });
+    const latest = await tool.execute('latest', { update: { kind: 'authorization', text: 'Visible request', sourceMessageId: 'latest' } });
     assert.equal(JSON.parse(latest.content[0]!.text).recorded.sourceMessageId, '0');
   } finally { await memory.close(); }
 });
@@ -60,7 +60,7 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
   const memory = new Memory(dir, async () => 'short');
   const tool = operationalStateTool(() => ({ dir, memory }), () => {});
   try {
-    await assert.rejects(tool.execute('none', { update: { kind: 'constraint', text: 'x', sourceMessageId: 'latest' } }), /no operator message yet/);
+    await assert.rejects(tool.execute('none', { update: { kind: 'authorization', text: 'x', sourceMessageId: 'latest' } }), /no operator message yet/);
     memory.append('user', 'pode mergear o 12');
     memory.append('user', '[gitwatch] lennix1337/pi-optchat · #12 merged');
     memory.append('user', '[Slack] (aprovação) aprovar');
@@ -70,7 +70,7 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     assert.equal(authorized.recorded.sourceMessageId, '0');
 
     memory.append('user', '[Slack #harness] faz o 3');
-    const slack = JSON.parse((await tool.execute('d', { update: { kind: 'constraint', text: 'faz o 3', sourceMessageId: 'latest' } })).content[0]!.text);
+    const slack = JSON.parse((await tool.execute('d', { update: { kind: 'authorization', text: 'faz o 3', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(slack.recorded.sourceMessageId, '4');
 
 
@@ -78,7 +78,7 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     const quoted = JSON.parse((await tool.execute('g', { update: { kind: 'authorization', text: '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR', sourceMessageId: 'latest' } })).content[0]!.text);
     assert.equal(quoted.recorded.sourceMessageId, '5');
     for (const [i, text] of ['ok pode fazer um pacote de tudo isso', 'Operador 17/12 (Slack): "ok pode fazer um pacote de tudo isso no PR" = um PR só'].entries()) {
-      const loose = JSON.parse((await tool.execute(`h${i}`, { update: { kind: 'constraint', text, sourceMessageId: 'latest' } })).content[0]!.text);
+      const loose = JSON.parse((await tool.execute(`h${i}`, { update: { kind: 'authorization', text, sourceMessageId: 'latest' } })).content[0]!.text);
       assert.equal((loose.recorded.text ?? '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR'), '[Slack #dentai] ok pode fazer um pacote de tudo isso no PR', 'the record keeps his own words, whole');
     }
     await assert.rejects(tool.execute('short', { update: { kind: 'authorization', text: 'ok', sourceMessageId: 'latest' } }), /must quote/);
@@ -86,7 +86,7 @@ test('sourceMessageId "latest" names the operator\'s latest own message, never a
     memory.append('user', 'imported request', undefined, undefined, { source: 'pi', conversation: 'old', message: '3', title: 'Imported conversation' });
     const afterImport = JSON.parse((await tool.execute('f', {})).content[0]!.text);
     assert.ok(afterImport.inForce.every((entry: { sourceMessageId: string }) => entry.sourceMessageId !== '6'));
-    await assert.rejects(tool.execute('e', { update: { kind: 'constraint', text: 'x', sourceMessageId: '9999' } }), /original message.*latest operator message is 5/);
+    await assert.rejects(tool.execute('e', { update: { kind: 'authorization', text: 'x', sourceMessageId: '9999' } }), /original message.*latest operator message is 5/);
   } finally { await memory.close(); }
 });
 
@@ -95,7 +95,7 @@ test('a short message found by chance inside the text is not its source, so his 
   const memory = new Memory(dir, async () => 'short');
   const tool = operationalStateTool(() => ({ dir, memory }), () => {});
   const record = async (text: string, sourceMessageId: string) =>
-    JSON.parse((await tool.execute('s', { update: { kind: 'constraint', text, sourceMessageId } })).content[0]!.text).recorded;
+    JSON.parse((await tool.execute('s', { update: { kind: 'authorization', text, sourceMessageId } })).content[0]!.text).recorded;
   try {
     memory.append('user', 'não faça deploy do dentai até eu voltar');
     memory.append('user', 'vai');

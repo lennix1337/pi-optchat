@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beatSnapshot, previousWakeNote, type WakeRecord } from '../src/heartbeat.ts';
 import { afterRetry, EMPTY_WAKE_RETRY, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, memoryShapedReply, renderReport, silentWake, summarizeTurn, wakeRetry } from '../src/heartbeat-report.ts';
-import { queueFile } from '../src/heartbeat-queue.ts';
 import { ACCEPT_CALL, acceptResult, FAILED, REFUSED, SHIPPED, UNCERTAIN } from './accept-answer.ts';
 
 const call = (id: string, name: string, args: unknown) => ({ type: 'toolCall', id, name, arguments: args });
@@ -81,18 +80,13 @@ test('a long reply is cut for the listing', () => {
   assert.ok(renderReport([wake({ endedAt: at(9, 1), reply: 'y'.repeat(300) })], { now: at(10), cap: 6, minutes: 30 }).length < 400);
 });
 
-test('/heartbeat prints the report, /heartbeat queue lists, /heartbeat add appends; anything else is a usage error', () => {
+test('/heartbeat prints the report; anything else is a usage error', () => {
   const dir = mkdtempSync(join(tmpdir(), 'beat-cmd-'));
   const context = { dir, now: at(10), cap: 6, minutes: 30 };
   writeFileSync(join(dir, 'heartbeat.json'), JSON.stringify({ wakes: [at(9)], checks: [], wakeLog: [wake({ endedAt: at(9, 3), reply: 'did it', tools: 2 })] }));
   assert.match(heartbeatCommand('', context), /1 wake today[^]*did it/);
   assert.match(heartbeatCommand('report', context), /did it/);
-  assert.match(heartbeatCommand('queue', context), /empty/i);
-  assert.match(heartbeatCommand('add  triage the inbox ', context), /triage the inbox/);
-  assert.match(readFileSync(queueFile(dir), 'utf8'), /^- \[ \] triage the inbox$/m);
-  assert.match(heartbeatCommand('queue', context), /\[ \] triage the inbox/);
-  assert.throws(() => heartbeatCommand('add', context), /Usage/);
-  assert.throws(() => heartbeatCommand('bogus', context), /Usage/);
+  assert.throws(() => heartbeatCommand('add triage the inbox', context), /Usage/, 'pending work goes to a commitment or the mission');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -102,10 +96,10 @@ test('the report command works before any heartbeat.json exists', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('the cheap check also sees the next queue item as an open job', () => {
-  const text = beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [], queueItem: 'fix the flaky test' });
-  assert.match(text, /work queue[^]*fix the flaky test/i);
-  assert.doesNotMatch(beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [] }), /work queue/i);
+test('the cheap check also sees the next mission task as an open job', () => {
+  const text = beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [], task: 'fix the flaky test' });
+  assert.match(text, /open task of the mission: fix the flaky test/i);
+  assert.doesNotMatch(beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [] }), /task of the mission/i);
 });
 
 test('a ship.mjs run counts as a delivery: the PR it opened is logged, so the next wake is not told it committed nothing', () => {

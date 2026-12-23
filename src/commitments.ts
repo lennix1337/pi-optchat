@@ -355,25 +355,31 @@ export function openCommitments(items: readonly Commitment[], now: number) {
     .sort((a, b) => rank(a) - rank(b) || (a.due && b.due ? a.due.localeCompare(b.due) : 0) || a.createdAt.localeCompare(b.createdAt));
 }
 
+const dueSoon = (c: Commitment, now: number) => c.due !== undefined && Date.parse(c.due) - now < STALE_MS;
 function contextLine(c: Commitment, now: number): string {
-  const at = c.due ? Date.parse(c.due) : undefined, near = at !== undefined && at - now < STALE_MS, flag = near || at === undefined ? attention(c, now) : undefined;
-  const due = at === undefined ? '' : near ? dueText(at, now) : `, due ${iso(at - UTC_MINUS_3).slice(0, 10)}`;
-  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.status}${due}] ${clip(c.text, CONTEXT_TEXT)}${near && c.next ? ` — next: ${clip(c.next, CONTEXT_NEXT)}` : ''}`;
+  const near = dueSoon(c, now), flag = near || !c.due ? attention(c, now) : undefined;
+  const due = !c.due ? '' : near ? dueText(Date.parse(c.due), now) : `, due ${iso(Date.parse(c.due) - UTC_MINUS_3).slice(0, 10)}`;
+  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.status}${due}] ${clip(c.text, CONTEXT_TEXT)}`;
 }
 
-/** The block every turn reads; empty when nothing is open. Times in Brasília (UTC-3). */
+/** The block every turn reads; empty when nothing is open. Every item gets its line first, then the ones due within a day get their next step while there is room. Times in Brasília (UTC-3). */
 export function commitmentsContext(items: readonly Commitment[], now = Date.now(), issueHint: (c: Commitment) => string | undefined = () => undefined): string {
   const open = openCommitments(items, now);
   if (!open.length) return '';
   const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; details: action list):`];
-  let ruled = false;
+  let ruled = false, room = CONTEXT_MAX - lines[0]!.length;
   for (const [index, c] of open.entries()) {
     const late = overdueDay(c, now);
     const hint = c.due && Date.parse(c.due) > now ? undefined : issueHint(c);
     const line = `- ${contextLine(c, now)}${hint ? ` · ${hint}` : ''}${late ? ` · overdue 24h+${ruled ? '' : `: ${ESCALATION_RULE}`}` : ''}`;
     ruled ||= late;
-    if ([...lines, line].join('\n').length > CONTEXT_MAX) { lines.push(`- … ${open.length - index} more: commitments {action:"list"}`); break; }
-    lines.push(line);
+    if (line.length + 1 > room) { lines.push(`- … ${open.length - index} more: commitments {action:"list"}`); room = 0; break; }
+    lines.push(line); room -= line.length + 1;
+  }
+  for (const [index, c] of open.slice(0, lines.length - 1).entries()) {
+    const next = dueSoon(c, now) && c.next ? ` — next: ${clip(c.next, CONTEXT_NEXT)}` : '';
+    if (!next || next.length > room) continue;
+    lines[index + 1] += next; room -= next.length;
   }
   return lines.join('\n');
 }

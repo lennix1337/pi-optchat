@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getShellConfig } from '@earendil-works/pi-coding-agent';
 import { runRadar, type HeartbeatPlan, type WakeSummary } from './heartbeat.ts';
-import { parseQueue } from './heartbeat-queue.ts';
 import { formatObligations, type Obligation } from './obligations.ts';
 import { activeGrants, grantCovers, scopeCovers, type OperationalState } from './operational-state.ts';
 import { typedWords } from './operator-words.ts';
@@ -34,6 +33,18 @@ export interface Mission {
   results: string[];
 }
 
+const TASK_LINE = /^\s*[-*]\s+\[([ xX!])\]\s+(.*\S)\s*$/;
+const SAYS_BLOCKED = /\bblocked\s*:|\(blocked\b|\[blocked\]/i;
+
+/** The checklist under `## Tasks`: `- [ ]` open, `- [x]` done, `- [!]` blocked, or an open line that says it is blocked. */
+export function parseTasks(markdown: string): { text: string; state: 'open' | 'done' | 'blocked' }[] {
+  return markdown.split('\n').flatMap(line => {
+    const [, mark, text] = TASK_LINE.exec(line) ?? [];
+    if (!text) return [];
+    return [{ text, state: mark === '!' || mark === ' ' && SAYS_BLOCKED.test(text) ? 'blocked' as const : mark === ' ' ? 'open' as const : 'done' as const }];
+  });
+}
+
 const UTC_MINUS_3 = 3 * 60 * 60_000;
 const day = (at: number) => new Date(at - UTC_MINUS_3).toISOString().slice(0, 10);
 
@@ -42,7 +53,7 @@ export function parseMission(markdown: string): Mission | undefined {
   const field = (name: string) => new RegExp(`^${name}:[ \\t]*(\\S.*?)[ \\t]*$`, 'mi').exec(head)?.[1];
   const section = (name: RegExp) => parts.find(part => name.test(part.split('\n', 1)[0]!))?.split('\n').slice(1).join('\n') ?? '';
   const bullets = (text: string) => text.split('\n').flatMap(line => /^[-*]\s+(\S.*?)\s*$/.exec(line)?.[1] ?? []);
-  const goal = field('Goal'), tasks = parseQueue(section(/^tasks/i));
+  const goal = field('Goal'), tasks = parseTasks(section(/^tasks/i));
   if (!goal) return undefined;
   const until = field('Until'), ordersUpTo = /\d+/.exec(field('Orders up to') ?? '')?.[0], scope = field('Scope'), command = (name: string) => field(name)?.replace(/^`(.*)`$/, '$1'), numbers = command('Numbers'), brief = command('Brief'), home = command('Home');
   return { goal, ...until && { until }, ...ordersUpTo && { ordersUpTo }, ...scope && { scope }, ...numbers && { numbers }, ...brief && { brief }, ...home && { home },
@@ -92,7 +103,7 @@ ${numbers ? `\nNumbers, read just now:\n${numbers}\n` : ''}${block(`His standing
 How this wake works:
 1. Take the first open task you can do now. No candidate list, no scoring. A choice he left open that spends money or goes public (campaign objective, audience, price, creative, launch page) goes to the council first; never one of his orders. Skip one only when it is truly blocked: mark it \`- [!]\` with the reason; when it waits for a date or for him, the commitment keeps the date and the question, and this line only names its id. If only he can solve it, ask him once with a commitment of status waiting_operator, which reaches his Slack and stays on his Home until he answers: \`text\` is the question in plain Portuguese, 60 characters at most; \`next\` is the one sentence he needs to answer it, with the link; \`choices\` are the answers he can tap.
 2. Carry it to where the goal feels it (a live page, a running ad, a published post, a customer who received it) and check it there. A commit or a PR is a step on the way, not the result.
-3. In ${path}, delete its line and add one line under \`## Results\`: date and time, then what changed for him in one plain Portuguese sentence of 70 characters at most (his Home shows only that), then \` — \`, the link, the number before and when to read it again.
+3. In ${path}, delete its line and add one line at the end of \`## Results\`: date and time, then what changed for him in one plain Portuguese sentence of 70 characters at most (his Home shows only that), then \` — \`, the link, the number before and when to read it again.
 4. Take the next task. Go on while there is one you can do; give independent ones to workers at the same time and finish them in this wake.
 5. Fewer than 3 open tasks left: find in the numbers the step that loses the most, and add up to 5 tasks that attack it, most effect first, each with "done when". An experiment changes one thing and names the number that decides it.
 Do not re-measure what the numbers above already say, and do not repeat what the results say was done.
@@ -115,7 +126,7 @@ export function creditResults(summary: WakeSummary, before: readonly string[], a
 export function missionRetry(mission: Mission, path: string, delivered: boolean): string {
   const next = mission.open[0];
   return `[OptChat heartbeat] ${delivered ? 'That one is done and the mission goes on in this same wake.' : 'This wake is about to end with no result written in the mission.'} ${next
-    ? `Next open task: ${next}\nDo it now, to the live result, and write its line under \`## Results\` in ${path}. If it is truly blocked, mark it \`- [!]\` with the reason and take the one after it.`
+    ? `Next open task: ${next}\nDo it now, to the live result, and write its line at the end of \`## Results\` in ${path}. If it is truly blocked, mark it \`- [!]\` with the reason and take the one after it.`
     : `${path} has no open task: read the numbers, find the step that loses the most, add up to 5 tasks that attack it, and do the first one now.`} If this wake can do nothing more, end with no text.`;
 }
 

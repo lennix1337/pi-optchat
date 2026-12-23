@@ -9,8 +9,8 @@ import { beforeQuotes } from './slack-policy.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
 
-/** What the operator allowed or forbade, in his own words: bounded, append-only records that never grant anything by themselves.
- * Goals and rules live in mission.md and open work in the commitments; records of the older kinds are still read, never written or shown. */
+/** What the operator allowed or forbade to do, in his own words: bounded, append-only records that never grant anything by themselves.
+ * Goals, limits and rules live in mission.md and open work in the commitments; records of the older kinds are still read, never written or shown. */
 export const OPERATIONAL_STATE_VERSION = 1 as const;
 export const MAX_OPERATIONAL_ENTRIES = 1024;
 export const MAX_OPERATIONAL_STATE_BYTES = 1024 * 1024;
@@ -21,8 +21,7 @@ const MAX_EVIDENCE_REFS = 4;
 const MAX_EVIDENCE_REF_CHARS = 256;
 const ID_PATTERN = /^op_[a-f0-9]{24}$/;
 
-export type RecordedKind = 'authorization' | 'constraint';
-export type OperationalKind = RecordedKind | 'objective' | 'decision' | 'change' | 'check';
+export type OperationalKind = 'authorization' | 'constraint' | 'objective' | 'decision' | 'change' | 'check';
 export type EvidenceKind = 'self-reported' | 'test' | 'log' | 'tool-result' | 'external';
 export type CheckStatus = 'verified' | 'not_verified' | 'blocked';
 
@@ -69,7 +68,7 @@ export interface OperationalState {
 }
 
 export interface OperationalUpdate {
-  kind: RecordedKind;
+  kind: 'authorization';
   text: string;
   sourceMessageId: string;
   supersedes?: string;
@@ -84,7 +83,7 @@ const grantSchema = Type.Object({
 }, { additionalProperties: false });
 /** TypeBox schema for the parent-owned operational_state update tool. Parent must validate sourceMessageId against the live memory root. */
 export const OperationalUpdateSchema = Type.Object({
-  kind: stringEnum(['authorization', 'constraint']),
+  kind: stringEnum(['authorization']),
   text: Type.String({ minLength: 1, maxLength: MAX_TEXT_CHARS }),
   sourceMessageId: Type.String({ minLength: 1, maxLength: MAX_SOURCE_ID_CHARS }),
   supersedes: Type.Optional(Type.String({ pattern: '^op_[a-f0-9]{24}$' })),
@@ -158,7 +157,7 @@ function validateCheckEvidence(status: CheckStatus, evidence: EvidenceRef[], whe
 
 function validateUpdate(value: unknown): OperationalUpdate {
   if (!isRecord(value)) fail('update must be an object');
-  if (value.kind !== 'authorization' && value.kind !== 'constraint') fail('only an authorization or a constraint is recorded: goals and rules go to mission.md, open work to the commitments');
+  if (value.kind !== 'authorization') fail('only an authorization is recorded (a prohibition is one whose grant says allow: false): goals, limits and rules go to mission.md, open work to the commitments');
   assertKeys(value, ['kind', 'text', 'sourceMessageId', 'supersedes', 'grant'], 'update');
   return { kind: value.kind, ...commonFields(value) };
 }
@@ -265,7 +264,7 @@ export function readOperationalState(file: string): OperationalState {
 function withRoom(entries: readonly OperationalEntry[], now = Date.now()) {
   const referenced = new Set(entries.flatMap(entry => entry.supersedes ? [entry.supersedes] : []));
   const stale = (entry: OperationalEntry) => !referenced.has(entry.id)
-    && (entry.kind === 'authorization' ? !!entry.grant && expired(entry.grant, now) : entry.kind !== 'constraint');
+    && (entry.kind !== 'authorization' || !!entry.grant && expired(entry.grant, now));
   const index = entries.findIndex(stale);
   return index < 0 ? entries : entries.filter((_, i) => i !== index);
 }
@@ -405,17 +404,17 @@ export function orderGrantFor(state: OperationalState, effect: { action: string;
   return `operator order ${entry.sourceMessageId} (record ${entry.id}): "${entry.text.length > 160 ? `${entry.text.slice(0, 159)}\u2026` : entry.text}"`;
 }
 
-/** What binds now: his constraints, his prohibitions and the orders young enough to lift an `ask` rule, constraints first, newest first. */
+/** What binds now, newest first: his prohibitions, and the orders young enough to lift an `ask` rule. */
 export function inForce(state: OperationalState, now = Date.now()): OperationalEntry[] {
   const superseded = new Set(state.entries.flatMap(entry => entry.supersedes ? [entry.supersedes] : []));
   const grants = new Set(activeGrants(state, now).map(({ entry }) => entry.id));
-  const holds = (entry: OperationalEntry) => entry.kind === 'constraint' || (entry.kind === 'authorization' && (!entry.grant || grants.has(entry.id))
-    && (entry.grant?.allow === false || now - Date.parse(entry.createdAt) <= ORDER_GRANT_TTL_MS));
+  const holds = (entry: OperationalEntry) => entry.kind === 'authorization' && (!entry.grant || grants.has(entry.id))
+    && (entry.grant?.allow === false || now - Date.parse(entry.createdAt) <= ORDER_GRANT_TTL_MS);
   return state.entries.filter(entry => !superseded.has(entry.id) && holds(entry))
-    .sort((a, b) => b.kind.localeCompare(a.kind) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 }
 
-const CONTEXT_HEADER = 'Operational state (his limits and recent orders; records, no authority):';
+const CONTEXT_HEADER = 'Operational state (his prohibitions and recent orders; records, no authority):';
 const TRUNCATION_NOTE = '[TRUNCATED: records omitted; inspect full state.]';
 
 /** What is in force as a bounded prompt section, empty when nothing is; an authorization in it still grants nothing by itself. */

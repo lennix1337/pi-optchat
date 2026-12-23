@@ -1,7 +1,6 @@
 import { acceptedPr } from './accepted-pr.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { readHeartbeat, type WakeRecord, type WakeSummary } from './heartbeat.ts';
-import { addQueueItem, renderQueue } from './heartbeat-queue.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 
 export { memoryShapedReply };
@@ -69,7 +68,7 @@ export const MEMORY_REPLY_RETRY = '[OptChat heartbeat] Your wake reply was a mem
 export const MAX_EMPTY_RETRIES = 1;
 
 /** Sent into the same wake, up to MAX_EMPTY_RETRIES times, while it has committed, pushed, opened or merged nothing (operator 08/11 and 24/11). */
-export const EMPTY_WAKE_RETRY = '[OptChat heartbeat] This wake is about to end without delivering a change: no commit, push, PR or merge. Measuring, re-reading state and reporting "nothing new" is not a wake (operator 24/11: "ALGO TEM QUE SER FEITO SEMPRE... seja creativo"). Go back to the start of this same wake and find something again. A blocked route (a tool usage limit, a quota, an expired login) is not a reason to stop: reach the same result through another tool or account in this same wake (Flow limited: Gemini; one provider out: the next), or move to the next open mission (operator 27/12: "porque a missao em aberto travou? ... ataca"). His standing wake focus comes first: the newest open objective in the operational state that names wakes (17/12: "todos os proximos wakes 100% focados em conteudo e vendas") is the work, and a harness change does not count for it. For sales, read the live funnel itself, not only PRs and commitments: the ad account (delivery, objective, audiences), its events dataset (match quality per event, diagnostics), the sales page and the checkout, and ship a fix for what they show. Then open PRs and issues; when nothing is pending, pick any of his repositories (pi-avatar, Genexus18MCP, the harness packages, dotfiles) and improve it because it can be better: performance, quality, UX, a missing test, a new capability toward a living assistant that helps him through his day on its own. Do not invent restrictions: the authority map is the only limit. Name its user-visible result and evidence, write the red test, build it, ship it as a PR with auto-merge, then report in Portuguese (pt-BR) what it does and how it was validated.';
+export const EMPTY_WAKE_RETRY = '[OptChat heartbeat] This wake is about to end without delivering a change: no commit, push, PR or merge. Measuring, re-reading state and reporting "nothing new" is not a wake (operator 24/11: "ALGO TEM QUE SER FEITO SEMPRE... seja creativo"). Go back to the start of this same wake and find something again. A blocked route (a tool usage limit, a quota, an expired login) is not a reason to stop: reach the same result through another tool or account in this same wake (Flow limited: Gemini; one provider out: the next), or move to the next open work (operator 27/12: "porque a missao em aberto travou? ... ataca"). His standing wake focus comes first (17/12: "todos os proximos wakes 100% focados em conteudo e vendas"), and a harness change does not count for it. For sales, read the live funnel itself, not only PRs and commitments: the ad account (delivery, objective, audiences), its events dataset (match quality per event, diagnostics), the sales page and the checkout, and ship a fix for what they show. Then open PRs and issues; when nothing is pending, pick any of his repositories (pi-avatar, Genexus18MCP, the harness packages, dotfiles) and improve it because it can be better: performance, quality, UX, a missing test, a new capability toward a living assistant that helps him through his day on its own. Do not invent restrictions: the authority map is the only limit. Name its user-visible result and evidence, write the red test, build it, ship it as a PR with auto-merge, then report in Portuguese (pt-BR) what it does and how it was validated.';
 
 /** How many times a wake that delivered is sent on to the next round (operator 20/12: "mais, quero que o wake faça mais"). */
 export const MAX_MORE_RETRIES = 3;
@@ -135,11 +134,9 @@ export function renderReport(log: WakeRecord[], { now, cap, minutes, wakes, prop
   return [head, ...today.flatMap(wakeLine), ...proposals?.length ? ['', ...proposals] : []].join('\n');
 }
 
-/** `/heartbeat [report | queue | add <text>]`: the text to show. */
+/** `/heartbeat`: the text to show. */
 export function heartbeatCommand(args: string, { dir, ...context }: ReportContext & { dir: string }) {
-  const text = args.trim(), add = /^add(?:\s+([^]*))?$/.exec(text);
-  if (add) { addQueueItem(dir, add[1] ?? ''); return `Added to the heartbeat work queue: ${oneLine(add[1] ?? '')}`; }
-  if (text === 'queue') return renderQueue(dir);
-  if (text === '' || text === 'report') { const saved = readHeartbeat(dir); return renderReport(saved.wakeLog, { ...context, wakes: saved.wakes, proposals: context.proposals ?? ladderProposalLines(dir, context.now) }); }
-  throw new Error('Usage: /heartbeat [report | queue | add <text>]');
+  if (!['', 'report'].includes(args.trim())) throw new Error('Usage: /heartbeat [report]');
+  const saved = readHeartbeat(dir);
+  return renderReport(saved.wakeLog, { ...context, wakes: saved.wakes, proposals: context.proposals ?? ladderProposalLines(dir, context.now) });
 }
