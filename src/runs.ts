@@ -11,6 +11,10 @@ export const runStates = ['running', 'waiting', 'stopping', 'completed', 'failed
 export type RunState = typeof runStates[number];
 export type FinishReason = 'complete' | 'disconnected' | 'owner-stopped' | 'failed';
 export const WORKTREES_KEPT = 4;
+/** What is said in a job: the main agent's order and later messages, the worker's messages while it works and its report. */
+export type JobTalk = 'order' | 'tell' | 'note' | 'report';
+/** The report of a run that ended without a text, and the line before the last words of a stopped one. */
+export const NO_REPORT = 'Finished without a text report.', LAST_WORDS = 'Its last message before the stop:';
 export interface RunInfo {
   id: string; task: string; cwd: string; model: string; thinking: string;
   parentSession: string; sessionFile?: string; started: number; ended?: number;

@@ -7,7 +7,7 @@ import type { ModelChoice } from './compactor.ts';
 import { acceptRun, type AcceptDeps } from './crew-accept.ts';
 import { Memory, type Compressor } from './memory.ts';
 import { SLUG } from './slug.ts';
-import { areaChanged, areaFrom, areaNamed, areaOfPath, HEADER_FORM, readAreas, withoutHeader } from './projects.ts';
+import { areaChanged, areaFrom, areaNamed, areaOfPath, faceOf, HEADER_FORM, readAreas, withoutHeader } from './projects.ts';
 import type { RunInfo } from './runs.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
@@ -140,11 +140,19 @@ export function repoRoot(directory: string) {
 }
 
 
+const GOAL_LABEL = /^\s*(?:#+\s*|[-*]\s*)?(?:\*\*)?(?:goal|objective|objetivo)\b\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*/i;
+/** What a contract orders, for a reader who is not the worker: from its Goal line, without the label, to the line before Evidence; else its first 600 characters. */
+export function orderOf(task: string) {
+  const [[, goal], , [, evidence]] = PARTS, lines = task.split('\n'), at = lines.findIndex(line => goal.test(line));
+  if (at < 0) return clip(scrubSecrets(task.trim()), 600);
+  const end = lines.findIndex((line, i) => i > at && evidence.test(line));
+  return [lines[at].replace(GOAL_LABEL, ''), ...lines.slice(at + 1, end < 0 ? undefined : end)].join('\n').trim();
+}
+
 /** The first Goal line of a contract without its label (the line after a bare heading), else its first line; at most `chars`. */
 export function goalOf(task: string, chars = GOAL_CHARS) {
   const lines = task.split('\n'), at = lines.findIndex(line => PARTS[0][1].test(line));
-  const label = /^\s*(?:#+\s*|[-*]\s*)?(?:\*\*)?(?:goal|objective|objetivo)\b\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*/i;
-  const goal = at < 0 ? lines.find(line => line.trim()) ?? '' : lines[at].replace(label, '').trim() || (lines.slice(at + 1).find(line => line.trim()) ?? '');
+  const goal = at < 0 ? lines.find(line => line.trim()) ?? '' : lines[at].replace(GOAL_LABEL, '').trim() || (lines.slice(at + 1).find(line => line.trim()) ?? '');
   return clip(goal.trim(), chars - 1);
 }
 
@@ -199,9 +207,9 @@ export class Crew {
   private file(specialist: Specialist, part: 'charter' | 'memory') { return join(this.dir, specialist, `${part}.md`); }
   areas() { return readAreas(this.dir); }
   specialists(): Specialist[] { return this.areas().map(area => area.slug); }
-  /** One line when folders hold a charter without a valid header: they are no area, so their memory reaches no worker. */
+  /** One line when folders hold a charter whose header has no name: they are neither an area nor a person, so their memory reaches no worker. */
   unheaded(): string[] {
-    const areas = this.specialists(), folders = (existsSync(this.dir) ? readdirSync(this.dir) : []).filter(name => SLUG.test(name) && !areas.includes(name) && existsSync(this.file(name, 'charter')));
+    const folders = (existsSync(this.dir) ? readdirSync(this.dir) : []).filter(name => SLUG.test(name) && existsSync(this.file(name, 'charter')) && !faceOf(this.dir, name));
     return folders.length ? [`These folders of ${this.dir} are no area, so their memory reaches no worker: ${folders.join(', ')}. Archive one as _old/<name>, or start its charter.md with:\n${HEADER_FORM}`] : [];
   }
   /** The specialist a project name means (its folder, its shown name or a repo of its area); throws, naming them all, when there is none. */
@@ -344,8 +352,10 @@ You are the manager of a crew. You talk with the operator, decide, plan, write c
 - Work up to one PR in one repo stays with you. Workers only when the work really needs parallelism (batches of independent fixes, each in its own worktree) or production speed (long suites/investigations that would block you): call spawn with \`kind\` and a contract.
 - When a worker owns an existing commitment, set \`commitmentId\` on its spawn task. One linked worker can open, wait for quota or run at a time. Use \`tell\` with the run ID if it is already assigned.
 - Kinds: "code" (Sonnet, code changes), "mechanical" (Haiku, rote edits, renames, data gathering), "hard" (Opus, the hardest design or SDK work), "plan" (Opus scout, read-only, returns contracts).
-- A contract has lines starting with Goal:, Acceptance:, Evidence: and Authority: (what the worker may and may not do; my authority map caps it). A worker gets the contract and its project's charter and memory, not this chat: put every fact it needs in the contract.
+- A contract has lines starting with Goal:, Acceptance:, Evidence: and Authority: (or Objetivo:, Aceite:, Prova:, Limites:; the last is what the worker may and may not do, and my authority map caps it). A worker gets the contract and its project's charter and memory, not this chat: put every fact it needs in the contract.
 - Review a report like a code review: check its evidence (diff, test output, CI) before you believe it; send it back with tell when it falls short. A code worker's report ends with its branch state (commits ahead, diff stat, dirty tree). When it holds up, crew accept (run, title, text = the PR description) ships its committed branch in one call: push, PR, auto-merge and the linked commitments. Push, PRs and merges stay with you.
+- The operator reads every job in a Slack thread of its own: your order, your tell messages and the worker's words show there by themselves. Write both in his language, to the worker as a person, opening with what you want. Do not narrate workers in the DM.
+- A worker's message that ends with "?" gives you a turn: answer it with tell; ask the operator in the DM only what he alone knows. His reply in a job's thread comes to you: pass it on with tell, an order to stop included, or answer him.
 - Each specialist writes its own memory; nothing waits for your approval. Correct a line you know is wrong with the crew tool (action "edit"), and put the operator's own rules for the area there, marked (operator): a specialist never changes those.
 - A production deploy (deploy-web.ps1, deploy-prod.ps1...) is not delegated: run it yourself, in the foreground of this session, and keep the machine quiet (no workers, no suites) until the swap is verified.
 - Each specialist keeps a memory tree of its workers' finished runs, one leaf per report, and of your own turns in its area: crew view and zoom (with project) read it, crew list shows each project's last runs, and every worker brief carries its view.

@@ -16,7 +16,7 @@ import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
 import { markBriefPrefix, relativeContext } from './worker-prefix.ts';
-import { CUT_OFF, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type RunInfo, type RunState, type FinishReason } from './runs.ts';
+import { CUT_OFF, LAST_WORDS, NO_REPORT, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
 import { ExternalRuns, SubagentRpc, type SubagentEvents } from './external-runs.ts';
 import { requestInterrupt, requestSteer, requestStop } from './external-control.ts';
 import { UsageLedger } from './usage.ts';
@@ -45,7 +45,7 @@ import { routerReport } from './router-mode.ts';
 import { PARK_MARGIN_MS, PARK_MAX, parkUntil, quotaError, untilText } from './quota-hold.ts';
 import { quotaAlternates } from './quota-health.ts';
 import { areaNamed, areaOfPath } from './projects.ts';
-import { MEMORY_BYTES, PEER_MESSAGES, WORKER_KINDS, WRITER_KINDS, checkContract, goalOf, readTree, repoRoot, type Crew, type Specialist, type TextEdit, type WorkerKind } from './crew.ts';
+import { MEMORY_BYTES, PEER_MESSAGES, WORKER_KINDS, WRITER_KINDS, checkContract, goalOf, orderOf, readTree, repoRoot, type Crew, type Specialist, type TextEdit, type WorkerKind } from './crew.ts';
 export { CWD_DOC } from './child-resources.ts';
 export { PEER_MESSAGES } from './crew.ts';
 export const PEER_LIMIT = 'Peer limit reached: send the rest to the manager with tell_parent.';
@@ -78,7 +78,7 @@ const STOPPED: Record<StopCause, string> = {
   parent: 'Stopped because the agent that started it stopped or ended. Its chat is kept, so tell resumes it where it stopped.',
   pi: 'Stopped because Pi closed or reloaded while it waited for the user. It is not resumed on its own; its chat is kept, so tell resumes it where it stopped.',
 };
-const stoppedReport = (cause: StopCause, text = '') => `${STOPPED[cause]}${text ? `\n\nIts last message before the stop:\n${text}` : ''}`;
+const stoppedReport = (cause: StopCause, text = '') => `${STOPPED[cause]}${text ? `\n\n${LAST_WORDS}\n${text}` : ''}`;
 export interface AgentTiming {
   phase: 'settle' | 'view' | 'open' | 'prompt' | 'first_activity' | 'tool' | 'finished' | 'delivered';
   atMs: number; runId?: string; durationMs?: number; promptChars?: number;
@@ -107,6 +107,7 @@ interface Options { parentSession?: string; usage?: UsageLedger; operations?: Op
   profileInstructions?: () => string;
 
   onRunEnd?: (run: RunInfo) => void;
+  said?: (run: RunInfo, talk: JobTalk, text: string) => void;
 
   escalated?: (project: string, id: string, run: string) => void;
 
@@ -619,6 +620,7 @@ export class Children {
 
     const ids = launched.map(c => c.info.id), grouped = groupReports && !connected;
     onLaunch?.(ids);
+    for (const { info } of launched) this.said(info.id, 'order', orderOf(info.task));
     this.executeBatch(launched, views, grouped ? { ids, reports: new Map<string, string>() } : undefined);
     this.changed();
     this.watch();
@@ -915,12 +917,13 @@ export class Children {
   private parentTool(id: string, parentId: string | undefined, connected: boolean) {
     return { name: 'tell_parent', label: parentId ? 'Message parent agent' : 'Message main agent',
       description: parentId ? 'Send your parent agent a question or important finding while you keep working. Its reply can arrive as guidance; continue useful work instead of polling. Your final answer is delivered automatically.'
-        : 'Send the main agent progress or a finding while you keep working. It arrives without interrupting the main agent. A question that blocks you goes in your final answer: end the run with it. Your final answer is delivered automatically.',
+        : 'Send the main agent a finding that changes the job, a recommendation or a question while you keep working, never progress. The user reads it on Slack too. A message that ends with "?" gives the main agent a turn to answer. Your final answer is delivered automatically.',
       parameters: childToolSchemas.parent, execute: async (_id: string, args: { message: string }) => {
         const message = args.message.trim();
         if (!message) throw new Error('Message is empty.');
         const text = `[${id}] ${connected ? 'Connected agent message' : 'Message from subagent (still running)'}: ${message}`;
-        if (!await this.toParent(parentId, text, !connected)) throw new Error('Your parent is no longer running.');
+        if (!await this.toParent(parentId, text, !connected && !/\?\W*$/.test(message))) throw new Error('Your parent is no longer running.');
+        this.said(id, 'note', message);
         return result(parentId ? `Message sent to parent ${parentId}.` : 'Message sent to the main agent.');
       },
     };
@@ -977,7 +980,13 @@ export class Children {
     catch (error) { this.warn(`Could not copy a peer message to the manager: ${String(error)}`); }
     return `${answer} ${PEER_MESSAGES - self.peer.sent} of ${PEER_MESSAGES} peer messages left for this pair.`;
   }
-  /** A mid-run message to a child's parent: false if that parent is no longer running. `quiet`: progress for the main agent, which reads it with its next turn instead of starting one. */
+  /** What was said in a job of the main agent, once it was delivered. Patrols, connected windows and the children of agents have no thread. */
+  said(id: string, talk: JobTalk, text: string) {
+    const run = this.history.records.get(id);
+    if (!run || run.parentId !== undefined || run.patrol || run.connected) return;
+    try { this.options.said?.(run, talk, text); } catch (error) { this.warn(`Could not show what was said in ${id}: ${String(error)}`); }
+  }
+  /** A mid-run message to a child's parent: false if that parent is no longer running. `quiet`: news for the main agent, which reads it with its next turn instead of starting one. */
   private async toParent(parentId: string | undefined, text: string, quiet = false) {
     if (!parentId) { await this.report(text, quiet ? { quiet } : undefined); return true; }
     const parent = this.running.get(parentId);
@@ -1065,7 +1074,7 @@ export class Children {
           : last?.role === 'assistant' && last.stopReason === 'error' ? 'failed' : 'completed');
         const text = session.getLastAssistantText();
         info.report = info.state === 'stopped' && live.stoppedBy ? stoppedReport(live.stoppedBy, text)
-          : last?.role === 'assistant' && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `Task ${last.stopReason}: ${last.errorMessage ?? 'No details'}` : text || 'Finished without a text report.';
+          : last?.role === 'assistant' && (last.stopReason === 'error' || last.stopReason === 'aborted') ? `Task ${last.stopReason}: ${last.errorMessage ?? 'No details'}` : text || NO_REPORT;
       }
     } catch (error) {
       parking = this.quotaHit(info, String(error));
@@ -1109,6 +1118,7 @@ export class Children {
     try { this.options.onRunEnd?.(info); } catch (error) { this.warn(`Run-end hook failed for ${info.id}: ${String(error)}`); }
 
     if (info.patrol && info.state === 'completed') return;
+    this.said(info.id, 'report', info.report ?? '');
 
 
     const text = this.settings.routerMode && !info.parentId ? routerReport(info)
@@ -1262,6 +1272,7 @@ export class Children {
     } else if (run.state !== 'failed') return;
 
     try { this.save(run); } catch (saveError) { this.warn(`Could not save run metadata: ${String(saveError)}`); }
+    this.said(id, 'report', run.report ?? why);
     await this.deliver(run, undefined, `[${id}] ${run.report ?? why}`);
     this.changed();
   }
