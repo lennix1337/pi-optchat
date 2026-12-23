@@ -40,6 +40,21 @@ test('a durable shell a wake started is still known as the wake\'s by the proces
   } finally { temp.close(); }
 });
 
+test('closing Pi leaves a durable shell and an open browser running, and the next open follows them; another shell stops', { timeout: 60_000 }, async () => {
+  const temp = tempDir('durable-'), root = join(temp.dir, 'shells'), jobs = new ShellJobs(), reopened = new ShellJobs();
+  try {
+    let start!: (id: string, args: object, signal: undefined, update: undefined, ctx: { cwd: string }) => Promise<{ details: { id: string } }>;
+    registerShellTools({ registerTool: (tool: { name: string; execute: typeof start }) => { if (tool.name === 'shell_start') start = tool.execute; } } as never, jobs, undefined, { durableDir: () => root });
+    const run = async (args: object) => (await start('call', args, undefined, undefined, { cwd: temp.dir })).details.id;
+    const work = await run({ command: 'sleep 4; echo done', durable: true }), browser = await run({ command: 'sleep 4; echo closed --remote-debugging-port=9' }), plain = await run({ command: 'sleep 30' });
+    await jobs.close();
+    assert.equal(jobs.find(plain)?.state, 'stopped');
+    assert.deepEqual(resumeDurableShells(reopened, { durableDir: () => root }).sort(), [work, browser].sort());
+    await Promise.all([work, browser].map(id => shellEnded(reopened, id)));
+    assert.deepEqual([work, browser].map(id => [reopened.find(id)?.state, reopened.find(id)?.output.trim()]), [['completed', 'done'], ['completed', 'closed --remote-debugging-port=9']]);
+  } finally { temp.close(); }
+});
+
 test('a durable shell whose process vanished without an exit code is reported as lost, not as success', { timeout: 30_000 }, async () => {
   const temp = tempDir('durable-'), root = join(temp.dir, 'shells');
   try {
