@@ -14,7 +14,7 @@ import { hookedPi, tempDir } from './support.ts';
 
 const ORDER_TS = '1793000000.000100', THREAD_TS = '1793000000.000050';
 const TESTS = 'fe3ca5df-5507-42ca-a2e1-0dcb7ac99251', BUILD = '0b7d2c11-5507-42ca-a2e1-0dcb7ac99251', LOGO = '2c2c2c2c-5507-42ca-a2e1-0dcb7ac99251';
-const MIN = 60_000, IDLE: HomeWork = { prs: [], commitments: [], jobs: [], workers: [] };
+const MIN = 60_000, IDLE: HomeWork = { prs: [], commitments: [], workers: [] };
 const report = (id: string, body: string) => `[${id}] ${body}\n\nFull chat: zoom("${id}")`;
 type Post = { text: string; threadTs: string | null; channel?: string; broadcast?: true };
 type Inbox = { seq: number; ts: string; thread: string | null; text: string; channel: string; channelName?: string };

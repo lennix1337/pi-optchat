@@ -1,28 +1,23 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openCommitments, readCommitments, type Commitment } from './commitments.ts';
-import { PRS, type PrSeen } from './slack-reports.ts';
+import { CI_NOT_RUN, PRS, type PrSeen } from './slack-reports.ts';
 
 /**
- * The App Home shows the work as domain items, not chat sessions: the operator's open PRs (the PR watch), the open
- * commitments this chat keeps, and the background jobs running now. Read-only: an item links to its PR, or to a URL the
- * commitment names. Items the operator must decide are listed by the bridge's "Esperando você", not here.
+ * The work the App Home counts: the operator's open PRs (the PR watch), the commitments this chat keeps and what runs in the
+ * background now. Read-only. What the operator must decide is listed by the bridge, not here.
  */
-export type PrItem = { repo: string; number: number; title: string; url: string; checks: 'verdes' | 'vermelhos' | 'pendentes' | 'sem checks' };
-export type CommitmentItem = { text: string; status: string; url?: string };
-export type HomeWork = { prs: PrItem[]; prsKnown?: boolean; commitments: CommitmentItem[]; jobs: string[]; agents?: string[]; workers?: import('./dashboard-model.ts').DashboardWorker[] };
-export const NO_WORK: HomeWork = { prs: [], commitments: [], jobs: [], agents: [] };
+export type PrItem = { repo: string; number: number; title: string; url: string; checks: 'verdes' | 'vermelhos' | 'pendentes' | 'não rodaram' | 'sem checks' };
+export type CommitmentItem = { text: string; due?: number };
+/** A subagent or a background shell, and the repository it works in. */
+export type HomeWorker = { id: string; started: number; repo?: string; shell?: true };
+export type HomeWork = { prs: PrItem[]; prsKnown?: boolean; commitments: CommitmentItem[]; workers?: readonly HomeWorker[] };
+export const NO_WORK: HomeWork = { prs: [], commitments: [] };
 
-// external: Slack views impose section and view size limits.
-const LIMIT = 4;
-const SECTION_CHARS = 280;
-const URL_IN = /https:\/\/[^\s<>|)]+/;
-const STATUS: Record<string, string> = { open: 'em aberto', blocked: 'bloqueado' };
 const RED = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED', 'STARTUP_FAILURE']);
-const FAILING_FIRST: Record<PrItem['checks'], number> = { vermelhos: 0, pendentes: 1, verdes: 2, 'sem checks': 3 };
+const FAILING_FIRST: Record<PrItem['checks'], number> = { vermelhos: 0, pendentes: 1, verdes: 2, 'não rodaram': 3, 'sem checks': 4 };
 
-const checksOf = (ci: string): PrItem['checks'] => ci === 'SUCCESS' ? 'verdes' : RED.has(ci) ? 'vermelhos' : ci === 'NONE' || !ci ? 'sem checks' : 'pendentes';
-
+const checksOf = (ci: string): PrItem['checks'] => ci === 'SUCCESS' ? 'verdes' : RED.has(ci) ? 'vermelhos' : ci === CI_NOT_RUN ? 'não rodaram' : ci === 'NONE' || !ci ? 'sem checks' : 'pendentes';
 
 function openPr(key: string, seen: PrSeen): PrItem | undefined {
   const match = /^(.+)#(\d+)$/.exec(key);
@@ -37,109 +32,39 @@ export function readPrItems(dir: string): PrItem[] {
   return items.sort((a, b) => FAILING_FIRST[a.checks] - FAILING_FIRST[b.checks]);
 }
 
-/** The open commitments the operator is not waited on for: those are in "Esperando você". */
+/** The open commitments the operator is not waited on for, the nearest date first. */
 export function commitmentItems(items: readonly Commitment[], now: number): CommitmentItem[] {
   return openCommitments(items, now)
     .filter(c => c.owner !== 'operator' && c.status !== 'waiting_operator')
-    .map(c => {
-      const link = URL_IN.exec([c.text, c.next, c.evidence].filter(Boolean).join(' '));
-      return { text: c.text, status: STATUS[c.status] ?? c.status, ...(link ? { url: link[0] } : {}) };
-    });
+    .map(c => ({ text: c.text, ...c.due ? { due: Date.parse(c.due) } : {} }))
+    .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
 }
 
-/** Everything the Home shows as work, read from the profile's files; `jobs` are the background shells running now. */
-export function readHomeWork(dir: string, jobs: readonly string[], now: number, agents: readonly string[] = []): HomeWork {
+/** Everything the Home counts as work, read from the profile's files; `workers` are the subagents and shells running now. */
+export function readHomeWork(dir: string, workers: readonly HomeWorker[], now: number): HomeWork {
   const prs = readPrItems(dir);
-  return { prs, prsKnown: watchCache.get(join(dir, PRS))?.valid === true, commitments: commitmentItems(readCommitments(dir), now), jobs: [...jobs], agents: [...agents] };
+  return { prs, prsKnown: watchCache.get(join(dir, PRS))?.valid === true, commitments: commitmentItems(readCommitments(dir), now), workers };
 }
 
-/** A worker or job as the Home lists it: what it is doing and for how long ("agy Neon: 3 candidatos · há 12 min"). */
-export function runningItem(title: string, started: number, now: number): string {
-  const m = Math.max(0, Math.round((now - started) / 60_000));
-  return `${title} \u00b7 h\u00e1 ${m < 120 ? `${m} min` : `${Math.round(m / 60)} h`}`;
+/** The repository of a folder, also when it is one of its worktrees. */
+export function repoOf(cwd = ''): string | undefined {
+  const parts = cwd.split(/[\\/]+/).filter(Boolean), at = parts.findLastIndex(part => /^\.?worktrees$/.test(part));
+  return at > 0 ? parts[at - 1] : parts.at(-1);
 }
 
-const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-const clip = (s: string, max: number) => {
-  const flat = s.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
-};
-
-/**
- * A title the phone reads at a glance: the words before the first aside ("(...)", ": ", " — ") once they say enough,
- * then at most `words` words. 03/11: PR titles and commitments went out cut mid-sentence, with the internal detail.
- */
-export function headline(text: string, words = 8): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const aside = /\s\(|:\s|\s[\u2014\u2013-]\s/.exec(flat);
-  const head = aside && flat.slice(0, aside.index).split(' ').length >= 3 ? flat.slice(0, aside.index) : flat;
-  const list = head.split(' ');
-
-  return clip(list.length > words ? `${list.slice(0, words).join(' ').replace(/[,.;:]$/, '')}\u2026` : head.replace(/[,.;:]$/, ''), 80);
+/** At most `max` characters, cut at a word and marked with \u2026, so a quote or a link is never cut in half silently. */
+export function clipWords(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= 1) return '';
+  const cut = text.slice(0, max - 1).toWellFormed(), space = cut.search(/\s\S*$/);
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}\u2026`;
 }
 
-
-const CHECK_DOT: Record<PrItem['checks'], string> = { vermelhos: '\ud83d\udd34', pendentes: '\ud83d\udfe1', verdes: '\ud83d\udfe2', 'sem checks': '\u26aa' };
-const prLine = (p: PrItem) => `\u2022 <${p.url}|${escape(`${p.repo.split('/').pop()}#${p.number} ${headline(p.title)}`)}> \u00b7 ${CHECK_DOT[p.checks]} checks ${p.checks}`;
-const commitLine = (c: CommitmentItem) => `\u2022 ${c.url ? `<${c.url}|${escape(headline(c.text))}>` : escape(headline(c.text))} \u00b7 ${c.status}`;
-const jobLine = (j: string) => `\u2022 ${escape(clip(j, 120))}`;
-
-
-const EXPANDED = { limit: 30, chars: 3_000 };
-
-
-function section(title: string, lines: readonly string[], expanded: boolean): { text: string; hidden: number } {
-  const kept: string[] = [];
-  const { limit, chars } = expanded ? EXPANDED : { limit: LIMIT, chars: SECTION_CHARS };
-  let left = chars - title.length - 1;
-  for (const line of lines.slice(0, limit)) {
-    if (line.length + 1 > left) break;
-    kept.push(line);
-    left -= line.length + 1;
-  }
-  const more = lines.length - kept.length;
-  return { text: [title, ...kept, ...more ? [`\u2026 mais ${more} (toque em *Ver tudo*)`] : []].join('\n'), hidden: more };
+/** A title the phone reads at a glance: the first sentence, without its asides in parentheses. */
+export function headline(text: string, max = 80): string {
+  const flat = text.replace(/\s*\([^()]*\)/g, '').replace(/\s+/g, ' ').trim();
+  return clipWords((/^.{12,}?(?=\s\u2014\s|[.;](?:\s|$))/.exec(flat)?.[0] ?? flat).replace(/[,.;:]$/, ''), max);
 }
-
-/** The sections with something in them, one after another, and how many items were left out (the Home then offers Ver tudo). */
-export function renderWorkParts(work: HomeWork, expanded = false): { text: string; hidden: number } {
-  const running = [...work.agents ?? [], ...work.jobs];
-  const parts = [
-
-    ...running.length ? [section(`\u2699\ufe0f *Rodando agora* (${running.length})`, running.map(jobLine), expanded)] : [],
-    ...work.prs.length ? [section(`\ud83d\udd00 *PRs abertas* (${work.prs.length})`, work.prs.map(prLine), expanded)] : [],
-    ...work.commitments.length ? [section(`\ud83d\udccc *Compromissos abertos* (${work.commitments.length})`, work.commitments.map(commitLine), expanded)] : [],
-  ];
-  return { text: parts.map(p => p.text).join('\n\n'), hidden: parts.reduce((n, p) => n + p.hidden, 0) };
-}
-
-export function renderWork(work: HomeWork, expanded = false): string { return renderWorkParts(work, expanded).text; }
-
-/** What still runs in the background, in words ("2 subagentes e 1 comando"); empty when nothing does. */
-export function backgroundSummary(work: HomeWork): string {
-  const agents = work.agents?.length ?? 0, jobs = work.jobs.length;
-  return [agents ? `${agents} subagente${agents === 1 ? '' : 's'}` : '', jobs ? `${jobs} comando${jobs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' e ');
-}
-
-/** The PRs whose CI is still running, in words ("CI de pi-optchat#88", "CI de 3 PRs"); empty when none. */
-export function pendingCi(work: HomeWork): string {
-  const pending = work.prs.filter(p => p.checks === 'pendentes');
-  if (!pending.length) return '';
-  return pending.length <= 2 ? `CI de ${pending.map(p => `${p.repo.split('/').pop()}#${p.number}`).join(' e ')}` : `CI de ${pending.length} PRs`;
-}
-
-/**
- * The status line when the chat is idle but the agent is not: what runs in the background and what it waits for, so
- * the operator tells "waiting on CI" from "doing nothing". Empty when nothing runs or is awaited (the Home says Livre).
- */
-export function idleLine(work: HomeWork): string {
-  const running = backgroundSummary(work), ci = pendingCi(work);
-
-  if (running) return `\u23f3 *Em segundo plano* (${running} rodando${ci ? `; esperando ${ci}` : ''})`;
-  return ci ? `\u23f3 *Parado, esperando ${escape(ci)}*` : '';
-}
-
 
 const PR_REF = /([A-Za-z][\w.-]*)\s?#(\d+)/g;
 

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SlackChannel } from '../src/channels/slack.ts';
-import { fleetView, reconcileSlackInbox, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
+import type { HomeBody } from '../src/channels/home-view.ts';
+import { reconcileSlackInbox, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -386,7 +387,8 @@ test('App Home buttons become the operator\'s DM commands; Aprovar answers the n
   const r = relayFixture();
   try {
     r.relay.after(0, 0);
-    assert.equal(r.channel.accept(homeClick('optchat_home_status', '1793000001.000100')).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeClick('optchat_home_refresh', '1793000001.000100')).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeClick('optchat_home_open_0', '1793000001.000150')).outcome, 'ignored', 'the link opened by itself');
     assert.equal(r.channel.accept(homeClick('optchat_home_stop', '1793000001.000200')).outcome, 'relayed');
     assert.equal(r.channel.accept(homeClick('optchat_home_approve', '1793000001.000300', {}, POST_TS)).outcome, 'relayed');
     assert.equal(r.channel.accept(homeClick('optchat_home_approve', '1793000001.000300', {}, POST_TS)).outcome, 'duplicate');
@@ -395,77 +397,49 @@ test('App Home buttons become the operator\'s DM commands; Aprovar answers the n
     assert.equal(r.channel.accept(homeClick('optchat_home_stop', '1793000001.000600', { view: { type: 'modal' } })).outcome, 'ignored', 'only the Home view');
     assert.equal(r.channel.accept(homeClick('optchat_home_stop', '1793000001.000700', { team: { id: 'T0OTHER' } })).outcome, 'foreign_workspace');
     assert.deepEqual(r.relay.after(0, 10).map(m => [m.channel, m.thread ?? null, m.text]),
-      [['home', null, 'status'], ['home', null, 'parar'], ['home', POST_TS, 'aprovar']]);
+      [['home', null, 'atualizar'], ['home', null, 'parar'], ['home', POST_TS, 'aprovar']]);
   } finally { r.close(); }
 });
 
-test('Home Fleet button opens the fleet modal for the operator only, from the Home', async () => {
-  const f = channelFixture();
-  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
-  const opened: string[] = [];
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE }), openFleet: t => opened.push(t), reviewLink: () => '' });
-  try {
-    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000100', { trigger_id: 'TR1' })).outcome, 'responded');
-    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000200', { trigger_id: 'TR2', user: { id: 'U0STRANGER' } })).outcome, 'unauthorized_sender');
-    assert.equal(channel.accept(homeClick('optchat_home_fleet', '1793000002.000300', { trigger_id: 'TR3', view: { type: 'modal' } })).outcome, 'ignored');
-    assert.deepEqual(opened, ['TR1']);
-  } finally { f.close(); }
-  const view = fleetView([{ id: 'dara', name: 'Dara', channels: ['C0DENTAI'], running: true, busy: true, unread: true }, { id: 'nexo', name: 'Nexo <x>', channels: [], running: false, unread: null }]);
-  const text = JSON.stringify(view);
-  assert.equal(view.type, 'modal');
-  const idle = JSON.stringify(fleetView([{ id: 'dara', name: 'Dara', channels: [], running: true, busy: false, unread: false }]));
-  assert.ok(idle.includes('ocioso, esperando mensagem') && !idle.includes('trabalhando'), 'a bot process waiting for messages is not shown as working');
-  for (const part of ['*Dara*', 'trabalhando', '<#C0DENTAI>', 'não lidas', 'Nexo &lt;x&gt;', 'parado', 'nenhum']) assert.ok(text.includes(part), part);
-  assert.match(JSON.stringify(fleetView([])), /Nenhum bot configurado/);
-  const many = fleetView(Array.from({ length: 95 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, channels: ['C0X', 'x><y'], running: null, unread: null })));
-  const blocks = many.blocks as unknown[];
-  assert.equal(blocks.length, 91);
-  assert.match(JSON.stringify(blocks.at(-1)), /E mais 5 bots/);
-  assert.ok(JSON.stringify(blocks[0]).includes('`x&gt;&lt;y`') && !JSON.stringify(blocks[0]).includes('<#x>'));
-  const slack = fakeSlack();
-  await new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch }).openView('TR1', view);
-  assert.match(slack.calls[0].url, /views\.open$/);
-  assert.equal(slack.calls[0].body.trigger_id, 'TR1');
-});
-
-test('HTTP: the Home carries Status agora, Parar (with confirm) while working and Aprovar for a waiting call; old bodies still work', async () => {
-  const slack = fakeSlack();
-  const r = relayFixture();
+const HOME: HomeBody = { down: [], items: [], jarvis: '🟢 *Livre*.', status: 'Conferido agora', details: [], working: false };
+async function homeService(run: (publish: (body: unknown) => Promise<{ status: number; blocks: any[] }>, fixture: ReturnType<typeof relayFixture>) => Promise<void>) {
+  const slack = fakeSlack(), r = relayFixture();
   const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', fetch: slack.fetch });
   const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/home`;
-  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
-  const ids = (i: number) => (slack.calls[i].body.view as { blocks: { elements?: { action_id: string; value: string; confirm?: unknown }[] }[] }).blocks.flatMap(b => b.elements ?? []);
-  try {
-    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Livre' }) })).status, 200);
-    assert.deepEqual(ids(0).map(e => e.action_id), ['optchat_home_status', 'optchat_home_fleet']);
-    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Trabalhando', working: true, approval: POST_TS }) })).status, 200);
-    assert.deepEqual(ids(1).map(e => e.action_id), ['optchat_home_approve', 'optchat_home_status', 'optchat_home_fleet', 'optchat_home_stop']);
-    assert.equal(ids(1)[0].value, POST_TS);
-    assert.ok(ids(1)[3].confirm, 'Parar asks before stopping');
-    for (const body of [{ text: 'x', working: 'yes' }, { text: 'x', approval: 'nope' }, { text: 'x', extra: 1 }])
-      assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).status, 400, JSON.stringify(body));
-  } finally { await new Promise(done => server.close(done)); r.close(); }
-});
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/home`, headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  try { await run(async body => ({ status: (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).status, blocks: (slack.calls.at(-1)?.body.view as { blocks: any[] })?.blocks ?? [] }), r); }
+  finally { await new Promise(done => server.close(done)); r.close(); }
+}
+const buttons = (blocks: any[]) => blocks.filter(b => b.type === 'actions').flatMap(b => b.elements);
 
-test('Home menus: model and thinking are selects; a pick becomes the modelo/thinking DM command, odd values never pass', async () => {
-  const slack = fakeSlack();
-  const r = relayFixture();
-  const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', fetch: slack.fetch });
-  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/home`;
-  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+test('HTTP: the Home carries Atualizar, Parar (with confirm) while working, and each item with its own buttons under it', () => homeService(async (publish, r) => {
+  const free = await publish(HOME);
+  assert.equal(free.status, 200);
+  assert.deepEqual(buttons(free.blocks).map(e => e.action_id), ['optchat_home_refresh']);
+  const items = [{ title: 'Aprovar: git push', approval: POST_TS }, { title: 'Comprar <um> teste', text: 'Pelo celular.', url: 'https://loja.example/x', choices: ['Já comprei', 'Depois'] }];
+  const { blocks } = await publish({ ...HOME, working: true, items });
+  assert.deepEqual(blocks.map(b => b.type), ['header', 'section', 'actions', 'section', 'actions', 'header', 'section', 'context', 'actions']);
+  assert.equal(blocks[0].text.text, 'Precisa de você (2)');
+  assert.equal(blocks[3].text.text, '*Comprar &lt;um&gt; teste*\nPelo celular.');
+  assert.deepEqual(buttons(blocks).map(e => [e.text.text, e.url ?? e.value]), [['Aprovar', POST_TS], ['Abrir', 'https://loja.example/x'],
+    ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Parar', 'optchat_home_stop']]);
+  assert.ok(buttons(blocks).at(-1).confirm, 'Parar asks before stopping');
+  assert.equal(r.channel.accept(homeClick(buttons(blocks)[2].action_id, '1793000003.000100', {}, buttons(blocks)[2].value)).outcome, 'relayed', 'the service reads back the answer it wrote');
+  for (const bad of [{ working: 'yes' }, { items: [{ title: 'x', approval: 'nope' }] }, { items: [{ title: 'x', url: 'javascript:alert(1)' }] }, { items: [{ title: 'x', choices: ['x'.repeat(41)] }] }, { items: [{ title: '' }] }, { extra: 1 }, { card: { title: 'x', figures: [], rows: [] } }])
+    assert.equal((await publish({ ...HOME, ...bad })).status, 400, JSON.stringify(bad));
+}));
+
+test('Home menus: model and thinking are selects inside the closed details; a pick becomes the modelo/thinking DM command, odd values never pass', async () => {
   const settings = { model: 'anthropic/claude-opus-5-5', models: [{ value: 'anthropic/claude-opus-5-5', label: 'Opus 5.5 \u00b7 conta 1' }, { value: 'openai-codex/gpt-6.1-sol', label: 'gpt-6.1-sol \u00b7 Codex conta 1' }], level: 'high', levels: ['off', 'low', 'high'] };
-  try {
-    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Livre', settings }) })).status, 200);
-    const selects = (slack.calls[0].body.view as { blocks: { elements?: { type: string; action_id: string; initial_option?: { value: string }; options?: unknown[] }[] }[] }).blocks
-      .flatMap(b => b.elements ?? []).filter(e => e.type === 'static_select');
-    assert.deepEqual(selects.map(s => [s.action_id, s.initial_option?.value, s.options?.length]), [['optchat_home_model', 'anthropic/claude-opus-5-5', 2], ['optchat_home_thinking', 'high', 3]]);
+  await homeService(async publish => {
+    const { blocks } = await publish({ ...HOME, details: ['*PRs abertas (1)*'], settings });
+    const box = blocks.find(b => b.type === 'container');
+    assert.deepEqual([box.is_collapsible, box.default_collapsed, box.child_blocks.length], [true, true, 2]);
+    assert.deepEqual(buttons(box.child_blocks).map(s => [s.type, s.action_id, s.initial_option?.value, s.options?.length]), [['static_select', 'optchat_home_model', 'anthropic/claude-opus-5-5', 2], ['static_select', 'optchat_home_thinking', 'high', 3]]);
     for (const bad of [{ ...settings, model: 'x y' }, { ...settings, levels: ['$(rm)'] }, { ...settings, extra: 1 }, { ...settings, models: [{ value: 'a b', label: 'x' }] }])
-      assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'x', settings: bad }) })).status, 400, JSON.stringify(bad));
-  } finally { await new Promise(done => server.close(done)); r.close(); }
+      assert.equal((await publish({ ...HOME, settings: bad })).status, 400, JSON.stringify(bad));
+  });
 
   const c = relayFixture();
   const pick = (action: string, ts: string, value: string, over: Record<string, unknown> = {}) => ({ ...homeClick(action, ts, over), actions: [{ action_id: action, action_ts: ts, selected_option: { value } }] });
@@ -477,22 +451,6 @@ test('Home menus: model and thinking are selects; a pick becomes the modelo/thin
     assert.equal(c.channel.accept(pick('optchat_home_thinking', '1793000002.000400', 'low', { user: { id: 'U0STRANGER' } })).outcome, 'unauthorized_sender');
     assert.deepEqual(c.relay.after(0, 10).map(m => [m.channel, m.text]), [['home', 'modelo openai-codex/gpt-6.1-sol'], ['home', 'thinking low']]);
   } finally { c.close(); }
-});
-
-test('HTTP Home accepts a bounded graph and rejects unsafe graph identifiers', async () => {
-  const slack = fakeSlack();
-  const r = relayFixture();
-  const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U123', fetch: slack.fetch, dotPath: '/no/such/dot' });
-  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/home`;
-  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
-  const postGraph = (graph: unknown) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ text: 'Status', graph }) });
-  try {
-    assert.equal((await postGraph({ nodes: [{ id: 'session', label: 'Sessão' }], edges: [] })).status, 200);
-    assert.equal((await postGraph({ nodes: [{ id: 'bad;id', label: 'x' }], edges: [] })).status, 400);
-    assert.equal((await postGraph({ nodes: [{ id: 'session', label: 'x' }], edges: [{ from: 'session', to: 'missing' }] })).status, 400);
-  } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
 test('long poll: a waiting inbox read ends when a message arrives, not at its deadline', async () => {
@@ -536,49 +494,16 @@ test('HTTP: inbox wait= holds the read until a message arrives; wait above the l
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
-test('App Home answers: a tap queues its value as the operator\'s DM reply; Ver tudo / Ver menos become tudo / menos', () => {
+test('App Home answers: a tap queues its value as the operator\'s DM reply', () => {
   const r = relayFixture();
   try {
     r.relay.after(0, 0);
     assert.equal(r.channel.accept(homeClick('optchat_home_choice_0_1', '1793000002.000100', {}, 'Sobre "Resumo das 07:00": não chegou')).outcome, 'relayed');
     assert.equal(r.channel.accept(homeClick('optchat_home_choice_0_0', '1793000002.000200', {}, 'aprovar')).outcome, 'ignored', 'only the answer text this service wrote');
     assert.equal(r.channel.accept(homeClick('optchat_home_choice_0_0', '1793000002.000300', { user: { id: 'U0STRANGER' } }, 'Sobre "x": y')).outcome, 'unauthorized_sender');
-    assert.equal(r.channel.accept(homeClick('optchat_home_more', '1793000002.000400')).outcome, 'relayed');
-    assert.equal(r.channel.accept(homeClick('optchat_home_less', '1793000002.000500')).outcome, 'relayed');
     assert.deepEqual(r.relay.after(0, 10).map(m => [m.channel, m.thread ?? null, m.text]),
-      [['home', null, 'Sobre "Resumo das 07:00": não chegou'], ['home', null, 'tudo'], ['home', null, 'menos']]);
+      [['home', null, 'Sobre "Resumo das 07:00": não chegou']]);
   } finally { r.close(); }
-});
-
-test('HTTP: the Home splits a long text into sections, puts each item\'s answers under it and offers Ver tudo; bad answers are refused', async () => {
-  const slack = fakeSlack();
-  const r = relayFixture();
-  const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch });
-  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/home`;
-  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
-  type Block = { type: string; text?: { text: string }; elements?: { action_id?: string; value?: string; text: { text: string } }[] };
-  try {
-    const text = Array.from({ length: 80 }, (_, i) => `linha ${i} ${'x'.repeat(60)}`).join('\n');
-    const body = { text, choices: [{ label: 'Resumo das 07:00', options: ['chegou', 'não chegou'] }], fold: 'more' };
-    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).status, 200);
-    const blocks = (slack.calls[0].body.view as { blocks: Block[] }).blocks;
-    const sections = blocks.filter(b => b.type === 'section');
-    assert.ok(sections.length >= 2 && sections.every(s => s.text!.text.length <= 3000), 'split at lines, each within Slack\'s limit');
-    assert.ok(sections.some(s => s.text!.text.includes('Resumo das 07:00')), 'the actionable question stays visible');
-    const answers = blocks.find(b => b.type === 'actions' && b.elements!.some(e => e.action_id?.startsWith('optchat_home_choice_')))!;
-    assert.deepEqual(answers.elements!.map(e => [e.text.text, e.value]), [['chegou', 'Sobre "Resumo das 07:00": chegou'], ['não chegou', 'Sobre "Resumo das 07:00": não chegou']]);
-    assert.ok(blocks.at(-1)!.elements!.some(e => e.action_id === 'optchat_home_more'), 'Ver tudo with the main buttons');
-    assert.ok(JSON.stringify(blocks).includes('linha 79'), 'remaining details are preserved');
-    const two = { text: 'x', choices: [{ label: 'um dois três quatro cinco seis sete oito nove dez', options: ['a'] }, { label: 'outra', options: ['b'] }] };
-    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(two) })).status, 200);
-    const captions = (slack.calls.at(-1).body.view as { blocks: Block[] }).blocks.filter(b => b.type === 'section').map(b => b.text?.text);
-    assert.ok(captions.some(c => c?.includes('um dois três quatro cinco seis sete oito nove dez')));
-    assert.ok(captions.some(c => c?.includes('outra')));
-    for (const bad of [{ text: 'x', choices: [{ label: 'a', options: [] }] }, { text: 'x', choices: [{ label: 'a', options: ['y'.repeat(41)] }] }, { text: 'x', choices: [{ label: 'a', options: ['b'], extra: 1 }] }, { text: 'x', fold: 'all' }])
-      assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(bad) })).status, 400, JSON.stringify(bad));
-  } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
 test('slack_relay_profile_seq exists after fresh creation and legacy migration, and drives after/hasAfter/acknowledge plans without temp B-tree', () => {

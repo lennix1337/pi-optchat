@@ -1,5 +1,7 @@
 import { getShellConfig } from '@earendil-works/pi-coding-agent';
+import { validHomeCard } from '../assistant/src/channels/home-card.ts';
 import { runRadar } from './heartbeat.ts';
+import type { HomeNumbers } from './home-dashboard.ts';
 import { readMission } from './mission.ts';
 
 const WHAT = 'Brief';
@@ -12,4 +14,20 @@ export function missionBrief(dir: string, now: number): (() => Promise<string>) 
     const text = await runRadar([shell, ...args, command], { what: WHAT, timeoutMs: 15_000, maxChars: 1_500 });
     return text.startsWith(`${WHAT} unavailable: `) ? `Não consegui ler as vendas agora: ${text.slice(WHAT.length + 14)}` : text;
   };
+}
+
+const words = (value: unknown) => value === undefined || typeof value === 'string' && !!value.trim() && value.length <= 600;
+/**
+ * The mission's `Home` command, read for the App Home: undefined when there is none, `unread` when it failed or printed something
+ * else, never old numbers. It outlives the mission's last day: his sales do not stop mattering then.
+ */
+export async function missionHome(dir: string): Promise<HomeNumbers | 'unread' | undefined> {
+  const command = readMission(dir, 0)?.home;
+  if (command === undefined) return undefined;
+  const { shell, args } = getShellConfig();
+  try {
+    const { card, caption, down, up } = JSON.parse(await runRadar([shell, ...args, command], { what: 'Home', timeoutMs: 15_000, maxChars: 8_000 }));
+    return validHomeCard(card) && words(caption) && words(up) && (down === undefined || Array.isArray(down) && down.length <= 10 && down.every(line => typeof line === 'string' && words(line)))
+      ? { card, ...caption ? { caption } : {}, ...down ? { down } : {}, ...up ? { up } : {} } : 'unread';
+  } catch { return 'unread'; }
 }
