@@ -844,7 +844,7 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run),
+          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => slack.say(run, talk, text),
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
@@ -1661,6 +1661,7 @@ export default function optchat(host: ExtensionAPI) {
     async execute(_id, args) {
       const children = required().children, before = children.live(args.id) ? undefined : children.info(args.id)?.started;
       const text = await children.tell(args.id, args.message), after = children.info(args.id);
+      children.said(args.id, 'tell', args.message);
 
       const resumed = before !== undefined && after !== undefined && (children.live(args.id) !== undefined || after.started !== before);
       if (resumed && heartbeat?.waking) wakeWorkers.launched(_id, [args.id]);

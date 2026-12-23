@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './store/privacy.ts';
 import { remoteOrigins } from './channels/origins.ts';
+import { validPersona } from './channels/persona.ts';
 import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
 import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
@@ -132,15 +133,6 @@ function validNotifications(value: unknown): value is NotificationsConfig {
 }
 
 const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, webOrigins: validWebOrigins, voice: validVoiceConfig, executor: validExecutorConfig, routines: value => value === true, events: validEvents, learning: value => value === true, signals: value => value === true };
-
-function validPersona(value: unknown): value is { name?: string; icon?: string } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const p = value as Record<string, unknown>;
-  if (!Object.keys(p).every(key => key === 'name' || key === 'icon') || (p.name === undefined && p.icon === undefined)) return false;
-  const name = p.name === undefined || (typeof p.name === 'string' && p.name.trim() !== '' && p.name === p.name.trim() && p.name.length <= 80);
-  const icon = p.icon === undefined || (typeof p.icon === 'string' && p.icon.length <= 2048 && (/^:[\w+.-]+:$/.test(p.icon) || URL.canParse(p.icon) && new URL(p.icon).protocol === 'https:'));
-  return name && icon;
-}
 
 function validSlack(value: unknown): value is SlackConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;

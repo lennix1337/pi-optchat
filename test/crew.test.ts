@@ -15,6 +15,7 @@ import type { RunInfo } from '../src/runs.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { AREAS, charterOf, removeDir, writeAreas } from './support.ts';
+import { faceOf } from '../src/projects.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -45,7 +46,8 @@ test('an area is the header of its charter: it gives a repo, a path or a name it
     writeFileSync(join(dir, 'crew', 'no-repos', 'charter.md'), '---\nname: Nobody\n---\n');
     writeFileSync(join(dir, 'crew', 'harness', 'charter.md'), '---\r\nname: Forja\r\nicon: https://x.invalid/f.png\r\nrepos: pi-*, dotfiles , RipWire\r\n---\r\nOwns the tools.\r\n');
     assert.deepEqual(crew.specialists(), ['dentai', 'genexus18mcp', 'harness', 'radar']);
-    assert.deepEqual(crew.areas()[2], { slug: 'harness', name: 'Forja', repos: ['pi-*', 'dotfiles', 'RipWire'] });
+    assert.deepEqual(crew.areas()[2], { slug: 'harness', name: 'Forja', icon: 'https://x.invalid/f.png', repos: ['pi-*', 'dotfiles', 'RipWire'] });
+    assert.deepEqual(faceOf(crew.dir, 'no-repos'), { name: 'Nobody' }, 'a charter without repos is a person with no area');
     const at = (cwd: string) => crew.specialistFor(undefined, cwd);
     assert.equal(at('C:/projetos/dentai-mono/apps/web'), 'dentai');
     assert.equal(at('C:\\projetos\\Genexus18MCP\\worktrees\\fix-1'), 'genexus18mcp');
@@ -55,7 +57,7 @@ test('an area is the header of its charter: it gives a repo, a path or a name it
     assert.equal(at('C:/projetos/lolidle'), undefined, 'a repo of no area has no specialist');
     assert.equal(at('C:/Users/me'), undefined);
     for (const name of ['harness', 'Forja', 'pi-optchat', 'dotfiles']) assert.equal(crew.specialistFor(name, 'C:/projetos/dentai-mono'), 'harness', name);
-    assert.throws(() => crew.check('lolidle'), /"lolidle" is in no area\. Areas: dentai \(dentai\*\); genexus18mcp \(genexus18mcp\*\); harness \(pi-\*, dotfiles, RipWire\); radar \(pi-radar\)\.\nThese folders .* reaches no worker: no-repos, pi-optchat\./);
+    assert.throws(() => crew.check('lolidle'), /"lolidle" is in no area\. Areas: dentai \(dentai\*\); genexus18mcp \(genexus18mcp\*\); harness \(pi-\*, dotfiles, RipWire\); radar \(pi-radar\)\.\nThese folders .* reaches no worker: pi-optchat\./);
     assert.match(crew.brief('code', 'harness'), /<project-charter project="harness">\nOwns the tools\.\n<\/project-charter>/, 'the header is for the program, not the worker');
   } finally { removeDir(dir); }
 });

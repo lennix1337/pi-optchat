@@ -29,7 +29,7 @@ import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSum
  * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
  * merged, closed; one thread per PR), a short 07:00 DM (morning-brief.ts) with the full summary of the previous day in a file, and the
  * Monday scoreboard in #harness (scoreboard.ts).
- * Shell and subagent completions are mirrored to the DM by the bridge (SlackBridge.mirrorJob), not here.
+ * What workers say and how shells end is posted by the bridge (SlackBridge.say and mirrorJob), not here.
  * Best effort: a failed post is dropped, never retried in a loop.
  */
 export type Post = (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => Promise<unknown>;

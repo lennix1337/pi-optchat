@@ -9,6 +9,7 @@ import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../ou
 import { immediate } from '../store/transaction.ts';
 import { renderCard } from './home-card.ts';
 import { homeBlocks, type HomeBody } from './home-view.ts';
+import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
 
 
@@ -520,8 +521,6 @@ function parts(text: string): string[] {
   return out;
 }
 
-type PosterIdentity = { name?: string | undefined; icon?: string | undefined };
-
 /** Posts to the operator’s DM or a configured project channel. */
 export class SlackPoster {
   private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity };
@@ -538,6 +537,9 @@ export class SlackPoster {
   }
 
   get operator(): string { return this.options.operator; }
+
+  /** The name a post carries when it brings none of its own. */
+  get name(): string | undefined { return this.options.persona?.name; }
 
   /** The configured name of a project channel id, or null. */
   nameOf(id: string): string | null {
@@ -566,10 +568,11 @@ export class SlackPoster {
   /**
    * With `approval`, a one-part post also carries Aprovar/Negar buttons (and, with `sessionAllow`, the session button);
    * with `choices`, its last part carries one answer button each.
+   * `persona` is the name and icon of this post; what it leaves out stays the poster's own.
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
-  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
-    const { name, icon } = this.options.persona ?? {};
+  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+    const { name, icon } = { ...this.options.persona, ...options.persona };
     const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
     const destination = channel !== undefined ? this.destination(channel) : name || icon ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
@@ -681,13 +684,13 @@ export class SlackPoster {
   }
 
   /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */
-  async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; text: string; files: SlackFile[] }> {
+  async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
     const message = body.messages?.find(m => m.ts === ts);
     if (!message) throw new Error('message_not_found');
-    return { user: typeof message.user === 'string' ? message.user : '', text: typeof message.text === 'string' ? message.text : '', files: slackFiles(message.files) };
+    return { user: typeof message.user === 'string' ? message.user : '', ...(!message.user && typeof message.username === 'string' ? { username: message.username } : {}), text: typeof message.text === 'string' ? message.text : '', files: slackFiles(message.files) };
   }
 
   /**
@@ -720,9 +723,10 @@ export class SlackPoster {
       if (attempt) await new Promise(resolve => setTimeout(resolve, this.options.imageRetryMs ?? 1500));
       shown = await publish(image, this.flatHome);
     }
-    if (!shown && !await publish(undefined, this.flatHome)) {
-      if (this.flatHome || !await publish(undefined, true)) throw new OutboxRefused('slack_invalid_blocks');
-      this.flatHome = true;
+    if (!shown) {
+      if (await publish(undefined, this.flatHome)) { if (image) this.cardCache = undefined; }
+      else if (!this.flatHome && await publish(undefined, true)) this.flatHome = true;
+      else throw new OutboxRefused('slack_invalid_blocks');
     }
     if (replaced) await this.call(`${API}files.delete`, { file: replaced }).catch(() => console.warn('App Home: previous card not deleted'));
   }

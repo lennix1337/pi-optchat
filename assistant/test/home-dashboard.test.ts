@@ -62,6 +62,8 @@ test('Slack still processing the upload is waited for; a picture it never takes 
   const never = slackHome(types => types.includes('image'));
   await never.poster.publishHome({ ...HOME, card: CARD });
   assert.deepEqual([has(never.views.at(-1)!, 'image'), has(never.views.at(-1)!, 'container')], [false, true]);
+  await never.poster.publishHome({ ...HOME, card: CARD });
+  assert.equal(never.calls.filter(c => c === 'files.getUploadURLExternal').length, 2, 'the refused file is not offered again: the next view uploads a new one');
 });
 
 test('a workspace without the container block gets the details laid open, and the picture back on the next view', NO_DOT, async () => {

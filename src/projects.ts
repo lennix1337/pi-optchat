@@ -7,21 +7,33 @@ import { SLUG } from './slug.ts';
  * One area of the operator's work and the specialist who keeps it: the folder `crew/<slug>`, defined only by the header of its
  * charter.md. `repos` are repository names (a `*` at the end takes any ending), `channel` its Slack channel (`prs: off`: without the PR notices).
  */
-export interface Area { slug: string; name: string; repos: string[]; channel?: string; prs?: 'off' }
-export const HEADER_FORM = '---\nname: Shown name\nrepos: repo-a, prefix-*\nchannel: slack-channel (optional)\n---';
+export interface Area extends Face { slug: string; repos: string[]; channel?: string; prs?: 'off' }
+/** Who a post on Slack is from. A charter without `repos` is a person with no area: the reviewer, a counsellor, the helper. */
+export interface Face { name: string; icon?: string }
+export const HEADER_FORM = '---\nname: Shown name\nicon: https://... or :emoji: (optional)\nrepos: repo-a, prefix-*\nchannel: slack-channel (optional)\n---';
 const HEADER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 export const withoutHeader = (charter: string) => charter.replace(HEADER, '');
+const headerOf = (charter: string): Record<string, string | undefined> =>
+  Object.fromEntries([...(HEADER.exec(charter)?.[1] ?? '').matchAll(/^(\w+):[ \t]*(\S.*?)[ \t]*$/gm)].map(([, key, value]) => [key, value]));
+
+/** The name and icon of a charter's header; undefined without a name. */
+export function faceFrom(charter: string): Face | undefined {
+  const { name, icon } = headerOf(charter);
+  return name ? { name, ...icon ? { icon } : {} } : undefined;
+}
+/** The face of a folder of the crew, with an area or without one. */
+export const faceOf = (crewDir: string, slug: string): Face | undefined => faceFrom(charterText(crewDir, slug));
 
 /** The area a charter defines; undefined unless its header has a name and repos. */
 export function areaFrom(slug: string, charter: string): Area | undefined {
-  const { name, repos, channel, prs } = Object.fromEntries([...(HEADER.exec(charter)?.[1] ?? '').matchAll(/^(\w+):[ \t]*(\S.*?)[ \t]*$/gm)].map(([, key, value]) => [key, value]));
-  return name && repos ? { slug, name, repos: repos.split(',').map(repo => repo.trim()).filter(Boolean), ...channel ? { channel } : {}, ...prs === 'off' ? { prs } : {} } : undefined;
+  const face = faceFrom(charter), { repos, channel, prs } = headerOf(charter);
+  return face && repos ? { slug, ...face, repos: repos.split(',').map(repo => repo.trim()).filter(Boolean), ...channel ? { channel } : {}, ...prs === 'off' ? { prs } : {} } : undefined;
 }
 
+const charterText = (crewDir: string, slug: string) => { try { return readFileSync(join(crewDir, slug, 'charter.md'), 'utf8'); } catch { return ''; } };
 /** The areas of a crew folder, read each time: a new charter counts at once. None without the folder. */
 export function readAreas(crewDir: string): Area[] {
-  const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
-  try { return readdirSync(crewDir).filter(name => SLUG.test(name)).sort().flatMap(slug => areaFrom(slug, read(join(crewDir, slug, 'charter.md'))) ?? []); } catch { return []; }
+  try { return readdirSync(crewDir).filter(name => SLUG.test(name)).sort().flatMap(slug => areaFrom(slug, charterText(crewDir, slug)) ?? []); } catch { return []; }
 }
 
 /** The areas of a profile. */
