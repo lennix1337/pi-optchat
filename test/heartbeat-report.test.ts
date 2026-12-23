@@ -307,3 +307,11 @@ test('a wake that delivered goes on, one round per delivery, up to the cap, even
   assert.match(MORE_WAKE_RETRY, /standing wake focus first/);
   assert.match(MORE_WAKE_RETRY, /pt-BR/);
 });
+
+test('summarizeTurn strips the root-commit suffix from git commit headers', () => {
+  const summary = summarizeTurn([
+    assistant([call('1', 'bash', { command: 'git commit -m "initial commit"' })]),
+    result('1', 'bash', '[main (root-commit) abc1234] initial commit\n 1 file changed, 1 insertion(+)'),
+  ]);
+  assert.deepEqual(summary.commits, ['commit abc1234 main']);
+});
