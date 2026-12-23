@@ -85,7 +85,7 @@ test('a wake delivered as a report custom message becomes a task through the hoo
   const { pi, fire } = hookedPi();
   const tracker = registerWorkTracker(pi, () => ({ dir: f.dir, name: 'p', sessionId: 's' }));
   try {
-    for (const [content, reply] of [['[shell 07c6b5b8] exit 0', 'Visto.'], [wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar'), 'Corrigi.']]) {
+    for (const [content, reply] of [['[shell 07c6b5b8] exit 0', 'Visto.'], [wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar'), 'Corrigi.']]) {
       fire('message_end', { message: { role: 'custom', customType: REPORT_TYPE, content, display: true } });
       fire('agent_end', { messages: answer(reply) });
     }
@@ -97,7 +97,7 @@ test('a wake delivered as a report custom message becomes a task through the hoo
 test('an aborted run fails; wakes are labelled and never wait for an answer', async () => {
   const f = await fixture();
   try {
-    f.tracker.userMessage(wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar'));
+    f.tracker.userMessage(wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar'));
     f.tracker.runEnded(answer('Devo seguir?'));
     f.tracker.userMessage('outra coisa');
     f.tracker.runEnded(answer('', 'aborted'));
@@ -111,10 +111,10 @@ test('an aborted run fails; wakes are labelled and never wait for an answer', as
 test('a wake the operator types into ends as his turn, so its end reaches him; reports steered in do not', async () => {
   const f = await fixture();
   try {
-    f.tracker.userMessage(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar'));
+    f.tracker.userMessage(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar'));
     f.tracker.userMessage('[gitwatch] lennix1337/x · PR #1 merged');
     f.tracker.runEnded(answer('Mesclei.'));
-    f.tracker.userMessage(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar'));
+    f.tracker.userMessage(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar'));
     f.tracker.userMessage('verifica as notificações');
     f.tracker.runEnded(answer('Corrigido.'));
     await f.tracker.idle();
@@ -165,8 +165,8 @@ test('a stopped service costs one warning; a profile without an assistant stays 
 });
 
 test('classify names the door each run came through', () => {
-  assert.deepEqual(classify(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar')), { channel: 'Wake', title: 'Wake agendado' });
-  assert.deepEqual(classify(wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT, { path: '/p/q.md', item: '- [ ] x' })), { channel: 'Wake', title: 'Wake: fix GX #739' });
+  assert.deepEqual(classify(wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar')), { channel: 'Wake', title: 'Wake agendado' });
+  assert.deepEqual(classify(wakeText('fix GX #739', 'haiku', 30, DEFAULT_HEARTBEAT)), { channel: 'Wake', title: 'Wake: fix GX #739' });
   assert.equal(classify("The operator's fixed 30-min schedule woke you").channel, 'OptChat', 'only a real wake prompt counts');
   assert.equal(classify('[shell 1234] exited').channel, 'Shell');
   assert.equal(classify('[c6191f36] report').channel, 'Subagente');

@@ -1,6 +1,5 @@
 import { registerMemoryUndo } from './memory-undo.ts';
 import { ciBackToWorker, SUBSCRIBER_NOTICE_CHANNEL } from './ci-back-to-worker.ts';
-import { formatIdeasBoard, ideasConfig, ideasTool, readIdeas } from './ideas.ts';
 import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night-shift.ts';
 import { WakeWorkers, WORKER_DELIVERY_MS, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
@@ -93,7 +92,6 @@ import { renderSelf, vaultNames } from './self.ts';
 import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
-import { nextQueueItem, queueFile } from './heartbeat-queue.ts';
 import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
 import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
@@ -445,10 +443,9 @@ export default function optchat(host: ExtensionAPI) {
     const lastStop = lastStopOf(ctx);
     const agents = a.children.ids.flatMap(id => a.children.live(id)?.info ?? []).map(r => `${r.id} ${r.state} for ${age(r.started)}: ${oneLine(r.task).slice(0, 160)}`);
     const jobs = runningShells(shells).map(j => `${j.id} running for ${age(j.started)}: ${oneLine(j.command).slice(0, 160)}`);
-    const ideasBoard = formatIdeasBoard(readIdeas(a.dir), ideasConfig(a.config), now) || undefined;
     return beatSnapshot({ view: a.memory.render(), state: renderOperationalContext(readOperationalState(join(a.dir, 'operational-state.json'))),
-      idleMinutes: idleMinutes(), lastStop, agents, shells: jobs, plan: heartbeatPlan(a.config), queueItem: readMission(a.dir, now)?.open[0] ?? nextQueueItem(a.dir), radar,
-      obligations: liveObligations({ ...obligationSource(a), now }), refusals: activeRefusals(a.dir, now).map(rule => rule.topic), ideas: ideasBoard });
+      idleMinutes: idleMinutes(), lastStop, agents, shells: jobs, plan: heartbeatPlan(a.config), task: readMission(a.dir, now)?.open[0], radar,
+      obligations: liveObligations({ ...obligationSource(a), now }), refusals: activeRefusals(a.dir, now).map(rule => rule.topic) });
   };
   const showTitle = (ctx: ExtensionContext) => {
     const a = active;
@@ -616,7 +613,7 @@ export default function optchat(host: ExtensionAPI) {
       maxWakes: () => own()?.config.heartbeatWakes ?? 0, always: () => own()?.config.heartbeatAlways ?? false,
       paused: () => own()?.config.heartbeatPaused ?? false,
       busy: () => stopping || !own() ? 'closed' : working || !idle() ? 'working' : reports.length ? 'reports queued' : importing || pendingImport(profile.dir) ? 'importing' : undefined,
-      queued: () => hasOpenTask(profile.dir, Date.now()) || nextQueueItem(profile.dir) !== undefined,
+      queued: () => hasOpenTask(profile.dir, Date.now()),
 
       radar: async () => {
         const argv = own()?.config.heartbeatRadar, command = own() && readMission(profile.dir, Date.now())?.numbers;
@@ -634,7 +631,7 @@ export default function optchat(host: ExtensionAPI) {
         const det = preTriage({
           radar,
           previousRadarDigest,
-          queued: hasOpenTask(current.dir, Date.now()) || nextQueueItem(current.dir) !== undefined,
+          queued: hasOpenTask(current.dir, Date.now()),
           lastStop: lastStopOf(ctx),
           commitments: readCommitments(current.dir),
           dueState,
@@ -673,7 +670,6 @@ export default function optchat(host: ExtensionAPI) {
           spawn: (task, cwd) => profile.children.spawn([task], cwd), escalate: (project, line) => heartbeat?.escalate(project, line) });
       },
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
-      ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
       wakeSweep: async signal => {
         if (own()?.config.heartbeatSweep === false) return [];
         const { lines, warnings } = await collectWakeSweep(readCommitments(profile.dir), Date.now(), undefined, signal);
@@ -689,7 +685,6 @@ export default function optchat(host: ExtensionAPI) {
           : profile.config.managerMode ? crewWakeNote() : '';
         const instructions = profile.config.heartbeatInstructions;
         const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
-        const ideasNote = formatIdeasBoard(readIdeas(profile.dir), ideasConfig(profile.config), Date.now()) || undefined;
         const top = beat.obligations ?? liveObligations({ ...obligationSource(profile), now: Date.now() });
         const pace = paceWakeNote(paceForecasts(readQuotaHistory(profile.dir), Date.now()));
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
@@ -700,7 +695,7 @@ export default function optchat(host: ExtensionAPI) {
           grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
           signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n'), ...beat.model ? { check: { model: beat.model, suggests: beat.text } } : {} });
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), radar, instructions, top, nightShift), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
@@ -1125,7 +1120,7 @@ export default function optchat(host: ExtensionAPI) {
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
-  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined, () => active ? ideasConfig(active.config) : undefined,
+  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined,
     registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) });
 
   registerQuotaCommand(pi, () => slackOwner()?.dir);
@@ -1659,7 +1654,6 @@ export default function optchat(host: ExtensionAPI) {
       ctx.ui.notify(JSON.stringify({ ...a.metrics.snapshot(), output: a.outputs.stats() }, null, 2), 'info');
     } });
   pi.registerTool({ ...operationalStateTool(required, flush), defaultActive: false });
-  pi.registerTool({ ...ideasTool(required), defaultActive: false });
   pi.registerTool({ ...searchTool(() => required().memory), defaultActive: false });
 
 
@@ -1850,8 +1844,7 @@ export default function optchat(host: ExtensionAPI) {
     if (!remote) { ctx.ui.notify('/tell-main is for connected subagent windows.', 'info'); return; }
     try { await remote.tell(args); } catch (error) { ctx.ui.notify(errorText(error), 'error'); }
   } });
-  pi.registerCommand('heartbeat', { description: 'Heartbeat: wakes today and the wake budget left; "queue" lists and "add <text>" appends to the idle-time work queue',
-    getArgumentCompletions: prefix => ['report', 'queue', 'add'].filter(s => s.startsWith(prefix)).map(value => ({ value, label: value })),
+  pi.registerCommand('heartbeat', { description: 'Heartbeat: wakes today and the wake budget left',
     handler: async (args, ctx) => {
       try {
         const a = required();

@@ -8,8 +8,8 @@ import { withTempDir } from './support.ts';
 
 const withDirectory = (run: (directory: string) => void) => withTempDir('optchat-operational-state-', run);
 
-const limit: OperationalUpdate = { kind: 'constraint', text: 'Finish the authorized test task.', sourceMessageId: 'message-10' };
-const older = (kind: 'objective' | 'decision', text: string, sourceMessageId: string) =>
+const limit: OperationalUpdate = { kind: 'authorization', text: 'Finish the authorized test task.', sourceMessageId: 'message-10' };
+const older = (kind: 'objective' | 'decision' | 'constraint', text: string, sourceMessageId: string) =>
   ({ id: `op_${createHash('sha256').update(JSON.stringify({ kind, text, sourceMessageId })).digest('hex').slice(0, 24)}`, kind, text, sourceMessageId, createdAt: '2026-01-01T00:00:00.000Z' });
 
 test('updates are durable, idempotent, and preserve explicit supersession lineage', () => withDirectory(directory => {
@@ -21,7 +21,7 @@ test('updates are durable, idempotent, and preserve explicit supersession lineag
   assert.deepEqual(readOperationalState(file), first);
 
   const replacement = updateOperationalState(file, {
-    kind: 'constraint', text: 'Validate the authorized test task.', sourceMessageId: 'message-11', supersedes: first.entries[0]!.id,
+    kind: 'authorization', text: 'Validate the authorized test task.', sourceMessageId: 'message-11', supersedes: first.entries[0]!.id,
   });
   assert.equal(replacement.entries.length, 2);
   assert.equal(replacement.entries[1]?.supersedes, first.entries[0]?.id);
@@ -31,31 +31,31 @@ test('updates are durable, idempotent, and preserve explicit supersession lineag
   assert.match(context, new RegExp(`supersedes=${first.entries[0]!.id}`));
 }));
 
-test('a source message ID is required, and only an authorization or a constraint is recorded', () => withDirectory(directory => {
+test('a source message ID is required, and only an authorization is recorded', () => withDirectory(directory => {
   const file = join(directory, 'operational-state.json');
   assert.throws(() => updateOperationalState(file, { ...limit, sourceMessageId: '' }), /sourceMessageId/);
-  for (const kind of ['objective', 'decision', 'change', 'check'])
-    assert.throws(() => updateOperationalState(file, { ...limit, kind } as unknown as OperationalUpdate), /goals and rules go to mission\.md, open work to the commitments/);
+  for (const kind of ['constraint', 'objective', 'decision', 'change', 'check'])
+    assert.throws(() => updateOperationalState(file, { ...limit, kind } as unknown as OperationalUpdate), /goals, limits and rules go to mission\.md, open work to the commitments/);
   assert.equal(readOperationalState(file).entries.length, 0);
 }));
 
 test('a file with records of the older kinds still loads; they are neither shown nor in force', () => withDirectory(directory => {
   const file = join(directory, 'operational-state.json');
-  writeFileSync(file, JSON.stringify({ version: 1, entries: [older('objective', 'Ship the old goal.', '1'), older('decision', 'Keep the old plan.', '2')] }));
+  writeFileSync(file, JSON.stringify({ version: 1, entries: [older('objective', 'Ship the old goal.', '1'), older('decision', 'Keep the old plan.', '2'), older('constraint', 'Mind the old sale.', '3')] }));
   assert.equal(renderOperationalContext(readOperationalState(file)), '');
   const state = updateOperationalState(file, limit);
-  assert.equal(state.entries.length, 3);
+  assert.equal(state.entries.length, 4);
   assert.deepEqual(inForce(state).map(entry => entry.text), [limit.text]);
-  assert.doesNotMatch(renderOperationalContext(state), /old goal|old plan/);
+  assert.doesNotMatch(renderOperationalContext(state), /old goal|old plan|old sale/);
 }));
 
-test('an order leaves the turn block when it is too old to lift an ask rule; a limit and a prohibition stay', () => withDirectory(directory => {
+test('an order leaves the turn block when it is too old to lift an ask rule; a prohibition stays', () => withDirectory(directory => {
   const file = join(directory, 'operational-state.json');
   updateOperationalState(file, limit);
   updateOperationalState(file, scopedGrant('pode pushar', '1', { action: 'push', scope: 'C:/projetos/x', allow: true, until: 'done' }));
   const state = updateOperationalState(file, scopedGrant('nunca apague', '2', { action: 'delete', scope: 'C:/projetos/x', allow: false, until: 'done' }));
   assert.equal(inForce(state).length, 3);
-  assert.deepEqual(inForce(state, Date.now() + ORDER_GRANT_TTL_MS + 60_000).map(entry => entry.text).sort(), [limit.text, 'nunca apague'].sort());
+  assert.deepEqual(inForce(state, Date.now() + ORDER_GRANT_TTL_MS + 60_000).map(entry => entry.text), ['nunca apague']);
 }));
 
 test('malformed persisted JSON is rejected and never overwritten by an update', () => withDirectory(directory => {
@@ -73,16 +73,17 @@ test('an atomic-write failure propagates without changing the prior state', () =
   const original = readFileSync(file, 'utf8');
   const temporary = `${file}.${process.pid}.tmp`;
   mkdirSync(temporary);
-  assert.throws(() => updateOperationalState(file, { kind: 'constraint', text: 'Do not lose the earlier state.', sourceMessageId: 'message-40' }));
+  assert.throws(() => updateOperationalState(file, { kind: 'authorization', text: 'Do not lose the earlier state.', sourceMessageId: 'message-40' }));
   assert.equal(readFileSync(file, 'utf8'), original);
   assert.deepEqual(readOperationalState(file), before);
 }));
 
 test('supersession must reference an existing record of the same kind', () => withDirectory(directory => {
   const file = join(directory, 'operational-state.json');
-  const prior = updateOperationalState(file, limit);
+  const prior = older('constraint', 'Mind the old sale.', '3');
+  writeFileSync(file, JSON.stringify({ version: 1, entries: [prior] }));
   assert.throws(() => updateOperationalState(file, {
-    kind: 'authorization', text: 'This cannot supersede a constraint.', sourceMessageId: 'message-50', supersedes: prior.entries[0]!.id,
+    kind: 'authorization', text: 'This cannot supersede a constraint.', sourceMessageId: 'message-50', supersedes: prior.id,
   }), /same kind/);
   assert.equal(readOperationalState(file).entries.length, 1);
 }));
@@ -91,12 +92,12 @@ test('rendering and stored entries stay bounded', () => withDirectory(directory 
   const file = join(directory, 'operational-state.json');
   let state = updateOperationalState(file, limit);
   for (let index = 0; index < 8; index++) state = updateOperationalState(file, {
-    kind: 'constraint', text: `Keep decision ${index} bounded.`, sourceMessageId: `message-${60 + index}`,
+    kind: 'authorization', text: `Keep decision ${index} bounded.`, sourceMessageId: `message-${60 + index}`,
   });
   const rendered = renderOperationalContext(state, 256);
   assert.ok(rendered.length <= 256);
   assert.match(rendered, /TRUNCATED/);
-  const minimum = renderOperationalContext(updateOperationalState(file, { kind: 'constraint', text: 'x'.repeat(2_000), sourceMessageId: 'message-70' }), 128);
+  const minimum = renderOperationalContext(updateOperationalState(file, { kind: 'authorization', text: 'x'.repeat(2_000), sourceMessageId: 'message-70' }), 128);
   assert.ok(minimum.length <= 128);
   assert.match(minimum, /TRUNCATED/);
   assert.throws(() => updateOperationalState(file, { ...limit, text: 'x'.repeat(2_001) }), /text/);
@@ -152,7 +153,6 @@ test('free-text authorizations still load and render; malformed grants are rejec
   assert.match(renderOperationalContext(readOperationalState(file)), /pode commitar/);
   assert.throws(() => updateOperationalState(file, scopedGrant('x', '4', { action: 'push', scope: 'c:/a', allow: true, until: 'tomorrow' })), /until/);
   assert.throws(() => updateOperationalState(file, scopedGrant('x', '4', { action: 'fly' as 'push', scope: 'c:/a', allow: true, until: 'done' })), /action/);
-  assert.throws(() => updateOperationalState(file, { kind: 'constraint', text: 'x', sourceMessageId: '5', grant: { action: 'push', scope: 'c:/a', allow: true, until: 'done' } } as OperationalUpdate), /grant|authorization/);
 }));
 
 test("the operator's typed order lifts an ask rule only for the action it names, in a specific scope, while it is fresh", () => withDirectory(directory => {
@@ -273,12 +273,12 @@ test('a full log makes room by dropping its oldest record of an older kind, so t
   const next = updateOperationalState(file, { kind: 'authorization', text: 'ok pode fazer deploy', sourceMessageId: '153389', grant: { action: 'deploy', scope: 'C:/projetos/dentai-mono', allow: true, until: 'done' } });
   assert.equal(next.entries.length, MAX_OPERATIONAL_ENTRIES);
   assert.equal(next.entries.at(-1)!.text, 'ok pode fazer deploy');
-  assert.equal(next.entries[0]!.text, limit.text, 'a limit stays');
+  assert.equal(next.entries[0]!.text, limit.text, 'an authorization stays');
   assert.ok(!next.entries.some(entry => entry.text === 'decision 0'), 'the oldest of them made room');
 }));
 
 test('a full log with nothing stale still refuses', () => withTempDir('optchat-opstate-full-', directory => {
   const file = join(directory, 'operational-state.json');
-  for (let i = 0; i < MAX_OPERATIONAL_ENTRIES; i++) updateOperationalState(file, { kind: 'constraint', text: `decision ${i}`, sourceMessageId: String(i) });
-  assert.throws(() => updateOperationalState(file, { kind: 'constraint', text: 'one more', sourceMessageId: '999' }), new RegExp(`entry limit ${MAX_OPERATIONAL_ENTRIES} reached`));
+  for (let i = 0; i < MAX_OPERATIONAL_ENTRIES; i++) updateOperationalState(file, { kind: 'authorization', text: `decision ${i}`, sourceMessageId: String(i) });
+  assert.throws(() => updateOperationalState(file, { kind: 'authorization', text: 'one more', sourceMessageId: '999' }), new RegExp(`entry limit ${MAX_OPERATIONAL_ENTRIES} reached`));
 }));

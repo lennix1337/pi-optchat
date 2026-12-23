@@ -389,7 +389,7 @@
     },
     "heartbeat-selection": {
       "description": "Offline scheduled/check wake candidate selection, queue and permissions; no provider requests",
-      "argv": ["node", "--import", "tsx", "--import", "./test/support.ts", "--test", "test/heartbeat.test.ts", "test/heartbeat-queue.test.ts", "test/heartbeat-report.test.ts"],
+      "argv": ["node", "--import", "tsx", "--import", "./test/support.ts", "--test", "test/heartbeat.test.ts", "test/heartbeat-report.test.ts"],
       "timeoutMs": 30000
     },
     "catchup-mutations": {

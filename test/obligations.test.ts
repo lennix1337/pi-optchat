@@ -179,11 +179,11 @@ test('heartbeat prompts include top ranked obligations when present and stay unc
   assert.match(snapshot, /finish migration/);
   assert.doesNotMatch(beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [] }), /Live obligations/);
 
-  const wake = wakeText('continue work', 'fixture-model', 30, DEFAULT_HEARTBEAT, undefined, undefined, {}, list);
+  const wake = wakeText('continue work', 'fixture-model', 30, DEFAULT_HEARTBEAT, undefined, {}, list);
   assert.match(wake, /Live obligations/);
   assert.match(wake, /operator message unanswered 20m in DM/);
   assert.equal(
-    wakeText('continue work', 'fixture-model', 30, DEFAULT_HEARTBEAT, undefined, undefined, {}, []),
+    wakeText('continue work', 'fixture-model', 30, DEFAULT_HEARTBEAT, undefined, {}, []),
     wakeText('continue work', 'fixture-model', 30, DEFAULT_HEARTBEAT),
   );
 

@@ -133,7 +133,7 @@ export interface PreTriageInput {
   radar?: string;
   /** Normalized radar digest from the previous tick/wake, if any. */
   previousRadarDigest?: string;
-  /** Whether the work queue (`heartbeat-queue.md`) has an open `[ ]` item. */
+  /** Whether the mission has an open task. */
   queued?: boolean;
   /** How the last turn ended, when it was not a normal stop. */
   lastStop?: string;
@@ -198,7 +198,7 @@ export function normalizedRadarDigest(radar: string | undefined): string | undef
  */
 export function preTriage(input: PreTriageInput): PreTriageResult {
   const digest = normalizedRadarDigest(input.radar);
-  if (input.queued) return { decision: 'react', reason: 'queued work item', ...digest ? { radarDigest: digest } : {} };
+  if (input.queued) return { decision: 'react', reason: 'open mission task', ...digest ? { radarDigest: digest } : {} };
   const stop = input.lastStop?.trim();
   if (stop && !/^(?:normally|stop)$/i.test(stop)) {
     return { decision: 'react', reason: `last turn stopped (${stop.slice(0, 60)})`, ...digest ? { radarDigest: digest } : {} };
