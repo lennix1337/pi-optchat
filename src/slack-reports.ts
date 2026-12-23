@@ -13,6 +13,7 @@ import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { fixLines, readFixes } from './self-fix.ts';
 import { areaOfRepo, areasOf } from './projects.ts';
 import { appendRecent, atomicWrite, readJsonl, readJsonOr } from './store.ts';
+import { PR_TOPIC, readTopics } from './slack-topics.ts';
 import { QUOTA_FILE, QUOTA_HEALTH_FILE, quotaRisks } from './quota-health.ts';
 import { WeeklyScoreboard } from './scoreboard.ts';
 import { briefFacts, FULL_BRIEF_FILE, writeBrief, type BriefSource } from './morning-brief.ts';
@@ -114,19 +115,19 @@ const URGENT = /^❌/u;
 export const COALESCE_FROM = 3;
 
 /**
- * What one pass posts, as `[channel, text, topic]`: an urgent change is its own post in its PR's thread; a burst of
- * low-priority changes in one channel is one post whose first line says how many and what (that is what the phone
+ * What one pass posts, as `[channel, text, topic]`: an urgent change, or one of a PR that has a thread, is its own post there; a burst of
+ * other low-priority changes in one channel is one post whose first line says how many and what (that is what the phone
  * shows), the details under it.
  */
-export function coalescePrChanges(changes: readonly PrChange[]): [string, string, string][] {
+export function coalescePrChanges(changes: readonly PrChange[], threaded: (key: string) => boolean = () => false): [string, string, string][] {
   const out: [string, string, string][] = [];
   const low = new Map<string, PrChange[]>();
   for (const c of changes) {
-    if (URGENT.test(c.change)) { out.push([c.channel, c.line, `pr:${c.key}`]); continue; }
+    if (URGENT.test(c.change) || threaded(c.key)) { out.push([c.channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
     low.set(c.channel, [...low.get(c.channel) ?? [], c]);
   }
   for (const [channel, list] of low) {
-    if (list.length < COALESCE_FROM) { for (const c of list) out.push([channel, c.line, `pr:${c.key}`]); continue; }
+    if (list.length < COALESCE_FROM) { for (const c of list) out.push([channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
     const counts = new Map<string, number>();
     for (const c of list) counts.set(c.change, (counts.get(c.change) ?? 0) + 1);
     out.push([channel, [`*${list.length} PRs mudaram* · ${[...counts].map(([change, n]) => `${n}× ${change}`).join(' · ')}`, ...list.map(c => c.line)].join('\n'), 'prs']);
@@ -189,7 +190,8 @@ export class PrWatch {
       if (!change) continue;
       changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${one(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
     }
-    for (const [channel, line, topic] of coalescePrChanges(changes)) {
+    const topics = readTopics(owner.dir);
+    for (const [channel, line, topic] of coalescePrChanges(changes, key => `${PR_TOPIC}${key}` in topics)) {
       try { await this.post(line, channel, topic); posted++; }
       catch {   }
     }
