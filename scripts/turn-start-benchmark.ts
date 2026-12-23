@@ -93,7 +93,7 @@ async function createFixtureProfile(messages: number) {
   for (let n = 0; n < 200; n++) {
     updateOperationalState(join(dir, 'operational-state.json'), n % 5 === 0
       ? { kind: 'authorization', text: `Benchmark authorization ${n} for an offline fixture scope`, sourceMessageId: String(n), grant: { action: 'push', scope: `fixture/${n}`, allow: true, until: 'done' } }
-      : { kind: n % 2 ? 'decision' : 'constraint', text: `Benchmark decision ${n}: keep the fixture offline; no provider calls, no production writes, cite the source line ${n} for every claim.`, sourceMessageId: String(n) });
+      : { kind: 'constraint', text: `Benchmark limit ${n}: keep the fixture offline; no provider calls, no production writes, cite the source line ${n} for every claim.`, sourceMessageId: String(n) });
   }
   return dir;
 }

@@ -663,8 +663,7 @@ export default function optchat(host: ExtensionAPI) {
       triage: () => {
         const triage = own()?.config.wakeTriage;
         if (!triage) return undefined;
-        const lastRuns = Object.fromEntries(Object.entries(lastRunsOf(profile.children.runs(), Date.now())).map(([project, run]) => [project, run.at]));
-        return { buildMinutes: hasOpenTask(profile.dir, Date.now()) ? Math.min(triage.buildMinutes, MISSION_MINUTES) : triage.buildMinutes, ...triage.stallHours ? { stallHours: triage.stallHours } : {}, missions: profile.crew.missions(), areas: profile.crew.areas(), lastRuns, lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
+        return { buildMinutes: hasOpenTask(profile.dir, Date.now()) ? Math.min(triage.buildMinutes, MISSION_MINUTES) : triage.buildMinutes, areas: profile.crew.areas(), lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
       },
 
       patrol: () => {
@@ -686,8 +685,8 @@ export default function optchat(host: ExtensionAPI) {
         const dream = briefDream(ctx);
         const runs = lastRunsOf(profile.children.runs(), Date.now()), areas = profile.crew.areas();
         const handed = (signal: Signal) => { const specialist = areaNamed(areas, signal.project)?.slug; return { ...signal, specialist, lastRun: specialist && runs[specialist]?.id }; };
-        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), beat.signals.map(handed))
-          : profile.config.managerMode ? crewWakeNote(profile.crew.missions()) : '';
+        const note = beat.signals?.length ? crewWakeNote(beat.signals.map(handed))
+          : profile.config.managerMode ? crewWakeNote() : '';
         const instructions = profile.config.heartbeatInstructions;
         const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
         const ideasNote = formatIdeasBoard(readIdeas(profile.dir), ideasConfig(profile.config), Date.now()) || undefined;

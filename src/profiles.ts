@@ -37,7 +37,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   slack?: { taskThreadAfterMs?: number };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
-  wakeTriage?: { buildMinutes: number; stallHours?: number };
+  wakeTriage?: { buildMinutes: number };
   /** Case-insensitive regular expressions for inferring a commitment's specialist. Empty by default. */
   commitmentProjects?: ProjectPatterns;
   issueAliases?: Record<string, string>;

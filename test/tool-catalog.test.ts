@@ -118,7 +118,7 @@ test('deferred specialized tools execute identically after activation', async ()
     const results = new Map(session.state.messages.filter((m: any) => m.role === 'toolResult').map((m: any) => [m.toolName, m]));
     const textOf = (name: string) => results.get(name)?.content?.map((c: any) => c.text ?? '').join('') ?? '';
     assert.equal(results.get('operational_state')?.isError, false, textOf('operational_state'));
-    assert.deepEqual(JSON.parse(textOf('operational_state')), { version: 1, entries: [] });
+    assert.deepEqual(JSON.parse(textOf('operational_state')), { inForce: [] });
     assert.equal(results.get('ideas')?.isError, false, textOf('ideas'));
     assert.match(textOf('ideas'), /No ideas/i);
     assert.equal(results.get('retarget')?.isError, true);

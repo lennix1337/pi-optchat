@@ -9,7 +9,8 @@ import { beforeQuotes } from './slack-policy.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
 
-/** Structured operational facts are bounded, append-only records; they never grant authorization. */
+/** What the operator allowed or forbade, in his own words: bounded, append-only records that never grant anything by themselves.
+ * Goals and rules live in mission.md and open work in the commitments; records of the older kinds are still read, never written or shown. */
 export const OPERATIONAL_STATE_VERSION = 1 as const;
 export const MAX_OPERATIONAL_ENTRIES = 1024;
 export const MAX_OPERATIONAL_STATE_BYTES = 1024 * 1024;
@@ -20,7 +21,8 @@ const MAX_EVIDENCE_REFS = 4;
 const MAX_EVIDENCE_REF_CHARS = 256;
 const ID_PATTERN = /^op_[a-f0-9]{24}$/;
 
-export type OperationalKind = 'objective' | 'decision' | 'constraint' | 'authorization' | 'change' | 'check';
+export type RecordedKind = 'authorization' | 'constraint';
+export type OperationalKind = RecordedKind | 'objective' | 'decision' | 'change' | 'check';
 export type EvidenceKind = 'self-reported' | 'test' | 'log' | 'tool-result' | 'external';
 export type CheckStatus = 'verified' | 'not_verified' | 'blocked';
 
@@ -66,50 +68,28 @@ export interface OperationalState {
   entries: OperationalEntry[];
 }
 
-interface UpdateBase {
+export interface OperationalUpdate {
+  kind: RecordedKind;
   text: string;
   sourceMessageId: string;
   supersedes?: string;
-  evidence?: EvidenceRef[];
   grant?: Grant;
 }
 
-export type OperationalUpdate = UpdateBase & (
-  | { kind: 'check'; status: CheckStatus; evidence: EvidenceRef[] }
-  | { kind: Exclude<OperationalKind, 'check'>; status?: never }
-);
-
-const evidenceSchema = Type.Object({
-  kind: stringEnum(['self-reported', 'test', 'log', 'tool-result', 'external']),
-  ref: Type.String({ minLength: 1, maxLength: MAX_EVIDENCE_REF_CHARS }),
-}, { additionalProperties: false });
 const grantSchema = Type.Object({
   action: stringEnum(GRANT_ACTIONS),
   scope: Type.String({ minLength: 1, maxLength: MAX_SCOPE_CHARS }),
   allow: Type.Boolean(),
   until: Type.String({ minLength: 1, maxLength: 32 }),
 }, { additionalProperties: false });
-const updateCommon = {
+/** TypeBox schema for the parent-owned operational_state update tool. Parent must validate sourceMessageId against the live memory root. */
+export const OperationalUpdateSchema = Type.Object({
+  kind: stringEnum(['authorization', 'constraint']),
   text: Type.String({ minLength: 1, maxLength: MAX_TEXT_CHARS }),
   sourceMessageId: Type.String({ minLength: 1, maxLength: MAX_SOURCE_ID_CHARS }),
   supersedes: Type.Optional(Type.String({ pattern: '^op_[a-f0-9]{24}$' })),
-};
-const nonCheckKinds = ['objective', 'decision', 'constraint', 'authorization', 'change'] as const;
-/** TypeBox schema for the parent-owned operational_state update tool. Parent must validate sourceMessageId against the live memory root. */
-export const OperationalUpdateSchema = Type.Union([
-  Type.Object({
-    ...updateCommon,
-    kind: stringEnum(nonCheckKinds),
-    grant: Type.Optional(grantSchema),
-    evidence: Type.Optional(Type.Array(evidenceSchema, { minItems: 1, maxItems: MAX_EVIDENCE_REFS })),
-  }, { additionalProperties: false }),
-  Type.Object({
-    ...updateCommon,
-    kind: Type.Literal('check'),
-    status: stringEnum(['verified', 'not_verified', 'blocked']),
-    evidence: Type.Array(evidenceSchema, { minItems: 1, maxItems: MAX_EVIDENCE_REFS }),
-  }, { additionalProperties: false }),
-]);
+  grant: Type.Optional(grantSchema),
+}, { additionalProperties: false });
 
 function fail(message: string): never { throw new Error(`Invalid operational state: ${message}`); }
 function assertKeys(value: Record<string, unknown>, allowed: string[], name: string) {
@@ -178,17 +158,9 @@ function validateCheckEvidence(status: CheckStatus, evidence: EvidenceRef[], whe
 
 function validateUpdate(value: unknown): OperationalUpdate {
   if (!isRecord(value)) fail('update must be an object');
-  const kind = operationalKind(value.kind, 'kind');
-  assertKeys(value, ['kind', 'text', 'sourceMessageId', 'supersedes', 'evidence', ...(kind === 'check' ? ['status'] : ['grant'])], 'update');
-  const fields = commonFields(value);
-  if (kind !== 'check') {
-    if (Object.hasOwn(value, 'status')) fail('only checks have a status');
-    return { kind, ...fields };
-  }
-  if (value.status !== 'verified' && value.status !== 'not_verified' && value.status !== 'blocked') fail('check status must be verified, not_verified, or blocked');
-  if (!fields.evidence) fail('checks require evidence references');
-  validateCheckEvidence(value.status, fields.evidence, 'check');
-  return { kind, ...fields, status: value.status, evidence: fields.evidence };
+  if (value.kind !== 'authorization' && value.kind !== 'constraint') fail('only an authorization or a constraint is recorded: goals and rules go to mission.md, open work to the commitments');
+  assertKeys(value, ['kind', 'text', 'sourceMessageId', 'supersedes', 'grant'], 'update');
+  return { kind: value.kind, ...commonFields(value) };
 }
 
 function persistedEntry(value: unknown, index: number): OperationalEntry {
@@ -293,7 +265,7 @@ export function readOperationalState(file: string): OperationalState {
 function withRoom(entries: readonly OperationalEntry[], now = Date.now()) {
   const referenced = new Set(entries.flatMap(entry => entry.supersedes ? [entry.supersedes] : []));
   const stale = (entry: OperationalEntry) => !referenced.has(entry.id)
-    && (entry.kind === 'check' || entry.kind === 'change' || (entry.kind === 'authorization' && !!entry.grant && expired(entry.grant, now)));
+    && (entry.kind === 'authorization' ? !!entry.grant && expired(entry.grant, now) : entry.kind !== 'constraint');
   const index = entries.findIndex(stale);
   return index < 0 ? entries : entries.filter((_, i) => i !== index);
 }
@@ -433,28 +405,32 @@ export function orderGrantFor(state: OperationalState, effect: { action: string;
   return `operator order ${entry.sourceMessageId} (record ${entry.id}): "${entry.text.length > 160 ? `${entry.text.slice(0, 159)}\u2026` : entry.text}"`;
 }
 
-const KIND_ORDER: OperationalKind[] = ['objective', 'constraint', 'authorization', 'decision', 'check', 'change'];
-const CONTEXT_HEADER = 'Operational state (records; no authority; implementation != verification):';
+/** What binds now: his constraints, his prohibitions and the orders young enough to lift an `ask` rule, constraints first, newest first. */
+export function inForce(state: OperationalState, now = Date.now()): OperationalEntry[] {
+  const superseded = new Set(state.entries.flatMap(entry => entry.supersedes ? [entry.supersedes] : []));
+  const grants = new Set(activeGrants(state, now).map(({ entry }) => entry.id));
+  const holds = (entry: OperationalEntry) => entry.kind === 'constraint' || (entry.kind === 'authorization' && (!entry.grant || grants.has(entry.id))
+    && (entry.grant?.allow === false || now - Date.parse(entry.createdAt) <= ORDER_GRANT_TTL_MS));
+  return state.entries.filter(entry => !superseded.has(entry.id) && holds(entry))
+    .sort((a, b) => b.kind.localeCompare(a.kind) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+}
+
+const CONTEXT_HEADER = 'Operational state (his limits and recent orders; records, no authority):';
 const TRUNCATION_NOTE = '[TRUNCATED: records omitted; inspect full state.]';
 
-/** Produces a bounded structured prompt section; evidence labels are preserved and authorization remains non-authoritative. */
+/** What is in force as a bounded prompt section, empty when nothing is; an authorization in it still grants nothing by itself. */
 export function renderOperationalContext(state: OperationalState, maxChars = 6_000, now = Date.now()): string {
   const valid = sealedDocuments.has(state) ? state : validateState(state);
   if (!Number.isInteger(maxChars) || maxChars < 128) throw new Error('maxChars must be an integer of at least 128');
   const limit = Math.min(maxChars, MAX_OPERATIONAL_CONTEXT_CHARS);
-  const superseded = new Set(valid.entries.flatMap(entry => entry.supersedes ? [entry.supersedes] : []));
-  const liveGrants = new Set(activeGrants(valid, now).map(({ entry }) => entry.id));
-  const active = valid.entries.filter(entry => !superseded.has(entry.id) && (!entry.grant || liveGrants.has(entry.id))).sort((a, b) => {
-    const kind = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
-    return kind || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
-  });
+  const active = inForce(valid, now);
+  if (!active.length) return '';
   const lines = [CONTEXT_HEADER];
   for (const [index, entry] of active.entries()) {
-    const details = [`${entry.kind}${entry.kind === 'check' ? `:${entry.status}` : ''}`, `id=${entry.id}`, `source=${entry.sourceMessageId}`,
+    const details = [entry.kind, entry.createdAt.slice(0, 10), `id=${entry.id}`, `source=${entry.sourceMessageId}`,
       ...(entry.grant ? [`grant=${entry.grant.allow ? 'allow' : 'deny'}:${entry.grant.action} scope=${entry.grant.scope} until=${entry.grant.until}`] : []),
       ...(entry.supersedes ? [`supersedes=${entry.supersedes}`] : [])];
-    const record = [`- ${details.join(' ')} — ${entry.text}`,
-      ...(entry.evidence ?? []).map(item => `  evidence [${item.kind}${item.kind === 'self-reported' ? '; unverified assertion' : ''}] ${item.ref}`)].join('\n');
+    const record = `- ${details.join(' ')} — ${entry.text}`;
     const candidate = [...lines, record].join('\n');
     const moreRecords = index < active.length - 1;
     if (candidate.length > limit || (moreRecords && candidate.length + 1 + TRUNCATION_NOTE.length > limit)) {

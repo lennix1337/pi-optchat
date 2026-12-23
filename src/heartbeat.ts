@@ -19,7 +19,7 @@ import { divert, type Patrol } from './patrol-divert.ts';
 import { heapGrowth, heapGrowthLine, recordHeapSample, rssLine, type HeapSample } from './heap-trend.ts';
 import { untilText } from './quota-hold.ts';
 import { formatObligations, liveObligations, nextObligationAt, urgentObligations, type Obligation, type ObligationsInput } from './obligations.ts';
-import { projectDigests, signals as findSignals, stalledMissions, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
+import { projectDigests, signals as findSignals, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
 import { suppressedWake } from './wake-refusal.ts';
 import { ideasWakeReasons, readIdeas, type IdeasConfig } from './ideas.ts';
 import { kindOf } from './message-kind.ts';
@@ -191,7 +191,7 @@ export function promptText(message: AgentMessage): string | undefined {
   return wakeTask(text) === undefined ? undefined : text;
 }
 
-const UTC_MINUS_3 = 3 * 60 * 60_000;
+export const UTC_MINUS_3 = 3 * 60 * 60_000;
 /** HH:MM in Brasília time (UTC-3; Brazil has no daylight saving time since 2019), the zone the operator reads. */
 export const brasiliaTime = (at: number) => new Date(at - UTC_MINUS_3).toISOString().slice(11, 16);
 
@@ -344,11 +344,11 @@ export interface WakeRecord {
 /** One Brasília day of what the heartbeat did: wakes started, wakes that ended in an error, ticks skipped for quota, ticks the cheap check put back to sleep. */
 export interface DailyCount { day: string; wakes: number; errors: number; skippedQuota: number; skippedIdle: number }
 type Counter = Exclude<keyof DailyCount, 'day'>;
-type Seen = Pick<Saved, 'projectDigests' | 'stalled' | 'dueSeen' | 'escalated' | 'patrolAt' | 'patrolled' | 'escalations' | 'heap' | 'heapAlarm' | 'rssAlarm' | 'obligationSeen'>;
+type Seen = Pick<Saved, 'projectDigests' | 'dueSeen' | 'escalated' | 'patrolAt' | 'patrolled' | 'escalations' | 'heap' | 'heapAlarm' | 'rssAlarm' | 'obligationSeen'>;
 interface Saved {
   wakes: number[]; checks: Check[]; wakeLog: WakeRecord[]; radarDigest?: string;
 
-  projectDigests?: Record<string, string>; stalled?: string[];
+  projectDigests?: Record<string, string>;
 
   dueSeen?: string[]; escalated?: Record<string, number>; obligationSeen?: string[];
 
@@ -381,7 +381,7 @@ function limitMinutes(reply: string): number | undefined {
 function readSaved(file: string): Saved {
   if (!existsSync(file)) return emptySaved();
   try {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as { wakes?: unknown; checks?: unknown; wakeLog?: unknown; radarDigest?: unknown; projectDigests?: unknown; stalled?: unknown; dueSeen?: unknown; escalated?: unknown; obligationSeen?: unknown; patrolAt?: unknown; patrolled?: unknown; escalations?: unknown; heap?: unknown; heapAlarm?: unknown; rssAlarm?: unknown; routeBlocks?: unknown; routeFailures?: unknown; daily?: unknown } | null;
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as { wakes?: unknown; checks?: unknown; wakeLog?: unknown; radarDigest?: unknown; projectDigests?: unknown; dueSeen?: unknown; escalated?: unknown; obligationSeen?: unknown; patrolAt?: unknown; patrolled?: unknown; escalations?: unknown; heap?: unknown; heapAlarm?: unknown; rssAlarm?: unknown; routeBlocks?: unknown; routeFailures?: unknown; daily?: unknown } | null;
     const wakes = Array.isArray(saved?.wakes) ? saved.wakes.filter((at): at is number => typeof at === 'number') : [];
     const timed = <T>(items: unknown) => Array.isArray(items) ? items.filter((c): c is T => !!c && typeof c === 'object' && typeof (c as { at?: unknown }).at === 'number') : [];
     return { wakes, checks: timed<Check>(saved?.checks), wakeLog: timed<WakeRecord>(saved?.wakeLog),
@@ -389,7 +389,6 @@ function readSaved(file: string): Saved {
       ...typeof saved?.radarDigest === 'string' ? { radarDigest: saved.radarDigest } : {},
       ...saved?.projectDigests !== null && typeof saved?.projectDigests === 'object' && !Array.isArray(saved.projectDigests)
         ? { projectDigests: Object.fromEntries(Object.entries(saved.projectDigests).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {},
-      ...isStrings(saved?.stalled) ? { stalled: saved.stalled } : {},
       ...isStrings(saved?.dueSeen) ? { dueSeen: saved.dueSeen } : {},
       ...isStrings(saved?.obligationSeen) ? { obligationSeen: saved.obligationSeen } : {},
       ...saved?.escalated !== null && typeof saved?.escalated === 'object' && !Array.isArray(saved.escalated) ? { escalated: numbers(saved.escalated) } : {},
@@ -735,11 +734,11 @@ export class Heartbeat {
   }
   /** What a wakeTriage tick decides: the beat (a signal wake, or the build wake once its cadence has run), or none for a quiet tick; and what the tick saw,
    * which is recorded only once the tick is settled (a wake started, or nothing to wake for), so a signal a full day's cap held back is still one next tick.
-   * The first tick has no radar to compare with: it records the radar as it is, and still signals a stalled mission or the last turn's error. */
+   * The first tick has no radar to compare with: it records the radar as it is, and still signals the last turn's error. */
   private triage(triage: Triage, radar: string | undefined, live: readonly Obligation[]): { beat?: Beat; seen: Seen } {
-    const saved = this.saved(), at = this.deps.now(), stallHours = triage.stallHours;
+    const saved = this.saved(), at = this.deps.now();
     const readable = radarDigest(radar) !== undefined, first = saved.projectDigests === undefined;
-    const { missions, lastRuns, lastStop, areas } = triage;
+    const { lastStop, areas } = triage;
     const stop = projectDigests(undefined, lastStop);
     const { 'global:stop': stopSeen, ...kept } = saved.projectDigests ?? {};
     const digests = readable ? projectDigests(radar, lastStop, areas) : { ...kept, ...stop };
@@ -763,8 +762,8 @@ export class Heartbeat {
     const rssText = rssLine(heap);
     if (rssText && !saved.rssAlarm) asked.push({ id: '', project: 'global', kind: 'due', line: rssText });
     for (const line of this.readIdeaReasons(at)) asked.push({ id: '', project: 'global', kind: 'due', line });
-    const seen: Seen = { projectDigests: digests, stalled: stalledMissions({ missions, lastRuns, now: at, stallHours }), ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
-    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, missions, lastRuns, now: at, stallHours, stalled: saved.stalled ?? [], lastStop, areas }), [...due?.findings ?? [], ...asked]);
+    const seen: Seen = { projectDigests: digests, ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
+    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, lastStop, areas }), [...due?.findings ?? [], ...asked]);
     if (found.length) return { seen, beat: { wake: true, trigger: 'signal', signals: found, text: `signal: ${found.map(signal => signal.project).join(', ')}`, ...urgent ? { urgent } : {}, ...live.length ? { obligations: [...live] } : {} } };
     const lastWake = saved.wakes.at(-1) ?? this.startedAt;
     if (at - lastWake >= triage.buildMinutes * 60_000) return { seen, beat: { wake: true, trigger: 'build', text: 'build cadence', ...live.length ? { obligations: [...live] } : {} } };
