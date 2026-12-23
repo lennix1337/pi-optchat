@@ -87,7 +87,7 @@ function reply(body: { messages: { role: string; content: string | Block[] }[] }
   const long = /long (\d+)\s*$/.exec(prompt);
   if (long && !results) return { tool: 'bash', input: { command: `node -e "setTimeout(() => console.log('late-ok'), ${Number(long[1]) * 1000})"`, timeout: 121 } };
   if (/record state\s*$/.test(prompt) && !results)
-    return { tool: 'operational_state', input: { update: { kind: 'constraint', text: 'first question', sourceMessageId: '0' } } };
+    return { tool: 'operational_state', input: { update: { kind: 'authorization', text: 'first question', sourceMessageId: '0' } } };
   return { text: 'OK' };
 }
 
@@ -477,7 +477,7 @@ test('real Pi + OptChat: an operational_state record mid-turn keeps the cached r
     const messages = JSON.parse(requests[from].body!) as { role: string; content: string | Block[] }[];
     const withView = messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => String(b.text ?? '')).join(''))
       .find(text => text.includes('<chat>'));
-    assert.match(withView ?? '', /Operational state \(his limits[\s\S]*- constraint [\s\S]*first question/, 'the next turn shows the record after the view');
+    assert.match(withView ?? '', /Operational state \(his prohibitions[\s\S]*- authorization [\s\S]*first question/, 'the next turn shows the record after the view');
     assert.deepEqual(requests.filter(r => r.status !== 200), []);
     assert.deepEqual(errors, [], `extension notices; the transport saw ${JSON.stringify(anthropic.transport)}`);
   } finally {

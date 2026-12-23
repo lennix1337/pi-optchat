@@ -95,6 +95,6 @@ test('a result written after midnight of the last day still counts for the wake 
 test('the cheap check knows the next mission task, and what it asked for reaches the wake', { timeout: 60_000 }, async t => {
   const w = await missionWake(t, { mission: () => TASKS, config: () => ({ heartbeatAlways: false }) });
   await w.run();
-  assert.match(w.checks[0]!, /work queue candidate[^\n]*: Shorten the checkout/);
+  assert.match(w.checks[0]!, /open task of the mission: Shorten the checkout/);
   assert.match(w.asked[1]!, /This wake works on his mission[^]*suggests: resume the export that died on quota/);
 });

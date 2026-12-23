@@ -14,7 +14,7 @@ test('operational_state definition stays small enough to send every turn', () =>
 test('operational_state takes only what he allowed or forbade', () => {
   const base = { text: 'x', sourceMessageId: '0' };
   const ok = (update: unknown) => Value.Check(tool.parameters, { update });
-  assert.ok(ok({ ...base, kind: 'constraint' }));
+  assert.ok(ok({ ...base, kind: 'authorization' }));
   assert.ok(ok({ ...base, kind: 'authorization', grant: { action: 'merge', scope: 'o/r', allow: true, until: 'done' } }));
-  for (const kind of ['objective', 'decision', 'change', 'check', 'nonsense']) assert.ok(!ok({ ...base, kind }), kind);
+  for (const kind of ['constraint', 'objective', 'decision', 'change', 'check', 'nonsense']) assert.ok(!ok({ ...base, kind }), kind);
 });

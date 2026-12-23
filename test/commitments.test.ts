@@ -34,8 +34,10 @@ test('the turn block has room for every open item: far ones as a dated title, ne
     const block = commitmentsContext(readCommitments(dir), T0 + 2 * day * 60_000);
     for (const c of readCommitments(dir)) assert.ok(block.includes(c.id), c.text.slice(0, 8));
     assert.match(block, /\[open, due 2026-11-04\] far 0 x+…/);
-    for (const c of late) assert.match(block, new RegExp(`${c.id} \\[open, due 19:00\\] late \\d — next: rerun · overdue 24h`));
+    for (const c of late) assert.match(block, new RegExp(`${c.id} \\[open, due 19:00\\] late \\d · overdue 24h.* — next: rerun`));
     assert.equal(block.split('close it with evidence, narrow it').length, 2);
+    const allDue = commitmentsContext(readCommitments(dir).slice(0, 24).map(c => c.due ? { ...c, due: new Date(T0 + 60 * 60_000).toISOString() } : c), T0);
+    for (const c of readCommitments(dir).slice(16, 24)) assert.ok(allDue.includes(c.id), 'a day full of deadlines does not push out what waits for him');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

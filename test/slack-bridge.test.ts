@@ -659,8 +659,8 @@ const calling = (calls: [string, unknown][], answer: string) => [
   ...replies(answer),
 ] as unknown as AgentMessage[];
 
-const WAKE = wakeText('fix the flaky test', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar');
-const SCHEDULED = wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT, { path: '/p/q.md', item: '- [ ] x' });
+const WAKE = wakeText('fix the flaky test', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar');
+const SCHEDULED = wakeText('', 'haiku', 30, DEFAULT_HEARTBEAT);
 
 test('a wake that delivered something reports it in the channel of the repo it changed; an empty wake posts nothing', async () => {
   const f = fixture();

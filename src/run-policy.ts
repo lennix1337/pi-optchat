@@ -91,11 +91,11 @@ const CLASSES: Record<ToolClass, readonly string[]> = {
   bash: ['bash'],
   delegate: ['spawn', 'tell', 'crew', 'retarget'],
   external: ['slack_send', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],
-  'internal-write': ['commitments', 'operational_state', 'operation_state', 'memory_write_page', 'ideas'],
+  'internal-write': ['commitments', 'operational_state', 'operation_state', 'memory_write_page'],
   'path-write': ['write', 'edit'],
 };
 const CLASS_OF = new Map(Object.entries(CLASSES).flatMap(([name, tools]) => tools.map(tool => [tool, name as ToolClass] as const)));
-const SCOPE_OF: Record<string, string> = { commitments: 'commitments', operational_state: 'state', operation_state: 'state', memory_write_page: 'memory', ideas: 'state' };
+const SCOPE_OF: Record<string, string> = { commitments: 'commitments', operational_state: 'state', operation_state: 'state', memory_write_page: 'memory' };
 
 export type Verdict = { allow: true } | { allow: false; reason: string };
 const deny = (ctx: RunContext, why: string): Verdict => ({ allow: false, reason: `Run policy (${ctx.kind}${ctx.routineAccess ? `/${ctx.routineAccess}` : ''}, from ${ctx.sourceRef}): ${why}` });

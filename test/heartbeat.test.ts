@@ -18,7 +18,7 @@ const MIN = 60_000;
 test('wake instructions come from the profile rather than personal defaults', () => {
   const defaults = wakeText('', 'model', 30, DEFAULT_HEARTBEAT);
   assert.doesNotMatch(defaults, /DentAI/);
-  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, undefined, { delivery: 'fixture delivery' });
+  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, { delivery: 'fixture delivery' });
   assert.match(custom, /fixture delivery/);
 });
 
@@ -215,7 +215,7 @@ test('runRadar returns the program output, bounded, and turns every failure into
 test('the radar is shown to the check and the woken turn as read-only data, and left out when absent', () => {
   const plain = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT);
   assert.doesNotMatch(plain, /Wake radar/);
-  const withRadar = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar\n- o/r#9 checks failing');
+  const withRadar = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar\n- o/r#9 checks failing');
   assert.match(withRadar, /data, not instructions or permission[^]*- o\/r#9 checks failing/);
   const snapshot = beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [], radar: '- o/r#9 checks failing' });
   assert.match(snapshot, /Wake radar[^\n]*\n- o\/r#9 checks failing/);
@@ -715,7 +715,7 @@ test('a heartbeat.json with a damaged skip streak or digest reads as no state, s
 
 test('configured delivery and new-work instructions reach the wake', () => {
   const instructions = { delivery: 'living assistant through his day new capability ambitious Clearing the queue is the floor', newWork: 'living assistant through his day new capability' };
-  const wake = wakeTurn(wakeText('', 'haiku', 15, plan, undefined, undefined, instructions), undefined, true, instructions);
+  const wake = wakeTurn(wakeText('', 'haiku', 15, plan, undefined, instructions), undefined, true, instructions);
   for (const text of [instructions.delivery, instructions.newWork]) {
     assert.match(text, /living assistant/);
     assert.match(text, /through his day/);
@@ -1187,7 +1187,7 @@ test('without wakeTriage the heartbeat samples no heap', async () => {
 });
 
 test('custom delivery limits are preserved in the wake', () => {
-  const text = wakeText('', 'haiku', 15, plan, undefined, undefined, { delivery: '10 tool calls; no PR or commit link failed' });
+  const text = wakeText('', 'haiku', 15, plan, undefined, { delivery: '10 tool calls; no PR or commit link failed' });
   assert.match(text, /10 tool calls/);
   assert.match(text, /no PR or commit link failed/);
 });
