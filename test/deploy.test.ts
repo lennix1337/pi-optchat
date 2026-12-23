@@ -7,7 +7,8 @@ import { DEPLOY_COMMANDS, DeployWatch, HOLD, RELEASE, clock, isDeployCommand, re
 import { loadConfig } from '../src/profiles.ts';
 import { ShellJobs, runningShells } from '../src/shells.ts';
 import { atWork } from '../src/transcript.ts';
-import { boardView } from '../src/waiting-board.ts';
+import { boardView } from '../src/waiting-board.ts';import { shellEnded } from './support.ts';
+
 
 type Handler = (event: any) => any;
 
@@ -111,7 +112,7 @@ test('spawn and subagent launches are refused while a deploy shell runs, and all
     assert.equal(h.call('subagent', { action: 'list' }).blocked, undefined, 'managing runs that exist is not a launch');
     assert.equal(h.call('tell', { id: 'a1', message: 'x' }).blocked, undefined, 'telling a running worker stays allowed');
     running.end(outcome === 'success');
-    await h.shells.settle(shell, 5_000);
+    await shellEnded(h.shells, shell);
     assert.equal(h.shells.find(shell)?.state, outcome === 'success' ? 'completed' : 'failed');
     assert.equal(h.call('spawn', { tasks: [] }).blocked, undefined, `released after a ${outcome}`);
     assert.equal(h.call('subagent', { agent: 'worker', task: 'x' }).blocked, undefined);
@@ -143,7 +144,7 @@ test('a deploy that a long bash call became a shell stays in flight through the 
   assert.equal(h.call('spawn', { tasks: [] }).blocked?.block, true, 'the shell keeps the deploy in flight after the call returned');
   assert.equal(h.watch.active()?.shell, shell);
   running.end();
-  await h.shells.settle(shell, 5_000);
+  await shellEnded(h.shells, shell);
   assert.equal(h.call('spawn', { tasks: [] }).blocked, undefined);
 });
 
@@ -157,7 +158,7 @@ test('running workers hear one hold message when a deploy starts and one release
   assert.ok(h.told[0].includes(HOLD(h.watch.active()!).slice(0, 60)));
   assert.match(h.told[0], /Hold heavy local work \(test suites, builds, commit hooks/);
   running.end(false);
-  await h.shells.settle(shell, 5_000);
+  await shellEnded(h.shells, shell);
   assert.deepEqual(h.told.slice(2).map(line => line.split(': ').slice(1).join(': ')), [RELEASE, RELEASE]);
   assert.equal(h.told.length, 4);
 });
@@ -183,6 +184,6 @@ test('shutdown lets go of the shells and the deploy state', async () => {
   bash.finish();
   h.told.length = 0;
   const shell = h.shells.start('pwsh -File scripts/release/deploy-web.ps1', '/project', async () => ({ output: '', failed: false }));
-  await h.shells.settle(shell, 5_000);
+  await shellEnded(h.shells, shell);
   assert.deepEqual(h.told, [], 'a shut-down instance no longer listens to the shells');
 });

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerReapingBash } from '../src/shell-reaper.ts';
 import { ShellJobs, adoptShells, alertReport, endNoticeWanted, handOffShells, longCommandMover, readShell, registerShells, runningShells, shellReport, shellTitle, type ShellJob } from '../src/shells.ts';
 import { OutputAlerts, alertLabel, alertPattern, type ShellAlert } from '../src/shell-alerts.ts';
 import { Check } from 'typebox/value';
@@ -134,13 +135,13 @@ test('a handoff from code whose ShellJobs lacks a current method is stopped, not
   let closed = 0;
   const old = Object.create(null) as Record<string, unknown>;
   for (const name of Object.getOwnPropertyNames(ShellJobs.prototype)) {
-    if (name !== 'constructor' && name !== 'settle') old[name] = (current as unknown as Record<string, unknown>)[name];
+    if (name !== 'constructor' && name !== 'stop') old[name] = (current as unknown as Record<string, unknown>)[name];
   }
   old.close = async () => { closed++; };
   handOffShells(current, 'main');
   const handoff = store[Symbol.for('pi-optchat.shell-handoff')] as { jobs: unknown };
   handoff.jobs = old;
-  assert.equal(adoptShells(), undefined, 'an instance missing settle() is not driven by the reloaded code');
+  assert.equal(adoptShells(), undefined, 'an instance missing stop() is not driven by the reloaded code');
   assert.equal(closed, 1, 'its shells are stopped, as before handoffs existed');
   assert.equal(adoptShells(), undefined);
 });
@@ -633,12 +634,15 @@ test('an exit 0 whose rc was appended to the work\'s log is read from that log',
 });
 
 test('a moved command is titled as it was asked, and runs as other extensions left it', async () => {
-  const jobs = new ShellJobs(), handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
-  registerShells({ on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); }, registerTool() {} } as unknown as ExtensionAPI, jobs);
-  const asked = 'echo "$PROBE"';
+  const jobs = new ShellJobs(), handlers = new Map<string, (event: unknown, ctx: unknown) => void>(), tools = new Map<string, any>();
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); }, registerTool(tool: any) { tools.set(tool.name, tool); } } as unknown as ExtensionAPI;
+  registerReapingBash(pi, longCommandMover(pi, jobs, {}, () => true, 0));
+  registerShells(pi, jobs);
+  const asked = 'sleep 1; echo "$PROBE"';
   handlers.get('tool_execution_start')?.({ toolCallId: 'call', toolName: 'bash', args: { command: asked } }, { cwd: process.cwd() });
-  await longCommandMover(jobs, {})({ command: `export PROBE=injected; ${asked}`, timeout: 300 }, process.cwd(), undefined, 'call');
+  await tools.get('bash').execute('call', { command: `export PROBE=injected; ${asked}` }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionId: () => 's', getSessionFile: () => undefined } });
   const moved = jobs.list().find(job => job.id !== 'call')!;
   assert.equal(shellTitle(moved), asked);
+  while (moved.ended === undefined) await new Promise(resolve => setTimeout(resolve, 50));
   assert.match(moved.output, /injected/);
 });

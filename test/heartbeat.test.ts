@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DELIVERY_RULE, previousWakeNote } from '../src/heartbeat.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, HEARTBEAT_PROMPT, Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, radarDigest, runRadar, runRadarFresh, NEW_WORK_NOTE, signalWakeText, wakeText, wakeTurn, type Beat, type WakeRecord } from '../src/heartbeat.ts';
+import { DEFAULT_HEARTBEAT, HEARTBEAT_PROMPT, Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, radarDigest, runRadar, runRadarFresh, NEW_WORK_NOTE, signalWakeText, wakeText, wakeTurn, type Beat, type WakeRecord } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { addCommitment, readCommitments } from '../src/commitments.ts';
 import type { UnansweredMessage } from '../src/obligations.ts';
@@ -18,8 +18,8 @@ const MIN = 60_000;
 test('wake instructions come from the profile rather than personal defaults', () => {
   const defaults = wakeText('', 'model', 30, DEFAULT_HEARTBEAT);
   assert.doesNotMatch(defaults, /DentAI/);
-  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, undefined, { brainstorm: 'fixture brainstorm' });
-  assert.match(custom, /fixture brainstorm/);
+  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, undefined, { delivery: 'fixture delivery' });
+  assert.match(custom, /fixture delivery/);
 });
 
 
@@ -714,7 +714,7 @@ test('a heartbeat.json with a damaged skip streak or digest reads as no state, s
 });
 
 test('configured delivery and new-work instructions reach the wake', () => {
-  const instructions = { delivery: 'living assistant through his day new capability ambitious Clearing the queue is the floor', newWork: 'living assistant through his day new capability', brainstorm: '5 concrete candidates personality {{councilScript}} --reply' };
+  const instructions = { delivery: 'living assistant through his day new capability ambitious Clearing the queue is the floor', newWork: 'living assistant through his day new capability' };
   const wake = wakeTurn(wakeText('', 'haiku', 15, plan, undefined, undefined, instructions), undefined, true, instructions);
   for (const text of [instructions.delivery, instructions.newWork]) {
     assert.match(text, /living assistant/);
@@ -723,14 +723,6 @@ test('configured delivery and new-work instructions reach the wake', () => {
   }
   assert.match(wake, /ambitious/);
   assert.match(wake, /Clearing the queue is the floor/);
-  assert.match(wake, /5 concrete candidates/);
-  assert.match(wake, /personality/);
-  assert.ok(/scripts[\\/]council\.mjs/.test(wake) && /--reply/.test(wake), 'the configured script placeholder is expanded');
-});
-
-test('configured worker instructions reach the wake', () => {
-  const text = wakeText('', 'haiku', 15, plan, undefined, undefined, { brainstorm: 'worker, other account, review' });
-  assert.match(text, /worker, other account, review/);
 });
 
 test('every wake is told to deliver a change, and one after an empty wake is told it was empty', () => {

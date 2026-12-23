@@ -88,6 +88,29 @@ test('the PR watch records silently on its first pass, then posts changes in eac
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('PR watch: CI that GitHub never started is not a red CI; one real failure among the checks is', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-reports-'));
+  try {
+    writeAreas(dir);
+    writeFileSync(join(dir, 'assistant.json'), '{}');
+    writeFileSync(join(dir, 'pr-watch.json'), '{}');
+    const pr = { number: 13, title: 'Inbox', url: 'https://github.com/lennix1337/pi-optchat/pull/13', state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z', repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } };
+    const check = (conclusion: string, steps: number) => ({ __typename: 'CheckRun', conclusion, steps: { totalCount: steps } });
+    const sigWith = async (checks: object[] | Error) => {
+      await new PrWatch(() => ({ dir, name: 'p' }), recorder().post, async args => {
+        if (!args.some(arg => arg.includes('statusCheckRollup{contexts'))) return JSON.stringify({ data: { search: { nodes: [pr] } } });
+        if (checks instanceof Error) throw checks;
+        return JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] } } } } });
+      }).poll();
+      return JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#13'].sig;
+    };
+    assert.equal(await sigWith([check('FAILURE', 0), check('SKIPPED', 0)]), 'OPEN:NOT_RUN');
+    assert.equal(await sigWith([check('FAILURE', 0), check('FAILURE', 9)]), 'OPEN:FAILURE');
+    assert.equal(await sigWith([check('FAILURE', 0), { __typename: 'StatusContext' }]), 'OPEN:FAILURE', 'a check that is not an Actions job proves nothing');
+    assert.equal(await sigWith(new Error('HTTP 502')), 'OPEN:FAILURE', 'what could not be read stays red');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('an open PR merged out of sight leaves the open list, and GitHub activity is kept for the stall check', async () => {
   const dir = temp();
   writeAreas(dir);

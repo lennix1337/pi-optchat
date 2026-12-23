@@ -87,7 +87,7 @@ type ToolClass = 'read' | 'pass' | 'bash' | 'delegate' | 'external' | 'internal-
 const CLASSES: Record<ToolClass, readonly string[]> = {
   read: ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'search', 'specialist_memory', 'project_evidence', 'context_metrics', 'heap_report', 'catchup_report', 'shell_status', 'tool_inventory', 'ripwire', 'date', 'skills_on_disk', 'lsp',
     'web_search', 'source_check', 'fetch_content', 'get_search_content'],
-  pass: ['tell_parent', 'tell_peer', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
+  pass: ['tell_parent', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
   bash: ['bash'],
   delegate: ['spawn', 'tell', 'crew', 'retarget'],
   external: ['slack_send', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],

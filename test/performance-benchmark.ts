@@ -92,7 +92,7 @@ export function assembleOfflineContext(memory: Memory, includeDiagnostics = fals
   const run: AgentMessage[] = [{ role: 'user', content: 'Summarize the synthetic release checks and identify any unresolved risk.', timestamp: 1 }];
   const view = memory.render();
   const messages = buildContext(canonical, run, view, OFFLINE_PROMPT, previous,
-    'Working directory: <offline fixture>', '[OptChat status] No agents running.');
+    'Working directory: <offline fixture>', new Map([[run[0], '[OptChat status] No agents running.']]));
   metrics.context(messages);
   const request = metrics.snapshot().request;
   const requestBytes = Buffer.byteLength(JSON.stringify(messages));

@@ -1027,7 +1027,9 @@ export class Memory {
     return warm;
   }
   render(parts: readonly Part[] = this.view) { return `${VIEW_OPEN}${parts.map(p => `${start(p)}+${2 ** p.l}|${flat(this.viewNode(p)?.text ?? (p.l === 0 ? this.unbuiltText(p.i) : UNBUILT))}`).join('\n')}\n</chat>`; }
-  get ready() { return this.view.every(p => this.node(p) || p.l === 0 && this.terminal.has(key(p))); }
+  get ready() { return this.readyBefore(Infinity); }
+  /** Every line of the view that starts before message `before` is summarized, or refused for good. */
+  readyBefore(before: number) { return this.view.every(p => start(p) >= before || this.node(p) || p.l === 0 && this.terminal.has(key(p))); }
   get pending() { return this.unbuilt.size; }
   get active() { return this.busy.size; }
   get size() { return this.chat.size; }
@@ -1270,12 +1272,13 @@ export class Memory {
       || until === 'ahead' && this.busy.size === 0 && !this.scheduled && !this.retryTimer);
   }
   /** `graceMs` (turn only): past it, a turn stops waiting for summaries of single messages, which it shows as not summarized yet
-   * (zoomable); a merged line still waits, since its placeholder would hide several. */
-  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn', graceMs?: number): Promise<void> {
+   * (zoomable); a merged line still waits, since its placeholder would hide several. `before` (turn only): lines from that message
+   * on are not waited for, because the request holds those messages whole. */
+  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn', graceMs?: number, before = Infinity): Promise<void> {
     let graceOver = false;
     const done = () => until === 'tree' ? this.ready && this.busy.size === 0 && (this.hasHidden ? this.owed() === 0 : this.tree.size === this.expectedNodes())
       : until === 'ahead' ? this.unbuilt.size + this.merges.size < this.jobs
-      : this.ready || this.stalled || graceOver && this.view.every(p => p.l === 0 || this.node(p));
+      : this.readyBefore(before) || this.stalled || graceOver && this.view.every(p => p.l === 0 || this.node(p));
     const blockedError = () => new Error('Memory wait blocked by policy refusal; explicit retry required.');
     if (done()) return;
     if (this.stopped || signal?.aborted) throw new Error('Memory wait cancelled.');
