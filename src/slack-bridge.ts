@@ -3,7 +3,8 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { FROM_SLACK, fromMachine, inWake, kindOf, type MessageKind } from './message-kind.ts';
+import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
+import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { slackSafe } from './shell-digest.ts';
 import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
@@ -145,7 +146,7 @@ export function sameAnswer(sent: string, final: string): boolean {
 function withoutCompactionBlocks(text: string): string {
   const clean = text.replace(/<compaction-line>[\s\S]*?(?:<\/compaction-line>|$)/g, '')
     .replace(/^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}(?:[-–]\d+)?\s*[:(][\s\S]*$/imu, '').trim();
-  return memoryShapedReply(clean) ? '' : clean;
+  return clean === NOTHING_NEW || memoryShapedReply(clean) ? '' : clean;
 }
 
 async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -202,7 +203,8 @@ export function selfRestartPending(agentDir: string, pid: number, now: number): 
 function heldText(messages: readonly AgentMessage[], said: readonly string[]): string {
   if (!messages.some(m => (m.role === 'user' || m.role === 'custom') && kindOf(textContent(m.content, false)) === 'claim-check')) return '';
   const reply = finalText(messages.filter(m => m.role === 'assistant' && m.stopReason === 'stop' && finalText([m]) !== ''));
-  return said.includes(reply) ? '' : reply;
+  const sent = withoutQuestions(reply, freeActionQuestions(reply));
+  return said.includes(reply) || sent && said.includes(sent) ? '' : reply;
 }
 
 function failure(messages: readonly AgentMessage[], restarting = false, held = ''): string {
@@ -830,20 +832,27 @@ export class SlackBridge {
     this.machineOnly = this.machineOnly ?? true;
     const kind = kindOf(text);
     if (kind === 'claim-check') this.replied = '';
-    this.deliverReady(kind);
+    void this.deliverReady(kind);
     this.claimJob(text, kind);
   }
 
   /** The run's reply goes back to be checked: news that lands before the check must not send it out. */
   holdReply(): void { this.replied = ''; }
+  /** What is left of the reply goes out without these questions. */
+  dropQuestions(asked: readonly string[]): void { if (asked.length) this.replied = withoutQuestions(this.replied, asked); }
 
-  /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. */
-  deliverReady(kind: MessageKind): void {
+  private delivery = Promise.resolve(false);
+  /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. True when he has the reply. */
+  async deliverReady(kind: MessageKind): Promise<boolean> {
     const { answering, replied } = this;
-    if (!answering || !replied || replied === this.delivered || kind === 'claim-check' || inWake(kind)) return;
-    if (this.card?.live && !this.cardPost && !this.card.at) this.dropCard();
-    this.delivered = replied;
-    void this.settle(this.takeEnds(), this.answer(answering, replied, false, this.cardPost)).then(told => { if (!told && this.delivered === replied) this.delivered = ''; });
+    if (!answering || !replied || kind === 'claim-check') return false;
+    if (sameAnswer(this.sentToOrigin, replied)) return true;
+    if (replied !== this.delivered) {
+      if (this.card?.live && !this.cardPost && !this.card.at) this.dropCard();
+      this.delivered = replied;
+      this.delivery = this.settle(this.takeEnds(), this.answer(answering, replied, false, this.cardPost)).then(told => { if (!told && this.delivered === replied) this.delivered = ''; return told; });
+    }
+    return this.delivery;
   }
 
   private readonly shown = new Set<string>();
@@ -1028,12 +1037,12 @@ export class SlackBridge {
     if (kind === 'whatsapp') this.whatsapp = true;
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
-      this.deliverReady(kind);
+      void this.deliverReady(kind);
       if (this.stalled && PROVIDER_RESUME.test(text)) this.answering = this.stalled;
       this.claimJob(text, kind);
       return;
     }
-    if (this.answering && (this.replied || this.stalled || this.woken)) { this.work!.plain = undefined; void this.finishOrder(!this.replied && this.stalled === this.answering ? EMPTY_RUN : ''); }
+    if (this.answering && (this.replied || this.delivered || this.stalled || this.woken)) { this.work!.plain = undefined; void this.finishOrder(!this.replied && this.stalled === this.answering ? EMPTY_RUN : ''); }
     const origin = this.threads.get(text) ?? { thread: null, channel: match[1] ?? null };
     this.threads.delete(text);
     if (message && origin.id && origin.ts) this.loggedOrigins.set(message, slackMemoryKey(origin.id, origin.ts));
@@ -1243,7 +1252,7 @@ export class SlackBridge {
   /** What the run has for the order it answers; the run no longer answers it. `died`: an order it dropped before. */
   private takeOrder() {
     const { answering, replied, delivered, sentToOrigin, stalled } = this, orders = [...this.endings.values()], ends = this.takeEnds();
-    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied;
+    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied || delivered;
     return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled };
   }
 
@@ -1623,7 +1632,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     if (text !== undefined) bridge.sawUserMessage(text, message);
     else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice(textContent(message.content, false));
     else if (message.role === 'custom' && message.customType === RELOAD_RESUME) bridge.reloadResumed();
-    else if (message.role === 'custom' && kindOf('', message.customType) === 'machine') bridge.deliverReady('machine');
+    else if (message.role === 'custom' && kindOf('', message.customType) === 'machine') void bridge.deliverReady('machine');
     else bridge.assistantSaid(message);
   });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));

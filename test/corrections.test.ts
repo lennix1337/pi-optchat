@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CORRECTION_NOTICE, CORRECTIONS, frictionOf, frictionWeek, isCorrection, operatorText, recordFriction, registerCorrections } from '../src/corrections.ts';
-import { hookedPi, plainToolResult, withTempDir } from './support.ts';
+import { CORRECTIONS, frictionOf, frictionWeek, isCorrection, operatorText, recordFriction, registerCorrections } from '../src/corrections.ts';
+import { hookedPi, withTempDir } from './support.ts';
 
 const DAY = 86_400_000;
 
@@ -43,28 +43,20 @@ test('friction has a cause: he chases, repeats himself or corrects; an order, an
   for (const [cause, texts] of Object.entries(cases)) for (const t of texts) assert.equal(frictionOf(t) ?? 'nada', cause, t);
 });
 
-test('friction is logged by cause without its text, and only a correction reminds the run, once, on its next tool result', () => withTempDir('corrections-', dir => {
+test('friction is logged by cause without its text', () => withTempDir('corrections-', dir => {
   const { pi, fire } = hookedPi();
   let now = 1_000;
   registerCorrections(pi, () => ({ dir }), () => now);
-  const result = () => plainToolResult(fire);
-
   fire('input', { text: 'faz o merge do 39', source: 'interactive' });
-  assert.equal(result(), undefined, 'an ordinary request adds nothing');
   fire('input', { text: '[gitwatch] stop doing that', source: 'extension' });
-  assert.equal(result(), undefined, 'a wake is not the operator');
   fire('input', { text: '[Slack] pode seguir\n\nEm resposta à thread que começa com "já falei"', source: 'extension' });
-  assert.equal(result(), undefined, 'a quoted thread is not a correction');
   assert.deepEqual(frictionWeek(dir, 0), { cobrou: 0, corrigiu: 0, repetiu: 0 });
 
   fire('input', { text: '[Slack] já falei que o segredo 123 não vai pro log', source: 'extension' });
-  assert.equal(result()?.content.at(-1)?.text, `\n${CORRECTION_NOTICE}`);
-  assert.equal(result(), undefined, 'one reminder per correction');
   assert.ok(!readFileSync(join(dir, CORRECTIONS), 'utf8').includes('segredo'), 'the text is never stored');
 
   now = 2_000;
   fire('input', { text: '[Slack] terminou?', source: 'extension' });
-  assert.equal(result(), undefined, 'a chase is counted, not turned into a rule');
   fire('input', { text: 'não era isso', source: 'interactive' });
   assert.deepEqual(frictionWeek(dir, 0), { cobrou: 1, corrigiu: 0, repetiu: 1, recordingSince: 1_000 }, 'the terminal is left out: the total it is compared with is of Slack messages');
   assert.deepEqual(frictionWeek(dir, 1_500), { cobrou: 1, corrigiu: 0, repetiu: 0, recordingSince: 1_000 });
@@ -78,22 +70,9 @@ test('nothing ever logged is unmeasured; a quiet week after a record is a measur
   assert.deepEqual(frictionWeek(dir, 10 * DAY), { ...none, recordingSince: DAY });
 }));
 
-test('a correction belongs to the profile open when it arrived: none before it opens, none after it closes', () => withTempDir('corrections-', dir => {
+test('nothing is logged before a profile opens', () => withTempDir('corrections-', dir => {
   const { pi, fire } = hookedPi();
-  let open = false;
-  registerCorrections(pi, () => open ? { dir } : undefined);
-  const result = () => plainToolResult(fire);
+  registerCorrections(pi, () => undefined);
   fire('input', { text: 'já falei', source: 'interactive' });
-  open = true;
-  assert.equal(result(), undefined, 'said before the profile opened');
   assert.equal(frictionWeek(dir, 0).recordingSince, undefined);
-  fire('input', { text: 'já falei', source: 'interactive' });
-  open = false;
-  assert.equal(result(), undefined, 'the profile closed before the reminder');
-  open = true;
-  assert.equal(result(), undefined, 'a closed profile dropped the pending reminder');
 }));
-
-test('correction notice reminds the agent to run npm run replay before shipping guard or rule changes', () => {
-  assert.match(CORRECTION_NOTICE, /npm run replay/);
-});

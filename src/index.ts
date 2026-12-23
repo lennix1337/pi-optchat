@@ -140,7 +140,7 @@ import { logBackgroundFailure, registerExecLog } from './exec-log.ts';
 import { worktreeOf } from './crew-accept.ts';
 import { profilePhase, type ProfilePhase } from './profile-phase.ts';
 import { housekeepingBoundary } from './housekeeping.ts';
-import { loadedCodeProbe } from './loaded-code-health.ts';
+import { loadedCodeProbe, mergedCode, pullPackages } from './loaded-code-health.ts';
 import { HOLD_MAX_MS, RELOAD_RESUME, registerSelfReload, reloadLease } from './self-reload.ts';
 import { markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
 import { resolveToolDir } from './tool-forge.ts';
@@ -411,6 +411,8 @@ export default function optchat(host: ExtensionAPI) {
   let missionNumbers: string | undefined;
   /** The run's reply already went back once to check its unbacked claims; the next settle sends it, marked. */
   let claimRetried = false;
+  /** That reply, when he already got it before the check. */
+  let toldReply = '';
   const CLAIM_HISTORY = 400;
   const wakeWorkers = new WakeWorkers();
   let wakeWorkerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -590,8 +592,8 @@ export default function optchat(host: ExtensionAPI) {
     rotateTimer = setTimeout(() => {
       try {
         const busy = stopping || !active || !ctx.isIdle() || working || reports.length > 0 || !!importing || pendingImport(active.dir) !== undefined || active.children.active
-          || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0;
-        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy });
+          || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0 || !!approvals?.pendingFor(active.sessionId).length;
+        const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy, merged: mergedCode });
         if (reason) { ctx.ui.notify(reason, 'warning'); slack.stop(); ctx.shutdown(); return; }
         rotateSessionWhenIdle(ctx);
       } catch (error) { console.error(`OptChat session rotation skipped: ${error instanceof Error ? error.message : String(error)}`); }
@@ -941,7 +943,7 @@ export default function optchat(host: ExtensionAPI) {
       setImmediate(() => { if (active?.memory === memory && !pendingImport(dir)) sendReports(queuedReports); });
 
       await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model after the wake: ${errorText(error)}`, 'error'));
-      if (ctx.mode === 'tui') startHeartbeat(ctx, active);
+      if (ctx.mode === 'tui') { startHeartbeat(ctx, active); rotateSessionWhenIdle(ctx); }
     } catch (error) {
       await closeWindows?.(); closeWindows = undefined;
       untitle?.(); untitle = undefined; title.clear();
@@ -1308,12 +1310,14 @@ export default function optchat(host: ExtensionAPI) {
           if (!carried && pending?.awaitingProcessing) pending.observed = true;
           receipts.set(message, receipt);
         } else {
-          if (event.message.role === 'user' && !fromMachine(kindOf(text))) widenView(active.memory);
+          const his = event.message.role === 'user' && !fromMachine(kindOf(text));
+          if (his) widenView(active.memory);
           const typed = typedText(message.content), skill = parseSkillBlock(typed.bare);
           let receipt = active.inbox.claim(typed.text) ?? active.inbox.claim(typed.bare)
             ?? (skill ? active.inbox.claimSkill(skill.name, skill.userMessage) : undefined);
           if (!receipt) { active.inbox.record(text); receipt = active.inbox.claim(text); }
           if (receipt) receipts.set(message, receipt);
+          if (his) await wakeOff(active.dir, wakeHost(ctx)).catch(error => ctx.ui.notify(`Could not restore the main model: ${errorText(error)}`, 'error'));
         }
       } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     }
@@ -1574,13 +1578,20 @@ export default function optchat(host: ExtensionAPI) {
     const freeActions = read && !slack.whatsapp ? questions.fresh(finalText(messages)) : [];
     const promises = read ? unbackedPromises(finalText(messages), evidenceText(messages)) : [];
     const memoryShaped = settledCleanly && !slack.unread && !wake && memoryShapedFinal(messages);
+    const checkText = (told = false) => claimRetryText(claims, admissions, causes, utc, freeActions, promises, memoryShaped, told);
     const retry = (wake && settled ? wakeRetry(wake, wakeRetried) : undefined) ??
-      ((claims.length || admissions.length || causes.length || utc.length || freeActions.length || promises.length || memoryShaped) && !claimRetried && settledCleanly ? claimRetryText(claims, admissions, causes, utc, freeActions, promises, memoryShaped) : undefined);
+      ((claims.length || admissions.length || causes.length || utc.length || freeActions.length || promises.length || memoryShaped) && !claimRetried && settledCleanly ? checkText() : undefined);
     if (waitingWorkers || waitingReload || retry) { heldWakeMessages = messages; turn = []; }
     if (abortCause && (waitingWorkers || waitingReload || retry)) await slack.answerDuringHold(abortCause);
     if (waitingWorkers) { watchWakeWorkers(ctx); if (!_event.aborted && !abortCause) await slack.answerDuringHold(); }
     else if (waitingReload) {   }
-    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) { claimRetried = true; slack.holdReply(); questions.held(freeActions); void deliverReport(retry); }
+    else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) {
+      claimRetried = true; questions.held(freeActions);
+      slack.dropQuestions(freeActions);
+      const reply = finalText(messages), told = !memoryShaped && await slack.deliverReady('machine');
+      if (told) toldReply = reply; else slack.holdReply();
+      void deliverReport(told ? checkText(true) : reply ? `${retry}\n\nYour reply, which he has not seen:\n${reply}` : retry);
+    }
     else if (retry) { if (wake) wakeRetried = afterRetry(wakeRetried, retry, wake);
       void deliverReport(mission && retry !== MEMORY_REPLY_RETRY ? missionRetry(mission, missionFile(active!.dir), retry === MORE_WAKE_RETRY) : retry); }
     else {
@@ -1590,7 +1601,8 @@ export default function optchat(host: ExtensionAPI) {
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false; questions.runEnded();
       if (operatorOrder !== undefined && settledCleanly && !wake && active?.config.managerMode)
-        try { active.crew.recordTurn(messages, classify(operatorOrder).title, finalText(messages)); } catch (error) { ctx.ui.notify(`Could not add this turn to its area's history: ${errorText(error)}`, 'warning'); }
+        try { active.crew.recordTurn(messages, classify(operatorOrder).title, [toldReply, finalText(messages)].filter(Boolean).join('\n')); } catch (error) { ctx.ui.notify(`Could not add this turn to its area's history: ${errorText(error)}`, 'warning'); }
+      toldReply = '';
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
@@ -1618,7 +1630,7 @@ export default function optchat(host: ExtensionAPI) {
       reportsBlockReload(reports, Date.now(), r => !!outage?.holds(r as Report)),
     ];
     return { profile: active.name, blocked: blockers.find((reason): reason is string => typeof reason === 'string') };
-  }, async () => { flush(); await checkpoints; await checkpoint(required().dir); }, async () => {
+  }, async () => { flush(); await checkpoints; await checkpoint(required().dir); await pullPackages(); }, async () => {
     const probe = await loadedCodeProbe().check();
     return probe.ok ? 'Loaded-code check after the reload: OK, the Pi runs every local package HEAD.' : `Loaded-code check after the reload: ${probe.problem}`;
   });

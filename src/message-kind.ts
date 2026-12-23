@@ -32,8 +32,8 @@ export function kindOf(text: string, customType?: string): MessageKind {
 /** A turn that belongs to a wake: its prompt or a note that steers it. */
 export const inWake = (kind: MessageKind): boolean => kind === 'wake' || kind === 'wake-note';
 
-/** A notice from OptChat's own machinery (not a worker report, not a wake): what the cheaper wake model may handle. */
-export const isNotice = (kind: MessageKind): boolean => kind === 'machine' || kind === 'shell' || kind === 'claim-check';
+/** A notice from OptChat's own machinery (not a worker report, not a wake): what the cheaper wake model may handle. A claim check is none: it stays on the model of the run it checks. */
+export const isNotice = (kind: MessageKind): boolean => kind === 'machine' || kind === 'shell';
 
 /** Not written by a person: the operator's chats (Slack, WhatsApp, terminal) are the only others. */
 export const fromMachine = (kind: MessageKind): boolean => kind !== 'human' && kind !== 'slack' && kind !== 'whatsapp';
