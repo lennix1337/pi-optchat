@@ -98,6 +98,13 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     if (tap.action === 'responder' && !tap.text.trim()) throw new BadRequest();
     send(res, 200, { outcome: slack.relay.enqueue({ delivery: `tela:${key}`, sender: 'tela', channel: HOME_CHANNEL, ts: `${Math.floor(Date.now() / 1000)}.000000`, text: screenLine(tap) }) }); return;
   }
+  if (req.method === 'POST' && url.pathname === '/v1/slack/say') {
+    query(url, []);
+    const body = await readBody(req);
+    shape(body, { key: v => typeof v === 'string' && /^[\w-]{8,64}$/.test(v), text: boundedText(4_000) });
+    const { key, text } = body as { key: string; text: string };
+    send(res, 200, { outcome: slack.relay.enqueue({ delivery: `tela:${key}`, sender: 'tela', channel: HOME_CHANNEL, ts: `${Math.floor(Date.now() / 1000)}.000000`, text }) }); return;
+  }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {
     query(url, []);
     const body = await readBody(req);
@@ -120,7 +127,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, []);
     const body = await readBody(req);
     // external: Slack refuses edits to another sender's message.
-    shape(body, { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: (v: unknown) => typeof v === 'string' && threadTs(v), text: boundedText(4_000) });
+    shape(body, { channel: (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v), ts: (v: unknown) => typeof v === 'string' && threadTs(v), text: boundedText(4_000) });
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     const input = body as { channel: string; ts: string; text: string };
     try { await slack.relay.record('update', { channel: input.channel, ts: input.ts, text: input.text }, () => slack.poster!.update(input.channel, input.ts, input.text)); send(res, 200, { ok: true }); }

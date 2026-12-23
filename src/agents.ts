@@ -27,7 +27,7 @@ import { recordSubagentSignal } from './journal-spool.ts';
 import { atomicWrite } from './store.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
 import { inputTokenBudget, priceTierBudget } from './run-context.ts';
-import { registerShellTools, type ShellJobs } from './shells.ts';
+import { registerShellTools, workingShells, type ShellJobs } from './shells.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
@@ -1031,12 +1031,17 @@ export class Children {
     try { this.options.onRunEnd?.(info); } catch (error) { this.warn(`Run-end hook failed for ${info.id}: ${String(error)}`); }
 
     if (info.patrol && info.state === 'completed') return;
-    this.said(info.id, 'report', info.report ?? '');
+    const unfinished = this.awaitsOwnShell(info) && !live.batch;
+    this.said(info.id, unfinished ? 'note' : 'report', info.report ?? '');
 
 
     const text = this.settings.routerMode && !info.parentId ? routerReport(info)
       : `[${info.id}] ${info.report}${await this.appendixOf(info)}${this.deleting.has(info.id) ? '' : `\n\n${fullChat(info.id)}`}`;
-    await this.deliver(info, live.batch, text);
+    await this.deliver(info, live.batch, text, unfinished);
+  }
+  /** It ended its turn only to wait for a command of its own, whose end resumes it: what it said is news, and the report comes later. */
+  private awaitsOwnShell(info: RunInfo) {
+    return info.state === 'completed' && !ASKS.test(info.report ?? '') && !!this.options.shells && workingShells(this.options.shells).some(job => job.agent === info.id && job.notify === 'end');
   }
   /** A code worker's branch state after its report (a blank line, then the lines); empty for any other run. A failure is one line: the report goes out either way. */
   private async appendixOf(info: RunInfo) {
@@ -1211,7 +1216,7 @@ export class Children {
       .catch(error => this.warn(`Could not tell the main agent about the parked workers: ${String(error)}`));
   }
   /** Sends a run's report to its parent; in a grouped spawn, only once every child of the spawn has one. */
-  private async deliver(info: RunInfo, batch: LiveRun['batch'], text: string | undefined) {
+  private async deliver(info: RunInfo, batch: LiveRun['batch'], text: string | undefined, quiet = false) {
     let count: number | undefined;
     if (batch) {
       if (text !== undefined) batch.reports.set(info.id, text);
@@ -1227,7 +1232,7 @@ export class Children {
       return;
     }
     if (this.closing) this.memory.append('work', text);
-    else try { await this.report(text, { count, runIds: batch?.ids ?? [info.id] }); this.timed('delivered', info.id); }
+    else try { await this.report(text, { count, runIds: batch?.ids ?? [info.id], ...quiet ? { quiet } : {} }); this.timed('delivered', info.id); }
     catch (error) {
       this.memory.append('work', text);
       this.warn(`Subagent report saved but could not wake the parent: ${String(error)}`);
