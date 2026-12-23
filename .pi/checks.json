@@ -296,6 +296,11 @@
       "argv": ["node", "--test", "assistant/test/web.test.ts", "assistant/test/web-state.test.mjs", "assistant/test/web-render.test.mjs", "assistant/test/web-format.test.mjs", "assistant/test/web-briefing-time.test.mjs", "assistant/test/web-session.test.ts", "assistant/test/web-remote.test.ts", "assistant/test/web-lifecycle.test.mjs", "assistant/test/web-views.test.mjs", "assistant/test/web-live-region.test.mjs", "assistant/test/web-triage.test.mjs"],
       "timeoutMs": 60000
     },
+    "assistant-web-browser": {
+      "description": "The web panel in a real headless Chromium, one browser at a time: inside the parallel suite Chromium could take over 15 s to open",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "--test", "--test-concurrency=1", "assistant/test/web-discard-e2e.test.ts", "assistant/test/web-recovery.test.mjs"],
+      "timeoutMs": 120000
+    },
     "assistant-http": {
       "description": "Native authenticated loopback API, private response separation and disposable boundary mutations",
       "argv": ["node", "--test", "assistant/test/http.test.ts"],
