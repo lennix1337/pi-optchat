@@ -6,7 +6,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import * as sdk from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
-import { leanContext, leanRules, leanSkill, PATROL_TOOLS, WORKER, WORKER_CWD, WORKER_TOOLS, workerBuiltins } from './lean-worker.ts';
+import { leanContext, leanRules, leanSkill, PATROL_TOOLS, WORKER, WORKER_CWD, workerBuiltins, workerTools } from './lean-worker.ts';
 import { patrolTool } from './patrol.ts';
 import { AgentBudget, type Reservation } from './agent-budget.ts';
 import { deriveRunContext, exposedTools, type RunContext } from './run-policy.ts';
@@ -171,7 +171,7 @@ export function specialistMemoryTool(crew: () => Crew, project: Specialist, tran
  * `model` is `provider/model` and overrides the kind's route; it may be any account or provider.
  * `peer` pairs a contract worker with an existing one of the same project (a reviewer names its author): both get tell_peer.
  * `patrol`: a read-only worker of the project (see patrol.ts), started by the heartbeat only; its report is recorded, never delivered, unless it fails.
- * `mcp`: explicit opt-in/out for external MCP servers (plan/mechanical skip `mcp` by default).
+ * `mcp`: starts the external MCP servers, or not; unset, only `hard` starts them.
  */
 export interface SpawnTask { task: string; cwd?: string; kind?: WorkerKind; project?: Specialist; model?: string; peer?: string; patrol?: boolean; mcp?: boolean; commitmentId?: string }
 /** Why `task` may not pair with its `peer` (undefined: it may): only two of the main agent's contract workers of one project, each with no other peer. */
@@ -892,7 +892,7 @@ export class Children {
     const { session } = await (this.options.createSession ?? createAgentSession)({ cwd: directory, resourceLoader: loader, settingsManager,
       model: o.model, thinkingLevel: o.thinking, sessionManager: o.sessionManager,
       customTools: [outputReadTool(() => outputs), performanceTool(() => metrics, () => outputs.stats()), ...memoryTools(() => this.memory, run => this.transcript(run, id)), ...(memorySearch ? [searchTool(() => this.memory)] : []), ...(delegates ? this.delegationTools(id, directory, subagentLevels, maxAgents) : []), this.parentTool(id, parentId, connected), ...specialist, ...patrol],
-      ...(kind ? { tools: this.exposed(id, o.patrol ? PATROL_TOOLS : WORKER_TOOLS[kind]) } : {}),
+      ...(kind ? { tools: this.exposed(id, o.patrol ? PATROL_TOOLS : workerTools(kind, o.mcp)) } : {}),
       excludeTools: delegates ? [] : ['spawn', 'tell'],
     });
 
