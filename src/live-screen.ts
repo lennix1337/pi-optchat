@@ -1,0 +1,43 @@
+import { join } from 'node:path';
+import type { HomeCard } from '../assistant/src/channels/home-card.ts';
+import type { JobTalk } from './runs.ts';
+import { atomicWrite, readJsonOr } from './store.ts';
+
+const FILE = 'agora.json';
+const TALKS_KEPT = 40, STEPS_KEPT = 12;
+
+export type LiveStep = { at: number; text: string };
+/** One thing said in a job: `from` is who wrote it, `about` the job's task. */
+export type LiveTalk = { at: number; job: string; kind: JobTalk; from: string; icon?: string; about: string; text: string };
+export type LiveAgent = { id: string; since: number; name: string; icon?: string; model: string; task: string; step?: string };
+/** What Jarvis does now, as `agora.json` of the profile. The bridge writes it, the operator's panel (dotfiles, `payload/tools/projeto`) reads it. */
+export type LiveScreen = {
+  run?: { since: number; about: string; origin: string; steps: readonly LiveStep[] };
+  agents: readonly LiveAgent[];
+  said?: { at: number; about: string; text: string };
+  card?: HomeCard; caption?: string; down?: readonly string[];
+};
+
+/** The steps with a new one at the end, when it is another step. */
+export const nextStep = (steps: readonly LiveStep[] | undefined, step: LiveStep): LiveStep[] =>
+  steps?.at(-1)?.text === step.text ? [...steps] : [...steps ?? [], step].slice(-STEPS_KEPT);
+
+/** Writes the file only when it says something new, and once a minute: its age tells the panel whether Jarvis is alive. */
+export class LiveFile {
+  private dir = '';
+  private shown = '';
+  private talks: LiveTalk[] = [];
+  private open(dir: string): void {
+    if (dir === this.dir) return;
+    this.dir = dir; this.shown = '';
+    this.talks = readJsonOr<{ talks?: LiveTalk[] }>(join(dir, FILE), {}).talks ?? [];
+  }
+  said(dir: string, talk: LiveTalk): void { this.open(dir); this.talks = [...this.talks, talk].slice(-TALKS_KEPT); }
+  write(dir: string, now: number, state: LiveScreen): void {
+    this.open(dir);
+    const text = JSON.stringify({ ...state, talks: this.talks }), key = `${Math.floor(now / 60_000)} ${text}`;
+    if (key === this.shown) return;
+    atomicWrite(join(dir, FILE), `{"at":${now},${text.slice(1)}`);
+    this.shown = key;
+  }
+}

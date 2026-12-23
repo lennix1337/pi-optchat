@@ -340,7 +340,7 @@ test('an approval post carries Aprovar/Negar buttons under its text', async () =
   assert.equal(slack.calls[1].body.blocks, undefined);
 });
 
-test('HTTP: send returns the DM id of the post, and update rewrites only a DM post, dropping its buttons', async () => {
+test('HTTP: send returns the DM id of the post, and update rewrites only a post in the DM or a configured channel, dropping its buttons', async () => {
 
   const slack = fakeSlack();
   const r = relayFixture();
@@ -357,8 +357,10 @@ test('HTTP: send returns the DM id of the post, and update rewrites only a DM po
     const update = slack.calls.at(-1)!;
     assert.equal(update.url, 'https://slack.com/api/chat.update');
     assert.deepEqual([update.body.channel, update.body.ts, update.body.text, update.body.blocks], ['D0OWNER', sent.ts, '✅ Aprovado no terminal', []]);
+    assert.equal((await post('/v1/slack/update', { channel: 'C0DENTAI', ts: sent.ts, text: 'passo' })).status, 200, 'a card in a configured channel');
     const calls = slack.calls.length;
-    for (const body of [{ channel: 'C0DENTAI', ts: sent.ts, text: 'x' }, { channel: 'D0OWNER', ts: 'nope', text: 'x' }, { channel: 'D0OWNER', ts: sent.ts }, { channel: 'D0OWNER', ts: sent.ts, text: 'x', extra: 1 }])
+    assert.notEqual((await post('/v1/slack/update', { channel: 'C0OTHER', ts: sent.ts, text: 'x' })).status, 200, 'a channel nobody configured');
+    for (const body of [{ channel: 'D0OWNER', ts: 'nope', text: 'x' }, { channel: 'D0OWNER', ts: sent.ts }, { channel: 'D0OWNER', ts: sent.ts, text: 'x', extra: 1 }])
       assert.equal((await post('/v1/slack/update', body)).status, 400, `reject ${JSON.stringify(body)}`);
     assert.equal(slack.calls.length, calls, 'a refused update reaches no Slack API');
   } finally { await new Promise(done => server.close(done)); r.close(); }
