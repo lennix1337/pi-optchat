@@ -37,7 +37,8 @@ import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 import { WAKE_LOG_CHANNEL, wakeEffects, wakeLogPost } from './wake-log.ts';
 import { afterWake } from './wake-model.ts';
-import type { WaitingItem } from './commitments.ts';
+import { operatorActs, type WaitingItem } from './commitments.ts';
+import { screenTap } from './pending-screen.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
 import {
@@ -525,6 +526,16 @@ export class SlackBridge {
           this.refreshHome();
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           continue;
+        }
+        const tap = m.channel === 'home' ? screenTap(m.text) : undefined;
+        if (tap) {
+          const item = operatorActs(owner.dir, tap, this.options.now());
+          this.refreshHome();
+          if (!item || tap.action === 'retirar' || tap.action === 'voltar') {
+            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            continue;
+          }
+          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
         }
         const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
         if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {

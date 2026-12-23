@@ -9,6 +9,7 @@ import { brasiliaTime, UTC_MINUS_3 } from './heartbeat.ts';
 import { ghIssueState, IssueStateCache } from './commitment-issues.ts';
 import { logBackgroundFailure } from './exec-log.ts';
 import { areaNamed, areasOf } from './projects.ts';
+import type { ScreenTap } from './pending-screen.ts';
 import { SLUG } from './slug.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
@@ -49,6 +50,8 @@ export interface Commitment {
   probe?: Probe;
   probeState?: { at: number; failure?: string; signalledAt?: number };
   notes: { at: string; text: string }[];
+  /** Set when he closed it on the Pendências screen: what "voltar" puts back. */
+  before?: { status: CommitmentStatus; progressAt: string };
 }
 /** `prs` are `owner/repo#N`, `runs` worker run ids; `reload` waits for one reload resume; `next` becomes the next step when a linked PR ends or a linked run or the reload arrives. `seen` holds the events already recorded. */
 export interface Links { prs?: string[]; runs?: string[]; reload?: boolean; next?: string; seen?: string[] }
@@ -63,6 +66,7 @@ export const STALE_MS = 24 * 3_600_000;
 const CONTEXT_MAX = 3_200;
 const CONTEXT_TEXT = 80;
 const CONTEXT_NEXT = 120;
+const REMOVED_SHOWN = 5;
 export const MAX_CHOICES = 4;
 export const CHOICE_MAX = 40;
 const MAX_LINKED = 5;
@@ -265,6 +269,22 @@ export function updateCommitment(dir: string, input: UpdateInput, now = Date.now
   return updated;
 }
 
+/**
+ * Applies what the operator did on the Pendências screen. It is his own act, so no proof is asked. An answer gives the item to OptChat;
+ * on an item already closed it changes nothing. Undefined when there is no such item.
+ */
+export function operatorActs(dir: string, { action, id, text }: ScreenTap, now = Date.now()): Commitment | undefined {
+  const items = readCommitments(dir), old = items.find(c => c.id === id);
+  if (!old || closed(old.status) !== (action === 'voltar')) return old;
+  const at = iso(now), said = text ? `: "${text}"` : '', { before, evidence, ...rest } = old;
+  const close = (status: 'done' | 'dropped', word: string): Commitment => ({ ...rest, updatedAt: at, progressAt: at, status, before: { status: old.status, progressAt: old.progressAt }, evidence: clip(`operador, na tela: ${word}${said}`) });
+  const item: Commitment = action === 'feito' ? close('done', 'já fiz') : action === 'retirar' ? close('dropped', 'retirada')
+    : action === 'voltar' ? { ...rest, updatedAt: at, progressAt: before?.progressAt ?? at, status: before?.status ?? 'open' }
+      : { ...old, owner: 'optchat', status: 'open', updatedAt: at, progressAt: at, notes: [...old.notes, { at, text: clip(`ele respondeu na tela${said}`, 240) }].slice(-MAX_NOTES) };
+  write(dir, items.map(c => c.id === id ? item : c), now);
+  return item;
+}
+
 /** Record a completed probe against the current item, without overwriting intervening edits. */
 export function recordProbe(dir: string, id: string, expected: Probe, output: string, passed: boolean, now: number): { item?: Commitment; signal: boolean } {
   const items = readCommitments(dir), old = items.find(c => c.id === id);
@@ -381,6 +401,8 @@ export function commitmentsContext(items: readonly Commitment[], now = Date.now(
     if (!next || next.length > room) continue;
     lines[index + 1] += next; room -= next.length;
   }
+  const removed = items.filter(c => c.status === 'dropped' && c.before && now - Date.parse(c.updatedAt) < STALE_MS).slice(-REMOVED_SHOWN);
+  if (removed.length) lines.push(`He removed these on his screen in the last 24 h; do not add them again: ${removed.map(c => `${c.id} ${clip(c.evidence?.includes(': "') ? `${clip(c.text, CONTEXT_TEXT)} (${c.evidence})` : c.text, CONTEXT_TEXT * 2)}`).join('; ')}`);
   return lines.join('\n');
 }
 
