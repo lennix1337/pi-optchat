@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
-import { NOTHING_NEW } from './claim-check.ts';
+import { NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { slackSafe } from './shell-digest.ts';
 import { closedCard, endedAs, endLine, endsPost, jobPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
@@ -956,6 +956,8 @@ export class SlackBridge {
 
   /** The run's reply goes back to be checked: news that lands before the check must not send it out. */
   holdReply(): void { this.replied = ''; }
+  /** What is left of the reply goes out without these questions. */
+  dropQuestions(asked: readonly string[]): void { if (asked.length) this.replied = withoutQuestions(this.replied, asked); }
 
   private delivery = Promise.resolve(false);
   /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. True when he has the reply. */

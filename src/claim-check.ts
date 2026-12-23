@@ -178,6 +178,19 @@ export function freeActionQuestions(reply: string): string[] {
   });
 }
 
+/** The reply up to those questions: each goes out with the rest of its line ("Recomendo que sim."). Empty when nothing else is left to say, or when one is not found. */
+export function withoutQuestions(reply: string, asked: readonly string[]): string {
+  let found = 0;
+  const lines = reply.split('\n').map(line => {
+    const parts = line.split(/(?<=[.!?;])\s+/u), at = parts.findIndex(s => s.includes('?') && asked.some(q => q.endsWith(withoutQuotes(s).replace(/`/gu, ''))));
+    if (at < 0) return line;
+    found++;
+    const kept = parts.slice(0, at).join(' ');
+    return kept.split('**').length % 2 ? kept : `${kept}**`;
+  });
+  return found < asked.length ? '' : lines.join('\n').trim();
+}
+
 /** Holds a free question once: one hold per run whatever the words, and never the same words again in this session. */
 export function questionHold() {
   const asked = new Set<string>();
@@ -233,7 +246,7 @@ export function claimRetryText(claims: readonly string[], admissions: readonly s
   if (utc.length) parts.push(`Your reply gives a time in UTC: ${utc.map(a => `"${a}"`).join(' ')} The operator reads Brasília time (UTC-3): convert every time and write it as HH:MM, without Z.`);
   if (freeActions.length) parts.push(`Your reply asks permission: ${freeActions.map(a => `"${a}"`).join(' ')} The operator's order is the approval for what it names, and these are free without one: Git, pull requests, merges with green checks, fixes, tests, drafts, his own pages and the next step of a task he already gave. Do the action now and report it as done, or drop the question; do not ask again in other words. Only this stays his: production deploy of a client system, spending, prices, ads, messages to other people, account or credential changes, force-push, deleting what cannot be recovered, stopping processes that are not yours or are in use by someone else, or anything he asked to see, or told you to wait on, first. If your question is about one of these, send it as it is.`);
   if (promises.length) parts.push(`Your reply promises later work with nothing in this run to keep it: ${promises.map(a => `"${a}"`).join(' ')} The run ends with this reply, so do it now and keep working until it is done: a request with no deadline is for now, never a commitment with a due time. Only if it waits on an outside event (a build or CI still running, the operator's own test) or the operator asked for later, start the background job that delivers it or record it with the commitments tool (due + probe), then say that; otherwise drop the promise.`);
-  if (told) parts.push(`He already has that reply. Do now what each point asks, with tool calls. Then send only what changes or adds to it, in Portuguese. If nothing does, answer only ${NOTHING_NEW}: it is not sent to him.`);
+  if (told) parts.push(`He already has that reply${freeActions.length ? ' without the question' : ''}. Do now what each point asks, with tool calls. Then send only what changes or adds to it, in Portuguese. If nothing does, answer only ${NOTHING_NEW}: it is not sent to him.`);
   else if (claims.length || admissions.length || causes.length || utc.length) parts.push('Before it reaches the operator, check each one with a read-only tool (test run, gh, curl, git log) and correct the reply' +
     (admissions.length ? '' : '. Make the checking call now, in this round; "not verified" is kept only for what needs something only the operator holds, naming that thing') +
     '. Then give the final reply again, in Portuguese.');

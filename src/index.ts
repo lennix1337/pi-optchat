@@ -1582,7 +1582,8 @@ export default function optchat(host: ExtensionAPI) {
     else if (waitingReload) {   }
     else if (retry?.startsWith(CLAIM_CHECK_PREFIX)) {
       claimRetried = true; questions.held(freeActions);
-      const reply = finalText(messages), told = !memoryShaped && !freeActions.length && await slack.deliverReady('machine');
+      slack.dropQuestions(freeActions);
+      const reply = finalText(messages), told = !memoryShaped && await slack.deliverReady('machine');
       if (told) toldReply = reply; else slack.holdReply();
       void deliverReport(told ? checkText(true) : reply ? `${retry}\n\nYour reply, which he has not seen:\n${reply}` : retry);
     }
