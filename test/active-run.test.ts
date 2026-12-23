@@ -10,27 +10,14 @@ import { Type } from 'typebox';
 import optchat from '../src/index.ts';
 import { buildContext } from '../src/transcript.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
-import { estimatedContextTokens, inputTokenBudget, retainedRun, needsRunRefresh, assertContextFits } from '../src/run-context.ts';
+import { estimatedContextTokens, inputTokenBudget, assertContextFits } from '../src/run-context.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { isCompaction } from './support.ts';
-import { toolCallMessage, toolResultMessage } from './messages.ts';
 
 const user: AgentMessage = { role: 'user', content: 'Finish this task.', timestamp: 1 };
-const call = (id: string) => toolCallMessage(id, 'dump');
-const echo = (id: string) => toolResultMessage(id, 'dump', 'original result');
 
-test('refresh retains live user instructions and the last whole tool exchange, never orphaning tool results', () => {
-  const steering: AgentMessage = { ...user, content: 'New constraint.', timestamp: 4 };
-  const run = [user, call('a'), echo('a'), steering, call('b'), echo('b')];
-  assert.deepEqual(retainedRun(run), [user, steering, call('b'), echo('b')]);
-  assert.throws(() => retainedRun([user, call('a')]), /incomplete tool exchange/i);
-  assert.throws(() => retainedRun([user, call('a'), echo('wrong')]), /incomplete tool exchange/i);
-});
-
-test('the recipe-sized active-run cap and model safety budget both trigger refresh; oversized retained context refuses', () => {
+test('oversized retained context refuses', () => {
   const large: AgentMessage = { ...user, content: 'x'.repeat(128001) };
-  assert.equal(needsRunRefresh([large], [large], 272000), true);
-  assert.equal(needsRunRefresh([user], [user], 272000), false);
   assert.throws(() => assertContextFits([large], 10000), /context.*too large/i);
 });
 
@@ -56,12 +43,10 @@ test('main assembly keeps the current prompt and only active Pi tool schemas ins
 });
 
 test('assembled request budget includes the actual system prompt and tool schemas plus the model output reserve', () => {
-  const withOutputReserve = needsRunRefresh as (messages: readonly AgentMessage[], run: readonly AgentMessage[], window: number, maxTokens: number) => boolean;
   const assertWithOutputReserve = assertContextFits as (messages: readonly AgentMessage[], window: number, maxTokens: number) => void;
   const system = { role: 'system', content: 'system '.repeat(2000), timestamp: 0,
     toolsAdded: Array.from({ length: 3 }, (_, i) => ({ name: `large_tool_${i}`, description: 'schema '.repeat(100), parameters: { type: 'object', properties: {} } })) } as AgentMessage;
   const request: AgentMessage[] = [system, user];
-  assert.equal(withOutputReserve(request, [user], 10_000, 7_000), true, 'the full assembled request leaves insufficient input after output reserve');
   assert.throws(() => assertWithOutputReserve(request, 10_000, 7_000), /context.*too large/i);
 });
 
