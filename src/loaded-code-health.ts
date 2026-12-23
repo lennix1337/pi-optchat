@@ -9,8 +9,10 @@ import type { LocalProbe, ProbeResult } from './prod-health.ts';
 export const LOADED_CODE_HEALTH_FILE = 'loaded-code-health.json';
 /** When this copy of the extension was evaluated: a Pi reload evaluates it again, a git pull does not. */
 export const LOADED_AT = Date.now();
-/** The local packages whose default branch got a commit after LOADED_AT, as of the last check: Pi restarts for them when idle (session-rotation.ts). */
-export let mergedCode: string | undefined;
+let merged: string | undefined;
+/** The local packages whose default branch got a commit after LOADED_AT, as of the last check: Pi restarts for them when idle (session-rotation.ts).
+ * A function, since Pi's loader (jiti) keeps the first value an importer reads of an exported variable. */
+export const mergedCode = () => merged;
 
 const git = promisify(execFile);
 const gitOut = async (repo: string, args: string[], timeout = 5000) => (await git('git', ['-C', repo, ...args], { encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
@@ -48,7 +50,7 @@ export function loadedCodeProbe(packages: () => string[] = localPackages, loaded
     async check(): Promise<ProbeResult> {
       const found = await Promise.all(packages().map(async repo => { await fetch(repo); return { name: basename(repo), at: (await time(repo) ?? 0) * 1000 }; }));
       const stale = found.filter(({ at }) => at > loadedAt);
-      mergedCode = stale.map(s => s.name).join(', ') || undefined;
+      merged = stale.map(s => s.name).join(', ') || undefined;
       if (!stale.length) return { ok: true, ms: 0, detail: `Pi carregou às ${brasiliaDayTime(loadedAt)}; o HEAD de todos os pacotes locais é anterior` };
       return { ok: false, ms: 0, problem: `código carregado desatualizado: ${stale.map(s => `${s.name} (commit ${brasiliaDayTime(s.at)})`).join(', ')}; o Pi carregou às ${brasiliaDayTime(loadedAt)} — entra no ar quando o Pi reabrir` };
     },
