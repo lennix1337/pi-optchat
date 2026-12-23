@@ -351,7 +351,6 @@ export class SlackBridge {
   private work: { since: number; origin: string; about: string; plain?: string; steps: number; shown: number; trail?: LiveStep[] } | undefined;
   private readonly live = new LiveFile();
   private liveTimer: ReturnType<typeof setInterval> | undefined;
-  private lastSaid: LiveScreen['said'];
   private numbers: Pick<LiveScreen, 'card' | 'caption' | 'down'> = {};
   private workTimer: ReturnType<typeof setTimeout> | undefined;
   /** The wake whose run a provider error cut short: pi-multi-account resumes it with a user message that is no wake prompt. */
@@ -410,9 +409,9 @@ export class SlackBridge {
     const { work } = this;
     try {
       this.live.write(owner.dir, this.options.now(), {
-        ...work && this.running ? { run: { since: work.since, about: work.about, origin: work.origin, steps: work.trail ?? [] } } : {},
+        ...work && this.running ? { run: { since: work.since, about: scrubSecrets(work.about), origin: work.origin, steps: work.trail ?? [] } } : {},
         agents: this.options.agents!().map(({ info, tool }) => ({ id: info.id, since: info.started, ...this.placeOf(owner, info).face, model: info.model.split('/').at(-1)!, task: clipWords(scrubSecrets(info.task).replace(/\s+/g, ' '), 200), ...tool ? { step: plainStep(tool.name, tool.args) } : {} })),
-        ...this.lastSaid ? { said: this.lastSaid } : {}, ...this.numbers,
+        ...this.numbers,
       });
     } catch (error) { this.homeWarn(`Panel file not written: ${error instanceof Error ? error.message : String(error)}`); }
   }
@@ -1381,7 +1380,10 @@ export class SlackBridge {
       const said = abortCause ? '' : last || ready, broke = failure(messages, this.options.restarting?.(), held);
       if (broke === RESTARTING) order.orders = [];
       const how = await this.give(order, said, posted);
-      if (said) { this.lastSaid = { at: this.options.now(), about: answering.about ?? '', text: scrubSecrets(said).slice(0, SAID_CHARS) }; return failed && last ? 'failed' : how!; }
+      if (said) {
+        if (owner && this.options.agents) this.live.answered(owner.dir, { at: this.options.now(), about: scrubSecrets(answering.about ?? ''), text: scrubSecrets(said).slice(0, SAID_CHARS) });
+        return failed && last ? 'failed' : how!;
+      }
       let notice = abortCause ? CONTEXT_ABORT : '';
       if (!notice) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
