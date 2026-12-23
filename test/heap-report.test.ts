@@ -87,6 +87,7 @@ test('the report carries process, V8, event-loop and listener numbers, and a lis
 
 test('the event-loop delay is measured from load and reset after each report', async () => {
   await heapReport({}, {}, injected());
+  await new Promise(resolve => setTimeout(resolve, 20)); // external: monitorEventLoopDelay needs one resolution tick after reset when resuming from I/O.
   await new Promise(resolve => setImmediate(resolve)); // external: libuv can under-report a block inside a timer callback.
   const end = Date.now() + 120;
   while (Date.now() < end) {   }

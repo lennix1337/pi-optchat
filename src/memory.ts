@@ -1409,7 +1409,7 @@ export class Memory {
   }
   async close(reason: 'reload' | 'shutdown' | 'import' | 'memory_close' = 'memory_close') {
     this.stopped = true; this.controller.abort(new DOMException(reason, 'AbortError')); clearTimeout(this.retryTimer); this.retryTimer = undefined; this.retryTimerAt = Infinity;
-    this.events.emit('change'); await Promise.allSettled(this.busy.values()); await this.writing;
+    this.events.emit('change'); await Promise.allSettled(this.busy.values()); await this.flushed();
     this.searchCache.clear(); this.store.close?.();
   }
 }
