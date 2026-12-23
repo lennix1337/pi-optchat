@@ -8,7 +8,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, specialistMemoryTool } from '../src/agents.ts';
 import type { ModelChoice } from '../src/compactor.ts';
-import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, crewWakeNote, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
+import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
 import { Memory, type Compressor } from '../src/memory.ts';
 import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -100,7 +100,7 @@ test('the crew keeps charters and memories under their caps, and briefs workers 
     assert.throws(() => crew.write('dentai', 'memory', 'x'.repeat(MEMORY_BYTES + 1)), /over its 6144 B cap.*Nothing was written/);
     assert.match(crew.read('dentai', 'memory'), /raw body/, 'a refused write leaves the old memory');
     const brief = crew.brief('code', 'dentai');
-    assert.match(brief, /\[Worker brief\] You are a worker of the manager[\s\S]*\[This run\] You are a code worker/);
+    assert.match(brief, /\[Worker brief\] You are a worker of the manager[\s\S]*\[This run\] You are a code worker[^\n]*Your name is Dara/);
     assert.match(brief, /<project-charter project="dentai">\nDentAI: Next\.js/);
     assert.match(brief, /Stripe webhooks need the raw body/);
     assert.match(brief, /yours to keep, with specialist_memory[\s\S]*Never change a line marked \(operator\)[\s\S]*<project-charter/);
@@ -109,9 +109,6 @@ test('the crew keeps charters and memories under their caps, and briefs workers 
     assert.doesNotMatch(brief, /You are a scout/);
     assert.match(crew.brief('plan', undefined), /You are a scout: read and investigate, change nothing but your memory/);
     assert.doesNotMatch(crew.brief('mechanical', undefined), /project-memory|yours to keep/);
-    crew.writeMissions('- GX18MCP sem issues abertas: próximo #955');
-    assert.match(crewWakeNote(crew.missions()), /Open missions \(crew missions\.md\):\n- GX18MCP sem issues abertas/);
-    assert.doesNotMatch(crewWakeNote(''), /Open missions/);
   } finally { removeDir(dir); }
 });
 
@@ -138,7 +135,6 @@ test('the crew tool lists, reads and replaces parts, and refuses a write without
     const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
     assert.equal(await text({ action: 'write', project: 'harness', part: 'memory', text: '- gates: npm run verify' }), 'Wrote harness memory: 23/6144 B.');
     assert.equal(await text({ action: 'read', project: 'harness' }), '- gates: npm run verify');
-    assert.equal(await text({ action: 'read', part: 'missions' }), '(empty)');
     assert.match(await text({ action: 'list' }), /harness \(Forja; pi-\*, dotfiles, ripwire; #harness\): charter \d+ B, memory 24 B, written 0\.0 d ago/);
     await assert.rejects(tool.execute('id', { action: 'write', part: 'memory', text: 'x' }), /needs project/);
   } finally { removeDir(dir); }

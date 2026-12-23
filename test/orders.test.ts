@@ -129,8 +129,8 @@ test('a job is one thread in the channel of its area: each word once, in order, 
   f.bridge.say(run, 'order', 'Corrige o filtro.\nAceite: teste verde.');
   f.bridge.say(lone, 'report', 'Nada a ver com o harness.');
   f.bridge.say(run, 'note', 'Posso trocar o parser?');
-  f.bridge.say(run, 'tell', 'Pode, <!channel> não.');
-  f.bridge.say({ ...run, state: 'completed' }, 'report', 'Feito.');
+  f.bridge.say(run, 'tell', 'Pode, <!channel> não.\n\n**Detalhes:**\n- só no Bash');
+  f.bridge.say({ ...run, state: 'completed' }, 'report', 'Feito.\n\nDetalhes:\nrc=0');
   f.bridge.say(run, 'tell', 'Falta o Windows.');
   f.bridge.say({ ...run, state: 'failed' }, 'report', 'Task error: 529 overloaded');
   await until(() => f.posts.length === 7);
@@ -139,8 +139,8 @@ test('a job is one thread in the channel of its area: each word once, in order, 
     at('*Forja* · código · gpt-6.2-sol\nCorrige o filtro.\nAceite: teste verde.', null),
     { text: 'Nada a ver com o harness.', threadTs: null, channel: 'wakes', persona: { name: 'Ajudante', icon: ':robot_face:' } },
     at('Posso trocar o parser?', thread, 'Forja'),
-    at('Pode, &lt;!channel&gt; não.', thread),
-    at('Feito.', thread, 'Forja'),
+    at('Pode, &lt;!channel&gt; não.\n_… o resto ficou com Forja_', thread),
+    at('Feito.\n_… o resto ficou com o Jarvis_', thread, 'Forja'),
     at('Falta o Windows.', thread),
     at('Parei com erro: 529 overloaded', thread, 'Forja'),
   ]);
@@ -269,6 +269,7 @@ test('a reply that was ready when a notice landed goes out, whatever the notice 
   assert.deepEqual(await run(REPORT_TYPE, shellEnd(TESTS), ''), ['São 12 caixas no estoque.']);
   assert.deepEqual(await run(REPORT_TYPE, shellEnd(TESTS), 'Ok, sem novidade nesse shell.'), ['São 12 caixas no estoque.', 'Ok, sem novidade nesse shell.']);
   assert.deepEqual(await run('gitwatch', '[gitwatch] acme/loja #7 MERGED', 'O PR entrou.'), ['São 12 caixas no estoque.', 'O PR entrou.']);
+  assert.deepEqual(await run(REPORT_TYPE, '[OptChat heartbeat] This wake is about to end without delivering a change.', 'Mesclei a #8.'), ['São 12 caixas no estoque.', 'Mesclei a #8.'], 'his order landed inside a wake');
   assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', 'São 11 caixas.'), ['São 11 caixas.'], 'a check rewrites the reply on purpose');
   assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', ''), ['São 12 caixas no estoque.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'], 'and one that ends in silence leaves it standing, marked as unchecked');
   bridge.stop();
@@ -810,6 +811,28 @@ test('a checked answer that already went out is not sent again to the order that
   f.bridge.sawUserMessage(f.received.at(-1)!);
   await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('São 11 caixas.'), ...says('', 'aborted')]);
   assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta (aborted): sem detalhes', threadTs: null }]);
+});
+
+test('a reply he got before its check is never repeated, and one Slack refused still reaches him once', async t => {
+  for (const [refused, second, expected] of [
+    [false, '', 'São 12 caixas.'], [false, '[nada]', 'São 12 caixas.'], [false, 'O frete também mudou.', 'São 12 caixas.|O frete também mudou.'],
+    [true, 'São 11 caixas.', 'São 11 caixas.'], [true, '', 'São 12 caixas.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'],
+  ] as const) {
+    const f = session(folder(t)); let down: boolean = refused; f.refuse(() => down);
+    await f.order('confere o estoque');
+    f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+    assert.equal(await f.bridge.deliverReady('machine'), !refused);
+    down = false; f.bridge.sawReportNotice(CHECK);
+    if (second) f.bridge.assistantSaid(says(second)[0]!);
+    await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says(second)]);
+    assert.equal(f.dm().map(p => p.text).join('|'), expected);
+  }
+  const f = session(folder(t));
+  await f.order('confere o estoque');
+  f.bridge.assistantSaid(says('São 12 caixas.')[0]!); await f.bridge.deliverReady('machine'); f.bridge.sawReportNotice(CHECK);
+  await f.say('e o frete?', null, '1793000000.000200'); f.bridge.sawUserMessage(f.received.at(-1)!);
+  await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('', 'aborted')]);
+  assert.match(f.dm().map(p => p.text).join('|'), /^São 12 caixas\.\|⚠️ A execução parou sem resposta \(aborted\)[^|]*$/, 'he wrote while it was checked, and that run was stopped');
 });
 
 test('a report that reaches the chat twice is told once', async t => {

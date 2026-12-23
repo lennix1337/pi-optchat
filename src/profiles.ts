@@ -37,11 +37,10 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   slack?: { taskThreadAfterMs?: number };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
-  wakeTriage?: { buildMinutes: number; stallHours?: number };
+  wakeTriage?: { buildMinutes: number };
   /** Case-insensitive regular expressions for inferring a commitment's specialist. Empty by default. */
   commitmentProjects?: ProjectPatterns;
   issueAliases?: Record<string, string>;
-  councilContext?: string;
   heartbeatInstructions?: HeartbeatInstructions;
   prodHealth?: ProductionHealthConfig;
   productionHosts?: string[];
@@ -171,7 +170,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'ideas', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'councilContext', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'ideas', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -189,8 +188,7 @@ function validIssueAliases(value: unknown): boolean {
 function validPersonalSettings(value: Record<string, unknown>): boolean {
   return validProjectPatterns(value.commitmentProjects) && validIssueAliases(value.issueAliases)
     && (value.businessTrack === undefined || record(value.businessTrack) && typeof value.businessTrack.label === 'string' && /^[\w.-]+\/[\w.-]+$/.test(String(value.businessTrack.repo)) && /^(@[\w.-]+\/)?[\w.-]+$/.test(String(value.businessTrack.npm)))
-    && (value.councilContext === undefined || typeof value.councilContext === 'string')
-    && (value.heartbeatInstructions === undefined || record(value.heartbeatInstructions) && Object.entries(value.heartbeatInstructions).every(([key, text]) => ['delivery', 'brainstorm', 'newWork', 'silence'].includes(key) && typeof text === 'string'))
+    && (value.heartbeatInstructions === undefined || record(value.heartbeatInstructions) && Object.values(value.heartbeatInstructions).every(text => typeof text === 'string'))
     && (value.prodHealth === undefined || validProductionHealth(value.prodHealth))
     && (value.productionHosts === undefined || Array.isArray(value.productionHosts) && value.productionHosts.every(host => typeof host === 'string' && /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$/.test(host)));
 }

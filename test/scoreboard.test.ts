@@ -215,7 +215,7 @@ test('without a valid businessTrack in the profile config the weekly post measur
   assert.match(posts[1]!, /Tração do produto: não medida/);
 }));
 
-test('the council line counts decisions the debate changed this week from council.jsonl; no record is unmeasured', withDir(dir => {
+test('the council line counts decisions that left the leaning this week from council.jsonl; no record is unmeasured', withDir(dir => {
   const iso = (at: number) => new Date(at).toISOString();
   writeFileSync(join(dir, 'council.jsonl'), [
     { at: iso(monday - DAY), ts: '1', changed: true },
@@ -226,8 +226,8 @@ test('the council line counts decisions the debate changed this week from counci
   const { inputs } = weekInputs(dir, monday, {}, join(dir, 'none.json'));
   assert.deepEqual(inputs.council, { changed: 1, total: 3 });
   const empty = { received: 0, answered: 0, waiting: 0, nudges: 0 };
-  assert.match(composeScoreboard(inputs), /Conselho do wake \(7d\): mudou minha decisão em \*1\* de \*3\*/);
-  assert.match(composeScoreboard({ from: 0, to: DAY, slack: empty, friction: { cobrou: 0, corrigiu: 0, repetiu: 0 }, merged: { green: 0, other: 0 } }), /Conselho do wake \(7d\): não medido/);
+  assert.match(composeScoreboard(inputs), /Conselho \(7d\): mudou minha decisão em \*1\* de \*3\*/);
+  assert.match(composeScoreboard({ from: 0, to: DAY, slack: empty, friction: { cobrou: 0, corrigiu: 0, repetiu: 0 }, merged: { green: 0, other: 0 } }), /Conselho \(7d\): não medido/);
 }));
 
 test('the weekly rule-violation scan runs its TypeScript script instead of reporting "não medido"', () => withTempDir('scan-', async home => {

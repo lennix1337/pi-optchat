@@ -113,7 +113,7 @@ test('machine-triggered turns use the wake model, never human turns or disabled 
   const { machineWakeOn } = await import('../src/wake-model.ts');
   const { defaults } = await import('../src/profiles.ts');
   const config = { ...defaults, wakeModel: wake };
-  for (const [type, text] of [['gitwatch', '[gitwatch] repo'], ['optchat-reload-resume', 'resume'], ['optchat-report', '[shell 1] done'], ['optchat-report', '[OptChat claim check] verify']]) {
+  for (const [type, text] of [['gitwatch', '[gitwatch] repo'], ['optchat-reload-resume', 'resume'], ['optchat-report', '[shell 1] done']]) {
     const d = dir(), { h, state } = host([opus, sonnet]);
     await machineWakeOn(d, config, { messageType: 'custom', message: { customType: type!, content: text! } }, h);
     assert.deepEqual(state.model, sonnet, type);
@@ -124,6 +124,7 @@ test('machine-triggered turns use the wake model, never human turns or disabled 
     [config, { messageType: 'custom', message: { customType: 'optchat-report', content: '[Slack] operator said hello' } }],
     [config, { messageType: 'custom', message: { customType: 'optchat-report', content: 'Daily retro (operator: \"quote\")' } }],
     [config, { messageType: 'custom', message: { customType: 'unknown', content: '[shell 1] done' } }],
+    [config, { messageType: 'custom', message: { customType: 'optchat-report', content: '[OptChat claim check] verify' } }],
     [config, { messageType: 'custom', message: { customType: 'optchat-report', content: '[shell 1] done\n\nOperator message: quote', details: { count: 2 } } }],
     [{ ...config, machineTurnsOnWakeModel: false }, { messageType: 'custom', message: { customType: 'gitwatch', content: 'notice' } }],
     [{ ...config, wakeModel: undefined }, { messageType: 'custom', message: { customType: 'gitwatch', content: 'notice' } }],

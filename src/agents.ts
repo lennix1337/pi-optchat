@@ -76,6 +76,7 @@ const STOPPED: Record<StopCause, string> = {
   parent: 'Stopped because the agent that started it stopped or ended. Its chat is kept, so tell resumes it where it stopped.',
   pi: 'Stopped because Pi closed or reloaded while it waited for the user. It is not resumed on its own; its chat is kept, so tell resumes it where it stopped.',
 };
+const ASKS = /\?["'”»)\]*_]*(?:\s|$)/;
 const stoppedReport = (cause: StopCause, text = '') => `${STOPPED[cause]}${text ? `\n\n${LAST_WORDS}\n${text}` : ''}`;
 export interface AgentTiming {
   phase: 'settle' | 'view' | 'open' | 'prompt' | 'first_activity' | 'tool' | 'finished' | 'delivered';
@@ -874,12 +875,12 @@ export class Children {
   private parentTool(id: string, parentId: string | undefined, connected: boolean) {
     return { name: 'tell_parent', label: parentId ? 'Message parent agent' : 'Message main agent',
       description: parentId ? 'Send your parent agent a question or important finding while you keep working. Its reply can arrive as guidance; continue useful work instead of polling. Your final answer is delivered automatically.'
-        : 'Send the main agent a finding that changes the job, a recommendation or a question while you keep working, never progress. The user reads it on Slack too. A message that ends with "?" gives the main agent a turn to answer. Your final answer is delivered automatically.',
+        : 'Send the main agent a finding that changes the job, a recommendation or a question while you keep working, never progress. The user reads it on Slack too. A message with a question ("?") gives the main agent a turn to answer. Your final answer is delivered automatically.',
       parameters: childToolSchemas.parent, execute: async (_id: string, args: { message: string }) => {
         const message = args.message.trim();
         if (!message) throw new Error('Message is empty.');
         const text = `[${id}] ${connected ? 'Connected agent message' : 'Message from subagent (still running)'}: ${message}`;
-        if (!await this.toParent(parentId, text, !connected && !/\?\W*$/.test(message))) throw new Error('Your parent is no longer running.');
+        if (!await this.toParent(parentId, text, !connected && !ASKS.test(message))) throw new Error('Your parent is no longer running.');
         this.said(id, 'note', message);
         return result(parentId ? `Message sent to parent ${parentId}.` : 'Message sent to the main agent.');
       },

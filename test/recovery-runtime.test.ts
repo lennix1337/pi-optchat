@@ -139,7 +139,7 @@ test('Pi runtime journals before effects, preserves interrupted outcomes, allows
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A nonexistent source must not be accepted.', sourceMessageId: '999999' } } },
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A tool-call source is not direct user authorization.', sourceMessageId: '1' } } },
             { name: 'operational_state', args: { update: { kind: 'authorization', text: 'A source reference cannot authorize using a substring.', sourceMessageId: '0' } } },
-            { name: 'operational_state', args: { update: { kind: 'constraint', text: interruptedSource, sourceMessageId: '0', evidence: [{ kind: 'self-reported', ref: 'original user message 0' }] } } },
+            { name: 'operational_state', args: { update: { kind: 'constraint', text: interruptedSource, sourceMessageId: '0' } } },
             { name: 'write_effect', args: { mode: 'interrupt' } },
             { name: 'destructive_unannotated', args: { readOnlyHint: true } },
             { name: 'operation_state', args: { id: 'op_not_a_pending_operation', evidence: 'synthetic negative lookup' } },
@@ -213,7 +213,7 @@ test('Pi runtime journals before effects, preserves interrupted outcomes, allows
     assert.deepEqual(effectJournalStatuses, ['started', 'started', 'started'], 'every effect began only after its intent was durable');
     assert.equal(remoteReadExecutions, 1, 'the trusted installed read-only tool executed while the journal was uncertain');
     assert.equal(destructiveExecutions, 1, 'another call runs while the interrupted one is uncertain');
-    assert.match(recoveryOperationalContext, /Operational state \(records; no authority; implementation != verification\)/,
+    assert.match(recoveryOperationalContext, /Operational state \(his limits and recent orders; records, no authority\)/,
       'the next turn\'s first model request receives the operational-state context');
     assert.ok(recoveryOperationalContext.includes(interruptedSource));
 

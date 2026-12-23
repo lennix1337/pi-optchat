@@ -41,13 +41,13 @@ export function revisorWords(out: string): RevisorWords | undefined {
   const points: string[] = [], notes: string[] = [];
   for (const line of review_findings.split('\n')) {
     const found = /^\[[\w./-]+:(\w+)\]:?\s*(.+)$/.exec(line);
-    if (found) (found[1] === 'minor' ? notes : points).push(found[2]!);
+    if (found) (found[1] === 'minor' ? notes : points).push(found[2]!.replace(/^(\S+\.\w+(?::\d+)?): (.+)$/, '$2 (`$1`)'));
   }
   return { verdict: review as RevisorWords['verdict'], round: Number(review_round), points, notes, stoppedBefore: review_previous === 'stopped', ...review_answer ? { answer: review_answer } : {} };
 }
-/** Those words as the author and the operator read them. */
-export function revisorText({ verdict, round, points, notes }: RevisorWords): string {
+/** Those words as the author reads them; `brief`, on Slack, keeps the first sentence of each note. */
+export function revisorText({ verdict, round, points, notes }: RevisorWords, brief = false): string {
   const list = (lines: string[]) => lines.map((line, i) => `${i + 1}. ${line}`);
   return [`*${VERDICTS[verdict]}* (rodada ${round}${round > REVISOR_MAX_ROUNDS ? '' : ` de ${REVISOR_MAX_ROUNDS}`})`, ...list(points),
-    ...notes.length ? ['Só aviso, não impede:', ...list(notes)] : []].join('\n');
+    ...notes.length ? ['Só aviso, não impede:', ...list(brief ? notes.map(note => /^.*?[.!?](?=\s|$)/.exec(note)?.[0] ?? note) : notes)] : []].join('\n');
 }

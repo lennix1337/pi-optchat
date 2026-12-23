@@ -740,25 +740,6 @@ test('with a #wakes channel every wake is logged there, idle ones too, with the 
   } finally { f.close(); }
 });
 
-test('a wake that held a council logs in the council\'s #wakes thread, broadcast to the channel', async () => {
-  const f = fixture([], {}, ['wakes']);
-  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string; threadTs?: string | null; broadcast?: boolean });
-  try {
-    f.bridge.sawUserMessage(WAKE);
-    const calls = calling([['bash', { command: 'node scripts/council.mjs --me x < /tmp/c.txt' }]], 'Fiz o 1.');
-    calls.push({ role: 'toolResult', toolCallId: 'c0', content: '{"channel":"wakes","ts":"1795081691.555109","advisor":{}}' } as unknown as AgentMessage);
-    await f.bridge.runEnded(calls);
-    const log = sends().at(-1)!;
-    assert.equal(log.channel, 'wakes');
-    assert.equal(log.threadTs, '1795081691.555109');
-    assert.match(log.text, /^\*Wake\*/);
-
-    f.bridge.sawUserMessage(WAKE);
-    await f.bridge.runEnded(calling([['read', { path: 'C:/projetos/x/a.ts' }]], 'Nada.'));
-    assert.ok(!sends().at(-1)!.threadTs, 'no council, top-level post as before');
-  } finally { f.close(); }
-});
-
 test('a quiet wake sends its text nowhere, and with no effect either it posts nothing; a quiet flag never silences an answer to the operator', async () => {
   const f = fixture([], {}, ['wakes']);
   const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string });
@@ -2194,7 +2175,7 @@ test('the words of the Revisor go out once, in the thread of the job, and its PR
     await f.bridge.post('✅ CI verde', 'harness', 'pr:acme/pi-optchat#9');
     assert.deepEqual(posts(f).map(p => { const { text, threadTs, channel, persona } = p as Record<string, unknown>; return [persona, channel, threadTs, text]; }), [
       [undefined, 'harness', null, '*Forja* · código · y\nCorrige a fila.'],
-      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. apaga a fila quando o arquivo some no meio da leitura (`src/a.ts:3`)'],
       [{ name: 'Revisor' }, 'harness', '1.1', '*Passou* (rodada 2 de 3)'],
       [undefined, 'harness', '1.1', '✅ CI verde'],
     ]);

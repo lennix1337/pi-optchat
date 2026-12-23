@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ESCALATION_RULE, overdueDay } from './commitment-due.ts';
-import { brasiliaTime } from './heartbeat.ts';
+import { brasiliaTime, UTC_MINUS_3 } from './heartbeat.ts';
 import { ghIssueState, IssueStateCache } from './commitment-issues.ts';
 import { logBackgroundFailure } from './exec-log.ts';
 import { areaNamed, areasOf } from './projects.ts';
@@ -60,7 +60,9 @@ const MAX_NOTES = 5;
 const MAX_TEXT = 400;
 const CLOSED_KEEP_MS = 14 * 86_400_000;
 export const STALE_MS = 24 * 3_600_000;
-const CONTEXT_MAX = 2_000;
+const CONTEXT_MAX = 3_200;
+const CONTEXT_TEXT = 80;
+const CONTEXT_NEXT = 120;
 export const MAX_CHOICES = 4;
 export const CHOICE_MAX = 40;
 const MAX_LINKED = 5;
@@ -340,10 +342,10 @@ export function attention(c: Commitment, now: number): string | undefined {
   return undefined;
 }
 
+const dueText = (at: number, now: number) => `, due ${brasiliaTime(at)}${at > now ? ` (in ${span(at - now)})` : ''}`;
 export function describe(c: Commitment, now: number): string {
   const flag = attention(c, now);
-  const due = c.due ? `, due ${brasiliaTime(Date.parse(c.due))}${Date.parse(c.due) > now ? ` (in ${span(Date.parse(c.due) - now)})` : ''}` : '';
-  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.owner} · ${c.status}${c.project ? ` · project ${c.project}` : ''} · ${span(now - Date.parse(c.createdAt))} old${due}] ${c.text}${c.next ? ` — next: ${c.next}` : ''}`;
+  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.owner} · ${c.status}${c.project ? ` · project ${c.project}` : ''} · ${span(now - Date.parse(c.createdAt))} old${c.due ? dueText(Date.parse(c.due), now) : ''}] ${c.text}${c.next ? ` — next: ${c.next}` : ''}`;
 }
 
 /** Open items, the ones needing attention first, then by deadline, then oldest. */
@@ -353,14 +355,23 @@ export function openCommitments(items: readonly Commitment[], now: number) {
     .sort((a, b) => rank(a) - rank(b) || (a.due && b.due ? a.due.localeCompare(b.due) : 0) || a.createdAt.localeCompare(b.createdAt));
 }
 
+function contextLine(c: Commitment, now: number): string {
+  const at = c.due ? Date.parse(c.due) : undefined, near = at !== undefined && at - now < STALE_MS, flag = near || at === undefined ? attention(c, now) : undefined;
+  const due = at === undefined ? '' : near ? dueText(at, now) : `, due ${iso(at - UTC_MINUS_3).slice(0, 10)}`;
+  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.status}${due}] ${clip(c.text, CONTEXT_TEXT)}${near && c.next ? ` — next: ${clip(c.next, CONTEXT_NEXT)}` : ''}`;
+}
+
 /** The block every turn reads; empty when nothing is open. Times in Brasília (UTC-3). */
 export function commitmentsContext(items: readonly Commitment[], now = Date.now(), issueHint: (c: Commitment) => string | undefined = () => undefined): string {
   const open = openCommitments(items, now);
   if (!open.length) return '';
-  const lines = [`Open commitments (${open.length}; ages now, times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence):`];
+  const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; details: action list):`];
+  let ruled = false;
   for (const [index, c] of open.entries()) {
+    const late = overdueDay(c, now);
     const hint = c.due && Date.parse(c.due) > now ? undefined : issueHint(c);
-    const line = `- ${describe(c, now)}${hint ? ` · ${hint}` : ''}${overdueDay(c, now) ? ` · overdue 24h+: ${ESCALATION_RULE}` : ''}`;
+    const line = `- ${contextLine(c, now)}${hint ? ` · ${hint}` : ''}${late ? ` · overdue 24h+${ruled ? '' : `: ${ESCALATION_RULE}`}` : ''}`;
+    ruled ||= late;
     if ([...lines, line].join('\n').length > CONTEXT_MAX) { lines.push(`- … ${open.length - index} more: commitments {action:"list"}`); break; }
     lines.push(line);
   }

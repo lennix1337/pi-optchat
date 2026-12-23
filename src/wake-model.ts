@@ -40,20 +40,25 @@ export async function wakeOn<M>(dir: string, choice: ModelChoice | undefined, ho
   host.notify(`Wake model ${choice.provider}/${choice.model} is unavailable; this wake runs on ${current.provider}/${current.id}.`, 'warning');
 }
 
+/** What the session goes back to when the wake that holds it ends: the model that answers the operator. Undefined when the
+ * session is on a model of its own. */
+export function afterWake(dir: string, current: { provider: string; id: string } | undefined): ModelChoice | undefined {
+  const back = saved(dir);
+  if (!back || back.wake && current && (current.id !== back.wake.model || family(current.provider) !== family(back.wake.provider))) return undefined;
+  return { ...back, provider: current && family(current.provider) === family(back.provider) ? current.provider : back.provider };
+}
+
 /** Puts back the model a wake switched away from, if any. The record stays when that fails, so the next settle tries again.
  * Only the wake's own model is switched back: when the session left it during the wake (a multi-account failover to another
  * provider, or /model), that choice stands and the record goes. A rotation to another account of the same family keeps that
  * account: the main model comes back on it, not on the account the wake started from (it may be the one out of quota). */
 export async function wakeOff<M>(dir: string, host: WakeHost<M>) {
-  const back = saved(dir);
-  if (!back) return;
-  const current = host.current();
   const drop = () => rmSync(join(dir, WAKE_RESTORE_FILE), { force: true });
-  if (back.wake && current && (current.id !== back.wake.model || family(current.provider) !== family(back.wake.provider))) return drop();
-  const provider = current && family(current.provider) === family(back.provider) ? current.provider : back.provider;
-  const model = host.find(provider, back.model);
+  const back = afterWake(dir, host.current());
+  if (!back) return drop();
+  const model = host.find(back.provider, back.model);
   if (!model || !await host.setModel(model)) {
-    host.notify(`Could not switch back to ${provider}/${back.model} after the wake; choose it with /model.`, 'error');
+    host.notify(`Could not switch back to ${back.provider}/${back.model} after the wake; choose it with /model.`, 'error');
     return;
   }
   host.setThinking(back.thinking);

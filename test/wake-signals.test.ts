@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { crewWakeNote, missionProjects } from '../src/crew.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, composeWakeBody, withWakeNotes } from '../src/heartbeat.ts';
+import { crewWakeNote } from '../src/crew.ts';
+import { DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, composeWakeBody, withWakeNotes } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { AREAS } from './support.ts';
-import { lastRunsOf, projectDigests, signals, stalledMissions } from '../src/wake-signals.ts';
-
-const HOUR = 3_600_000;
+import { lastRunsOf, projectDigests, signals } from '../src/wake-signals.ts';
 
 
 const digests = (text: string | undefined, lastStop?: string) => projectDigests(text, lastStop, AREAS);
@@ -39,7 +37,7 @@ ${extra}
 ## Disk
 - C:/ ${disk}.8 GiB free of 953 GiB
 `;
-const quiet = (previous: Record<string, string>, text: string) => look({ radar: text, previous, missions: '', lastRuns: {}, now: 0 });
+const quiet = (previous: Record<string, string>, text: string) => look({ radar: text, previous });
 
 test('two radars that differ only in ages, probe latency, free disk and quiet minutes have the same digests', () => {
   const first = digests(radar('', 1, 200, 1200)), second = digests(radar('', 14, 187, 3050));
@@ -49,7 +47,7 @@ test('two radars that differ only in ages, probe latency, free disk and quiet mi
 
 test('a green third-party PR that only awaits its maintainer neither signals nor changes a digest; a failing or reviewed one still does', () => {
   const pr = (state: string) => `${radar()}\n## Own open pull requests\n- zortos293/XSEmu#399 Runners (updated 10d ago): mergeable, ${state}, awaiting maintainer (not my repo: no merge)\n`;
-  const signalled = (text: string) => look({ radar: text, previous: {}, missions: '', lastRuns: {}, now: 0 }).some(s => s.project === 'global' && s.lines.some(line => line.includes('XSEmu')));
+  const signalled = (text: string) => look({ radar: text, previous: {} }).some(s => s.project === 'global' && s.lines.some(line => line.includes('XSEmu')));
   assert.equal(signalled(pr('checks green')), false);
   assert.equal(signalled(pr('checks failing')), true);
   assert.equal(signalled(pr('checks green').replace('no merge)', 'no merge), review changes_requested')), true);
@@ -57,12 +55,12 @@ test('a green third-party PR that only awaits its maintainer neither signals nor
 
 test('a radar section with nothing notable adds no line to the global signal', () => {
   const text = radar('## Idle collector\n- nothing notable\n\n## Another\n- nothing notable\n');
-  const global = look({ radar: text, previous: {}, missions: '', lastRuns: {}, now: 0 }).find(s => s.project === 'global')?.lines ?? [];
+  const global = look({ radar: text, previous: {} }).find(s => s.project === 'global')?.lines ?? [];
   assert.ok(global.length > 0 && global.every(line => !/nothing notable/.test(line)), global.join(' | '));
 });
 
 test('a line is filed under the area of the repository it names, else global: owner/repo, a repo before "@" or ":" and a worktree line', () => {
-  const lines = (text: string, project: string) => look({ radar: text, previous: {}, missions: '', lastRuns: {}, now: 0 }).find(s => s.project === project)?.lines ?? [];
+  const lines = (text: string, project: string) => look({ radar: text, previous: {} }).find(s => s.project === project)?.lines ?? [];
   const text = radar();
   assert.ok(lines(text, 'harness').some(line => line.includes('lennix1337/dotfiles#80')));
   assert.ok(lines(text, 'harness').some(line => line.includes('ci never started')));
@@ -101,45 +99,20 @@ test('a changed line in the section the radar cut gives no signal and no digest'
 test('an unavailable or missing radar signals nothing', () => {
   const previous = digests(radar());
   assert.deepEqual(quiet(previous, 'Wake radar unavailable: timed out after 60000 ms'), []);
-  assert.deepEqual(look({ radar: undefined, previous, missions: '', lastRuns: {}, now: 0 }), []);
+  assert.deepEqual(look({ radar: undefined, previous }), []);
   assert.deepEqual(digests(undefined), {});
-});
-
-const missions = '- [harness] ship wake signals\n  next: review\n- [dentai] fix login\n- keep the radar honest';
-
-test('mission bullets name their project by a leading [slug]; an untagged bullet is global', () => {
-  assert.deepEqual(missionProjects(missions), [
-    { project: 'harness', text: '[harness] ship wake signals next: review' },
-    { project: 'dentai', text: '[dentai] fix login' },
-    { text: 'keep the radar honest' }]);
-  assert.deepEqual(missionProjects(''), []);
-});
-
-test('a tagged mission whose project had no worker run for the stall time signals once per stall', () => {
-  const now = 100 * HOUR, previous = digests(radar());
-  const run = (lastRuns: Record<string, number>, stalled: string[] = []) => look({ radar: radar(), previous, missions, lastRuns, now, stalled });
-  const stalled = stalledMissions({ missions, lastRuns: { harness: now - 30 * HOUR, dentai: now - HOUR }, now });
-  assert.equal(stalled.length, 1);
-  const first = run({ harness: now - 30 * HOUR, dentai: now - HOUR });
-  assert.deepEqual(first.map(signal => signal.project), ['harness']);
-  assert.match(first[0].lines.join('\n'), /ship wake signals[^]*30 h/);
-  assert.deepEqual(run({ harness: now - 30 * HOUR, dentai: now - HOUR }, stalled), [], 'the next tick of the same stall stays quiet');
-  assert.deepEqual(stalledMissions({ missions, lastRuns: { harness: now - HOUR, dentai: now - HOUR }, now }), [], 'a worker run ends the stall');
-  assert.equal(run({ harness: now - 30 * HOUR, dentai: now - HOUR }, []).length, 1, 'a new stall signals again');
-  assert.equal(stalledMissions({ missions, lastRuns: { harness: now - 30 * HOUR, dentai: now - 20 * HOUR }, now, stallHours: 12 }).length, 2, 'stallHours sets the limit');
-  assert.equal(stalledMissions({ missions, lastRuns: {}, now }).length, 2, 'a project that never ran counts as stalled');
 });
 
 test('a last turn that ended on a non-quota error is one global signal, once; a quota error is not', () => {
   const previous = digests(radar());
   const error = 'error: 500 internal server error';
-  const first = look({ radar: radar(), previous, missions: '', lastRuns: {}, now: 0, lastStop: error });
+  const first = look({ radar: radar(), previous, lastStop: error });
   assert.deepEqual(first.map(signal => signal.project), ['global']);
   assert.match(first[0].lines.join('\n'), /500 internal server error/);
   const seen = digests(radar(), error);
-  assert.deepEqual(look({ radar: radar(), previous: seen, missions: '', lastRuns: {}, now: 0, lastStop: error }), [], 'the same stop is not signalled twice');
-  assert.deepEqual(look({ radar: radar(), previous, missions: '', lastRuns: {}, now: 0, lastStop: 'error: 429 usage limit reached, try again later' }), []);
-  assert.deepEqual(look({ radar: radar(), previous, missions: '', lastRuns: {}, now: 0, lastStop: 'toolUse' }), []);
+  assert.deepEqual(look({ radar: radar(), previous: seen, lastStop: error }), [], 'the same stop is not signalled twice');
+  assert.deepEqual(look({ radar: radar(), previous, lastStop: 'error: 429 usage limit reached, try again later' }), []);
+  assert.deepEqual(look({ radar: radar(), previous, lastStop: 'toolUse' }), []);
 });
 
 test('the last worker run of a project: the newest contract run, a live one counting as now', () => {
@@ -149,43 +122,41 @@ test('the last worker run of a project: the newest contract run, a live one coun
 });
 
 test('a signal wake names only the signalled project and its last run, with the hand-over', () => {
-  const note = crewWakeNote(missions, [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
+  const note = crewWakeNote([{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
   assert.match(note, /harness/);
   assert.match(note, /c_42ab/);
-  assert.match(note, /tell c_42ab to resume it if the mission is the same, else spawn kind code project harness with a contract/);
+  assert.match(note, /tell c_42ab to resume it if the work is the same, else spawn kind code project harness with a contract/);
   assert.match(note, /do not work other projects this wake/);
-  assert.match(note, /ship wake signals/, 'its own mission');
-  assert.match(note, /keep the radar honest/, 'a global mission');
-  for (const other of ['dentai', 'genexus18mcp', 'fix login']) assert.ok(!note.includes(other), `names ${other}`);
-  const fresh = crewWakeNote('', [{ project: 'harness', specialist: 'harness', lines: ['x'] }]);
+  for (const other of ['dentai', 'genexus18mcp']) assert.ok(!note.includes(other), `names ${other}`);
+  const fresh = crewWakeNote([{ project: 'harness', specialist: 'harness', lines: ['x'] }]);
   assert.match(fresh, /spawn kind code project harness with a contract/);
   assert.ok(!/\btell\b.*resume/.test(fresh), 'no run to resume');
-  assert.doesNotMatch(crewWakeNote('', [{ project: 'side-app', lines: ['x'] }]), /spawn/, 'a project of no area: a spawn with it would be refused');
-  const long = crewWakeNote('', [{ project: 'harness', lines: Array.from({ length: 80 }, (_, n) => `- pi-optchat line ${n} ${'x'.repeat(40)}`) }]);
+  assert.doesNotMatch(crewWakeNote([{ project: 'side-app', lines: ['x'] }]), /spawn/, 'a project of no area: a spawn with it would be refused');
+  const long = crewWakeNote([{ project: 'harness', lines: Array.from({ length: 80 }, (_, n) => `- pi-optchat line ${n} ${'x'.repeat(40)}`) }]);
   assert.ok(long.length < 2200, `the lines are capped, got ${long.length}`);
-  assert.match(crewWakeNote(missions), /Open missions[\s\S]*fix login/, 'without signals the note holds every mission');
+  assert.match(crewWakeNote(), /goes past this wake is a commitment, and only that/);
 });
 
 test('wakeTriage is validated in the profile config', () => {
   const dir = mkdtempSync(join(tmpdir(), 'triage-'));
   try {
-    saveConfig(dir, { ...defaults, wakeTriage: { buildMinutes: 60, stallHours: 12 } });
-    assert.deepEqual(loadConfig(dir).wakeTriage, { buildMinutes: 60, stallHours: 12 });
+    saveConfig(dir, { ...defaults, wakeTriage: { buildMinutes: 60 } });
+    assert.deepEqual(loadConfig(dir).wakeTriage, { buildMinutes: 60 });
     saveConfig(dir, defaults);
     assert.equal(loadConfig(dir).wakeTriage, undefined, 'absent stays out');
-    for (const bad of [{ buildMinutes: 0 }, { buildMinutes: 'x' }, { stallHours: 4 }, { buildMinutes: 30, stallHours: -1 }, 'daily'])
+    for (const bad of [{ buildMinutes: 0 }, { buildMinutes: 'x' }, {}, 'daily'])
       { saveConfig(dir, { ...defaults, wakeTriage: bad as never }); assert.throws(() => loadConfig(dir), /Invalid profile config/, JSON.stringify(bad)); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 
 
-test('a signal wake text names the signals and, when settling them changes nothing, still delivers through the brainstorm', () => {
-  const note = crewWakeNote('', [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
+test('a signal wake text names the signals and, when settling them changes nothing, still asks for a delivery', () => {
+  const note = crewWakeNote([{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
   const text = signalWakeText(15, DEFAULT_HEARTBEAT, note);
   assert.equal(wakeTask(text), '', 'recognised as a wake that no model check suggested');
   assert.ok(text.includes(note));
-  assert.ok(text.includes(DELIVERY_RULE) && text.includes(BRAINSTORM_NOTE));
+  assert.ok(text.includes(DELIVERY_RULE));
   assert.ok(!text.includes(NEW_WORK_NOTE));
   assert.ok(!/only the projects below moved/.test(text), 'the signals are where to start, not the whole wake');
   assert.ok(wakeText('', 'haiku', 15, DEFAULT_HEARTBEAT).includes(DELIVERY_RULE), 'the build wake keeps it');

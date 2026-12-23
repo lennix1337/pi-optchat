@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,9 +21,12 @@ import { isCompaction, loopLag, removeDir } from './support.ts';
 const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
 
+// external: a flush to a busy CI disk can block for hundreds of ms, and each case makes about a hundred.
+fs.fsyncSync = () => {}; syncBuiltinESMExports();
+process.env.GIT_TEST_FSYNC = 'false';
+
 for (const mode of ['success', 'lost', 'partial'] as const) test(`a real scheduled wake arbitrates reload (${mode})`, { timeout: 15000 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'wake-reload-')), previous = process.env.OPTCHAT_HOME;
-  process.env.OPTCHAT_HOME = dir;
+  const dir = mkdtempSync(join(tmpdir(), 'wake-reload-')), ownProfile = `fixture-${mode}`;
   let fire: (() => void) | undefined, scheduleHandle: ReturnType<typeof setTimeout> | undefined;
   const started = performance.now(), marks: Record<string, { firstMs: number; lastMs: number; count: number }> = {};
   const mark = (name: string) => {
@@ -77,7 +81,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
   const hangDump = originalTimer(() => console.log(`# wake-reload ${mode} still running at 12 s ${JSON.stringify(diagnostics())}`), 12000);
   const reloadAttempt = new Promise<void>(resolve => { reloadAttempted = resolve; });
   try {
-    createProfile('fixture'); const profile = profilePath('fixture');
+    createProfile(ownProfile); const profile = profilePath(ownProfile);
     saveConfig(profile, { ...loadConfig(profile), heartbeatMinutes: 1, heartbeatAlways: true, heartbeatSweep: false, heartbeatWakes: 1,
       compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
     const runtime = await pi.ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
@@ -107,7 +111,7 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
         api.registerTool({ name: 'hand_off', label: 'Disposable effect (a pass tool, which a wake may use)', description: 'Write one synthetic receipt.', parameters: Type.Object({}),
           async execute() { effects++; writeFileSync(join(dir, 'receipt.txt'), String(effects)); return { content: [{ type: 'text', text: 'receipt saved' }], details: {} }; } });
       }] });
-    await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
+    await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: ownProfile });
     session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: ['self_reload', 'hand_off'] })).session;
     await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} },
       commandContextActions: { reload: async () => {
@@ -201,7 +205,6 @@ for (const mode of ['success', 'lost', 'partial'] as const) test(`a real schedul
   } finally {
     mark('cleanup-start'); originalClear(hangDump); lag.stop();
     if (session) { await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
-    if (previous === undefined) delete process.env.OPTCHAT_HOME; else process.env.OPTCHAT_HOME = previous;
     removeDir(dir); mark('cleanup-end');
   }
 });
