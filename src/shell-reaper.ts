@@ -5,7 +5,7 @@ import { constants as osConstants } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Type } from 'typebox';
 import { FULL_OUTPUT_NOTE, FULL_OUTPUT_PARAM, NO_MATCH_TEXT, compactCommand, isEmptyGrepMiss, prepareRtkEnvironment } from './rtk.ts';
-import { SettingsManager, createBashToolDefinition, createLocalBashOperations, getAgentDir, getShellConfig, type BashOperations, type BashToolDetails, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { SettingsManager, createBashToolDefinition, createLocalBashOperations, getAgentDir, getShellConfig, type BashOperations, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { LONG_COMMAND_NOTE } from './long-commands.ts';
 import { machineService } from './machine-service.ts';
 
@@ -169,17 +169,18 @@ const reapingBash = (cwd: string) => {
   return createBashToolDefinition(cwd, { commandPrefix, shellPath, operations: reapingBashOperations(shellPath) });
 };
 
-/** The result of a call the mover took: the command's own output when it ended within the grace, else its shell ID. */
-export interface MovedResult { content: { type: 'text'; text: string }[]; isError?: boolean; details?: { id: string } }
-/** A bash call the mover takes: it resolves to the tool result, or returns undefined to run the call here. */
-export type LongBashMover = (args: { command: string; timeout?: number }, cwd: string, signal?: AbortSignal, callId?: string) => Promise<MovedResult> | undefined;
+export type BashResult = Awaited<ReturnType<ReturnType<typeof reapingBash>['execute']>>;
+type BashUpdate = (partial: BashResult) => void;
+/** Runs one bash call; the mover (shells.ts) may let the turn go on while it still runs. */
+export type BashMover = (run: (signal?: AbortSignal, onUpdate?: BashUpdate) => Promise<BashResult>, call: { id: string; command: string; cwd: string },
+  signal?: AbortSignal, onUpdate?: BashUpdate) => Promise<BashResult>;
 
 /**
  * On Windows, Pi's bash tool and the user's `!` commands run with the reaping kill; elsewhere Pi's own already reaches the
- * whole group. With `moveLong`, the bash tool is registered on every platform so long commands can leave the turn.
+ * whole group. With `move`, the bash tool is registered on every platform so a long command can leave the turn.
  */
-export function registerReapingBash(pi: ExtensionAPI, moveLong?: LongBashMover) {
-  if (process.platform !== 'win32' && !moveLong) return;
+export function registerReapingBash(pi: ExtensionAPI, move?: BashMover) {
+  if (process.platform !== 'win32' && !move) return;
   const definition = reapingBash(process.cwd());
   prepareRtkEnvironment();
   const parameters = Type.Object({ ...definition.parameters.properties,
@@ -187,17 +188,18 @@ export function registerReapingBash(pi: ExtensionAPI, moveLong?: LongBashMover) 
       enum: [true, false, 'null'],
       description: 'Set true to run the command exactly as written, without compacting the output. The string "null" is equivalent to omitting this option.',
     })) });
-  const description = [definition.description, moveLong ? LONG_COMMAND_NOTE : '', FULL_OUTPUT_NOTE].filter(Boolean).join(' ');
+  const description = [definition.description, move ? LONG_COMMAND_NOTE : '', FULL_OUTPUT_NOTE].filter(Boolean).join(' ');
   pi.registerTool({ ...definition, parameters, description,
     execute: async (id, input, signal, onUpdate, ctx) => {
       const { [FULL_OUTPUT_PARAM]: full, ...rest } = input;
       const params = { ...rest, command: await compactCommand(rest.command, full === true) };
-      const moved = moveLong?.(params, ctx.cwd, signal, id);
-      if (moved) { const { details, ...result } = await moved; return { ...result, details: details as BashToolDetails | undefined }; }
-      const result = await reapingBash(ctx.cwd).execute(id, params, signal, onUpdate, ctx);
-      const structured = result.structuredContent as { exit_code?: unknown; output?: unknown } | undefined;
-      return result.isError && isEmptyGrepMiss(params.command, structured?.exit_code, structured?.output)
-        ? { ...result, isError: false, content: [{ type: 'text' as const, text: NO_MATCH_TEXT }] } : result;
+      const run = async (stop?: AbortSignal, update?: BashUpdate): Promise<BashResult> => {
+        const result = await reapingBash(ctx.cwd).execute(id, params, stop, update, ctx);
+        const structured = result.structuredContent as { exit_code?: unknown; output?: unknown } | undefined;
+        return result.isError && isEmptyGrepMiss(params.command, structured?.exit_code, structured?.output)
+          ? { ...result, isError: false, content: [{ type: 'text' as const, text: NO_MATCH_TEXT }] } : result;
+      };
+      return move ? move(run, { id, command: params.command, cwd: ctx.cwd }, signal, onUpdate) : run(signal, onUpdate);
     } });
   if (process.platform === 'win32') pi.on('user_bash', (_event, ctx) => ({ operations: reapingBashOperations(shellSettings(ctx.cwd).shellPath) }));
 }

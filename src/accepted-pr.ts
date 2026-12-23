@@ -14,8 +14,8 @@ export interface AcceptedPr { url: string; repo: string; number: string }
 
 /**
  * The PR an accept opened, read from its answer. Undefined for every other text: a refusal and an uncertain ship never
- * write the line, and a PR without a URL cannot be named. Only the second line counts: the lines after it quote free text
- * (commitments, the worker's memory proposal) that may hold a line of the same shape.
+ * write the line, and a PR without a URL cannot be named. Only the second line counts: other lines quote free text
+ * (the error of a failed ship) that may hold a line of the same shape.
  */
 export function acceptedPr(answer: string): AcceptedPr | undefined {
   const line = answer.split(/\r?\n/, 2)[1] ?? '';

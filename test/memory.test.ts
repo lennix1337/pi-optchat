@@ -219,6 +219,29 @@ test('a refused message shown as its original does not keep the view from being 
   } finally { await memory.close(); removeDir(dir); }
 });
 
+test('the merges built above a refused message after an undo are kept on a reopen', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-reopen-')), merges: string[] = [], warnings: string[] = [];
+  const compress = async ({ part }: Compression) => {
+    if (part.l === 0 && part.i === 2) throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' });
+    if (part.l) merges.push(`${part.l}:${part.i}`);
+    return `line ${part.l}:${part.i} ${'abc '.repeat(100)}`;
+  };
+  const quiet = async () => { for (let last = -1; last !== merges.length;) { last = merges.length; await new Promise(resolve => setTimeout(resolve, 60)); } };
+  let memory = new Memory(dir, compress, text => warnings.push(text), 128_000, 8, 1);
+  try {
+    for (let i = 0; i < 9; i++) memory.append('user', `message ${i} ${'text '.repeat(120)}`);
+    await quiet();
+    memory.undo(1);
+    await quiet();
+    assert.deepEqual(merges.slice(-3), ['1:1', '2:0', '3:0']);
+    await memory.close();
+    merges.length = warnings.length = 0;
+    memory = new Memory(dir, compress, text => warnings.push(text), 128_000, 8, 1);
+    await quiet();
+    assert.deepEqual([merges, warnings], [[], []]);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
 test('tree and ahead waits reject when a policy refusal leaves no progress path', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-policy-wait-')); let attempts = 0;
   const memory = new Memory(dir, async () => {

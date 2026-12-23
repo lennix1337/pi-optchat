@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { addCommitment } from '../src/commitments.ts';
 import { tallySession } from '../src/machine-turn-share.ts';
-import { areaOfRun, areaOfWork } from '../src/projects.ts';
+import { areaChanged, areaOfRun, areaOfWork } from '../src/projects.ts';
 import { AREAS, writeAreas } from './support.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';
 import { wakeYield } from '../src/wake-yield.ts';
@@ -30,6 +30,15 @@ test('the area of a work comes from its projetos/<repo> paths, most mentioned fi
     { type: 'toolCall', name: 'read', arguments: { path: 'C:/projetos/dentai-mono/b.ts' } },
     { type: 'toolCall', name: 'edit', arguments: { path: 'C:/projetos/pi-optchat/src/x.ts' } }] }] as unknown as AgentMessage[];
   assert.equal(areaOfRun(AREAS, run)?.slug, 'harness', 'where it delivered wins over where it read');
+
+  const edits = (...paths: string[]) => [{ role: 'assistant', content: paths.map((path, id) => ({ type: 'toolCall', id: String(id), name: 'edit', arguments: { path } })) }];
+  const changed = (messages: object[]) => areaChanged(AREAS, messages as unknown as AgentMessage[])?.slug;
+  const tools = 'C:/projetos/pi-optchat/x.ts', shopFile = 'C:/projetos/shop/x.ts', app = 'C:/projetos/dentai-mono/x.ts';
+  assert.equal(changed(run), 'harness', 'reading another area changes nothing there');
+  assert.equal(changed(edits(tools, 'C:/projetos/dotfiles/y', 'C:/tmp/body.md')), 'harness', 'two repos of one area, and a draft in none');
+  for (const [why, messages] of Object.entries({ 'two areas': edits(tools, app), 'an area and a repo of none': edits(tools, shopFile), 'no area': edits(shopFile), 'no repo': edits('C:/tmp/body.md'), 'no change': [] }))
+    assert.equal(changed(messages), undefined, why);
+  assert.equal(changed([...edits(tools, app), { role: 'toolResult', toolCallId: '1', isError: true, content: [] }]), 'harness', 'a refused edit changed nothing');
 });
 
 test('PR changes: CI green/red, merged, closed, and only freshly opened PRs announce themselves', () => {
@@ -76,6 +85,29 @@ test('the PR watch records silently on its first pass, then posts changes in eac
     assert.equal(await watch.poll(), 1);
     assert.match(r.posts[1]!.text, /^🟣 Mergeado/);
     assert.deepEqual(watch.open(dir), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PR watch: CI that GitHub never started is not a red CI; one real failure among the checks is', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-reports-'));
+  try {
+    writeAreas(dir);
+    writeFileSync(join(dir, 'assistant.json'), '{}');
+    writeFileSync(join(dir, 'pr-watch.json'), '{}');
+    const pr = { number: 13, title: 'Inbox', url: 'https://github.com/lennix1337/pi-optchat/pull/13', state: 'OPEN', isDraft: false, createdAt: '2020-01-01T00:00:00Z', repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] } };
+    const check = (conclusion: string, steps: number) => ({ __typename: 'CheckRun', conclusion, steps: { totalCount: steps } });
+    const sigWith = async (checks: object[] | Error) => {
+      await new PrWatch(() => ({ dir, name: 'p' }), recorder().post, async args => {
+        if (!args.some(arg => arg.includes('statusCheckRollup{contexts'))) return JSON.stringify({ data: { search: { nodes: [pr] } } });
+        if (checks instanceof Error) throw checks;
+        return JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] } } } } });
+      }).poll();
+      return JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#13'].sig;
+    };
+    assert.equal(await sigWith([check('FAILURE', 0), check('SKIPPED', 0)]), 'OPEN:NOT_RUN');
+    assert.equal(await sigWith([check('FAILURE', 0), check('FAILURE', 9)]), 'OPEN:FAILURE');
+    assert.equal(await sigWith([check('FAILURE', 0), { __typename: 'StatusContext' }]), 'OPEN:FAILURE', 'a check that is not an Actions job proves nothing');
+    assert.equal(await sigWith(new Error('HTTP 502')), 'OPEN:FAILURE', 'what could not be read stays red');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

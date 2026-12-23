@@ -47,6 +47,7 @@ test('Pi /undo and /redo share the Slack text and reaction route; confirmations 
     memoryUndo: use,
     request: async (_owner, path, body) => {
       if (path.startsWith('/v1/slack/inbox')) return { messages };
+      if (path === '/v1/slack/home') return {};
       sends.push((body as { text: string }).text);
       return { parts: 1, ts: '110.1' };
     },
@@ -86,6 +87,7 @@ for (const bot of [false, true]) {
       memoryUndo: () => 'Mensagem ocultada.',
       request: async (_owner, path, body) => {
         if (path.startsWith('/v1/slack/inbox')) return { messages: [{ seq: 1, ts: '100.4', thread: null, channel: 'CATLAS', channelName: 'atlas', text: '', undoTs: '100.1' }] };
+        if (path === '/v1/slack/home') return {};
         bodies.push(body as never);
         return { parts: 1, ts: '110.1' };
       },
