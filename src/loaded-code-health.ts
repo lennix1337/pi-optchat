@@ -9,10 +9,11 @@ import type { LocalProbe, ProbeResult } from './prod-health.ts';
 export const LOADED_CODE_HEALTH_FILE = 'loaded-code-health.json';
 /** When this copy of the extension was evaluated: a Pi reload evaluates it again, a git pull does not. */
 export const LOADED_AT = Date.now();
-export const LOADED_CODE_WAKE_NOTE = 'A local Pi package has a commit newer than the code this session loaded, so merged fixes are not live yet. Save a checkpoint and run self_reload (pre-authorized), then check the probe recovered. Do not restart the process.';
+/** The local packages whose default branch got a commit after LOADED_AT, as of the last check: Pi restarts for them when idle (session-rotation.ts). */
+export let mergedCode: string | undefined;
 
 const git = promisify(execFile);
-const gitOut = async (repo: string, args: string[]) => (await git('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 5000 })).stdout.trim();
+const gitOut = async (repo: string, args: string[], timeout = 5000) => (await git('git', ['-C', repo, ...args], { encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
 
 const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
 
@@ -24,43 +25,32 @@ export function localPackages(settingsFile = join(agentDir(), 'settings.json')):
   } catch { return []; }
 }
 
-/** Commit time in seconds of the newest commit that changes more than documentation (a reload loads nothing from *.md or docs/), or undefined when the folder is not a repository. */
-export async function headTime(repo: string, ref = 'HEAD'): Promise<number | undefined> {
+/**
+ * Time in seconds of the newest commit of main or master, here or on origin, that changes more than documentation (a
+ * reload loads nothing from *.md or docs/); undefined when the folder has none. Whatever branch is checked out, only merged code counts.
+ */
+export async function mergedTime(repo: string): Promise<number | undefined> {
   try {
-    const seconds = Number(await gitOut(repo, ['log', '-1', '--format=%ct', ref, '--', '.', ':(exclude)*.md', ':(exclude)docs']));
+    const refs = ['--branches=mai[n]', '--branches=maste[r]', '--remotes=origin/mai[n]', '--remotes=origin/maste[r]'];
+    const seconds = Number(await gitOut(repo, ['log', '-1', '--first-parent', '--format=%ct', ...refs, '--', '.', ':(exclude)*.md', ':(exclude)docs']));
     return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
   } catch { return undefined; }
 }
 
-/** Branch checked out in a package, or undefined when it is detached or not a repository. */
-export async function currentBranch(repo: string): Promise<string | undefined> {
-  try {
-    return await gitOut(repo, ['branch', '--show-current']) || undefined;
-  } catch { return undefined; }
-}
+const fetchOrigin = (repo: string): Promise<unknown> => gitOut(repo, ['fetch', '-q'], 30_000).catch(() => undefined);
+/** Brings every local package up to date right before Pi loads them again; one that cannot fast-forward stays as it is. */
+export const pullPackages = (packages = localPackages()): Promise<unknown> => Promise.all(packages.map(repo => gitOut(repo, ['pull', '-q', '--ff-only'], 30_000).catch(() => undefined)));
 
-const DEFAULT_BRANCHES = new Set(['main', 'master']);
-
-async function defaultBranchTime(repo: string, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined>): Promise<number | undefined> {
-  const times = await Promise.all(['main', 'master', 'origin/main', 'origin/master'].map(ref => time(repo, ref)));
-  const known = times.filter((at): at is number => at !== undefined);
-  return known.length ? Math.max(...known) : undefined;
-}
-
-/** Flags a package whose default branch is newer than the moment this session loaded its code: a merged fix that only a reload makes live. A checkout parked on a feature branch (an open PR) is measured on main, since its own commits are not merged and a reload is not what they need. */
-export function loadedCodeProbe(packages: () => string[] = localPackages, loadedAt = LOADED_AT, time: (repo: string, ref?: string) => number | undefined | Promise<number | undefined> = headTime, branch: (repo: string) => string | undefined | Promise<string | undefined> = currentBranch): LocalProbe {
+/** Flags a package with a merge newer than the moment this session loaded its code, also one that is still only on origin. */
+export function loadedCodeProbe(packages: () => string[] = localPackages, loadedAt = LOADED_AT, time: (repo: string) => number | undefined | Promise<number | undefined> = mergedTime, fetch: (repo: string) => Promise<unknown> = fetchOrigin): LocalProbe {
   return {
     name: 'Código carregado no Pi',
     async check(): Promise<ProbeResult> {
-      const stale: { name: string; at: number; branch: string | undefined }[] = [];
-      for (const repo of packages()) {
-        const current = await branch(repo);
-        const feature = current !== undefined && !DEFAULT_BRANCHES.has(current);
-        const at = feature ? await defaultBranchTime(repo, time) : await time(repo);
-        if (at !== undefined && at * 1000 > loadedAt) stale.push({ name: basename(repo), at: at * 1000, branch: current });
-      }
+      const found = await Promise.all(packages().map(async repo => { await fetch(repo); return { name: basename(repo), at: (await time(repo) ?? 0) * 1000 }; }));
+      const stale = found.filter(({ at }) => at > loadedAt);
+      mergedCode = stale.map(s => s.name).join(', ') || undefined;
       if (!stale.length) return { ok: true, ms: 0, detail: `Pi carregou às ${brasiliaDayTime(loadedAt)}; o HEAD de todos os pacotes locais é anterior` };
-      return { ok: false, ms: 0, problem: `código carregado desatualizado: ${stale.map(s => `${s.name} (commit ${brasiliaDayTime(s.at)}${s.branch && s.branch !== 'main' ? `, checkout no branch ${s.branch}: volte a main, não é merge` : ''})`).join(', ')}; o Pi carregou às ${brasiliaDayTime(loadedAt)} — falta recarregar` };
+      return { ok: false, ms: 0, problem: `código carregado desatualizado: ${stale.map(s => `${s.name} (commit ${brasiliaDayTime(s.at)})`).join(', ')}; o Pi carregou às ${brasiliaDayTime(loadedAt)} — entra no ar quando o Pi reabrir` };
     },
   };
 }

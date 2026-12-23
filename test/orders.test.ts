@@ -781,6 +781,22 @@ test('a checked answer that already went out is not sent again to the order that
   assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta (aborted): sem detalhes', threadTs: null }]);
 });
 
+test('a reply he got before its check is never repeated, and one Slack refused still reaches him once', async t => {
+  for (const [refused, second, expected] of [
+    [false, '', 'São 12 caixas.'], [false, 'O frete também mudou.', 'São 12 caixas.|O frete também mudou.'],
+    [true, 'São 11 caixas.', 'São 11 caixas.'], [true, '', 'São 12 caixas.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'],
+  ] as const) {
+    const f = session(folder(t)); let down: boolean = refused; f.refuse(() => down);
+    await f.order('confere o estoque');
+    f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+    assert.equal(await f.bridge.deliverReady('machine'), !refused);
+    down = false; f.bridge.sawReportNotice(CHECK);
+    if (second) f.bridge.assistantSaid(says(second)[0]!);
+    await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says(second)]);
+    assert.equal(f.dm().map(p => p.text).join('|'), expected);
+  }
+});
+
 test('a report that reaches the chat twice is told once', async t => {
   const f = session(folder(t));
   await f.order('roda os testes', THREAD_TS);

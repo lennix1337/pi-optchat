@@ -939,20 +939,25 @@ export class SlackBridge {
     this.machineOnly = this.machineOnly ?? true;
     const kind = kindOf(text);
     if (kind === 'claim-check') this.replied = '';
-    this.deliverReady(kind);
+    void this.deliverReady(kind);
     this.claimJob(text, kind);
   }
 
   /** The run's reply goes back to be checked: news that lands before the check must not send it out. */
   holdReply(): void { this.replied = ''; }
 
-  /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. */
-  deliverReady(kind: MessageKind): void {
+  private delivery = Promise.resolve(false);
+  /** News is about to reach a run whose reply is complete: that reply goes out now, or the next text would take its place. A check that sends the reply back is not news. True when he has the reply. */
+  async deliverReady(kind: MessageKind): Promise<boolean> {
     const { answering, replied } = this;
-    if (!answering || !replied || replied === this.delivered || kind === 'claim-check' || inWake(kind)) return;
-    if (this.card?.live && !this.cardPost && !this.card.at) this.dropCard();
-    this.delivered = replied;
-    void this.settle(this.takeEnds(), this.answer(answering, replied, false, this.cardPost)).then(told => { if (!told && this.delivered === replied) this.delivered = ''; });
+    if (!answering || !replied || kind === 'claim-check' || inWake(kind)) return false;
+    if (sameAnswer(this.sentToOrigin, replied)) return true;
+    if (replied !== this.delivered) {
+      if (this.card?.live && !this.cardPost && !this.card.at) this.dropCard();
+      this.delivered = replied;
+      this.delivery = this.settle(this.takeEnds(), this.answer(answering, replied, false, this.cardPost)).then(told => { if (!told && this.delivered === replied) this.delivered = ''; return told; });
+    }
+    return this.delivery;
   }
 
   private readonly mirrored = new Set<string>();
@@ -1071,7 +1076,7 @@ export class SlackBridge {
     if (kind === 'whatsapp') this.whatsapp = true;
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
-      this.deliverReady(kind);
+      void this.deliverReady(kind);
       if (this.stalled && PROVIDER_RESUME.test(text)) this.answering = this.stalled;
       this.claimJob(text, kind);
       return;
@@ -1662,7 +1667,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     if (text !== undefined) bridge.sawUserMessage(text, message);
     else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice(textContent(message.content, false));
     else if (message.role === 'custom' && message.customType === RELOAD_RESUME) bridge.reloadResumed();
-    else if (message.role === 'custom' && kindOf('', message.customType) === 'machine') bridge.deliverReady('machine');
+    else if (message.role === 'custom' && kindOf('', message.customType) === 'machine') void bridge.deliverReady('machine');
     else bridge.assistantSaid(message);
   });
   pi.on('agent_start', () => bridge.runStarted(options.deferEnd));

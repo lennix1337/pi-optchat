@@ -221,7 +221,7 @@ export function unbackedPromises(reply: string, evidence: string): string[] {
   return backed >= promises.length ? [] : promises;
 }
 
-export function claimRetryText(claims: readonly string[], admissions: readonly string[] = [], causes: readonly string[] = [], utc: readonly string[] = [], freeActions: readonly string[] = [], promises: readonly string[] = [], memoryShaped = false): string {
+export function claimRetryText(claims: readonly string[], admissions: readonly string[] = [], causes: readonly string[] = [], utc: readonly string[] = [], freeActions: readonly string[] = [], promises: readonly string[] = [], memoryShaped = false, told = false): string {
   const parts = [`${CLAIM_CHECK_PREFIX}`];
   if (memoryShaped) parts.push('Your reply is written as a memory summary line (an id range such as `199529-199533`, `id+n|`, `talk:`/`echo:` tags or machine-notice wording), and the operator reads it as a broken answer. Rewrite it for him in Portuguese (pt-BR), in plain sentences, outcome first.');
   if (claims.length) parts.push(`Your reply states facts that no output of this run shows: ${claims.join(', ')}.`);
@@ -230,7 +230,8 @@ export function claimRetryText(claims: readonly string[], admissions: readonly s
   if (utc.length) parts.push(`Your reply gives a time in UTC: ${utc.map(a => `"${a}"`).join(' ')} The operator reads Brasília time (UTC-3): convert every time and write it as HH:MM, without Z.`);
   if (freeActions.length) parts.push(`Your reply asks permission: ${freeActions.map(a => `"${a}"`).join(' ')} The operator's order is the approval for what it names, and these are free without one: Git, pull requests, merges with green checks, fixes, tests, drafts, his own pages and the next step of a task he already gave. Do the action now and report it as done, or drop the question; do not ask again in other words. Only this stays his: production deploy of a client system, spending, prices, ads, messages to other people, account or credential changes, force-push, deleting what cannot be recovered, stopping processes that are not yours or are in use by someone else, or anything he asked to see, or told you to wait on, first. If your question is about one of these, send it as it is.`);
   if (promises.length) parts.push(`Your reply promises later work with nothing in this run to keep it: ${promises.map(a => `"${a}"`).join(' ')} The run ends with this reply, so do it now and keep working until it is done: a request with no deadline is for now, never a commitment with a due time. Only if it waits on an outside event (a build or CI still running, the operator's own test) or the operator asked for later, start the background job that delivers it or record it with the commitments tool (due + probe), then say that; otherwise drop the promise.`);
-  if (claims.length || admissions.length || causes.length || utc.length) parts.push('Before it reaches the operator, check each one with a read-only tool (test run, gh, curl, git log) and correct the reply' +
+  if (told) parts.push('He already has that reply. Do now what each point asks, with tool calls. Then send only what changes or adds to it, in Portuguese. If nothing does, end with no text.');
+  else if (claims.length || admissions.length || causes.length || utc.length) parts.push('Before it reaches the operator, check each one with a read-only tool (test run, gh, curl, git log) and correct the reply' +
     (admissions.length ? '' : '. Make the checking call now, in this round; "not verified" is kept only for what needs something only the operator holds, naming that thing') +
     '. Then give the final reply again, in Portuguese.');
   else parts.push('Then give the final reply again, in Portuguese.');
