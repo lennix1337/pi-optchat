@@ -259,6 +259,8 @@ export interface ShellRoutes {
   main(text: string, once: boolean, job: ShellJob): Promise<void>;
   agent(id: string, text: string): Promise<boolean>;
   failed(what: string, job: ShellJob, error: unknown): void;
+  /** A shell ended, before its notice goes out: the notice keeps only the last part of the output. */
+  ended?(job: ShellJob): void;
 }
 /** How long a shell's alerts wait for another before they go out as one (a quiet window: each alert restarts it). A little over the 10 s between two alerts of a shell, so a steady stream folds. */
 export const ALERT_FOLD_MS = 12_000;
@@ -295,6 +297,7 @@ Started by subagent ${job.agent}, which could not take it.`, once, job));
   return {
     finished: job => {
       if (!routes.live()) return;
+      routes.ended?.(job);
       const fold = take(job.id), text = shellReport(job);
       void report(job, fold ? [alertText(fold), text].join('\n\n') : text, true, 'report shell');
     },

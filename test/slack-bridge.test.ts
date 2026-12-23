@@ -11,6 +11,7 @@ import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
+import type { RunInfo } from '../src/runs.ts';
 import { AREAS, hookedPi, writeAreas } from './support.ts';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
 import { wakeEffects } from '../src/wake-log.ts';
@@ -2384,5 +2385,29 @@ test('a final subagent report without metadata, or a group opening with a notice
     f.bridge.sawReportNotice(only);
     await f.bridge.runEnded(replies('A de volta.'));
     assert.deepEqual(posts(f).at(-1), { text: 'A de volta.', threadTs: '4.0', broadcast: true }, 'a notice-first group is routed by the producer metadata');
+  } finally { f.close(); }
+});
+
+test('the words of the Revisor go out once, in the thread of the job, and its PR goes on there', async () => {
+  const f = fixture();
+  try {
+    const run = { id: 'ab12cd34', project: 'harness', kind: 'code', model: 'x/y', state: 'running' } as unknown as RunInfo;
+    const pr = 'url: "https://github.com/acme/pi-optchat/pull/9"\n';
+    const round = (review: string, n: number, rest = '') => `status: refused\n${rest}review: ${review}\nreview_model: x/y\nreview_round: ${n}\n${n > 1 ? 'review_previous: stopped\n' : ''}`;
+    const blocked = `${round('block', 1)}review_findings: "[model_review:blocker] src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura"\nrc: 2`;
+    f.bridge.say(run, 'order', 'Corrige a fila.');
+    f.bridge.reviewed(blocked, run, { own: true });
+    f.bridge.reviewed(blocked.slice(0, -20), run, { own: true });
+    f.bridge.reviewed(round('approve', 2, pr), run);
+    f.bridge.reviewed(round('approve', 1), run);
+    f.bridge.reviewed(blocked, undefined);
+    await settle();
+    await f.bridge.post('✅ CI verde', 'harness', 'pr:acme/pi-optchat#9');
+    assert.deepEqual(posts(f).map(p => { const { text, threadTs, channel, persona } = p as Record<string, unknown>; return [persona, channel, threadTs, text]; }), [
+      [undefined, 'harness', null, '*Forja* · código · y\nCorrige a fila.'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Bloqueado* (rodada 1 de 3)\n1. src/a.ts:3: apaga a fila quando o arquivo some no meio da leitura'],
+      [{ name: 'Revisor' }, 'harness', '1.1', '*Passou* (rodada 2 de 3)'],
+      [undefined, 'harness', '1.1', '✅ CI verde'],
+    ]);
   } finally { f.close(); }
 });

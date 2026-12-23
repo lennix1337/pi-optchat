@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { acceptRun, parseShip, reportAppendix, runShip, workCheckout, worktreeOf, type GitRunner, type ShipRunner } from '../src/crew-accept.ts';
+import { acceptRun, reportAppendix, runShip, workCheckout, worktreeOf, type GitRunner, type ShipRunner } from '../src/crew-accept.ts';
+import { parseShip } from '../src/revisor-notice.ts';
 import { addCommitment, readCommitments, updateCommitment } from '../src/commitments.ts';
 import { Crew, crewTool } from '../src/crew.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -144,6 +145,31 @@ test('accept reports a refused or failed ship as an error and a not_queued PR as
   assert.match(text, /auto-merge: not_queued \(sem check obrigatório\)/);
   assert.match(text, /next: gh pr merge 9/);
   assert.equal(readCommitments(manual.commitments).find(c => c.id === item.id)!.notes.at(-1)?.text, 'PR #9 aberto, sem auto-merge (sem check obrigatório)');
+});
+
+test('the Revisor\'s objection reaches the worker once, and nobody loses it: a worker that cannot take it, or the third round, leaves it with the caller', async t => {
+  const objection = (round: number, extra = '', code = 2) => async () => ({ code, out: `status: refused\n${extra}review: block\nreview_model: x/y\nreview_round: ${round}\nreview_findings: "[model_review:blocker] src/a.ts:3: apaga a fila"\nrc: ${code}\n`, err: '' });
+  const accept = async (ship: ShipRunner, tell: (id: string, message: string) => Promise<unknown>) => {
+    const fx = acceptFixture({ ship }); t.after(fx.close);
+    const told: string[] = [], shown: boolean[] = [];
+    const text = await acceptRun({ ...fx.deps, tell: async (id, message) => { told.push(`${id}: ${message}`); await tell(id, message); }, shipped: (_id, _out, back) => { shown.push(back); } }, { runId: 'run-1', title: 't', body: 'b' })
+      .catch(error => `threw: ${(error as Error).message}`);
+    assert.equal(shown.length, 1);
+    return { text, told, back: shown[0] };
+  };
+  const first = await accept(objection(1), async () => {});
+  assert.equal(first.told.length, 1);
+  assert.match(first.told[0]!, /^run-1: Revisor: \*Bloqueado\* \(rodada 1 de 3\)\n1\. src\/a\.ts:3: apaga a fila\n/);
+  assert.match(first.text, /nothing was pushed\. voltou para run-1 com os pontos do Revisor/);
+  assert.equal(first.back, true);
+  const deaf = await accept(objection(2), async () => { throw new Error('run-1 is being deleted'); });
+  assert.match(deaf.text, /^threw: .*run-1 is being deleted.*apaga a fila/s);
+  assert.equal(deaf.back, false);
+  const third = await accept(objection(3), async () => {});
+  assert.deepEqual([third.told, third.back], [[], false]);
+  assert.match(third.text, /^threw: .*Round 3: do not send it back.*apaga a fila/s);
+  const uncertain = await accept(objection(1, 'stage: push\n', 4), async () => {});
+  assert.deepEqual([uncertain.told, uncertain.back], [[], false]);
 });
 
 test('accept runs the real ship.mjs as a child process (no fakes) and reports what it printed', async t => {
