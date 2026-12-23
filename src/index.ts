@@ -1496,6 +1496,11 @@ export default function optchat(host: ExtensionAPI) {
     finally { active?.metrics.record('usage', performance.now() - started); }
   };
   pi.on('turn_end', (_event, ctx) => collectUsage(ctx));
+  pi.on('agent_end', async () => {
+    if (!active) return;
+    await active.memory.flushed();
+    await active.inbox.flush();
+  });
 
   pi.on('agent_before_settle', (event, ctx) => {
     if (!active || stopping) return;
@@ -1557,7 +1562,7 @@ export default function optchat(host: ExtensionAPI) {
     const settledStarted = performance.now();
     collectUsage(ctx);
     const persistenceStarted = performance.now();
-    try { flush(); active?.inbox.dropReturned(); await active?.memory.flushed(); await active?.inbox.flush(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
+    try { flush(); active?.inbox.dropReturned(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     finally { active?.metrics.record('persistence', performance.now() - persistenceStarted); }
     const retryReports = reports.filter(r => !r.batch && !r.workerRecovery &&
       (r.steered && !wakeWorkers.hasReport(r.text) || _event.aborted && r.awaitingProcessing && (r.steered || r.observed)));
@@ -1631,6 +1636,9 @@ export default function optchat(host: ExtensionAPI) {
       const metrics = active.metrics, statusStarted = performance.now();
       void active.sync.now();
       metrics.record('status', performance.now() - statusStarted);
+      const drainStarted = performance.now();
+      try { await active.memory.flushed(); await active.inbox.flush(); } catch (error) { fault = errorText(error); ctx.ui.notify(fault, 'error'); }
+      finally { metrics.record('persistence', performance.now() - drainStarted); }
       checkpoints = checkpoints.then(() => checkpoint(dir, { background: true })).catch(error => ctx.ui.notify(`Local checkpoint failed: ${errorText(error)}`, 'error'));
       const checkpointStarted = performance.now();
       await checkpoints;
