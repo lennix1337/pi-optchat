@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { followDurable, launchDurable, pendingDurable } from '../src/durable-shells.ts';
 import { ShellJobs, registerShellTools, resumeDurableShells } from '../src/shells.ts';
-import { tempDir } from './support.ts';
+import { shellEnded, tempDir } from './support.ts';
 
 const job = (id: string, command: string, cwd: string) => ({ id, command, cwd, started: Date.now(), notify: 'end' as const });
 
@@ -21,7 +21,7 @@ launchDurable(${JSON.stringify(root)}, { id: 'crash', command: 'sleep 2; echo fi
     const jobs = new ShellJobs();
     assert.deepEqual(resumeDurableShells(jobs, { durableDir: () => root }), ['crash']);
     assert.deepEqual(resumeDurableShells(jobs, { durableDir: () => root }), [], 'an already followed shell is not followed twice');
-    const ended = await jobs.settle('crash', 20_000);
+    const ended = await shellEnded(jobs, 'crash');
     assert.equal(ended?.exitCode, 3);
     assert.match(ended?.output ?? '', /fim/);
     assert.deepEqual(pendingDurable(root), [], 'its end is reported once');
@@ -36,7 +36,7 @@ test('a durable shell a wake started is still known as the wake\'s by the proces
     const { details: { id } } = await start('call', { command: 'sleep 1', durable: true }, undefined, undefined, { cwd: temp.dir });
     assert.deepEqual(resumeDurableShells(reopened, { durableDir: () => root }), [id]);
     assert.deepEqual([jobs, reopened].map(known => known.find(id)?.wake), [true, true]);
-    await Promise.all([jobs, reopened].map(known => known.settle(id, 20_000)));
+    await Promise.all([jobs, reopened].map(known => shellEnded(known, id)));
   } finally { temp.close(); }
 });
 

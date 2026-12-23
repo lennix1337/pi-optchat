@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createBashTool, type BashOperations, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { reapingBashOperations, type LongBashMover } from './shell-reaper.ts';
-import { LONG_COMMAND_GRACE_SECONDS, longCommandReason } from './long-commands.ts';
-import { foregroundWait } from './foreground-wait.ts';
+import { reapingBashOperations, type BashMover, type BashResult } from './shell-reaper.ts';
+import { LONG_COMMAND_GRACE_SECONDS } from './long-commands.ts';
+import { operatorText } from './corrections.ts';
 import { Type } from 'typebox';
 import type { ShellNotify } from './settings.ts';
 import { OutputAlerts, SHOWN_MATCHES, alertLabel, alertPattern, type ShellAlert } from './shell-alerts.ts';
@@ -22,8 +22,6 @@ export interface ShellJob {
   agent?: string;
   /** The command's exit code, when it exited on its own. */
   exitCode?: number;
-  /** The shell itself failed (non-zero exit, error), as opposed to output that merely echoes an earlier stage's rc. */
-  failedItself?: boolean;
   /** The bash tool's full-output file, when its output was truncated. */
   log?: string;
   /** Which ends the main agent hears about: every end, failures only, or none. */
@@ -83,8 +81,6 @@ export class ShellJobs {
   private readonly controllers = new Map<string, AbortController>();
   private readonly tasks = new Set<Promise<void>>();
   private readonly listeners = new Set<() => void>();
-  /** Jobs a foreground call is still waiting on: their end goes back to that call instead of a "[shell ID]" message. */
-  private readonly waiters = new Map<string, (job: ShellJob) => void>();
   private reporter?: ShellReporter;
   /** Called once per background job that ends, whatever its notify mode; a journal observation must never fail the job. */
   private endObserver?: (job: ShellJob) => void;
@@ -119,7 +115,6 @@ export class ShellJobs {
     this.update(id, output, outcome.log);
     job.state = job.state === 'stopping' ? 'stopped' : failed || (job.mode === 'background' && innerExitFailures(output).length > 0) ? 'failed' : 'completed';
     job.ended = Date.now();
-    job.failedItself = failed;
     if (outcome.exitCode !== undefined) job.exitCode = outcome.exitCode;
 
     for (const finished of this.list().filter(j => j.ended !== undefined).slice(50)) this.jobs.delete(finished.id);
@@ -127,28 +122,9 @@ export class ShellJobs {
     try { this.lifecycle?.ended(job); } catch {   }
     if (job.mode === 'background') {
       try { this.endObserver?.(job); } catch {   }
-    }
-    const waiter = this.waiters.get(id);
-    if (waiter) { this.waiters.delete(id); waiter(job); return; }
-    if (job.mode === 'background') {
       if (endNoticeWanted(job.notify, job.state)) void (this.reporter ? this.reporter.finished(job) : this.unreported.push(job));
       else this.reporter?.flush?.(job.id);
     }
-  }
-  /**
-   * Waits up to `ms` for a running job: resolves to the job when it ends in time, and its end then sends no notice, since
-   * the caller returns it; or to undefined at the deadline, and the end is reported as usual. An abort stops the job.
-   */
-  settle(id: string, ms: number, signal?: AbortSignal): Promise<ShellJob | undefined> {
-    const job = this.jobs.get(id);
-    if (!job || job.ended !== undefined) return Promise.resolve(job);
-    return new Promise(resolve => {
-      const onAbort = () => { this.stop(id); };
-      const done = (ended: ShellJob | undefined) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); this.waiters.delete(id); resolve(ended); };
-      const timer = setTimeout(() => done(undefined), ms);
-      this.waiters.set(id, done);
-      if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
-    });
   }
   stop(id: string) {
     const job = this.jobs.get(id), controller = this.controllers.get(id);
@@ -324,15 +300,18 @@ export interface ShellSettings {
 }
 
 
-interface ShellArgs { command: string; asked?: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
+interface ShellArgs { command: string; timeout?: number; notify?: ShellNotify; alert?: string; durable?: boolean; label?: string }
+
+function shellOutcome(result: BashResult) {
+  const exitCode = field(result.structuredContent, 'exit_code');
+  return { output: textContent(result.content, false), failed: result.isError === true,
+    exitCode: typeof exitCode === 'number' ? exitCode : undefined, log: result.details?.fullOutputPath };
+}
 
 async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSignal, update: (output: string, log?: string) => void, watch: OutputAlerts | undefined) {
   try {
-    const result = await createBashTool(cwd, { operations: watch ? tapped(watch) : reapingBashOperations() })
-      .execute(id, { command: args.command, timeout: args.timeout }, abort, partial => update(textContent(partial.content, false), partial.details?.fullOutputPath));
-    const exitCode = field(result.structuredContent, 'exit_code');
-    return { output: textContent(result.content, false), failed: result.isError === true,
-      exitCode: typeof exitCode === 'number' ? exitCode : undefined, log: result.details?.fullOutputPath };
+    return shellOutcome(await createBashTool(cwd, { operations: watch ? tapped(watch) : reapingBashOperations() })
+      .execute(id, { command: args.command, timeout: args.timeout }, abort, partial => update(textContent(partial.content, false), partial.details?.fullOutputPath)));
   } finally { watch?.end(); }
 }
 
@@ -347,7 +326,7 @@ function startShell(jobs: ShellJobs, settings: ShellSettings, args: ShellArgs, c
       ...args.timeout === undefined ? {} : { deadline: started + args.timeout * 1000 } });
     return followShell(jobs, settings, root, record);
   }
-  const id: string = jobs.start(args.asked ?? args.command, cwd, (abort, update) => {
+  const id: string = jobs.start(args.command, cwd, (abort, update) => {
     const watch = pattern && new OutputAlerts({ pattern, intervalMs: settings.alertIntervalMs ?? ALERT_INTERVAL_MS, onAlert: alert => jobs.alerted(id, alert) });
     return runShell(id, cwd, args, abort, update, watch);
   }, { notify, alert: args.alert, agent, label: args.label, wake });
@@ -382,29 +361,41 @@ export function resumeDurableShells(jobs: ShellJobs, settings: ShellSettings): s
   return pendingDurable(root).filter(record => !jobs.find(record.id)).map(record => followShell(jobs, settings, root, record));
 }
 
+const OPERATOR_WAIT_MS = 2_000;
+
 /**
- * The bash mover: a call expected to run long (long-commands.ts) or to wait on something (foreground-wait.ts) starts as a
- * managed background shell. If it ends within `graceMs` the call returns its output as bash would; otherwise it returns
- * the shell's ID, and the end arrives as the same "[shell ID]" message shell_start gives, so the turn is not held for
- * minutes. Short commands return undefined and run in bash as before, and so does every call while `canMove` is false:
- * with no profile to own a shell (a subagent's plain Pi run) or one that is closing, a long call runs in place as Pi's
- * own bash would, instead of being refused.
+ * The bash mover: a call still running after `graceMs`, or `operatorMs` after the operator writes, leaves the turn, so that
+ * he is answered. The command goes on as a managed background shell, the call returns the shell's ID, and the end arrives
+ * as the same "[shell ID]" message shell_start gives. A call inside a codemode script (`<call>/<n>`) does not leave when he
+ * writes: the script needs its output. While `canMove` is false, with no profile to own a shell (a subagent's plain Pi run)
+ * or one that is closing, every call runs in place.
  */
-export function longCommandMover(jobs: ShellJobs, settings: ShellSettings, canMove: () => boolean = () => true, graceMs = LONG_COMMAND_GRACE_SECONDS * 1000): LongBashMover {
-  return (args, cwd, signal, callId) => {
-    const reason = longCommandReason(args.command, args.timeout) ?? foregroundWait(args.command);
-    if (reason === undefined || !canMove()) return undefined;
-    const asked = callId === undefined ? undefined : jobs.find(callId)?.command;
-    const id = startShell(jobs, settings, { command: args.command, asked, timeout: args.timeout }, cwd);
-    return jobs.settle(id, graceMs, signal).then(job => {
-      if (job) {
-        const output = plainText(job.output).trimEnd() || '(no output)';
-        const stopped = job.state === 'stopped' ? '\n\nCommand aborted' : '';
-        return { content: [{ type: 'text' as const, text: `${output}${stopped}${job.log ? `\n\n[Full output: ${job.log}]` : ''}` }], isError: job.state === 'stopped' || job.failedItself === true };
-      }
-      const text = `Long command still running after ${graceMs / 1000} s (${reason}): moved to background shell ${id}. Its outcome arrives as a "[shell ${id}]" message with exit code and the end of its output. Do not poll or sleep; go on with other work or end the turn. shell_status reads more output while it runs.`;
-      return { content: [{ type: 'text' as const, text }], details: { id } };
-    });
+export function longCommandMover(pi: Pick<ExtensionAPI, 'on'>, jobs: ShellJobs, settings: ShellSettings, canMove: () => boolean = () => true,
+  graceMs = LONG_COMMAND_GRACE_SECONDS * 1000, operatorMs = OPERATOR_WAIT_MS): BashMover {
+  const waiting = new Set<(ms: number) => void>();
+  pi.on('input', event => { if (operatorText(event.text, event.source)) for (const leaveIn of waiting) leaveIn(operatorMs); });
+  return async (run, call, signal, onUpdate) => {
+    if (!canMove()) return run(signal, onUpdate);
+    const started = Date.now(), abort = new AbortController(), stop = () => abort.abort(), timers: ReturnType<typeof setTimeout>[] = [];
+    let last: BashResult | undefined, report = onUpdate, leaveIn: (ms: number) => void = () => {};
+    const left = new Promise<undefined>(resolve => { leaveIn = ms => { timers.push(setTimeout(() => resolve(undefined), ms)); }; });
+    leaveIn(graceMs);
+    if (!call.id.includes('/')) waiting.add(leaveIn);
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+    const running = run(abort.signal, partial => { last = partial; report?.(partial); });
+    try {
+      const ended = await Promise.race([running, left]);
+      if (ended) return ended;
+      if (!canMove()) return await running;
+    } finally { for (const timer of timers) clearTimeout(timer); waiting.delete(leaveIn); signal?.removeEventListener('abort', stop); }
+    const id = jobs.start(jobs.find(call.id)?.command ?? call.command, call.cwd, (stopped, update) => {
+      stopped.addEventListener('abort', stop, { once: true });
+      report = partial => update(textContent(partial.content, false), partial.details?.fullOutputPath);
+      if (last) report(last);
+      return running.then(shellOutcome);
+    }, { notify: settings.notifyDefault?.() ?? 'end', started, wake: settings.wake?.() });
+    const text = `Command still running after ${Math.round((Date.now() - started) / 100) / 10} s: moved to background shell ${id}. Its outcome arrives as a "[shell ${id}]" message with exit code and the end of its output. Do not poll or sleep; go on with other work or end the turn. shell_status reads more output while it runs.`;
+    return { content: [{ type: 'text', text }], details: { id } } as BashResult;
   };
 }
 
