@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from '@earendil-works/pi-coding-agent';
-import { EffectApprovals, touchesContract, type ApprovalMode, type PendingApproval, type Settled } from './authorization.ts';
+import { EffectApprovals, touchesContract, touchesMissionCommand, type ApprovalMode, type PendingApproval, type Settled } from './authorization.ts';
 import { classifyEffectsAsync, describeDecision, logReported, type Action, type AsyncRepo, type Decision, type Effect } from './autonomy.ts';
 import { recordAutonomyOutcome } from './autonomy-ladder.ts';
 import { readProfileEffectPolicy } from './effect-policy.ts';
@@ -127,6 +127,9 @@ async function contractVerdict({ dir: contractDir, repo, orderGrant, productionH
     }
     return { note: `Only the operator changes autonomy.json here${self ? ` (${self.reason})` : ''}: the contract cannot approve it. An edit/write of the file that leaves the protected rules and the default alone runs by itself. ` };
   }
+  if (touchesMissionCommand(call, contractDir())) {
+    return { note: 'Only the operator changes mission command fields (Numbers, Brief, Home) in mission.md; configure them as argv arrays in config.json instead. ' };
+  }
   const dir = contractDir(), effects = await withProductionHosts(productionHosts?.(), () => classifyEffectsAsync(call, repo));
   let decision = readProfileEffectPolicy(dir, () => effects);
   if (decision?.level === 'ask' && !decision.problem && orderGrant && dir) {
@@ -236,6 +239,9 @@ export function registerEffectApprovals(pi: ExtensionAPI, { enabled = undefined 
   };
   const wakeVerdict = async (event: { toolName: string; input: unknown }, cwd: string) => {
     if (!unattendedWake()) return undefined;
+    if (touchesMissionCommand({ tool: event.toolName, input: event.input, cwd }, contractDir())) {
+      return { refusal: { block: true as const, reason: 'Unattended wake: changing mission command fields (Numbers, Brief, Home) in mission.md is blocked without operator approval.' }, granted: false };
+    }
     const effects = await withProductionHosts(productionHosts?.(), () => classifyEffectsAsync({ tool: event.toolName, input: event.input, cwd }, repo));
     const risky = effects.filter(effect => ['deploy', 'publish', 'paid', 'production-write', 'message', 'consent'].includes(effect.action));
     const wakeGrant = wakeOrderGrant ?? orderGrant;

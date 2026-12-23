@@ -234,6 +234,16 @@ test('a profile may name a radar command in config.json; anything but a non-empt
   }
   writeFileSync(join(dir, 'config.json'), JSON.stringify(raw));
   assert.equal(loadConfig(dir).heartbeatRadar, undefined);
+  for (const key of ['missionNumbers', 'missionBrief', 'missionHome'] as const) {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...raw, [key]: ['node', 'script.mjs'] }));
+    assert.deepEqual(loadConfig(dir)[key], ['node', 'script.mjs']);
+    for (const bad of [[], [''], 'node script.mjs', ['node', 3]]) {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...raw, [key]: bad }));
+      assert.throws(() => loadConfig(dir), new RegExp(key));
+    }
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(raw));
+    assert.equal(loadConfig(dir)[key], undefined);
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 

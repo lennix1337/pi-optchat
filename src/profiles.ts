@@ -8,7 +8,7 @@ import type { ModelChoice } from './compactor.ts';
 import { record } from './cache.ts';
 import { atomicWrite, type Store } from './store.ts';
 import { DEFAULT_SETTINGS, readSettings, type Settings } from './settings.ts';
-import { invalidPlan, invalidRadar, type HeartbeatPlan, type HeartbeatInstructions } from './heartbeat.ts';
+import { invalidCommand, invalidPlan, invalidRadar, type HeartbeatPlan, type HeartbeatInstructions } from './heartbeat.ts';
 import { invalidPatrol, type PatrolPlan } from './patrol-divert.ts';
 import { invalidTriage } from './wake-signals.ts';
 import { invalidLocalTriage, type LocalTriageConfig } from './wake-route.ts';
@@ -28,7 +28,7 @@ export type Role = 'compactor' | 'subagent';
 
 
 /** workerModels: manager mode's routes, one list per worker kind with one entry per provider family (see `routeFor`). */
-export interface ProfileConfig extends Settings { compactor: ModelChoice; subagent: ModelChoice; alternates?: Partial<Record<Role, ModelChoice[]>>; heartbeat?: HeartbeatPlan; heartbeatRadar?: string[]; wakeModel?: ModelChoice | ModelChoice[]; workerModels?: WorkerRoutes;
+export interface ProfileConfig extends Settings { compactor: ModelChoice; subagent: ModelChoice; alternates?: Partial<Record<Role, ModelChoice[]>>; heartbeat?: HeartbeatPlan; heartbeatRadar?: string[]; missionNumbers?: string[]; missionBrief?: string[]; missionHome?: string[]; wakeModel?: ModelChoice | ModelChoice[]; workerModels?: WorkerRoutes;
   /** Whether a wake whose main-model family is out of quota may run on another family's wakeModel (default true; see wakeRoutes). */
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
@@ -167,7 +167,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'missionNumbers', 'missionBrief', 'missionHome', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -202,7 +202,7 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')
     || value.skillStocktakeDays !== undefined && !(Number.isSafeInteger(value.skillStocktakeDays) && Number(value.skillStocktakeDays) >= 1)) throw new Error(`Invalid profile config: ${dir}/config.json`);
   try {
-    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidLocalTriage(value.localTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidNightShift(value.nightShift);
+    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidCommand('missionNumbers', value.missionNumbers) ?? invalidCommand('missionBrief', value.missionBrief) ?? invalidCommand('missionHome', value.missionHome) ?? invalidTriage(value.wakeTriage) ?? invalidLocalTriage(value.localTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidNightShift(value.nightShift);
     if (problem) throw new Error(problem);
     if (value.slack !== undefined && (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
       && (typeof value.slack.taskThreadAfterMs !== 'number' || !Number.isInteger(value.slack.taskThreadAfterMs)

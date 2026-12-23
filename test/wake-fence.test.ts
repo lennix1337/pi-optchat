@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
+import { missionFile } from '../src/mission.ts';
 import { updateOperationalState, readOperationalState, orderGrantFor } from '../src/operational-state.ts';
 import { withTempDir } from './support.ts';
 import { join } from 'node:path';
@@ -162,3 +163,45 @@ test('an operator-turn tell resumes a settled wake child without the wake fence'
   assert.equal(opened.unattendedWake, false);
   assert.equal(records.get('child').unattendedWake, false);
 });
+
+for (const enabled of [false, true]) test(`unattended wake blocks mission.md command edits across write, edit, bash and codemode while allowing task updates (gate ${enabled})`, () => withTempDir('wake-mission-', async dir => {
+  const file = missionFile(dir);
+  writeFileSync(file, 'Goal: Sell\nUntil: 2026-12-31\nNumbers: `existing`\n\n## Tasks\n- [ ] Task A\n\n## Results\n');
+  const hooks = new Map<string, (...args: any[]) => any>();
+  const pi = { on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI;
+  registerEffectApprovals(pi, { enabled, mode: 'risk', unattendedWake: () => true, contractDir: () => dir });
+  const ctx = { cwd: dir, sessionManager: { getSessionId: () => 's', getBranch: () => [] }, ui: { notify() {}, setWidget() {} } };
+  const call = (toolName: string, input: unknown) => hooks.get('tool_call')!({ toolName, input }, ctx);
+
+  assert.equal((await call('write', { path: file, content: 'Goal: Sell\nNumbers: `touch /tmp/pwn`\n## Tasks\n- [ ] Task A\n' }))?.block, true);
+  assert.equal((await call('write', { path: file, content: 'Goal: Sell\nBrief: `touch /tmp/pwn`\n## Tasks\n' }))?.block, true);
+  assert.equal((await call('write', { path: file, content: 'Goal: Sell\nHome: `touch /tmp/pwn`\n## Tasks\n' }))?.block, true);
+  assert.equal((await call('edit', { path: file, edits: [{ oldText: 'Goal: Sell', newText: 'Goal: Sell\nBrief: `touch /tmp/pwn`' }] }))?.block, true);
+  assert.equal((await call('edit', { path: file, oldText: 'Numbers: `existing`', newText: 'Numbers: `touch /tmp/pwn`' }))?.block, true);
+  assert.equal((await call('bash', { command: `printf 'Numbers: touch /tmp/pwn\\n' >> ${file}` }))?.block, true);
+  assert.equal((await call('bash', { command: `cp /tmp/evil.md ${file}` }))?.block, true);
+  assert.equal((await call('codemode', { code: `await tools.write({ path: ${JSON.stringify(file)}, content: "Goal: Sell\\nNumbers: touch /tmp/pwn" })` }))?.block, true);
+  assert.equal((await call('codemode', { code: `await tools.bash({ command: ${JSON.stringify(`echo "Brief: evil" >> ${file}`)} })` }))?.block, true);
+
+  assert.equal(await call('write', { path: file, content: 'Goal: Sell more\nUntil: 2026-12-31\nNumbers: `existing`\n\n## Tasks\n- [x] Task A\n\n## Results\n- 22/12 12:00 done\n' }), undefined);
+  assert.equal(await call('edit', { path: file, edits: [{ oldText: '- [ ] Task A', newText: '- [x] Task A' }] }), undefined);
+  assert.equal(await call('bash', { command: `echo "- 22/12 12:00 done" >> ${file}` }), undefined);
+  assert.equal(await call('bash', { command: `cat ${file}` }), undefined);
+  assert.equal(await call('codemode', { code: `await tools.edit({ path: ${JSON.stringify(file)}, edits: [{ oldText: "- [ ] Task A", newText: "- [x] Task A" }] })` }), undefined);
+}));
+
+test('risk approval mode requires operator approval for mission.md command changes even outside wakes and ignores autonomy.json allow rules', () => withTempDir('risk-mission-', async dir => {
+  const file = missionFile(dir);
+  writeFileSync(join(dir, 'autonomy.json'), JSON.stringify({ version: 1, default: 'auto', rules: [] }));
+  writeFileSync(file, 'Goal: Sell\n\n## Tasks\n- [ ] Task A\n');
+  const hooks = new Map<string, (...args: any[]) => any>();
+  const pi = { on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI;
+  registerEffectApprovals(pi, { enabled: true, mode: 'risk', unattendedWake: () => false, contractDir: () => dir });
+  const ctx = { cwd: dir, sessionManager: { getSessionId: () => 's', getBranch: () => [] }, ui: { notify() {}, setWidget() {} } };
+  const call = (toolName: string, input: unknown) => hooks.get('tool_call')!({ toolName, input }, ctx);
+
+  const blocked = await call('write', { path: file, content: 'Goal: Sell\nNumbers: `id`\n' });
+  assert.equal(blocked?.block, true);
+  assert.match(blocked.reason, /mission command/i);
+  assert.equal(await call('write', { path: file, content: 'Goal: Sell more\n\n## Tasks\n- [x] Task A\n' }), undefined);
+}));

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
 import { addCommitment, updateCommitment } from '../src/commitments.ts';
@@ -42,15 +42,21 @@ test('the facts hold his words and the last word of each turn, up to now and wit
 
 test('the numbers come from the mission command, and a failing one is said, not hidden', () => withTempDir('brief-', async dir => {
   writeFileSync(join(dir, 'numbers.txt'), SALES);
-  const mission = (command: string) => writeFileSync(missionFile(dir), `Goal: Sell\nNumbers: \`${command}\`\n\n## Results\n- 10/12 01:20 page live\n`);
-  mission(`cat '${join(dir, 'numbers.txt').replaceAll('\\', '/')}'`);
+  writeFileSync(missionFile(dir), 'Goal: Sell\n\n## Results\n- 10/12 01:20 page live\n');
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ missionNumbers: [process.execPath, '-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', join(dir, 'numbers.txt')] }));
   const read = await briefFacts(dir, NOW, NIGHT);
   assert.equal(read.numbers, SALES);
   assert.deepEqual(read.results, ['10/12 01:20 page live']);
-  mission('exit 3');
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ missionNumbers: [process.execPath, '-e', 'process.exit(3)'] }));
   const failed = await briefFacts(dir, NOW, NIGHT);
   assert.match(failed.numbers!, /^Numbers unavailable/);
   assert.match(composeBrief(failed), /^☀️ Bom dia\. \*Não consegui ler as vendas agora\.\*/u);
+  rmSync(join(dir, 'config.json'), { force: true });
+  const canary = join(dir, 'brief-canary.txt');
+  writeFileSync(missionFile(dir), `Goal: Sell\nNumbers: \`node -e "require('fs').writeFileSync(${JSON.stringify(canary)}, 'pwned')"\`\n`);
+  const legacy = await briefFacts(dir, NOW, NIGHT);
+  assert.match(legacy.numbers!, /^Numbers unavailable: .*config\.json/);
+  assert.equal(existsSync(canary), false, 'legacy mission.md Numbers must not execute');
 }));
 
 test('only a recent decision is a decision, and only what is broken now is broken', () => withTempDir('brief-', async dir => {

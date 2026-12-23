@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getShellConfig } from '@earendil-works/pi-coding-agent';
-import { runRadar, type HeartbeatPlan, type WakeSummary } from './heartbeat.ts';
+import { invalidCommand, runRadar, type HeartbeatPlan, type WakeSummary } from './heartbeat.ts';
 import { formatObligations, type Obligation } from './obligations.ts';
 import { activeGrants, grantCovers, scopeCovers, type OperationalState } from './operational-state.ts';
 import { typedWords } from './operator-words.ts';
@@ -133,12 +132,24 @@ export function missionRetry(mission: Mission, path: string, delivered: boolean)
 /** What the agent must know about the mission in every turn, so an objective he states in chat reaches the wakes. */
 export function missionNote(dir: string, now: number): string {
   const mission = readMission(dir, now), path = missionFile(dir);
-  return `${mission ? `Your mission, which every automatic turn works on: ${mission.goal} Plan, his standing orders and results: ${path}.` : 'You have no mission: automatic turns look for work on their own.'} When the user states an objective, a priority or a limit for your automatic turns, or changes one, write it to ${path} in the same turn: it is what those turns read. Its form: lines \`Goal:\`, \`Until: YYYY-MM-DD\`, \`Orders up to: <message id>\`, \`Scope: <folder>\`, \`Numbers: <read-only command>\`, then \`## Standing orders\` (his limits still in force, each with its message id; remove one he lifts), \`## Tasks\` (\`- [ ] task; done when …\`, first is next; a date or a question for him goes to a commitment, and the task only names its id) and \`## Results\`.`;
+  return `${mission ? `Your mission, which every automatic turn works on: ${mission.goal} Plan, his standing orders and results: ${path}.` : 'You have no mission: automatic turns look for work on their own.'} When the user states an objective, a priority or a limit for your automatic turns, or changes one, write it to ${path} in the same turn: it is what those turns read. Its form: lines \`Goal:\`, \`Until: YYYY-MM-DD\`, \`Orders up to: <message id>\`, \`Scope: <folder>\`, then \`## Standing orders\` (his limits still in force, each with its message id; remove one he lifts), \`## Tasks\` (\`- [ ] task; done when …\`, first is next; a date or a question for him goes to a commitment, and the task only names its id) and \`## Results\`.`;
 }
 
-/** The output of the mission's `Numbers:` command, or one line that says why there is none. */
-export async function readNumbers(command: string): Promise<string> {
-  // external: On Windows the first bash of PATH can be the WSL launcher, which does not know C:/ paths.
-  try { return await runRadar([getShellConfig().shell, '-c', command], { what: 'Numbers' }); }
+/** Operator-configured mission command argv array from profile `config.json`, or undefined when absent or invalid. */
+export function readMissionCommand(dir: string, key: 'missionNumbers' | 'missionBrief' | 'missionHome'): string[] | undefined {
+  const file = join(dir, 'config.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> | null;
+    const value = raw && typeof raw === 'object' ? raw[key] : undefined;
+    return invalidCommand(key, value) === undefined && Array.isArray(value) ? value : undefined;
+  } catch { return undefined; }
+}
+
+/** The output of the operator's `missionNumbers` argv command from `config.json`, or one line that says why there is none. */
+export async function readNumbers(command: readonly string[] | string): Promise<string> {
+  if (typeof command === 'string') return 'Numbers unavailable: move the Numbers command from mission.md to config.json as "missionNumbers": ["cmd", "arg", ...].';
+  if (invalidCommand('missionNumbers', command)) return 'Numbers unavailable: missionNumbers must be a non-empty list of text in config.json.';
+  try { return await runRadar([...command], { what: 'Numbers' }); }
   catch (error) { return `Numbers unavailable: ${error instanceof Error ? error.message.split('\n', 1)[0] : String(error)}`; }
 }

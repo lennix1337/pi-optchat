@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { homeShape } from '../assistant/src/channels/home-view.ts';
@@ -32,13 +32,22 @@ test('what was not read is said, never shown as zero, as free or as green', () =
 
 test('a card the command could not print, or printed wrong, is no card', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'home-mission-'));
-  const read = (command: string) => { writeFileSync(join(dir, 'mission.md'), `Goal: Vender.\nUntil: 2026-01-01\n${command}\n`); return missionHome(dir); };
+  const read = (argv?: string[], missionLine = '') => {
+    writeFileSync(join(dir, 'mission.md'), `Goal: Vender.\nUntil: 2026-01-01\n${missionLine}\n`);
+    if (argv) writeFileSync(join(dir, 'config.json'), JSON.stringify({ missionHome: argv }));
+    else rmSync(join(dir, 'config.json'), { force: true });
+    return missionHome(dir);
+  };
   try {
     writeFileSync(join(dir, 'card.json'), JSON.stringify({ card: CARD, down: ['🔴 loja fora do ar'], up: '2 lojas' }));
-    const file = join(dir, 'card.json').replaceAll('\\', '/');
-    assert.deepEqual(await read(`Home: \`cat ${file}\``), { card: CARD, down: ['🔴 loja fora do ar'], up: '2 lojas' }, 'also after the last day of the mission');
-    for (const command of ['Home: `exit 3`', 'Home: `echo {}`', 'Home: `echo 0 vendas`']) assert.equal(await read(command), 'unread', command);
-    assert.equal(await read(''), undefined);
+    const file = join(dir, 'card.json'), canary = join(dir, 'home-canary.txt');
+    assert.deepEqual(await read([process.execPath, '-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', file]), { card: CARD, down: ['🔴 loja fora do ar'], up: '2 lojas' }, 'also after the last day of the mission');
+    for (const argv of [[process.execPath, '-e', 'process.exit(3)'], [process.execPath, '-e', 'console.log("{}")'], [process.execPath, '-e', 'console.log("0 vendas")']]) {
+      assert.equal(await read(argv), 'unread', argv.join(' '));
+    }
+    assert.equal(await read(undefined, `Home: \`node -e "require('fs').writeFileSync(${JSON.stringify(canary)}, 'pwned')"\``), 'unread');
+    assert.equal(existsSync(canary), false, 'mission.md Home strings must never execute');
+    assert.equal(await read(undefined), undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

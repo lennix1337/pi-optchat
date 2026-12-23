@@ -92,7 +92,7 @@ import { renderSelf, vaultNames } from './self.ts';
 import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
-import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
+import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readMissionCommand, readNumbers } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
 import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
@@ -616,8 +616,10 @@ export default function optchat(host: ExtensionAPI) {
       queued: () => hasOpenTask(profile.dir, Date.now()),
 
       radar: async () => {
-        const argv = own()?.config.heartbeatRadar, command = own() && readMission(profile.dir, Date.now())?.numbers;
-        const [text, numbers] = await Promise.all([argv && runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar), command ? readNumbers(command) : undefined]);
+        const current = own(), argv = current?.config.heartbeatRadar, mission = current && readMission(profile.dir, Date.now());
+        const numbersArgv = mission && (readMissionCommand(profile.dir, 'missionNumbers') ?? current.config.missionNumbers);
+        const [text, numbers] = await Promise.all([argv && runRadarFresh(argv, () => loadConfig(profile.dir).heartbeatRadar),
+          numbersArgv ? readNumbers(numbersArgv) : mission?.numbers ? readNumbers(mission.numbers) : undefined]);
         missionNumbers = numbers;
         if (text === undefined) return undefined;
         try { atomicWrite(join(profile.dir, 'radar.md'), `${text}\n`); } catch (error) { ctx.ui.notify(`Heartbeat could not save radar.md: ${errorText(error)}`, 'warning'); }

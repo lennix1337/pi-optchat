@@ -72,8 +72,8 @@ const deliver = (file: string) => writeFileSync(file, `${readFileSync(file, 'utf
 
 test('a project signal wakes the agent on the mission, and a result with no commit sends it to the next task', { timeout: 60_000 }, async t => {
   const w = await missionWake(t, {
-    mission: dir => { writeFileSync(join(dir, 'numbers.txt'), '0 sales, 13 carts\n'); return TASKS.replace('\n\n', `\nNumbers: \`cat '${join(dir, 'numbers.txt').replaceAll('\\', '/')}'\`\n\n`); },
-    config: () => ({ wakeTriage: { buildMinutes: 30 } }),
+    mission: dir => { writeFileSync(join(dir, 'numbers.txt'), '0 sales, 13 carts\n'); return TASKS; },
+    config: dir => ({ wakeTriage: { buildMinutes: 30 }, missionNumbers: [process.execPath, '-e', 'console.log(require("fs").readFileSync(process.argv[1],"utf8"))', join(dir, 'numbers.txt')] }),
     prepare: profile => writeFileSync(join(profile, 'heartbeat.json'), JSON.stringify({ wakes: [], checks: [], wakeLog: [], escalations: [{ project: 'global', line: 'synthetic signal' }], projectDigests: { 'global:stop': 'old' } })),
     said: (turn, file) => { if (turn === 2) deliver(file); } });
   await w.run();

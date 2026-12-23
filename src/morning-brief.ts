@@ -8,7 +8,7 @@ import { brasiliaTime } from './heartbeat.ts';
 import { brasiliaDayTime } from './quota-hold.ts';
 import { readWatch, stillWaiting } from './home-items.ts';
 import type { Entry } from './memory.ts';
-import { readMission, readNumbers } from './mission.ts';
+import { readMission, readMissionCommand, readNumbers } from './mission.ts';
 import { typedWords } from './operator-words.ts';
 import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { QUOTA_HEALTH_FILE } from './quota-health.ts';
@@ -67,7 +67,8 @@ function storyOf(chat: Chat, now: number): BriefFacts['story'] {
 
 /** Everything the brief may say, read at once from the mission, the chat and the profile's records. */
 export async function briefFacts(dir: string, now: number, chat: Chat = { root: [], isHidden: () => false }, approvals = 0): Promise<BriefFacts> {
-  const mission = readMission(dir, now), numbers = mission?.numbers && await readNumbers(mission.numbers);
+  const mission = readMission(dir, now), numbersArgv = mission && readMissionCommand(dir, 'missionNumbers');
+  const numbers = numbersArgv ? await readNumbers(numbersArgv) : mission?.numbers ? await readNumbers(mission.numbers) : undefined;
   const story = storyOf(chat, now), since = story.findLast(said => said.his)?.at;
   let items: Commitment[] = [];
   try { items = readCommitments(dir); } catch {   }

@@ -79,6 +79,12 @@ export function invalidPlan(value: unknown) {
 }
 export const heartbeatPlan = (config: { heartbeat?: HeartbeatPlan }) => config.heartbeat ?? DEFAULT_HEARTBEAT;
 
+/** Why a config.json command entry can't be used, or undefined if it can (absent means no command). */
+export function invalidCommand(name: string, value: unknown) {
+  return value === undefined || isStrings(value) && value.length > 0 && value[0]!.trim() !== ''
+    ? undefined : `${name} must be a command as a non-empty list of text, e.g. ["node", "script.mjs"].`;
+}
+
 /** Why a config.json `heartbeatRadar` entry can't be used, or undefined if it can (absent means no radar). */
 export function invalidRadar(value: unknown) {
   return value === undefined || isStrings(value) && value.length > 0 ? undefined : 'heartbeatRadar must be the radar command as a non-empty list of text, e.g. ["node", "radar.mjs"].';

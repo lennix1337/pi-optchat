@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { DEFAULT_HEARTBEAT, wakeTask } from '../src/heartbeat.ts';
 import { afterRetry, MORE_WAKE_RETRY, silentWake, wakeRetry } from '../src/heartbeat-report.ts';
 import { creditResults, hasOpenTask, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, parseMission, parseTasks, readMission, readNumbers } from '../src/mission.ts';
@@ -49,14 +49,17 @@ test('a wake the cheap check asked for says why, next to the mission', () => {
   assert.equal(wakeTask(text), 'resume the export he asked for', 'read back like any suggestion, so a refusal of it is remembered');
 });
 
-test('the Numbers command runs in the shell of the bash tool, not in the first bash of PATH', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'mission-bash-')), path = process.env.PATH;
-  if (process.platform === 'win32') copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), join(dir, 'bash.exe'));
-  else { writeFileSync(join(dir, 'bash'), '#!/bin/sh\necho another bash\n'); chmodSync(join(dir, 'bash'), 0o755); }
-  t.after(() => { process.env.PATH = path; });
-  process.env.PATH = `${dir}${delimiter}${path}`;
-  assert.equal(await readNumbers('n=13; echo "$n carts"'), '13 carts');
-  assert.match(await readNumbers('exit 3'), /^Numbers unavailable: /);
+test('readNumbers executes config.json argv arrays without a shell and refuses raw mission.md strings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mission-numbers-'));
+  const canary = join(dir, 'canary.txt');
+  try {
+    assert.equal(await readNumbers([process.execPath, '-e', 'console.log(process.argv[1])', '13 carts; echo pwned']), '13 carts; echo pwned');
+    assert.match(await readNumbers([process.execPath, '-e', 'process.exit(3)']), /^Numbers unavailable: /);
+    assert.match(await readNumbers([]), /^Numbers unavailable: /);
+    const legacy = await readNumbers(`node -e "require('fs').writeFileSync(${JSON.stringify(canary)}, 'pwned')"`);
+    assert.match(legacy, /^Numbers unavailable: .*config\.json/);
+    assert.equal(existsSync(canary), false, 'raw mission.md Numbers strings must never execute');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('only live grants of the mission folder are quoted, with his words', () => {
@@ -103,6 +106,7 @@ test('an old result line updated or shortened is not a delivery, a new one is', 
 test('every turn knows the mission and where an objective said in chat is written, and task edits keep the text the same', () => {
   const dir = profile(), text = missionNote(dir, NOW);
   assert.match(text, /Pay for the next invoice/); assert.ok(text.includes(missionFile(dir)));
+  assert.doesNotMatch(text, /Numbers:/, 'missionNote must not instruct the agent to write executable Numbers commands into mission.md');
   writeFileSync(missionFile(dir), FILE.replace('- [ ] Shorten', '- [x] Shorten'));
   assert.equal(missionNote(dir, NOW), text);
   assert.match(missionNote(mkdtempSync(join(tmpdir(), 'mission-')), NOW), /You have no mission.*states an objective/);

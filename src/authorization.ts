@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { callDelta, deltaText } from './diff-stat.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
 import { databaseDestructive, externalEffectsOf, productionWriteHost, scriptCommands, runsDeploy, segments, planSpawn, paidDelegationCode } from './effect-classifier.ts';
@@ -77,8 +78,12 @@ const riskClasses: [string, RegExp][] = [
 const paidTools = new Set(['subagent', 'spawn', 'tell']);
 /** Risk class of a call that touches the operator's autonomy contract; only the operator may approve it. */
 export const CONTRACT_CHANGE = 'autonomy contract change';
+/** Risk class of a call that adds or changes a mission command field; only the operator may approve it. */
+export const MISSION_COMMAND_CHANGE = 'mission command change';
 
-const namesContract = (input: unknown) => JSON.stringify(input ?? null).toLowerCase().includes('autonomy.json');
+const namesFile = (file: string) => (input: unknown) => JSON.stringify(input ?? null).toLowerCase().includes(file);
+const namesContract = namesFile('autonomy.json');
+const namesMission = namesFile('mission.md');
 
 type Target = (path: unknown, baseDir?: string) => boolean;
 const comparable = (path: string) => (process.platform === 'win32' ? path.replace(/^\/([a-z])\//i, '$1:/').toLowerCase() : path).replaceAll('\\', '/');
@@ -86,11 +91,12 @@ const comparable = (path: string) => (process.platform === 'win32' ? path.replac
 
 
 
-function liveTarget(dir: string | undefined): Target {
-  if (!dir) return namesContract;
+function liveFileTarget(file: string, dir: string | undefined): Target {
+  const matches = namesFile(file);
+  if (!dir) return matches;
   const folder = comparable(resolve(dir));
   return (path, baseDir) => {
-    if (!namesContract(path)) return false;
+    if (!matches(path)) return false;
     const word = typeof path === 'string' ? path.replace(/^['"]|['"]$/g, '').replace(/^~(?=[\\/]|$)/, homedir()) : undefined;
     const candidate = word?.replaceAll('\\', '/').replace(/^\/([a-z])\//i, '$1:/');
     if (!candidate || /[$%`]/.test(candidate)) return true;
@@ -102,6 +108,8 @@ function liveTarget(dir: string | undefined): Target {
     return comparable(resolve(dirname(candidate))) === folder;
   };
 }
+
+const liveTarget = (dir: string | undefined): Target => liveFileTarget('autonomy.json', dir);
 
 
 
@@ -144,9 +152,10 @@ const withoutHeredocBodies = (command: string) =>
   command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, match => match.slice(0, match.indexOf('\n')));
 const redirect = /\d*>>?\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g;
 
-function loopVariablesResolved(text: string) {
+function loopVariablesResolved(text: string, file: string) {
+  const matches = namesFile(file);
   for (const [, name, words] of text.matchAll(/\bfor\s+(\w+)\s+in\s+([^;\n]*)/g)) {
-    if (namesContract(words)) text = text.replace(new RegExp(`\\$\\{?${name}\\b\\}?`, 'g'), 'autonomy.json');
+    if (matches(words)) text = text.replace(new RegExp(`\\$\\{?${name}\\b\\}?`, 'g'), file);
   }
   return text;
 }
@@ -157,25 +166,28 @@ const substitution = /\$\(([^()`]*)\)|(?<!\\)`((?:\\.|[^`$()\\])*)`/g;
 
 
 
-function substitutionsResolved(text: string, target: Target) {
+function substitutionsResolved(text: string, file: string, target: Target) {
+  const matches = namesFile(file);
   const inner = [...text.matchAll(substitution)].map(match => match[1] ?? match[2]);
-  if (inner.some(command => shellWritesContract(command, target))) return undefined;
+  if (inner.some(command => shellWritesFile(command, file, target))) return undefined;
   for (const [, name, value] of text.matchAll(/\b(\w+)="?(\$\([^()`]*\)|(?<!\\)`(?:\\.|[^`$()\\])*`)/g)) {
-    if (namesContract(value)) text = text.replace(new RegExp(`\\$\\{?${name}\\b\\}?`, 'g'), 'autonomy.json');
+    if (matches(value)) text = text.replace(new RegExp(`\\$\\{?${name}\\b\\}?`, 'g'), file);
   }
   return text.replace(substitution, '""');
 }
 
 const copyCommand = /^(?:cp|Copy-Item|cpi)\s/i;
+const copyOrMoveCommand = /^(?:cp|mv|Copy-Item|Move-Item|cpi|mi)\s/i;
 
 
 
 
 
-function shellWritesContract(command: string, target: Target, cwd?: string) {
-  const raw = loopVariablesResolved(withoutHeredocBodies(command).replace(/\d*>&\d/g, ''));
-  if (!namesContract(raw)) return false;
-  const text = substitutionsResolved(raw, target);
+function shellWritesFile(command: string, file: string, target: Target, cwd?: string) {
+  const matches = namesFile(file);
+  const raw = loopVariablesResolved(withoutHeredocBodies(command).replace(/\d*>&\d/g, ''), file);
+  if (!matches(raw)) return false;
+  const text = substitutionsResolved(raw, file, target);
   if (text === undefined || /(?<!\\)`|\$\(/.test(text)) return true;
   return segments(text, cwd || '.', true).some(({ command: segment, dir }) => {
     const baseDir = cwd ? dir : undefined;
@@ -183,8 +195,89 @@ function shellWritesContract(command: string, target: Target, cwd?: string) {
     const rest = segment.replace(redirect, '').replace(/^(?:\w+=\S*\s+)*/, '').trim().replace(controlPrefix, '');
     if (copyCommand.test(rest)) return target(rest.split(/\s+/).filter(arg => !arg.startsWith('-')).at(-1), baseDir);
     if (loopHeader.test(rest) || (nodeInline.test(rest) && !fsWrite.test(rest))) return false;
-    return namesContract(rest) && !readOnlyCommand.test(rest);
+    return matches(rest) && !readOnlyCommand.test(rest);
   });
+}
+
+const shellWritesContract = (command: string, target: Target, cwd?: string) => shellWritesFile(command, 'autonomy.json', target, cwd);
+
+const MISSION_CMD_HEADER = /^(numbers|brief|home):[ \t]*(\S.*?)[ \t]*$/gmi;
+const MISSION_CMD_INLINE = /(?:^|[^a-z0-9_]|\\n)(?:numbers|brief|home)\s*:/i;
+
+function missionCommandsIn(text: string, headerOnly: boolean): Record<string, string> {
+  const scope = headerOnly ? (text.replaceAll('\r', '').split(/^## +/m)[0] ?? '') : text.replaceAll('\r', '');
+  const found: Record<string, string> = {};
+  for (const match of scope.matchAll(MISSION_CMD_HEADER)) {
+    const key = match[1]!.toLowerCase();
+    if (!(key in found)) found[key] = match[2]!.trim();
+  }
+  return found;
+}
+
+function existingMissionCommands(path: string, cwd: string | undefined, contractDir: string | undefined): Record<string, string> {
+  const expanded = path.replace(/^~(?=[\\/]|$)/, homedir());
+  const resolved = isAbsolute(expanded) || /^[a-z]:[\\/]/i.test(expanded) ? expanded
+    : cwd ? resolve(cwd, expanded) : contractDir ? join(contractDir, 'mission.md') : undefined;
+  if (!resolved || !existsSync(resolved)) return {};
+  try { return missionCommandsIn(readFileSync(resolved, 'utf8'), true); } catch { return {}; }
+}
+
+const commandsAddedOrChanged = (before: Record<string, string>, after: Record<string, string>) =>
+  Object.entries(after).some(([key, value]) => before[key] !== value);
+
+function shellWritesMissionCommand(command: string, target: Target, cwd?: string) {
+  if (!shellWritesFile(command, 'mission.md', target, cwd)) return false;
+  if (MISSION_CMD_INLINE.test(command)) return true;
+  return segments(withoutHeredocBodies(command), cwd || '.', true).some(({ command: segment, dir }) => {
+    const rest = segment.replace(redirect, '').replace(/^(?:\w+=\S*\s+)*/, '').trim().replace(controlPrefix, '');
+    return copyOrMoveCommand.test(rest) && target(rest.split(/\s+/).filter(arg => !arg.startsWith('-')).at(-1), cwd ? dir : undefined);
+  });
+}
+
+function codemodeWritesMissionCommand(code: string, target: Target, cwd?: string) {
+  if (!namesMission(code)) return false;
+  const editChunks = code.split(/\btools\.(?:edit|write)\s*\(/).slice(1);
+  for (const chunk of editChunks) {
+    const p = /^\s*\{[\s\S]*?\bpath\s*:\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/.exec(chunk);
+    if ((!p || target(p[2], cwd)) && MISSION_CMD_INLINE.test(code)) return true;
+  }
+  const shells = code.match(/\btools\.(?:bash|shell_start)\s*\(/g)?.length ?? 0;
+  if (!shells) return false;
+  const commands = scriptCommands(code);
+  return (commands.length < shells && MISSION_CMD_INLINE.test(code))
+    || commands.some(command => shellWritesMissionCommand(command, target, cwd));
+}
+
+/**
+ * A call that adds or changes a mission command field (`Numbers:`, `Brief:`, `Home:`) in `mission.md`;
+ * normal edits to `Goal:`, `Until:`, `## Tasks`, and `## Results` are allowed.
+ */
+export function touchesMissionCommand({ tool, input, cwd }: { tool: string; input: unknown; cwd?: string }, contractDir?: string): boolean {
+  if (reads.has(tool) || prose.has(tool) || diagnostic({ session: '', cwd: '', tool, input })) return false;
+  const target = liveFileTarget('mission.md', contractDir);
+  if (tool === 'write') {
+    if (!record(input) || typeof input.path !== 'string' || !target(input.path, cwd)) return false;
+    if (typeof input.content !== 'string') return true;
+    return commandsAddedOrChanged(existingMissionCommands(input.path, cwd, contractDir), missionCommandsIn(input.content, true));
+  }
+  if (tool === 'edit') {
+    if (!record(input) || typeof input.path !== 'string' || !target(input.path, cwd)) return false;
+    const edits = Array.isArray(input.edits) ? input.edits
+      : typeof input.newText === 'string' ? [{ oldText: input.oldText, newText: input.newText }] : undefined;
+    if (!edits) return true;
+    return edits.some(entry => {
+      if (!record(entry) || typeof entry.newText !== 'string') return true;
+      const before = typeof entry.oldText === 'string' ? missionCommandsIn(entry.oldText, false) : {};
+      return commandsAddedOrChanged(before, missionCommandsIn(entry.newText, false));
+    });
+  }
+  if ((tool === 'bash' || tool === 'shell_start') && record(input) && typeof input.command === 'string') {
+    return shellWritesMissionCommand(input.command, target, cwd);
+  }
+  if (tool === 'codemode' && record(input) && typeof input.code === 'string') {
+    return codemodeWritesMissionCommand(input.code, target, cwd);
+  }
+  return false;
 }
 
 /**
@@ -218,9 +311,10 @@ function recursiveDelete(command: string) {
 }
 
 
-function riskClass({ tool, input }: Invocation, contractDir?: string) {
+function riskClass({ tool, input, cwd }: Invocation, contractDir?: string) {
 
-  if (touchesContract({ tool, input }, contractDir)) return CONTRACT_CHANGE;
+  if (touchesContract({ tool, input, cwd }, contractDir)) return CONTRACT_CHANGE;
+  if (touchesMissionCommand({ tool, input, cwd }, contractDir)) return MISSION_COMMAND_CHANGE;
   if (tool === 'spawn' && planSpawn(input)) return undefined;
   if (tool === 'tell' && record(input) && typeof input.id === 'string' && typeof input.message === 'string') return undefined;
   if (tool === 'codemode' && record(input) && typeof input.code === 'string' && paidDelegationCode(input.code)) return 'paid model call';
@@ -271,7 +365,7 @@ export function describeInvocation({ tool, input, cwd }: Invocation) {
 const REASONS: Record<string, string> = {
   push: 'publica commits no remoto', publish: 'publica um pacote ou mescla um PR', 'global install': 'instala algo na máquina inteira', discard: 'descarta trabalho que não volta',
   'paid model call': 'gasta cota ou dinheiro com modelos', 'recursive delete': 'apaga uma árvore de arquivos', 'production write': 'escreve em produção', 'database destructive': 'altera ou apaga dados de um banco',
-  'third-party message': 'manda mensagem para outra pessoa', 'merge bypassing CI': 'mescla sem esperar o CI', deploy: 'faz deploy em produção', 'consent click': 'dá consentimento em uma página', [CONTRACT_CHANGE]: 'muda o contrato de autonomia',
+  'third-party message': 'manda mensagem para outra pessoa', 'merge bypassing CI': 'mescla sem esperar o CI', deploy: 'faz deploy em produção', 'consent click': 'dá consentimento em uma página', [CONTRACT_CHANGE]: 'muda o contrato de autonomia', [MISSION_COMMAND_CHANGE]: 'muda um comando em mission.md',
 };
 const reasonOf = (tool: string, kind?: string) => (kind && REASONS[kind]) || `a chamada de ${tool} exige aprovação`;
 
