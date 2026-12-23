@@ -95,6 +95,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const body = await readBody(req);
     shape(body, { key: v => typeof v === 'string' && /^[\w-]{8,64}$/.test(v), action: oneOf(...SCREEN_ACTIONS), id: v => typeof v === 'string' && COMMITMENT_ID.test(v), text: v => typeof v === 'string' && v.length <= 2_000 });
     const { key, ...tap } = body as ScreenTap & { key: string };
+    if (tap.action === 'responder' && !tap.text.trim()) throw new BadRequest();
     send(res, 200, { outcome: slack.relay.enqueue({ delivery: `tela:${key}`, sender: 'tela', channel: HOME_CHANNEL, ts: `${Math.floor(Date.now() / 1000)}.000000`, text: screenLine(tap) }) }); return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/slack/send') {

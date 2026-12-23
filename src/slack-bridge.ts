@@ -529,13 +529,13 @@ export class SlackBridge {
         }
         const tap = m.channel === 'home' ? screenTap(m.text) : undefined;
         if (tap) {
-          const item = operatorActs(owner.dir, tap, this.options.now());
+          const { item, changed } = operatorActs(owner.dir, tap, this.options.now());
           this.refreshHome();
-          if (!item || tap.action === 'retirar' || tap.action === 'voltar') {
+          if (!item || tap.action === 'retirar' || tap.action === 'voltar' || (tap.action === 'feito' && !changed)) {
             atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
             continue;
           }
-          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
+          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
         }
         const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
         if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {

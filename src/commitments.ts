@@ -66,7 +66,6 @@ export const STALE_MS = 24 * 3_600_000;
 const CONTEXT_MAX = 3_200;
 const CONTEXT_TEXT = 80;
 const CONTEXT_NEXT = 120;
-const REMOVED_SHOWN = 5;
 export const MAX_CHOICES = 4;
 export const CHOICE_MAX = 40;
 const MAX_LINKED = 5;
@@ -271,18 +270,18 @@ export function updateCommitment(dir: string, input: UpdateInput, now = Date.now
 
 /**
  * Applies what the operator did on the Pendências screen. It is his own act, so no proof is asked. An answer gives the item to OptChat;
- * on an item already closed it changes nothing. Undefined when there is no such item.
+ * a tap from an outdated page changes nothing, and "voltar" reopens only what he closed there.
  */
-export function operatorActs(dir: string, { action, id, text }: ScreenTap, now = Date.now()): Commitment | undefined {
+export function operatorActs(dir: string, { action, id, text }: ScreenTap, now = Date.now()): { item?: Commitment; changed: boolean } {
   const items = readCommitments(dir), old = items.find(c => c.id === id);
-  if (!old || closed(old.status) !== (action === 'voltar')) return old;
+  if (!old || (action === 'voltar' ? !closed(old.status) || !old.before : closed(old.status))) return { item: old, changed: false };
   const at = iso(now), said = text ? `: "${text}"` : '', { before, evidence, ...rest } = old;
   const close = (status: 'done' | 'dropped', word: string): Commitment => ({ ...rest, updatedAt: at, progressAt: at, status, before: { status: old.status, progressAt: old.progressAt }, evidence: clip(`operador, na tela: ${word}${said}`) });
   const item: Commitment = action === 'feito' ? close('done', 'já fiz') : action === 'retirar' ? close('dropped', 'retirada')
-    : action === 'voltar' ? { ...rest, updatedAt: at, progressAt: before?.progressAt ?? at, status: before?.status ?? 'open' }
+    : action === 'voltar' ? { ...rest, updatedAt: at, progressAt: at, status: 'open', ...before }
       : { ...old, owner: 'optchat', status: 'open', updatedAt: at, progressAt: at, notes: [...old.notes, { at, text: clip(`ele respondeu na tela${said}`, 240) }].slice(-MAX_NOTES) };
   write(dir, items.map(c => c.id === id ? item : c), now);
-  return item;
+  return { item, changed: true };
 }
 
 /** Record a completed probe against the current item, without overwriting intervening edits. */
@@ -385,7 +384,9 @@ function contextLine(c: Commitment, now: number): string {
 /** The block every turn reads; empty when nothing is open. Every item gets its line first, then the ones due within a day get their next step while there is room. Times in Brasília (UTC-3). */
 export function commitmentsContext(items: readonly Commitment[], now = Date.now(), issueHint: (c: Commitment) => string | undefined = () => undefined): string {
   const open = openCommitments(items, now);
-  if (!open.length) return '';
+  const removed = items.filter(c => c.status === 'dropped' && c.before && now - Date.parse(c.updatedAt) < STALE_MS);
+  const gone = removed.length ? `He removed these on his screen in the last 24 h; do not add them again: ${removed.map(c => `${c.id} ${clip(c.evidence?.includes(': "') ? `${clip(c.text, CONTEXT_TEXT)} (${c.evidence})` : c.text, CONTEXT_TEXT * 2)}`).join('; ')}` : '';
+  if (!open.length) return gone;
   const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; details: action list):`];
   let ruled = false, room = CONTEXT_MAX - lines[0]!.length;
   for (const [index, c] of open.entries()) {
@@ -401,8 +402,7 @@ export function commitmentsContext(items: readonly Commitment[], now = Date.now(
     if (!next || next.length > room) continue;
     lines[index + 1] += next; room -= next.length;
   }
-  const removed = items.filter(c => c.status === 'dropped' && c.before && now - Date.parse(c.updatedAt) < STALE_MS).slice(-REMOVED_SHOWN);
-  if (removed.length) lines.push(`He removed these on his screen in the last 24 h; do not add them again: ${removed.map(c => `${c.id} ${clip(c.evidence?.includes(': "') ? `${clip(c.text, CONTEXT_TEXT)} (${c.evidence})` : c.text, CONTEXT_TEXT * 2)}`).join('; ')}`);
+  if (gone) lines.push(gone);
   return lines.join('\n');
 }
 
