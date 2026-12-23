@@ -1,20 +1,21 @@
 import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { HttpError } from '../src/assistant-client.ts';
 import { RELOAD_RESUME } from '../src/self-reload.ts';
 import type { HomeWork } from '../src/home-items.ts';
 import { plainStep, readOrders } from '../src/orders.ts';
+import type { RunInfo } from '../src/runs.ts';
 import { registerSlackBridge, SlackBridge } from '../src/slack-bridge.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
 import { readSlackCursor, SLACK_CURSOR } from '../src/slack-cursor.ts';
-import { hookedPi, tempDir } from './support.ts';
+import { hookedPi, tempDir, writeAreas } from './support.ts';
 
 const ORDER_TS = '1793000000.000100', THREAD_TS = '1793000000.000050';
 const TESTS = 'fe3ca5df-5507-42ca-a2e1-0dcb7ac99251', BUILD = '0b7d2c11-5507-42ca-a2e1-0dcb7ac99251', LOGO = '2c2c2c2c-5507-42ca-a2e1-0dcb7ac99251';
-const MIN = 60_000, IDLE: HomeWork = { prs: [], commitments: [], jobs: [], workers: [] };
+const MIN = 60_000, IDLE: HomeWork = { prs: [], commitments: [], workers: [] };
 const report = (id: string, body: string) => `[${id}] ${body}\n\nFull chat: zoom("${id}")`;
 type Post = { text: string; threadTs: string | null; channel?: string; broadcast?: true };
 type Inbox = { seq: number; ts: string; thread: string | null; text: string; channel: string; channelName?: string };
@@ -39,7 +40,7 @@ function session(dir: string, extra: Record<string, unknown> = {}, channels = ['
       return { parts: 1, ts: `1793000001.00${1000 + posts.length}`, channel: post.channel ? 'C0TEST' : 'D0TEST' };
     }, ...extra,
   });
-  const say = async (text: string, thread: string | null = null, ts = `1793000000.0${2000 + seq}`, files?: unknown[]) => { inbox.push({ seq: ++seq, ts, thread, text, channel: 'D0TEST', ...(files ? { files } : {}) } as Inbox); await bridge.poll(); };
+  const say = async (text: string, thread: string | null = null, ts = `1793000000.0${2000 + seq}`, files?: unknown[], channelName?: string) => { inbox.push({ seq: ++seq, ts, thread, text, channel: channelName ? 'C0TEST' : 'D0TEST', ...(channelName ? { channelName } : {}), ...(files ? { files } : {}) } as Inbox); await bridge.poll(); };
   return { bridge, posts, edits, reacts, received, say, advance: (ms: number) => { now += ms; }, refuse: (when: () => boolean) => { refused = when; },
     dm: () => posts.filter(p => !p.channel),
     order: async (text: string, thread: string | null = null, ts = ORDER_TS) => {
@@ -54,6 +55,7 @@ function session(dir: string, extra: Record<string, unknown> = {}, channels = ['
     bundle: (...texts: string[]) => { const text = texts.join('\n\n'); bridge.reportedJobs(text, texts.map(text => ({ text, runIds: /^\[(\w{8})\] (?!Message)/.exec(text)?.slice(1) }))); bridge.runStarted(true); bridge.sawReportNotice(text); },
     startAndWaitAMinute: async () => { now += MIN; bridge.start(); await new Promise(setImmediate); now += MIN; await bridge.poll(); await bridge.poll(); await new Promise(setImmediate); } };
 }
+const until = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise(setImmediate); };
 const folder = (t: TestContext) => { const { dir, close } = tempDir('orders-'); t.after(close); return dir; };
 
 test('a job that ends after Pi restarted still answers in the thread of its order, and shows in the conversation', async t => {
@@ -98,7 +100,7 @@ test('a job end answered with slack_send, or that is only an alert, adds no line
   assert.deepEqual(f.dm().map(p => p.text), ['Rodando.', 'Testes verdes.']);
 });
 
-test('shell ends leave the DM: a titled or failed one goes to its order’s thread while that order runs, the rest to #wakes', async t => {
+test('shell ends leave the DM: a titled or failed one goes to its order’s thread while that order runs, the rest is not posted', async t => {
   const f = session(folder(t));
   await f.order('publica o site');
   f.shell(TESTS); f.shell(BUILD, { label: 'build do site' });
@@ -115,32 +117,61 @@ test('shell ends leave the DM: a titled or failed one goes to its order’s thre
     { text: 'Trocado.', threadTs: THREAD_TS, broadcast: true },
     { text: 'No ar.', threadTs: null },
   ]);
-  assert.equal(f.posts.filter(p => p.channel === 'wakes').length, 3);
-
-  const without = session(folder(t), {}, []);
-  without.end(shellEnd(TESTS));
-  await new Promise(setImmediate);
-  assert.deepEqual(without.posts, [], 'no #wakes: a shell nobody ordered stays out of the DM');
+  assert.equal(f.posts.length, 4, 'a shell nobody ordered shows nowhere');
 });
 
-test('what an agent says stays visible: in the thread of its order under one summary line, else in #wakes, else in the DM', async t => {
-  const f = session(folder(t));
-  await f.order('revisa o texto', THREAD_TS);
-  f.agent('3b809131');
-  await f.bridge.runEnded(says('Passei para um agente.'));
-  f.end('[3b809131] Message from subagent (still running): faltam duas páginas');
-  f.agentEnd('3b809131', 'Texto revisado.\n\n- 3 trechos trocados');
-  f.end(report('4c91a242', 'Nada a ver com o pedido.'));
-  await new Promise(setImmediate);
-  assert.deepEqual(f.posts.slice(1), [
-    { text: '🤖 *Recado do agente:* faltam duas páginas', threadTs: THREAD_TS },
-    { text: '🤖 *O agente terminou:* Texto revisado.\n\n- 3 trechos trocados', threadTs: THREAD_TS },
-    { text: '🤖 *O agente terminou:* Nada a ver com o pedido.', threadTs: null, channel: 'wakes' },
+test('a job is one thread in the channel of its area: each word once, in order, under the face of who wrote it, and his reply there reaches Jarvis with the job', async t => {
+  const dir = folder(t), f = session(dir, {}, ['wakes', 'harness']), run = { id: '3b809131', kind: 'code', project: 'harness', model: 'openai-codex-account-2/gpt-6.2-sol', state: 'running' } as RunInfo;
+  writeAreas(dir);
+  mkdirSync(join(dir, 'crew', 'ajudante'));
+  writeFileSync(join(dir, 'crew', 'ajudante', 'charter.md'), '---\nname: Ajudante\nicon: :robot_face:\n---\n');
+  const lone = { id: '4c91a242', model: 'fixture/x', state: 'completed' } as RunInfo;
+  f.bridge.say(run, 'order', 'Corrige o filtro.\nAceite: teste verde.');
+  f.bridge.say(lone, 'report', 'Nada a ver com o harness.');
+  f.bridge.say(run, 'note', 'Posso trocar o parser?');
+  f.bridge.say(run, 'tell', 'Pode, <!channel> não.\n\n**Detalhes:**\n- só no Bash');
+  f.bridge.say({ ...run, state: 'completed' }, 'report', 'Feito.\n\nDetalhes:\nrc=0');
+  f.bridge.say(run, 'tell', 'Falta o Windows.');
+  f.bridge.say({ ...run, state: 'failed' }, 'report', 'Task error: 529 overloaded');
+  await until(() => f.posts.length === 7);
+  const at = (text: string, threadTs: string | null, name?: string) => ({ text, threadTs, channel: 'harness', ...(name ? { persona: { name } } : {}) }), thread = '1793000001.001001';
+  assert.deepEqual(f.posts, [
+    at('*Forja* · código · gpt-6.2-sol\nCorrige o filtro.\nAceite: teste verde.', null),
+    { text: 'Nada a ver com o harness.', threadTs: null, channel: 'wakes', persona: { name: 'Ajudante', icon: ':robot_face:' } },
+    at('Posso trocar o parser?', thread, 'Forja'),
+    at('Pode, &lt;!channel&gt; não.\n_… o resto ficou com Forja_', thread),
+    at('Feito.\n_… o resto ficou com o Jarvis_', thread, 'Forja'),
+    at('Falta o Windows.', thread),
+    at('Parei com erro: 529 overloaded', thread, 'Forja'),
   ]);
-  const without = session(folder(t), {}, []);
-  without.end(report('4c91a242', 'Relatório.'));
-  await new Promise(setImmediate);
-  assert.deepEqual(without.posts, [{ text: '🤖 *O agente terminou:* Relatório.', threadTs: null }]);
+  await until(() => f.reacts.length === 10);
+  assert.deepEqual(f.reacts.slice(2), ['-white_check_mark', '-x', '+white_check_mark', '-x', '-white_check_mark', '-x', '-white_check_mark', '+x']);
+
+  await f.say('para tudo e me explica', thread);
+  assert.match(f.received.at(-1)!, /para tudo e me explica[\s\S]*Esta thread é o trabalho \[3b809131\]/);
+});
+
+test('what he writes in the thread of a job is answered there, also while another order runs or when a worker speaks in the middle', async t => {
+  const f = session(folder(t), {}, ['harness']), A = '1793000000.000300', B = '1793000000.000400';
+  const asks = async (text: string, thread: string) => { await f.say(text, thread, undefined, undefined, 'harness'); f.bridge.runStarted(true); f.bridge.sawUserMessage(f.received.at(-1)!); };
+  await f.order('escreve o relatório');
+  await asks('para o A', A);
+  await f.bridge.report('Parei o A.');
+  await f.bridge.runEnded(says('Relatório pronto.'));
+  await asks('explica o A', A); await asks('e o B?', B);
+  await f.bridge.report('B vai bem.', 'harness', 'b');
+  await f.bridge.runEnded(says('A corrige o filtro.'));
+  await asks('como vai o B?', B);
+  f.agentEnd('4c91a242', 'Feito.');
+  await f.bridge.runEnded(says('Acabou agora.'));
+  assert.deepEqual(f.posts.map(p => [p.channel, p.threadTs, p.text]), [['harness', A, 'Parei o A.'], [undefined, null, 'Relatório pronto.'], ['harness', B, 'B vai bem.'], ['harness', A, 'A corrige o filtro.'], ['harness', B, 'Acabou agora.']]);
+});
+
+test('two topics that open at the same time keep a thread each', async t => {
+  const f = session(folder(t), {}, ['harness']);
+  await Promise.all([f.bridge.post('A', 'harness', 'pr:a#1'), f.bridge.post('B', 'harness', 'pr:b#2')]);
+  await f.bridge.post('A de novo', 'harness', 'pr:a#1'); await f.bridge.post('B de novo', 'harness', 'pr:b#2');
+  assert.deepEqual(f.posts.map(p => p.threadTs), [null, null, '1793000001.001001', '1793000001.001002']);
 });
 
 test('ends that arrive in one message are read one by one', async t => {
@@ -168,10 +199,10 @@ test('two messages about one job in the same bundle: only its end counts as the 
   await f.bridge.runEnded(says('Passei para um agente.'));
   f.end('[3b809131] Watcher: no activity for 12 min (haiku). It may be stuck: tell it what to do, or stop it.');
   await f.bridge.runEnded(says(''));
-  assert.match(f.dm().at(-1)!.text, /^🤖 \*Recado do agente:\* no activity/, 'news about an agent is not its end');
+  assert.deepEqual(f.dm().map(p => p.text), ['Passei para um agente.'], 'news about an agent is not its end');
   f.bundle('[3b809131] Message from subagent (still running): faltam duas páginas', report('3b809131', 'Texto revisado.'));
   await f.bridge.runEnded(says(''));
-  assert.deepEqual(f.dm().slice(2).map(p => p.text), ['🤖 *Recado do agente:* faltam duas páginas', '🤖 *O agente terminou:* Texto revisado.', '🤖 *O agente* terminou (pedido: “revisa o texto”)']);
+  assert.deepEqual(f.dm().slice(1).map(p => p.text), ['🤖 *O agente* terminou (pedido: “revisa o texto”)']);
 });
 
 test('an end that lands in the run of another order is told on its own, in the thread of its order', async t => {
@@ -238,6 +269,7 @@ test('a reply that was ready when a notice landed goes out, whatever the notice 
   assert.deepEqual(await run(REPORT_TYPE, shellEnd(TESTS), ''), ['São 12 caixas no estoque.']);
   assert.deepEqual(await run(REPORT_TYPE, shellEnd(TESTS), 'Ok, sem novidade nesse shell.'), ['São 12 caixas no estoque.', 'Ok, sem novidade nesse shell.']);
   assert.deepEqual(await run('gitwatch', '[gitwatch] acme/loja #7 MERGED', 'O PR entrou.'), ['São 12 caixas no estoque.', 'O PR entrou.']);
+  assert.deepEqual(await run(REPORT_TYPE, '[OptChat heartbeat] This wake is about to end without delivering a change.', 'Mesclei a #8.'), ['São 12 caixas no estoque.', 'Mesclei a #8.'], 'his order landed inside a wake');
   assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', 'São 11 caixas.'), ['São 11 caixas.'], 'a check rewrites the reply on purpose');
   assert.deepEqual(await run(REPORT_TYPE, '[OptChat claim check] Verifique "12 caixas".', ''), ['São 12 caixas no estoque.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'], 'and one that ends in silence leaves it standing, marked as unchecked');
   bridge.stop();
@@ -779,6 +811,28 @@ test('a checked answer that already went out is not sent again to the order that
   f.bridge.sawUserMessage(f.received.at(-1)!);
   await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('São 11 caixas.'), ...says('', 'aborted')]);
   assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta (aborted): sem detalhes', threadTs: null }]);
+});
+
+test('a reply he got before its check is never repeated, and one Slack refused still reaches him once', async t => {
+  for (const [refused, second, expected] of [
+    [false, '', 'São 12 caixas.'], [false, '[nada]', 'São 12 caixas.'], [false, 'O frete também mudou.', 'São 12 caixas.|O frete também mudou.'],
+    [true, 'São 11 caixas.', 'São 11 caixas.'], [true, '', 'São 12 caixas.\n\n⚠️ Parei no meio, sem terminar de conferir esta resposta.'],
+  ] as const) {
+    const f = session(folder(t)); let down: boolean = refused; f.refuse(() => down);
+    await f.order('confere o estoque');
+    f.bridge.assistantSaid(says('São 12 caixas.')[0]!);
+    assert.equal(await f.bridge.deliverReady('machine'), !refused);
+    down = false; f.bridge.sawReportNotice(CHECK);
+    if (second) f.bridge.assistantSaid(says(second)[0]!);
+    await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says(second)]);
+    assert.equal(f.dm().map(p => p.text).join('|'), expected);
+  }
+  const f = session(folder(t));
+  await f.order('confere o estoque');
+  f.bridge.assistantSaid(says('São 12 caixas.')[0]!); await f.bridge.deliverReady('machine'); f.bridge.sawReportNotice(CHECK);
+  await f.say('e o frete?', null, '1793000000.000200'); f.bridge.sawUserMessage(f.received.at(-1)!);
+  await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('', 'aborted')]);
+  assert.match(f.dm().map(p => p.text).join('|'), /^São 12 caixas\.\|⚠️ A execução parou sem resposta \(aborted\)[^|]*$/, 'he wrote while it was checked, and that run was stopped');
 });
 
 test('a report that reaches the chat twice is told once', async t => {

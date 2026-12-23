@@ -10,17 +10,34 @@ import { plainToolResult } from './support.ts';
 const temp = () => mkdtempSync(join(tmpdir(), 'commitments-'));
 const T0 = Date.parse('2026-10-30T21:00:00Z');
 
-test('a commitment is added, shown in the turn block with age and deadline in UTC-3, and closed only with evidence', () => {
+test('a commitment is added, shown in the turn block with its deadline in UTC-3, and closed only with evidence', () => {
   const dir = temp();
   try {
     const c = addCommitment(dir, { text: 'Merge PR #31 after CI', source: '91900', next: 'wait CI', dueInMinutes: 90 }, T0);
     assert.match(c.id, /^c_[0-9a-f]{6}$/);
     const block = commitmentsContext(readCommitments(dir), T0 + 30 * 60_000);
     assert.match(block, /Open commitments \(1/);
-    assert.match(block, new RegExp(`${c.id} \\[optchat · open · 30m old, due 19:30 \\(in 1h\\)\\] Merge PR #31 after CI — next: wait CI`));
+    assert.match(block, new RegExp(`${c.id} \\[open, due 19:30 \\(in 1h\\)\\] Merge PR #31 after CI — next: wait CI`));
     assert.throws(() => updateCommitment(dir, { id: c.id, status: 'done' }, T0), /PR or commit link/);
     updateCommitment(dir, { id: c.id, status: 'done', evidence: 'gh pr view 31: MERGED https://github.com/o/r/pull/31' }, T0 + 60_000);
     assert.equal(commitmentsContext(readCommitments(dir), T0 + 120_000), '', 'nothing open, nothing in the prompt');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the turn block has room for every open item: far ones as a dated title, near ones with the next step, the 24h rule once', () => {
+  const dir = temp();
+  try {
+    const long = 'x'.repeat(390), day = 24 * 60;
+    for (let i = 0; i < 16; i++) addCommitment(dir, { text: `far ${i} ${long}`, source: '1', next: long, dueInMinutes: (i + 5) * day }, T0);
+    for (let i = 0; i < 8; i++) addCommitment(dir, { text: `ask ${i}`, source: '1', next: long, owner: 'operator' }, T0);
+    const late = [0, 1].map(i => addCommitment(dir, { text: `late ${i}`, source: '1', next: 'rerun', dueInMinutes: 60 }, T0));
+    const block = commitmentsContext(readCommitments(dir), T0 + 2 * day * 60_000);
+    for (const c of readCommitments(dir)) assert.ok(block.includes(c.id), c.text.slice(0, 8));
+    assert.match(block, /\[open, due 2026-11-04\] far 0 x+…/);
+    for (const c of late) assert.match(block, new RegExp(`${c.id} \\[open, due 19:00\\] late \\d · overdue 24h.* — next: rerun`));
+    assert.equal(block.split('close it with evidence, narrow it').length, 2);
+    const allDue = commitmentsContext(readCommitments(dir).slice(0, 24).map(c => c.due ? { ...c, due: new Date(T0 + 60 * 60_000).toISOString() } : c), T0);
+    for (const c of readCommitments(dir).slice(16, 24)) assert.ok(allDue.includes(c.id), 'a day full of deadlines does not push out what waits for him');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -210,7 +227,7 @@ test('choices: a waiting item carries the answers the Home offers; an empty list
   try {
     const item = addCommitment(dir, { text: 'Confirmar o DM', source: '1', owner: 'operator', next: 'diga se chegou', choices: ['chegou', 'não chegou', 'chegou'] });
     assert.deepEqual(item.choices, ['chegou', 'não chegou'], 'duplicates folded');
-    assert.deepEqual(waitingItems(readCommitments(dir), Date.now()), [{ text: 'Confirmar o DM', ask: 'diga se chegou', choices: ['chegou', 'não chegou'] }]);
+    assert.deepEqual(waitingItems(readCommitments(dir), Date.now()), [{ text: 'Confirmar o DM', since: Date.parse(item.createdAt), ask: 'diga se chegou', choices: ['chegou', 'não chegou'] }]);
     assert.equal(updateCommitment(dir, { id: item.id, progress: 'x' }).choices?.length, 2, 'kept when not named');
     assert.equal(updateCommitment(dir, { id: item.id, choices: [] }).choices, undefined, 'cleared');
     assert.throws(() => updateCommitment(dir, { id: item.id, choices: ['a', 'b', 'c', 'd', 'e'] }), /At most 4/);

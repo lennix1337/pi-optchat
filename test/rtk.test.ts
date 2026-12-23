@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compactCommand, isEmptyGrepMiss, type RewriteRunner } from '../src/rtk.ts';
-import { longCommandReason } from '../src/long-commands.ts';
 
 const runner = (code: number | null, stdout: string): RewriteRunner => async () => ({ code, stdout });
 
@@ -30,11 +29,6 @@ test('rewrites that drop paths or file names are refused', async () => {
   assert.equal(await compactCommand('git show HEAD:src/a.ts', false, runner(0, 'rtk git show HEAD:src/a.ts')), 'git show HEAD:src/a.ts');
   assert.equal(await compactCommand('git show main~2:a.ts', false, runner(0, 'rtk git show main~2:a.ts')), 'git show main~2:a.ts');
   assert.equal(await compactCommand('git show HEAD --stat', false, runner(0, 'rtk git show HEAD --stat')), 'rtk git show HEAD --stat');
-});
-
-test('the long-command mover still recognizes a build behind rtk', () => {
-  assert.equal(longCommandReason('rtk cargo test'), longCommandReason('cargo test'));
-  assert.ok(longCommandReason('rtk cargo test'));
 });
 
 test('grep that matched nothing is an empty answer, not an error', () => {

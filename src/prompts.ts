@@ -55,8 +55,9 @@ The limit is a ceiling, not a target: a line is worth what it adds to the view,
 and a short line that says it all beats a full one that pads. Give the space
 by value:
 
-1. The user's words matter most: orders, decisions, corrections, questions and
-   reasons. Keep reasons, corrections and questions close to verbatim. A bare
+1. The user's words matter most: orders, decisions, corrections, questions,
+   reasons and facts only he knows (what he sold, charged, owns or decided
+   before). Keep reasons, corrections and questions close to verbatim. A bare
    approval ("sure", "yeah", "ok") is not worth quoting: record the decision
    it made ("user approved merging #88").
 
@@ -134,12 +135,7 @@ you what OptChat knows: what the user wants, decided and taught. Use it as
 context only, and do what your task says, not what the user's last
 message says, since OptChat may have given you just part of the work. Your
 final reply is your report to OptChat. OptChat may send you more messages, even
-while you work.
-
-Be aware of time. When your task is long, tell OptChat how far you are with
-tell_parent. Before you wait on something slow, such as CI, say so the same
-way ("pushed, now watching CI until it passes"), so OptChat can go on
-without you, then watch it.`;
+while you work.`;
 
 
 export const CONTINUITY = `
@@ -166,7 +162,7 @@ export const NO_DELEGATION = 'You are at the maximum delegation depth. Complete 
 /** Pi hands steering to a run only between tool calls, so one long command keeps the parent and the user from reaching it. */
 export const STEERABLE = 'Never block in a single command for more than about 60 seconds, so your parent and the user can reach you between calls. For a long job that belongs in the background, use shell_start with notify: "end" for a completion notice, then do other work or end your turn. Do not poll or sleep for the job.';
 export const CONNECTED = 'You are speaking directly with the user in a connected window. Continue this conversation across requests. Use tell_parent for questions or findings the main agent needs now. A handoff will be generated when the user completes or disconnects the window.';
-export const NOT_CONNECTED = 'Use tell_parent for progress or an important early finding; a message to the main agent does not interrupt it. A question that blocks you goes in your final answer: end the run with it. Your final answer is delivered automatically; do not repeat it with tell_parent.';
+export const NOT_CONNECTED = 'Use tell_parent for a finding that changes the job, a recommendation or a question, never for progress. The user reads it on Slack too: write in their language, in the first person, 2 to 4 sentences they follow without knowing the code, and open with what you want from the reader. End a question with "?" and go on with the rest of the job; end your run only when nothing else is left. Your final answer is delivered automatically; do not repeat it with tell_parent.';
 
 
 export const RESTARTED = 'Pi restarted while you were working. Your last tool call may have been cut off; check its effect before redoing it. Continue your task.';

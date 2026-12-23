@@ -48,7 +48,6 @@ Fixed in this change: SM-F1 … SM-F5 (all P2). No P1 was found. Everything else
 | 32 | Compactor retry and cache priming (`createCompressor`, `primeFirst`) | attempt → retry → done; cold → priming → warm | counters + map | same | P3 |
 | 33 | Pending input journal (`Inbox`) | recorded → claimed → acknowledged / returned | sets + file | same | none |
 | 34 | Catch-up windows (`CatchupWindows`) | none → cursor → spans | validated file | same | none |
-| 35 | Heartbeat queue (`heartbeat-queue.md`) | open / done / blocked | markdown marks, parsed | same | none |
 | 36 | UI views with `ended` (`AgentView`, `Inspector`, `LiveTurn`, `TabTitle`, `BarNavigation`) | live → disposed | one flag + interval | same | none |
 | 38 | Assistant outbox (`assistant/src/outbox/outbox.ts`, `Outbox`) | pending → sending → sent / pending (retry) / failed / uncertain → sent / pending (operator) | row written with the state change; `dispatch` claims before the call | same | **SM-F10** P1 |
 | 39 | Environment action (`assistant/src/environment/`, `Environment.run` / `open`) | allowed → started → exited / uncertain; refused before any process | allow-list table, typed requests | same | **SM-F11** P2 |
@@ -387,7 +386,8 @@ Findings:
 ## 31. Operational state grants — `src/operational-state.ts:247,318`
 
 Append-only validated log (ids are content hashes, lineage checked, size bounded). A grant is *active* until superseded
-(explicit or by a newer overlapping record of the same action) or expired (`until`). Everything is derived on read.
+(explicit or by a newer overlapping record of the same action) or expired (`until`). `inForce` is what a turn sees:
+prohibitions and the orders of the last 12 hours. Only authorizations are written. Everything is derived on read.
 Findings: none.
 
 ## 32. Compactor retry and cache priming — `src/compactor.ts:129` (`createCompressor`), `:56` (`primeFirst`)
@@ -408,11 +408,6 @@ back to the editor; `recover` flushes the rest into memory on close. File valida
 
 `catchup.json`: cursor + bounded spans, strictly validated (timestamps round-trip, span ids match their bounds). `live` fails
 closed if the transcript is shorter than the cursor. Findings: none.
-
-## 35. Heartbeat queue — `src/heartbeat-queue.ts`
-
-A markdown checklist is the state (`[ ]`, `[x]`, `[!]`, or "blocked" text on an open item), parsed on every read; there is no
-in-memory copy. Findings: none.
 
 ## 36. UI views with a disposed flag
 

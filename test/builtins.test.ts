@@ -164,7 +164,7 @@ test('a child whose extensions fail to start still closes its MCP connections', 
   } finally { await children.close(); await memory.close(); removeDir(dir); rmSync(join(agentDir, 'mcp.json'), { force: true }); }
 });
 
-test('plan and mechanical workers skip external MCP servers unless the contract sets mcp: true, preserving WORKER_TOOLS', async () => {
+test('code, plan and mechanical workers skip external MCP servers unless the contract sets mcp: true, which also gives codemode', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-fast-worker-'));
   const log = join(dir, 'servers.log');
   writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { fake: { command: process.execPath, args: [server, log], exposure: 'direct' } } }));
@@ -189,20 +189,21 @@ test('plan and mechanical workers skip external MCP servers unless the contract 
     async () => {}, () => {}, dir, { settings: nested, builtins: () => ALL, createSession: options => createAgentSession({ ...options, modelRuntime: runtime }) });
   const servers = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
   try {
-    const planTask = contract('plan fast'), mechTask = contract('mechanical fast');
-    await children.spawn([{ task: planTask, kind: 'plan' }, { task: mechTask, kind: 'mechanical' }], dir);
+    const planTask = contract('plan fast'), mechTask = contract('mechanical fast'), codeTask = contract('code fast');
+    await children.spawn([{ task: planTask, kind: 'plan' }, { task: mechTask, kind: 'mechanical' }, { task: codeTask, kind: 'code' }], dir);
     await until(() => !children.active);
-    assert.deepEqual(servers(), [], 'plan and mechanical workers start zero external MCP servers');
+    assert.deepEqual(servers(), [], 'they start zero external MCP servers');
+    assert.ok(seen.get(codeTask)?.includes('read') && !seen.get(codeTask)?.includes('codemode'), 'code has no codemode of its own');
     assert.ok(!seen.get(planTask)?.includes('mcp__fake__echo'), 'plan has no MCP tools');
     assert.ok(seen.get(planTask)?.includes('read') && seen.get(planTask)?.includes('codemode'), 'plan keeps WORKER_TOOLS.plan');
     assert.ok(!seen.get(mechTask)?.includes('mcp__fake__echo') && !seen.get(mechTask)?.includes('zoom'), 'mechanical keeps WORKER_TOOLS.mechanical');
     assert.ok(!seen.get(planTask)?.includes('spawn') && !seen.get(mechTask)?.includes('spawn'), 'isOptchat boundary preserved');
 
 
-    const optOutTask = contract('plan with mcp');
-    const [optOutId] = await children.spawn([{ task: optOutTask, kind: 'plan', mcp: true }], dir);
+    const optOutTask = contract('code with mcp');
+    const [optOutId] = await children.spawn([{ task: optOutTask, kind: 'code', mcp: true }], dir);
     await until(() => !children.active);
-    assert.ok(seen.get(optOutTask)?.includes('codemode'), 'mcp: true preserves WORKER_TOOLS.plan');
+    assert.ok(seen.get(optOutTask)?.includes('codemode'), 'mcp: true gives codemode to call the servers');
     await until(() => servers().length === 2);
     assert.deepEqual(servers().map(line => line.split(' ')[0]).sort(), ['exit', 'start'], 'mcp: true starts the external MCP server');
     await until(() => exited(log));

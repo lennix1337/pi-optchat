@@ -87,7 +87,7 @@ function reply(body: { messages: { role: string; content: string | Block[] }[] }
   const long = /long (\d+)\s*$/.exec(prompt);
   if (long && !results) return { tool: 'bash', input: { command: `node -e "setTimeout(() => console.log('late-ok'), ${Number(long[1]) * 1000})"`, timeout: 121 } };
   if (/record state\s*$/.test(prompt) && !results)
-    return { tool: 'operational_state', input: { update: { kind: 'decision', text: 'Recorded mid-turn: keep the cached run.', sourceMessageId: '0' } } };
+    return { tool: 'operational_state', input: { update: { kind: 'authorization', text: 'first question', sourceMessageId: '0' } } };
   return { text: 'OK' };
 }
 
@@ -468,7 +468,7 @@ test('real Pi + OptChat: an operational_state record mid-turn keeps the cached r
     assert.equal(turn.length, 2, 'the operational_state call, then the answer after it');
     const result = session.messages.find(m => m.role === 'toolResult' && m.toolName === 'operational_state');
     assert.ok(result && result.role === 'toolResult' && !result.isError, JSON.stringify(result));
-    assert.match(JSON.stringify(result.content), /Recorded mid-turn/, 'the tool result carries the new record into this turn');
+    assert.match(JSON.stringify(result.content), /first question/, 'the tool result carries the new record into this turn');
 
     assert.ok(turn[1].read >= turn[0].read + turn[0].write,
       `after the record the request read ${turn[1].read} of the ${turn[0].read + turn[0].write} tokens cached before it`);
@@ -477,7 +477,7 @@ test('real Pi + OptChat: an operational_state record mid-turn keeps the cached r
     const messages = JSON.parse(requests[from].body!) as { role: string; content: string | Block[] }[];
     const withView = messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => String(b.text ?? '')).join(''))
       .find(text => text.includes('<chat>'));
-    assert.match(withView ?? '', /Operational state \(records[\s\S]*Recorded mid-turn/, 'the next turn shows the record after the view');
+    assert.match(withView ?? '', /Operational state \(his prohibitions[\s\S]*- authorization [\s\S]*first question/, 'the next turn shows the record after the view');
     assert.deepEqual(requests.filter(r => r.status !== 200), []);
     assert.deepEqual(errors, [], `extension notices; the transport saw ${JSON.stringify(anthropic.transport)}`);
   } finally {

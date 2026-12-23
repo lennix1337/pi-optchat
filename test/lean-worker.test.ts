@@ -7,11 +7,12 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children } from '../src/agents.ts';
 import { Crew } from '../src/crew.ts';
+import { writeAreas } from './support.ts';
 import { Memory } from '../src/memory.ts';
 import { VIEW_DOC } from '../src/prompts.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { FAST_WORKER_KINDS, leanContext, leanRules, leanSkill, WORKER_TOOLS, workerBuiltins } from '../src/lean-worker.ts';
+import { leanContext, leanRules, leanSkill, WORKER_TOOLS, workerBuiltins, workerTools } from '../src/lean-worker.ts';
 import { removeDir } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
@@ -42,6 +43,7 @@ async function harness() {
       return stream;
     },
   } as never);
+  writeAreas(dir);
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => `${PROFILE}\n\n${OPERATIONAL}`,
     async () => {}, () => {}, dir, { route: () => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' }), crew: new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) }),
       profileInstructions: () => PROFILE, settings: () => ({ subagentLevels: 2, maxAgents: 8, memorySearch: true }) as never,
@@ -77,7 +79,6 @@ test('a contract worker declares only its kind\'s tools and a lean prompt; a pla
 test('plan and hard workers add lsp, codemode and the web tools to the code set; the lean rules drop only what the manager acts on', () => {
   for (const kind of ['plan', 'hard'] as const) for (const name of [...WORKER_TOOLS.code, 'lsp', 'codemode', 'web_enable', 'web_search', 'fetch_content']) assert.ok(WORKER_TOOLS[kind].includes(name), `${kind} has ${name}`);
   assert.ok(!WORKER_TOOLS.code.includes('codemode') && !WORKER_TOOLS.mechanical.includes('project_checks'));
-  for (const kind of ['code', 'mechanical', 'plan', 'hard'] as const) assert.ok(WORKER_TOOLS[kind].includes('tell_peer'), `${kind} keeps tell_peer`);
   const lean = leanRules(PROFILE);
   assert.deepEqual([...lean.matchAll(/^## (.*)$/gm)].map(m => m[1]), ['How you work', 'Yours, do and report', 'His (the short list)', 'Talking to him', 'Projects', 'A heading of tomorrow']);
   assert.match(lean, /^# profile\nwho the operator is/);
@@ -89,12 +90,13 @@ test('plan and hard workers add lsp, codemode and the web tools to the code set;
   assert.equal(repo!.content, text, "a repo's own file stays whole");
   assert.ok(!leanSkill('stripe-billing') && !leanSkill('skill-catalog') && !leanSkill('impeccable'));
   const all = ['mcp', 'codemode', 'tool-search'];
-  for (const kind of ['plan', 'mechanical'] as const) {
-    assert.ok(FAST_WORKER_KINDS.has(kind));
+  for (const kind of ['code', 'plan', 'mechanical'] as const) {
     assert.deepEqual(workerBuiltins(all, { kind }), ['codemode', 'tool-search'], `${kind} skips mcp by default`);
     assert.deepEqual(workerBuiltins(all, { kind, mcp: true }), all, `${kind} keeps mcp when the contract opts in`);
+    assert.ok(workerTools(kind, true).includes('codemode'), `${kind} can call the servers it starts`);
+    assert.equal(workerTools(kind), WORKER_TOOLS[kind]);
   }
-  for (const kind of ['code', 'hard', undefined] as const) {
+  for (const kind of ['hard', undefined] as const) {
     assert.deepEqual(workerBuiltins(all, { kind }), all, `${kind ?? 'plain'} keeps mcp by default`);
     assert.deepEqual(workerBuiltins(all, { kind, mcp: false }), ['codemode', 'tool-search'], `${kind ?? 'plain'} skips mcp when mcp: false`);
   }

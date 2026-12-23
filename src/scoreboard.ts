@@ -1,4 +1,3 @@
-import { predictionWeek } from './predictions.ts';
 import { join } from 'node:path';
 import { attention, readCommitments } from './commitments.ts';
 import { localDate, PRS, type PrSeen, type Post, type ReportOwner } from './slack-reports.ts';
@@ -25,8 +24,7 @@ type Saved = { week?: string; routing?: Routing; downloads?: number };
 export type BusinessTrack = { label: string; repo: string; npm: string };
 export type Business = { label?: string; downloads: number; stars: number; previous?: number; issues?: { open: number; closedWeek: number } };
 export type ScoreInputs = {
-  predictions?: { hits: number; total: number };
-  /** Wake councils decided this week and how many the debate changed ("Mudou: sim"); undefined without a record. */
+  /** Councils decided this week and how many ended away from the leaning; undefined without a record. */
   council?: { changed: number; total: number };
   from: number; to: number; slack: SlackWeek;
   friction: ReturnType<typeof frictionWeek>;
@@ -59,7 +57,7 @@ function councilWeek(dir: string, from: number, to: number): ScoreInputs['counci
 }
 
 export function composeScoreboard(inputs: ScoreInputs): string {
-  const { from, to, slack, ruleViolations, business, commitments, routing, merged, predictions, council } = inputs;
+  const { from, to, slack, ruleViolations, business, commitments, routing, merged, council } = inputs;
   const lines = [`📊 *Placar Jarvis* · semana ${day(from)}–${day(to - 1)}`];
   if (slack.recordingSince === undefined) lines.push('• Primeira resposta no Slack: não medida ainda (o registro começa com a próxima mensagem do operador)');
   else lines.push((slack.medianMs === undefined
@@ -67,8 +65,7 @@ export function composeScoreboard(inputs: ScoreInputs): string {
     : `• Primeira resposta no Slack: mediana *${minutes(slack.medianMs)}*, pior ${minutes(slack.worstMs!)} (${slack.answered} de ${slack.received} respondidas${slack.waiting ? `, ${slack.waiting} sem resposta` : ''})`) + partial(slack.recordingSince, from));
   lines.push(frictionLine(inputs));
   lines.push(ruleViolations === undefined ? '• Regras violadas (7d): não medido' : `• Regras violadas (7d): *${ruleViolations}* candidatos (meta 0; detectores aproximados)`);
-  lines.push(predictions?.total ? `• Previsões acertadas (7d): *${predictions.hits}* de *${predictions.total}*` : '• Previsões acertadas (7d): não medido');
-  lines.push(council ? `• Conselho do wake (7d): mudou minha decisão em *${council.changed}* de *${council.total}*` : '• Conselho do wake (7d): não medido');
+  lines.push(council ? `• Conselho (7d): mudou minha decisão em *${council.changed}* de *${council.total}*` : '• Conselho (7d): não medido');
   lines.push(business
     ? `• ${business.label ?? 'Produto'}: *${business.downloads}* downloads npm na semana${business.previous === undefined ? '' : ` (${business.downloads >= business.previous ? '+' : '−'}${Math.abs(business.downloads - business.previous)} vs. semana anterior)`}, ${business.stars} estrelas${business.issues ? `, *${business.issues.open}* issues abertas (${business.issues.closedWeek} fechadas na semana)` : ''}`
     : '• Tração do produto: não medida (sem `businessTrack` no perfil, ou npm/GitHub fora do ar)');
@@ -104,7 +101,7 @@ export function weekInputs(dir: string, now: number, saved: Saved,
   const before = saved.routing;
   const delta = routing && before && before.since === routing.since && routing.woke >= before.woke && routing.quiet >= before.quiet
     ? { woke: routing.woke - before.woke, quiet: routing.quiet - before.quiet } : undefined;
-  return { inputs: { predictions: predictionWeek(dir, from, now), council: councilWeek(dir, from, now), from, to: now, slack: slackWeek(dir, from), friction: frictionWeek(dir, from), ruleViolations, commitments, routing: delta, merged }, routing };
+  return { inputs: { council: councilWeek(dir, from, now), from, to: now, slack: slackWeek(dir, from), friction: frictionWeek(dir, from), ruleViolations, commitments, routing: delta, merged }, routing };
 }
 
 /** Traction of the configured product from public endpoints: npm downloads of the last week, GitHub stars and, when the search API answers, open and weekly-closed issues. Undefined when npm or the repo read fails. */

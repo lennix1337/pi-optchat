@@ -1,3 +1,4 @@
+import type { HomeBody } from '../src/channels/home-view.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -113,6 +114,8 @@ test('multipart posts expose each message timestamp so replies can be attributed
   assert.deepEqual((sent as any).timestamps, Array.from({ length: sent.parts }, (_, i) => `${i + 1}.0`));
 });
 
+const HOME: HomeBody = { down: [], items: [], jarvis: '🟢 *Livre*.', status: 'Conferido agora', details: [], working: false };
+
 test('poster: reactions, reading a linked message, the home tab, broadcast replies and file downloads', async () => {
   const r = fixture();
   try {
@@ -124,7 +127,7 @@ test('poster: reactions, reading a linked message, the home tab, broadcast repli
     await assert.rejects(poster.react('C0STRANGER', '1.1', 'eyes'), /unknown_channel/);
     const linked = await poster.fetchMessage('C0OTHER', '1793000000.123456');
     assert.deepEqual(linked, { user: 'U0ALICE', text: 'texto original', files: [{ id: 'F0IMG', name: 'tela.png', mimetype: 'image/png', url: FILE.url_private_download }] });
-    await poster.publishHome('*Trabalhando*');
+    await poster.publishHome(HOME);
     const home = slack.calls.at(-1)!;
     assert.equal(home.url, 'https://slack.com/api/views.publish');
     assert.equal(home.body.user_id, 'U0OWNER');
@@ -152,11 +155,9 @@ test('loopback API: react, fetch, home and download go through the poster; bad s
     assert.equal((await post('/v1/slack/react', { channel: 'D0OWNER', ts: '1793000000.000100', name: 'eyes', remove: false })).status, 200);
     assert.equal((await post('/v1/slack/react', { channel: 'D0OWNER', ts: '1793000000.000100', name: 'eyes; drop' , remove: false })).status, 400);
     assert.deepEqual(await (await post('/v1/slack/fetch', { channel: 'C0OTHER', ts: '1793000000.123456', thread: '1793000000.123456' })).json(), { user: 'U0ALICE', text: 'oi', files: [] });
-    assert.equal((await post('/v1/slack/home', { text: 'livre', ci: 'none', production: { level: 'green', detail: '2/2 ok, p50 150 ms' } })).status, 200);
-    const published = JSON.stringify(slack.calls.at(-1)!.body);
-    assert.match(published, /🟢 CI \(sem PRs abertos\)/);
-    assert.match(published, /🟢 Produção \(2\/2 ok, p50 150 ms\)/);
-    assert.equal((await post('/v1/slack/home', { text: 'livre', ci: 'invalid' })).status, 400);
+    assert.equal((await post('/v1/slack/home', HOME)).status, 200);
+    assert.match(JSON.stringify(slack.calls.at(-1)!.body), /🟢 \*Livre\*/);
+    assert.equal((await post('/v1/slack/home', { text: 'livre' })).status, 400, 'an older session is refused, not shown half empty');
     const saved = await (await post('/v1/slack/download', { url: FILE.url_private_download, name: 'tela.png' })).json() as { path: string };
     assert.ok(existsSync(saved.path));
     assert.equal((await post('/v1/slack/download', { url: 'https://evil.example/a', name: 'a' })).status, 502);

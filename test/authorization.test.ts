@@ -442,7 +442,7 @@ test('a crew memory write that names the contract file is prose, not a contract 
 
   const text = 'Regra: o escopo novo de autonomy.json precisa de um emissor em effect-classifier.ts';
   assert.equal(touchesContract({ tool: 'crew', input: { action: 'write', project: 'harness', part: 'memory', text } }), false);
-  assert.equal(touchesContract({ tool: 'crew', input: { action: 'write', project: 'harness', part: 'missions', text } }), false);
+  assert.equal(touchesContract({ tool: 'specialist_memory', input: { append: text } }), false);
 
   assert.equal(touchesContract({ tool: 'edit', input: { path: '~/.optchat/profiles/sample-profile/autonomy.json', edits: [] } }), true);
 });

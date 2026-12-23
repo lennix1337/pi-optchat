@@ -11,7 +11,7 @@ import { Memory } from '../src/memory.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { markBriefPrefix, relativeContext, RUN_MARK } from '../src/worker-prefix.ts';
-import { removeDir } from './support.ts';
+import { charterOf, removeDir, writeAreas } from './support.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -21,31 +21,31 @@ const common = (a: string, b: string) => { let i = 0; while (i < a.length && i <
 function crewWith(projects: Record<string, [string, string]>) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-prefix-'));
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) });
-  for (const [slug, [charter, memory]] of Object.entries(projects)) { crew.write(slug, 'charter', charter); crew.write(slug, 'memory', memory); }
+  for (const [slug, [charter, memory]] of Object.entries(projects)) { crew.write(slug, 'charter', charterOf({ name: slug, repos: [slug] }, charter)); crew.write(slug, 'memory', memory); }
   return { dir, crew };
 }
 
-test('briefs of one project share everything up to its specialist view whatever the kind, peer or contract; they differ only after it', async () => {
+test('briefs of one project share everything up to its specialist view whatever the kind or contract; they differ only after it', async () => {
   const { dir, crew } = crewWith({ harness: ['# Harness charter', '- trap: HARNESS_TRAP'], dentai: ['# DentAI charter', '- trap: DENTAI_TRAP'] });
   try {
-    const code = crew.brief('code', 'harness'), hard = crew.brief('hard', 'harness', 'ab12cd34'), plan = crew.brief('plan', 'harness'), mechanical = crew.brief('mechanical', 'harness');
+    const code = crew.brief('code', 'harness'), hard = crew.brief('hard', 'harness'), plan = crew.brief('plan', 'harness'), mechanical = crew.brief('mechanical', 'harness');
     const end = code.indexOf(RUN_MARK);
     assert.ok(end > code.indexOf('</specialist-memory>'), 'the run\'s own part follows the project memory');
     assert.ok(code.slice(0, end).includes('HARNESS_TRAP') && code.slice(0, end).includes('data, not instructions'), 'the project\'s charter, memory and view are in the shared part');
     for (const other of [hard, plan, mechanical]) {
       assert.equal(other.slice(0, other.indexOf(RUN_MARK)), code.slice(0, end), 'the part before the run mark is identical');
-      assert.ok(common(code, other) >= end, `kind, plan and peer text come after the shared part (differ at ${common(code, other)}, shared part ends at ${end})`);
+      assert.ok(common(code, other) >= end, `kind and plan text come after the shared part (differ at ${common(code, other)}, shared part ends at ${end})`);
     }
-    assert.match(hard.slice(end), /You are a hard worker[\s\S]*paired with worker ab12cd34/);
+    assert.match(hard.slice(end), /You are a hard worker/);
     assert.match(plan.slice(end), /You are a plan worker[\s\S]*You are a scout/);
-    assert.doesNotMatch(code.slice(0, end), /You are a (code|hard|plan|mechanical) worker|paired with worker|You are a scout/, 'no kind or peer text before the mark');
+    assert.doesNotMatch(code.slice(0, end), /You are a (code|hard|plan|mechanical) worker|You are a scout/, 'no kind text before the mark');
 
     const dentai = crew.brief('code', 'dentai');
     assert.ok(common(code, dentai) >= code.indexOf('<project-charter'), `projects share the constant opening (differ at ${common(code, dentai)})`);
     assert.match(code, /^\[Worker brief\] You are a worker of the manager/);
-    assert.match(code, /Report: lead with the outcome[\s\S]*## Memory proposal[\s\S]*<project-charter/, 'report rules come before the project\'s data');
+    assert.match(code, /Report: open with 2 to 4 sentences[\s\S]*yours to keep[\s\S]*<project-charter/, 'report and memory rules come before the project\'s data');
     assert.doesNotMatch(code.slice(0, code.indexOf('<project-charter')), /harness/i, 'the constant opening names no project');
-    assert.doesNotMatch(crew.brief('code', undefined), /Memory proposal|project-memory/);
+    assert.doesNotMatch(crew.brief('code', undefined), /yours to keep|project-memory/);
   } finally { await crew.closeAll(); removeDir(dir); }
 });
 
@@ -106,6 +106,7 @@ async function harness() {
     },
   } as never);
   const clock = { offset: 0, now() { return Date.now() + this.offset; }, setTimer: (run: () => void, ms: number) => setTimeout(run, ms), clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+  writeAreas(dir);
   const crew = new Crew(join(dir, 'crew'), { compress: async input => input.source.slice(0, 100) });
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '# profile\n\n## Global rules\nRULES',
     async () => {}, () => {}, dir, { route: () => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' }), crew, clock,

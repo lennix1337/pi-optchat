@@ -1,4 +1,3 @@
-import { donePredictions, readStaged } from './predictions.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
@@ -12,8 +11,9 @@ import { readCommitments, summaryLines, type Commitment } from './commitments.ts
 import { forecast, type PrOutlook } from './forecast.ts';
 import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { fixLines, readFixes } from './self-fix.ts';
-import { projectOfRepo } from './projects.ts';
+import { areaOfRepo, areasOf } from './projects.ts';
 import { appendRecent, atomicWrite, readJsonl, readJsonOr } from './store.ts';
+import { PR_TOPIC, readTopics } from './slack-topics.ts';
 import { QUOTA_FILE, QUOTA_HEALTH_FILE, quotaRisks } from './quota-health.ts';
 import { WeeklyScoreboard } from './scoreboard.ts';
 import { briefFacts, FULL_BRIEF_FILE, writeBrief, type BriefSource } from './morning-brief.ts';
@@ -24,13 +24,12 @@ import { accountLines, weeklyLines } from './quota-format.ts';
 import { createSessionTally } from './machine-turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import { nightShiftDigest, readNightShiftLog, type NightShiftConfig } from './night-shift.ts';
-import { DEFAULT_IDEAS, ideasSummary, readIdeas, type IdeasConfig, type IdeasSummary } from './ideas.ts';
 
 /**
- * What the operator hears on Slack without asking, each in its project's channel: his PRs changing (CI green or red,
+ * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
  * merged, closed; one thread per PR), a short 07:00 DM (morning-brief.ts) with the full summary of the previous day in a file, and the
  * Monday scoreboard in #harness (scoreboard.ts).
- * Shell and subagent completions are mirrored to the DM by the bridge (SlackBridge.mirrorJob), not here.
+ * What workers say and how shells end is posted by the bridge (SlackBridge.say and mirrorJob), not here.
  * Best effort: a failed post is dropped, never retried in a loop.
  */
 export type Post = (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => Promise<unknown>;
@@ -68,6 +67,19 @@ type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MER
 export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number };
 
 const VERDICT = new Set(['SUCCESS', 'FAILURE', 'ERROR']);
+/** The CI state of a PR whose failed checks never ran a step: GitHub refused to start them (no Actions minutes, a spending limit), so nothing failed. */
+export const CI_NOT_RUN = 'NOT_RUN';
+const STEPS_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{conclusion steps(first:1){totalCount}}}}}}}}}}}`;
+const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+type Check = { __typename?: string; conclusion?: string | null; steps?: { totalCount?: number } };
+async function neverRan(gh: Gh, pr: PrNode): Promise<boolean> {
+  const [owner, name] = pr.repository.nameWithOwner.split('/');
+  try {
+    const out = JSON.parse(await gh(['api', 'graphql', '-f', `query=${STEPS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]));
+    const checks: Check[] = out.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes, failed = checks.filter(check => !PASSED.has(check.conclusion ?? ''));
+    return failed.length > 0 && failed.every(check => check.__typename === 'CheckRun' && !!check.conclusion && check.steps?.totalCount === 0);
+  } catch { return false; }
+}
 /**
  * The next record of a PR: `since` survives while its state and CI hold; `flips` counts changes of CI verdict, so
  * green, pending, red is one flip (the pending run in between does not hide it).
@@ -81,6 +93,7 @@ export function nextSeen(before: PrSeen | undefined, sig: string, now: number): 
 export const PRS = 'pr-watch.json';
 const PR_KEEP_MS = 14 * 86_400_000;
 
+const OPENED = '🆕 PR aberto';
 /** What changed between two sightings of one PR, as a post; undefined when nothing worth saying. */
 export function prChange(before: string | undefined, pr: { state: string; ci: string; createdAt: number }, now: number): string | undefined {
   const [state, ci] = before?.split(':') ?? [];
@@ -88,7 +101,7 @@ export function prChange(before: string | undefined, pr: { state: string; ci: st
     if (pr.state === 'MERGED') return '🟣 Mergeado';
     if (pr.state === 'CLOSED') return '⚪ Fechado sem merge';
   }
-  if (before === undefined && pr.state === 'OPEN' && now - pr.createdAt < 6 * 3_600_000) return '🆕 PR aberto';
+  if (before === undefined && pr.state === 'OPEN' && now - pr.createdAt < 6 * 3_600_000) return OPENED;
   if (pr.state === 'OPEN' && pr.ci !== ci && before !== undefined) {
     if (pr.ci === 'SUCCESS') return '✅ CI verde';
     if (pr.ci === 'FAILURE' || pr.ci === 'ERROR') return '❌ CI vermelho';
@@ -102,19 +115,20 @@ const URGENT = /^❌/u;
 export const COALESCE_FROM = 3;
 
 /**
- * What one pass posts, as `[channel, text, topic]`: an urgent change is its own post in its PR's thread; a burst of
- * low-priority changes in one channel is one post whose first line says how many and what (that is what the phone
+ * What one pass posts, as `[channel, text, topic]`: an urgent change, or one of a PR that has a thread, is its own post there, without the title the thread already shows; a burst of
+ * other low-priority changes in one channel is one post whose first line says how many and what (that is what the phone
  * shows), the details under it.
  */
-export function coalescePrChanges(changes: readonly PrChange[]): [string, string, string][] {
+export function coalescePrChanges(changes: readonly PrChange[], threaded: (key: string) => boolean = () => false): [string, string, string][] {
   const out: [string, string, string][] = [];
   const low = new Map<string, PrChange[]>();
   for (const c of changes) {
-    if (URGENT.test(c.change)) { out.push([c.channel, c.line, `pr:${c.key}`]); continue; }
+    if (threaded(c.key)) { out.push([c.channel, c.change.startsWith(OPENED) ? c.line : c.line.replace(/(\|[^>]+>) .*$/s, '$1'), `${PR_TOPIC}${c.key}`]); continue; }
+    if (URGENT.test(c.change)) { out.push([c.channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
     low.set(c.channel, [...low.get(c.channel) ?? [], c]);
   }
   for (const [channel, list] of low) {
-    if (list.length < COALESCE_FROM) { for (const c of list) out.push([channel, c.line, `pr:${c.key}`]); continue; }
+    if (list.length < COALESCE_FROM) { for (const c of list) out.push([channel, c.line, `${PR_TOPIC}${c.key}`]); continue; }
     const counts = new Map<string, number>();
     for (const c of list) counts.set(c.change, (counts.get(c.change) ?? 0) + 1);
     out.push([channel, [`*${list.length} PRs mudaram* · ${[...counts].map(([change, n]) => `${n}× ${change}`).join(' · ')}`, ...list.map(c => c.line)].join('\n'), 'prs']);
@@ -164,19 +178,21 @@ export class PrWatch {
     const next: Record<string, PrSeen> = Object.fromEntries(Object.entries(known ?? {})
       .filter(([key, p]) => now - p.seen < PR_KEEP_MS && (byKey.has(key) || !p.sig.startsWith('OPEN:'))));
     let posted = 0;
-    const changes: PrChange[] = [];
+    const changes: PrChange[] = [], areas = areasOf(owner);
     for (const pr of nodes) {
-      const channel = projectOfRepo(pr.repository.name);
-      if (!channel) continue;
+      const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
+      if (!channel || prs === 'off') continue;
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
-      const ci = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
+      const state = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
+      const ci = pr.state === 'OPEN' && state === 'FAILURE' && await neverRan(this.gh, pr) ? CI_NOT_RUN : state;
       const sig = `${pr.state}:${ci}`;
       const change = known && prChange(known[key]?.sig, { state: pr.state, ci, createdAt: Date.parse(pr.createdAt) }, now);
       next[key] = { sig, seen: now, title: one(pr.title, 120), url: pr.url, channel, ...nextSeen(known?.[key], sig, now), ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}) };
       if (!change) continue;
       changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${one(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
     }
-    for (const [channel, line, topic] of coalescePrChanges(changes)) {
+    const topics = readTopics(owner.dir);
+    for (const [channel, line, topic] of coalescePrChanges(changes, key => `${PR_TOPIC}${key}` in topics)) {
       try { await this.post(line, channel, topic); posted++; }
       catch {   }
     }
@@ -196,13 +212,13 @@ const defaultRequest: Request = (owner, path, body, timeoutMs = 20_000) => assis
 const DAILY = 'slack-daily.json';
 export const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 
-export type SummaryInputs = { predictions?: { text: string; link: string }[]; staged?: { text: string; repo: string; branch: string; status: 'staged' | 'accepted' | 'dropped' }[]; nightShift?: string[]; ideas?: IdeasSummary; day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
+export type SummaryInputs = { nightShift?: string[]; day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
 /**
  * The full morning summary, which the agent opens when he wants more than the brief, most actionable first: what needs him today, a short plan, what closed in the last day, what
  * the harness did and noticed, then state (production, PC, quotas, PRs, agenda) and its cost. A source that failed
  * is named at the end.
  */
-export function composeSummary({ day, waiting, prs, briefing, approvals, autonomyProposals, commitments, health, pc, quota, accounts, risks, fixes, github, cost, weekly, predictions, staged, nightShift, ideas, opusMachineShare, wakeWithoutDelivery, interventionScoreboard }: SummaryInputs): string {
+export function composeSummary({ day, waiting, prs, briefing, approvals, autonomyProposals, commitments, health, pc, quota, accounts, risks, fixes, github, cost, weekly, nightShift, opusMachineShare, wakeWithoutDelivery, interventionScoreboard }: SummaryInputs): string {
   const lines = ['☀️ *Bom dia! Resumo das últimas 24h*'];
   const act = github ? activityLines(github) : { needs: [], closed: [] };
   const wait = [...(approvals ? [`${approvals} aprovação(ões) pendente(s) no terminal/Slack`] : []), ...waiting.map(t => `Pergunta minha: ${one(t, 140)}`),
@@ -212,22 +228,7 @@ export function composeSummary({ day, waiting, prs, briefing, approvals, autonom
   const plan = [...wait.slice(0, 3), ...(risks ?? []).slice(0, Math.max(0, 3 - wait.length))];
   if (plan.length) lines.push('', '*Plano do dia*', ...plan.map((p, i) => `${i + 1}. ${one(p.replace(/<([^|>]+)\|([^>]+)>/g, '$2'), 160)}`));
   if (act.closed.length) lines.push('', '*Fechado nas últimas 24h*', ...act.closed);
-  if (predictions?.length) lines.push('', '*Antecipei*', ...predictions.map(p => `• Você ia pedir: ${one(p.text, 200)} — feito: ${p.link}`));
-  if (staged?.length) lines.push('', '*Preparado em shadow*', ...staged.map(s => `• ${one(s.text, 160)} — \`${one(s.repo, 60)}\` (\`${one(s.branch, 80)}\`, ${s.status})`));
   if (nightShift?.length) lines.push('', '*Turno da madrugada*', ...nightShift);
-  if (ideas && (ideas.proposed.length || ideas.approved || ideas.doing || ideas.doneYesterday.length || ideas.stale)) {
-    const staleH = ideas.staleHours ?? DEFAULT_IDEAS.staleHours;
-    const doneLinks = ideas.doneYesterday.length
-      ? `${ideas.doneYesterday.length} (${ideas.doneYesterday.map(d => d.pr).join(', ')})`
-      : '0';
-    lines.push(
-      '',
-      '*Ideias de ontem*',
-      ...ideas.proposed.slice(0, 30).map(item => `${item.number}. ${[one(item.title, 120), one(item.repo, 60), item.effort].filter(Boolean).join(' · ')}`),
-      `• Aprovadas em andamento: ${ideas.approved + ideas.doing} (${ideas.approved} aprovadas, ${ideas.doing} em andamento) · Feitas ontem: ${doneLinks} · Paradas há mais de ${staleH} h: ${ideas.stale}`,
-      ...ideas.proposed.length ? ['Responda com os números (ex.: 1, 4, 7) para eu implementar hoje.'] : [],
-    );
-  }
   if (fixes?.length) lines.push('', '*Resolvi sozinho*', ...fixes.slice(-8).map(f => `• ${one(f, 200)}`));
   const byChannel = new Map<string, string[]>();
   for (const e of latestPerLink(day)) if (e.channel) byChannel.set(e.channel, [...byChannel.get(e.channel) ?? [], e.line]);
@@ -265,7 +266,7 @@ export function composeSummary({ day, waiting, prs, briefing, approvals, autonom
 
 function scanInterventions(): Promise<string> {
   const script = fileURLToPath(new URL('../scripts/scoreboard.mjs', import.meta.url));
-  return new Promise(resolve => execFile(process.execPath, [script], { timeout: 120_000, maxBuffer: 1 << 20, windowsHide: true }, (error, stdout) => {
+  return new Promise(resolve => execFile(process.execPath, ['--experimental-transform-types', '--no-warnings', script], { timeout: 120_000, maxBuffer: 1 << 20, windowsHide: true }, (error, stdout) => {
     if (error) { console.error('Intervention scoreboard failed:', error.message); resolve('Intervenções por PR: indisponível (sessões ou GitHub).'); return; }
     const line = stdout.trim().split('\n').at(-1);
     resolve(line?.startsWith('Intervenções: ') ? line : 'Intervenções por PR: resposta inválida.');
@@ -275,7 +276,7 @@ function scanInterventions(): Promise<string> {
 export class DailySummary {
   private scanning = false;
   constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly prs: PrWatch,
-    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; ideas?: () => IdeasConfig | undefined; brief?: () => BriefSource | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
+    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; brief?: () => BriefSource | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
 
   /** Posts the brief and then writes the full summary, once a day, the first check after `at` (07:00, or nightShift.digestAt when enabled) and before `until` (noon): a late start skips the day. */
   async maybePost(): Promise<boolean> {
@@ -305,7 +306,7 @@ export class DailySummary {
       const github = await githubInputs(this.options.gh ?? defaultGh, now);
       const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
       const shares = await sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now);
-      const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns, this.options.ideas?.()), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
+      const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
         approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) });
       atomicWrite(record, `${read}\nThe full summary, which he did not get:\n\n${full}\n`);
       return true;
@@ -389,17 +390,15 @@ async function assistantInputs(owner: ReportOwner, today: string, request: Reque
  * What this profile recorded on disk (the day's reports, commitments, production health, PRs) and the forecast drawn
  * from it. A new sense adds its section here.
  */
-export function localInputs(dir: string, now: number, prs: PrSeen[], nightShift?: NightShiftConfig, ideas?: IdeasConfig): Omit<SummaryInputs, 'briefing' | 'waiting' | 'approvals'> {
+export function localInputs(dir: string, now: number, prs: PrSeen[], nightShift?: NightShiftConfig): Omit<SummaryInputs, 'briefing' | 'waiting' | 'approvals'> {
   let items: Commitment[] = [];
   let commitments: SummaryInputs['commitments'];
   try { items = readCommitments(dir); commitments = summaryLines(items, now); } catch { commitments = undefined; }
   const health = readHealth(dir), pc = readHealth(dir, PC_FILE);
   const risks = forecast({ commitments: items, prs: prs.map(outlook), health, pc, now });
   const autonomyProposals = ladderProposalLines(dir, now);
-  const staged = readStaged(dir).filter(s => s.status === 'staged' || (s.status === 'accepted' && now - s.at < 86_400_000));
   const nightShiftLines = nightShift?.enabled ? nightShiftDigest(readNightShiftLog(dir), nightShift, now) : [];
-  const ideasDigest = ideasSummary(readIdeas(dir), now, ideas?.staleHours ?? DEFAULT_IDEAS.staleHours);
-  return { predictions: donePredictions(dir, localDate(now)), ...(staged.length ? { staged: staged.map(s => ({ text: s.text, repo: s.repo, branch: s.branch, status: s.status })) } : {}), ...(nightShiftLines.length ? { nightShift: nightShiftLines } : {}), ...(ideasDigest ? { ideas: ideasDigest } : {}), day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health, now), pc: healthLines(pc, now), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
+  return { ...(nightShiftLines.length ? { nightShift: nightShiftLines } : {}), day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health, now), pc: healthLines(pc, now), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
 }
 
 
@@ -438,10 +437,10 @@ export class BackgroundFailures {
 }
 
 /** Timers for the PR watch (every 3 min) and the morning summary (checked every minute), per session. */
-export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, nightShift?: () => NightShiftConfig | undefined, ideas?: () => IdeasConfig | undefined, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
+export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, nightShift?: () => NightShiftConfig | undefined, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
   const prs = new PrWatch(owner, post);
   let registry: ModelRegistry | undefined;
-  const daily = new DailySummary(owner, post, prs, approvals, { nightShift, ideas, brief: () => registry && brief?.(registry) });
+  const daily = new DailySummary(owner, post, prs, approvals, { nightShift, brief: () => registry && brief?.(registry) });
   const weekly = new WeeklyScoreboard(owner, post);
   let timers: ReturnType<typeof setInterval>[] = [];
   const failures = new BackgroundFailures(() => owner()?.dir);

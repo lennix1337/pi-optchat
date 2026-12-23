@@ -28,6 +28,16 @@ test('the newest 64 keep a line each also when the full view has just merged the
   assert.ok(lines(briefView(memory)).slice(-64).every(({ n }) => n === 1));
 }, summary, 24_000));
 
+test('a wide summary over the cut is opened down to the cut, not into a line for each of its messages', () => filled(516, async memory => {
+  await memory.settle(undefined, 'tree'); memory.cool();
+  assert.ok(lines(memory.render()).some(({ at, n }) => at < 448 && at + n > 448), 'one summary covers both sides of the cut');
+  const parts = lines(briefView(memory));
+  let next = 0;
+  for (const { at, n } of parts) { assert.equal(at, next, 'no gap and no overlap'); next = at + n; }
+  assert.equal(next, 516);
+  assert.ok(parts.filter(({ n }) => n === 1).length <= 128, `${parts.length} lines`);
+}, summary, 1_200));
+
 test('his last message keeps its own line up to 128 messages back, past the notices that came after it', () => filled(300, async memory => {
   const alone = () => lines(briefView(memory)).some(({ at, n }) => at === 299 && n === 1), more = async (n: number) => {
     for (let k = 0; k < n; k++) memory.append('talk', `step ${k} ${'about the sample shop '.repeat(12)}`, '2026-01-02T12:00:00.000Z');

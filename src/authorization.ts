@@ -109,7 +109,7 @@ function liveTarget(dir: string | undefined): Target {
 const prose = new Set(['self_reload', 'operational_state', 'create_goal', 'contact_supervisor', 'subagent_supervisor', 'spawn', 'subagent', 'tell',
 
 
-  'slack_send', 'commitments', 'update_goal', 'crew']);
+  'slack_send', 'commitments', 'update_goal', 'crew', 'specialist_memory']);
 
 
 

@@ -12,7 +12,7 @@ import { emptyUsage } from '../src/usage.ts';
 import { removeDir } from './support.ts';
 
 const previous = 'Read a managed background shell state and bounded output, or list current session shells. Reading never waits for completion. A shell that ends is reported to you automatically, so read it only when you need more of its output.';
-const DEFERRED_SPECIALIZED = ['slack_send', 'operational_state', 'ideas', 'predictions', 'retarget'] as const;
+const DEFERRED_SPECIALIZED = ['slack_send', 'operational_state', 'retarget'] as const;
 
 test('actual default provider catalog is stable and shell status description is smaller', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-catalog-'));
@@ -93,8 +93,6 @@ test('deferred specialized tools execute identically after activation', async ()
       const content: AssistantMessage['content'] = turn === 1
         ? [
             { type: 'toolCall', id: 'tc_op', name: 'operational_state', arguments: {} },
-            { type: 'toolCall', id: 'tc_ideas', name: 'ideas', arguments: { action: 'list' } },
-            { type: 'toolCall', id: 'tc_pred', name: 'predictions', arguments: {} },
             { type: 'toolCall', id: 'tc_retarget', name: 'retarget', arguments: { id: 'w1', message: 'continue' } },
             { type: 'toolCall', id: 'tc_slack', name: 'slack_send', arguments: { text: 'status update' } },
           ]
@@ -119,11 +117,7 @@ test('deferred specialized tools execute identically after activation', async ()
     const results = new Map(session.state.messages.filter((m: any) => m.role === 'toolResult').map((m: any) => [m.toolName, m]));
     const textOf = (name: string) => results.get(name)?.content?.map((c: any) => c.text ?? '').join('') ?? '';
     assert.equal(results.get('operational_state')?.isError, false, textOf('operational_state'));
-    assert.deepEqual(JSON.parse(textOf('operational_state')), { version: 1, entries: [] });
-    assert.equal(results.get('ideas')?.isError, false, textOf('ideas'));
-    assert.match(textOf('ideas'), /No ideas/i);
-    assert.equal(results.get('predictions')?.isError, false, textOf('predictions'));
-    assert.deepEqual(JSON.parse(textOf('predictions')), []);
+    assert.deepEqual(JSON.parse(textOf('operational_state')), { inForce: [] });
     assert.equal(results.get('retarget')?.isError, true);
     assert.match(textOf('retarget'), /Specify model or thinking/);
     assert.equal(results.get('slack_send')?.isError, true);

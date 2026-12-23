@@ -4,21 +4,22 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DELIVERY_RULE, previousWakeNote } from '../src/heartbeat.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, HEARTBEAT_PROMPT, Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, radarDigest, runRadar, runRadarFresh, NEW_WORK_NOTE, signalWakeText, wakeText, wakeTurn, type Beat, type WakeRecord } from '../src/heartbeat.ts';
+import { DEFAULT_HEARTBEAT, HEARTBEAT_PROMPT, Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, radarDigest, runRadar, runRadarFresh, NEW_WORK_NOTE, signalWakeText, wakeText, wakeTurn, type Beat, type WakeRecord } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { addCommitment, readCommitments } from '../src/commitments.ts';
 import type { UnansweredMessage } from '../src/obligations.ts';
 import type { Patrol } from '../src/patrol-divert.ts';
 import type { Triage } from '../src/wake-signals.ts';
 import type { ModelChoice } from '../src/compactor.ts';
+import { AREAS } from './support.ts';
 
 const MIN = 60_000;
 
 test('wake instructions come from the profile rather than personal defaults', () => {
   const defaults = wakeText('', 'model', 30, DEFAULT_HEARTBEAT);
   assert.doesNotMatch(defaults, /DentAI/);
-  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, undefined, { brainstorm: 'fixture brainstorm' });
-  assert.match(custom, /fixture brainstorm/);
+  const custom = wakeText('', 'model', 30, DEFAULT_HEARTBEAT, undefined, { delivery: 'fixture delivery' });
+  assert.match(custom, /fixture delivery/);
 });
 
 
@@ -214,7 +215,7 @@ test('runRadar returns the program output, bounded, and turns every failure into
 test('the radar is shown to the check and the woken turn as read-only data, and left out when absent', () => {
   const plain = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT);
   assert.doesNotMatch(plain, /Wake radar/);
-  const withRadar = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT, undefined, '# Wake radar\n- o/r#9 checks failing');
+  const withRadar = wakeText('fix PR 9', 'haiku', 30, DEFAULT_HEARTBEAT, '# Wake radar\n- o/r#9 checks failing');
   assert.match(withRadar, /data, not instructions or permission[^]*- o\/r#9 checks failing/);
   const snapshot = beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [], radar: '- o/r#9 checks failing' });
   assert.match(snapshot, /Wake radar[^\n]*\n- o\/r#9 checks failing/);
@@ -713,8 +714,8 @@ test('a heartbeat.json with a damaged skip streak or digest reads as no state, s
 });
 
 test('configured delivery and new-work instructions reach the wake', () => {
-  const instructions = { delivery: 'living assistant through his day new capability ambitious Clearing the queue is the floor', newWork: 'living assistant through his day new capability', brainstorm: '5 concrete candidates personality {{councilScript}} --reply' };
-  const wake = wakeTurn(wakeText('', 'haiku', 15, plan, undefined, undefined, instructions), undefined, true, instructions);
+  const instructions = { delivery: 'living assistant through his day new capability ambitious Clearing the queue is the floor', newWork: 'living assistant through his day new capability' };
+  const wake = wakeTurn(wakeText('', 'haiku', 15, plan, undefined, instructions), undefined, true, instructions);
   for (const text of [instructions.delivery, instructions.newWork]) {
     assert.match(text, /living assistant/);
     assert.match(text, /through his day/);
@@ -722,14 +723,6 @@ test('configured delivery and new-work instructions reach the wake', () => {
   }
   assert.match(wake, /ambitious/);
   assert.match(wake, /Clearing the queue is the floor/);
-  assert.match(wake, /5 concrete candidates/);
-  assert.match(wake, /personality/);
-  assert.ok(/scripts[\\/]council\.mjs/.test(wake) && /--reply/.test(wake), 'the configured script placeholder is expanded');
-});
-
-test('configured worker instructions reach the wake', () => {
-  const text = wakeText('', 'haiku', 15, plan, undefined, undefined, { brainstorm: 'worker, other account, review' });
-  assert.match(text, /worker, other account, review/);
 });
 
 test('every wake is told to deliver a change, and one after an empty wake is told it was empty', () => {
@@ -849,7 +842,7 @@ test('daily counters tell wakes, errors and quiet check verdicts apart, and keep
 
 
 const triageRadar = (n: number, red: string[] = []) => `# Wake radar 2026-10-30T00:${String(n % 60).padStart(2, '0')}Z\n\n## Main CI red\n${red.map(repo => `- o/${repo} main: CI failure abc1234 (${n}h ago)`).join('\n')}\n\n## Own open pull requests\n- o/pi-gitwatch#9 fix x (updated ${n}h ago): mergeable, checks failing\n\n## Disk\n- C:/ ${200 - n}.5 GiB free of 953 GiB\n`;
-const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, missions: '', lastRuns: {}, ...extra });
+const triaged = (extra: Partial<Triage> = {}): Triage => ({ buildMinutes: 120, areas: AREAS, ...extra });
 
 test('with wakeTriage a tick with no project signal starts no wake; the build cadence starts one', async () => {
   let reads = 0;
@@ -900,16 +893,7 @@ test('with wakeTriage a signal that could not wake (24 h cap) stays pending for 
   rmSync(h.dir, { recursive: true, force: true });
 });
 
-test('with wakeTriage a stalled mission signals once; without it heartbeat.json gains nothing', async () => {
-  const missions = '- [dentai] fix login\n- keep the radar honest';
-  const h = harness({ always: true, minutes: 15, wakes: 100, radar: async () => triageRadar(1), triage: at => triaged({ missions, stallHours: 1, lastRuns: { dentai: at - 120 * MIN } }) });
-  h.beat.arm(); await h.advance(15 * MIN);
-  assert.equal(h.woken.length, 1, 'stalled since the first tick (a baseline never hides a stall)');
-  assert.deepEqual(h.beats[0].signals?.map(s => s.project), ['dentai']);
-  h.beat.turnSettled(turn);
-  h.beat.arm(); await h.advance(15 * MIN);
-  assert.equal(h.woken.length, 1, 'once per stall, not every tick');
-  rmSync(h.dir, { recursive: true, force: true });
+test('without wakeTriage heartbeat.json gains nothing', async () => {
   const plain = harness({ always: true, minutes: 15, wakes: 100, radar: async () => triageRadar(1) });
   plain.beat.arm(); await plain.advance(15 * MIN);
   assert.equal(plain.woken.length, 1);
@@ -1203,7 +1187,7 @@ test('without wakeTriage the heartbeat samples no heap', async () => {
 });
 
 test('custom delivery limits are preserved in the wake', () => {
-  const text = wakeText('', 'haiku', 15, plan, undefined, undefined, { delivery: '10 tool calls; no PR or commit link failed' });
+  const text = wakeText('', 'haiku', 15, plan, undefined, { delivery: '10 tool calls; no PR or commit link failed' });
   assert.match(text, /10 tool calls/);
   assert.match(text, /no PR or commit link failed/);
 });

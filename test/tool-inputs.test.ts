@@ -22,24 +22,20 @@ const validInputs: Record<string, Record<string, unknown>> = {
   operation_state: {}, operational_state: {}, context_metrics: {}, machine: { view: 'top', window: 60 }, heap_report: { gc: true, snapshot: false }, spawn: { tasks: [{ task: 'not launched', cwd: '.' }] },
   tell: { id: 'fixture', message: 'not sent' }, retarget: { id: 'fixture', message: 'not sent', model: 'provider/model' }, catchup_report: {}, self_reload: { checkpoint: 'Verified fixture; next inspect receipt.' },
   slack_send: { text: 'not sent' }, tool_inventory: {}, skills_on_disk: { name: 'fixture' }, commitments: { action: 'list' },
-  crew: { action: 'read', project: 'harness', part: 'memory' }, predictions: { day: '2026-11-16', text: 'fixture', status: 'predicted', evidence: 'recurring' },
-  ideas: { action: 'list' }, set_model: { model: 'provider/model', thinking: 'high' },
+  crew: { action: 'read', project: 'harness', part: 'memory' },
+  set_model: { model: 'provider/model', thinking: 'high' },
 };
 test('spawn accepts a worker kind and a project specialist', () => {
   const args = { tasks: [{ task: 'not launched', cwd: '.', kind: 'code', project: 'dentai' }] };
   assert.deepEqual(validate(tools.get('spawn')!, args), args);
   const created = { tasks: [{ task: 'not launched', kind: 'code', project: 'lolidle-save-editor' }] };
   assert.deepEqual(validate(tools.get('spawn')!, created), created, 'a project outside the known four is a new specialist');
-  const paired = { tasks: [{ task: 'not launched', kind: 'plan', project: 'harness', peer: 'abcd1234' }] };
-  assert.deepEqual(validate(tools.get('spawn')!, paired), paired, 'a reviewer names its author with peer');
-  assert.match(JSON.stringify(tools.get('spawn')!.parameters), /tell_peer/, 'the schema documents the pairing');
-  assert.throws(() => validate({ name: 'tell_peer', parameters: childToolSchemas.peer }, { message: 'x', id: 'abcd1234' }), /id/, 'tell_peer names no recipient: only its own peer');
   const explicit = { tasks: [{ task: 'not launched', kind: 'code', model: 'anthropic-account-2/claude-sonnet-5-5' }] };
   assert.deepEqual(validate(tools.get('spawn')!, explicit), explicit, 'a task may carry an explicit provider/model');
   assert.match(JSON.stringify(tools.get('spawn')!.parameters), /Explicit model as provider\/model/, 'the schema documents it');
   const mcpOpt = { tasks: [{ task: 'not launched', kind: 'plan', mcp: true }, { task: 'not launched', kind: 'code', mcp: false }] };
   assert.deepEqual(validate(tools.get('spawn')!, mcpOpt), mcpOpt, 'a task may opt in/out of external MCP servers');
-  const crewCall = { action: 'read', project: 'lolidle-save-editor', part: 'proposals' };
+  const crewCall = { action: 'read', project: 'lolidle-save-editor', part: 'memory' };
   assert.deepEqual(validate(tools.get('crew')!, crewCall), crewCall);
   const linked = { action: 'add', text: 'fixture', source: 'latest', links: { prs: ['o/r#1'], runs: ['abcd1234'], reload: true, next: 'verify' } };
   assert.deepEqual(validate(tools.get('commitments')!, linked), linked, 'commitments accept event links');
@@ -49,8 +45,6 @@ test('spawn accepts a worker kind and a project specialist', () => {
   const editCall = { action: 'edit', project: 'harness', part: 'memory', edits: [{ oldText: 'old line', newText: '' }, { oldText: 'x', newText: 'y' }], append: '- new line' };
   assert.deepEqual(validate(tools.get('crew')!, editCall), editCall, 'edit takes replacements and an optional appended line');
   assert.throws(() => validate(tools.get('crew')!, { ...editCall, edits: [{ oldText: 'x' }] }), /newText/, 'a replacement names both texts');
-  const auditCall = { action: 'audit', project: 'harness' };
-  assert.deepEqual(validate(tools.get('crew')!, auditCall), auditCall);
   for (const call of [{ action: 'view', project: 'harness' }, { action: 'zoom', project: 'harness', id: 0, n: 2, findText: 'fixture' }]) {
     assert.deepEqual(validate(tools.get('crew')!, call), call);
     assert.throws(() => validate(tools.get('crew')!, { ...call, misspelled_option: true }), /misspelled_option/);
@@ -97,10 +91,9 @@ test('parent and child delegation share strict schemas, including nested task di
     ['spawn', childToolSchemas.spawn, validInputs.spawn],
     ['tell', childToolSchemas.tell, validInputs.tell],
     ['tell_parent', childToolSchemas.parent, { message: 'not sent' }],
-    ['tell_peer', childToolSchemas.peer, { message: 'not sent' }],
-    ['spawn', childToolSchemas.spawn, { tasks: [{ task: 'not launched', kind: 'plan', project: 'harness', peer: 'abcd1234' }] }],
     ['specialist_memory', childToolSchemas.specialistMemory, { id: 0, n: 2, findText: 'fixture', offset: 0, limit: 100 }],
     ['specialist_memory', childToolSchemas.specialistMemory, { run: 'abcd1234', offset: 0 }],
+    ['specialist_memory', childToolSchemas.specialistMemory, { append: '- a fact', edits: [{ oldText: 'old line', newText: '' }] }],
   ] as const) {
     const tool = { name, parameters };
     assert.deepEqual(validate(tool, args), args);
@@ -131,9 +124,9 @@ test('native bash dispatch treats the literal "null" as absent without accepting
   const calls: { command: string; timeout?: number }[] = [];
   let definition!: ToolDefinition;
   registerReapingBash({ registerTool: (tool: ToolDefinition) => { definition = tool; }, on() {} } as unknown as ExtensionAPI,
-    args => {
-      calls.push(args);
-      return Promise.resolve({ content: [{ type: 'text', text: 'stubbed execution' }] });
+    (_run, { command }) => {
+      calls.push({ command });
+      return Promise.resolve({ content: [{ type: 'text', text: 'stubbed execution' }], details: undefined });
     });
   const tool = { ...definition, execute: (id, args, signal, onUpdate) => definition.execute(id, args, signal, onUpdate, { cwd: process.cwd() } as never) } as AgentTool;
   const assistantMessage = { role: 'assistant' as const, content: [], api: 'openai-completions', provider: 'fixture', model: 'fixture', usage: emptyUsage(), stopReason: 'stop' as const, timestamp: 1 };

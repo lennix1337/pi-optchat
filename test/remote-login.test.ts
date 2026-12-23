@@ -16,7 +16,8 @@ import {
   type OAuthProviderDriver,
   type StoredCredential,
 } from '../src/remote-login.ts';
-import { homeStatus, remoteCommand, type CommandState } from '../src/remote-commands.ts';
+import { homeBody } from '../src/home-dashboard.ts';
+import { remoteCommand } from '../src/remote-commands.ts';
 import { accountLines } from '../src/quota-format.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
 
@@ -316,17 +317,9 @@ test('proactive invalidation notice sends one-tap login buttons once and cota/Ho
   const quota = accountLines(failover, NOW).join('\n');
   assert.match(quota, /anthropic-account-2 \[OAuth\]: 🔐 \*login OAuth expirado\* — mande \*login anthropic-account-2\*/);
   assert.match(quota, /anthropic \[API key\]: 🔐 \*API key recusada\* — atualize com `\/login` no terminal/);
-  const state: CommandState = {
-    model: () => 'anthropic-account-2/claude-opus-5-5',
-    activity: () => '✅ *Livre*',
-    failover: () => failover,
-    now: () => NOW,
-    models: () => [],
-    select: async () => true,
-  };
-  const home = homeStatus(state);
-  assert.match(home, /Claude conta 2 \[OAuth\]: 🔐 \*login OAuth expirado\* — mande \*login anthropic-account-2\*/);
-  assert.match(home, /Claude conta 1 \[API key\]: 🔐 \*chave recusada\* — atualize com `\/login` no terminal/);
+  const { status } = homeBody({ dir: profileDir, now: NOW, work: { prs: [], commitments: [] }, approvals: [], waiting: [], quota: failover });
+  assert.match(status, /🔐 \*Claude conta 2\* sem login: mande \*login anthropic-account-2\* na DM/);
+  assert.match(status, /🔐 \*Claude conta 1\* sem login: troque a chave com `\/login` no terminal/);
 });
 
 test('completing Slack login automatically switches the main thread onto the newly authenticated account', async t => {

@@ -65,8 +65,8 @@ test('a superseded operational record closes its source id', () => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-closed-'));
   try {
     const file = join(dir, 'operational-state.json');
-    const old = updateOperationalState(file, { kind: 'decision', text: 'no push', sourceMessageId: '16384' }).entries[0];
-    updateOperationalState(file, { kind: 'decision', text: 'Git is free', sourceMessageId: '87165', supersedes: old.id });
+    const old = updateOperationalState(file, { kind: 'authorization', text: 'no push', sourceMessageId: '16384' }).entries[0];
+    updateOperationalState(file, { kind: 'authorization', text: 'Git is free', sourceMessageId: '87165', supersedes: old.id });
     writeFileSync(join(dir, CLOSED_FILE), JSON.stringify(GIT));
     const closed = closedConflictsOf(dir)();
     assert.equal(closed.length, 3);

@@ -18,7 +18,6 @@ import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
 import { invalidNightShift, type NightShiftConfig } from './night-shift.ts';
-import { invalidIdeas, type IdeasConfig } from './ideas.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -34,15 +33,13 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
-  /** `repoChannels`: repository folder -> Slack channel, for a slack_send that names no channel. */
-  slack?: { taskThreadAfterMs?: number; repoChannels?: Record<string, string> };
+  slack?: { taskThreadAfterMs?: number };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
-  wakeTriage?: { buildMinutes: number; stallHours?: number };
+  wakeTriage?: { buildMinutes: number };
   /** Case-insensitive regular expressions for inferring a commitment's specialist. Empty by default. */
   commitmentProjects?: ProjectPatterns;
   issueAliases?: Record<string, string>;
-  councilContext?: string;
   heartbeatInstructions?: HeartbeatInstructions;
   prodHealth?: ProductionHealthConfig;
   productionHosts?: string[];
@@ -60,12 +57,8 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   forgeToolDir?: string;
   /** Adaptive autonomy ladder thresholds (see src/autonomy-ladder.ts). */
   autonomyLadder?: AutonomyLadderConfig;
-  /** Local repository paths eligible for speculative shadow execution (default: current checkout when available). */
-  shadowRepos?: string[];
   /** Opt-in night-shift autonomous issue-to-draft-PR mode (see src/night-shift.ts). */
   nightShift?: NightShiftConfig;
-  /** Ideas board heartbeat pipeline configuration (see src/ideas.ts). */
-  ideas?: IdeasConfig;
   /** Default lookback window in days for `/skill-stocktake` (default 30). */
   skillStocktakeDays?: number }
 /** The main model the roles follow, as Pi's model_select reports it. */
@@ -174,7 +167,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'shadowRepos', 'nightShift', 'ideas', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'councilContext', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -192,8 +185,7 @@ function validIssueAliases(value: unknown): boolean {
 function validPersonalSettings(value: Record<string, unknown>): boolean {
   return validProjectPatterns(value.commitmentProjects) && validIssueAliases(value.issueAliases)
     && (value.businessTrack === undefined || record(value.businessTrack) && typeof value.businessTrack.label === 'string' && /^[\w.-]+\/[\w.-]+$/.test(String(value.businessTrack.repo)) && /^(@[\w.-]+\/)?[\w.-]+$/.test(String(value.businessTrack.npm)))
-    && (value.councilContext === undefined || typeof value.councilContext === 'string')
-    && (value.heartbeatInstructions === undefined || record(value.heartbeatInstructions) && Object.entries(value.heartbeatInstructions).every(([key, text]) => ['delivery', 'brainstorm', 'newWork', 'silence'].includes(key) && typeof text === 'string'))
+    && (value.heartbeatInstructions === undefined || record(value.heartbeatInstructions) && Object.values(value.heartbeatInstructions).every(text => typeof text === 'string'))
     && (value.prodHealth === undefined || validProductionHealth(value.prodHealth))
     && (value.productionHosts === undefined || Array.isArray(value.productionHosts) && value.productionHosts.every(host => typeof host === 'string' && /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$/.test(host)));
 }
@@ -208,20 +200,15 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.lazyTools !== undefined && !(Array.isArray(value.lazyTools) && value.lazyTools.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.deployCommands !== undefined && !(Array.isArray(value.deployCommands) && value.deployCommands.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')
-    || value.skillStocktakeDays !== undefined && !(Number.isSafeInteger(value.skillStocktakeDays) && Number(value.skillStocktakeDays) >= 1)
-    || value.shadowRepos !== undefined && !(Array.isArray(value.shadowRepos) && value.shadowRepos.every(entry => typeof entry === 'string' && entry.trim() !== ''))) throw new Error(`Invalid profile config: ${dir}/config.json`);
+    || value.skillStocktakeDays !== undefined && !(Number.isSafeInteger(value.skillStocktakeDays) && Number(value.skillStocktakeDays) >= 1)) throw new Error(`Invalid profile config: ${dir}/config.json`);
   try {
-    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidLocalTriage(value.localTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidNightShift(value.nightShift) ?? invalidIdeas(value.ideas);
+    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidLocalTriage(value.localTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidNightShift(value.nightShift);
     if (problem) throw new Error(problem);
     if (value.slack !== undefined && (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
       && (typeof value.slack.taskThreadAfterMs !== 'number' || !Number.isInteger(value.slack.taskThreadAfterMs)
         || value.slack.taskThreadAfterMs < 0 || value.slack.taskThreadAfterMs > 2_147_483_647)))) {
       throw new Error('slack.taskThreadAfterMs must be a whole number between 0 and 2147483647 milliseconds');
     }
-    const repoChannels = record(value.slack) ? value.slack.repoChannels : undefined;
-    if (repoChannels !== undefined && (!record(repoChannels) || Object.values(repoChannels).some(name => typeof name !== 'string' || !/^[a-z0-9_-]{1,80}$/.test(name))))
-      throw new Error('slack.repoChannels must map a repository folder to a Slack channel name');
-
     validateBots(value.bots, basename(resolve(dir)));
     const present = Object.fromEntries(OPTIONAL.filter(key => value[key]).map(key => [key, value[key]])) as Pick<ProfileConfig, typeof OPTIONAL[number]>;
     return { compactor: value.compactor, subagent: value.subagent, ...present, ...value.wakeRouteAcrossFamilies === false ? { wakeRouteAcrossFamilies: false } : {}, ...value.machineTurnsOnWakeModel === false ? { machineTurnsOnWakeModel: false } : {}, ...readSettings(value) };

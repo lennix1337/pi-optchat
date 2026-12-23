@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ModelChoice } from './compactor.ts';
@@ -20,10 +19,8 @@ import { divert, type Patrol } from './patrol-divert.ts';
 import { heapGrowth, heapGrowthLine, recordHeapSample, rssLine, type HeapSample } from './heap-trend.ts';
 import { untilText } from './quota-hold.ts';
 import { formatObligations, liveObligations, nextObligationAt, urgentObligations, type Obligation, type ObligationsInput } from './obligations.ts';
-import { projectDigests, signals as findSignals, stalledMissions, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
-import type { StagedEntry } from './predictions.ts';
+import { projectDigests, signals as findSignals, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
 import { suppressedWake } from './wake-refusal.ts';
-import { ideasWakeReasons, readIdeas, type IdeasConfig } from './ideas.ts';
 import { kindOf } from './message-kind.ts';
 
 /** `unchanged`: the radar reads as at the last wake, so nothing pending moved and the wake must start something new. */
@@ -34,8 +31,6 @@ export interface Beat {
   /** It carries what must not wait for tomorrow (an unanswered message, an overdue commitment, a patrol's question, the last turn's error), so it may use the wakes kept for that. */
   urgent?: boolean;
   sweep?: readonly string[];
-  /** Speculative shadow prediction staged during this idle wake. */
-  staged?: StagedEntry;
   /** Ranked live obligations observed on this tick, included in the wake prompt when non-empty. */
   obligations?: Obligation[];
 }
@@ -50,11 +45,8 @@ WAKE when one of these is true and nothing in it waits on the operator:
 - the operator asked for something that is still unfinished and the agent can go on with it;
 - a running agent or shell has been silent far longer than its work should take;
 - there is a concrete, useful job in the operator's idle-time jobs below, allowed by their limits, that the memory shows is still open;
-- the operator's work queue below names an open item that their limits allow;
+- the mission task below can be taken within their limits;
 - a live obligation below is overdue or an operator message has waited without an answer;
-- an approved idea on the ideas board below has not been dispatched yet;
-- a doing idea on the ideas board below has gone stale (worker silent past its threshold: resume it);
-- the ideas board below has fewer proposals than today's daily target between 08:00 and 22:00;
 - the agent ended its turn asking the operator something their earlier words already answer (a broad order like "merge all the PRs" covers fixing what blocks those merges): that question does not wait on the operator.
 SLEEP when everything open waits on the operator (a decision, an approval, credentials, payment, a reload), when the only work left is something the limits forbid, when the newest lines show the agent was already woken for the same thing and got nowhere, or when you cannot name one concrete next step.
 You only wake the main agent; it decides and does the work itself.
@@ -144,11 +136,11 @@ export function radarDigest(radar: string | undefined): string | undefined {
 
 const list = (items: string[]) => items.length ? items.map(item => `- ${item}`).join('\n') : '(none)';
 
-export interface Snapshot { view: string; state: string; idleMinutes: number; lastStop?: string; agents: string[]; shells: string[]; plan?: HeartbeatPlan; queueItem?: string; radar?: string; obligations?: readonly Obligation[]; refusals?: readonly string[]; ideas?: string }
+export interface Snapshot { view: string; state: string; idleMinutes: number; lastStop?: string; agents: string[]; shells: string[]; plan?: HeartbeatPlan; task?: string; radar?: string; obligations?: readonly Obligation[]; refusals?: readonly string[] }
 
 const tail = (text: string, max: number) => text.length > max ? `[older lines omitted]\n${text.slice(text.indexOf('\n', text.length - max) + 1)}` : text;
 
-export function beatSnapshot({ view, state, idleMinutes, lastStop, agents, shells, plan = DEFAULT_HEARTBEAT, queueItem, radar, obligations, refusals, ideas }: Snapshot) {
+export function beatSnapshot({ view, state, idleMinutes, lastStop, agents, shells, plan = DEFAULT_HEARTBEAT, task, radar, obligations, refusals }: Snapshot) {
   const obligationsBlock = obligations?.length ? formatObligations(obligations) : '';
   return [
     `Idle for ${idleMinutes} min since the last turn ended.`,
@@ -156,12 +148,11 @@ export function beatSnapshot({ view, state, idleMinutes, lastStop, agents, shell
     `Running agents: ${agents.length ? `\n${agents.map(a => `- ${a}`).join('\n')}` : 'none'}`,
     `Running shells: ${shells.length ? `\n${shells.map(s => `- ${s}`).join('\n')}` : 'none'}`,
     ...obligationsBlock ? [obligationsBlock] : [],
-    ...ideas ? [ideas] : [],
-    ...queueItem ? [`Operator's work queue candidate (not a priority order): ${queueItem}`] : [],
+    ...task ? [`Next open task of the mission: ${task}`] : [],
     ...refusals?.length ? [`Operator refused these wake topics; do not propose them:\n${refusals.map(topic => `- ${topic}`).join('\n')}`] : [],
     ...radar ? [`${RADAR_NOTE}\n${radar}`] : [],
     `Operator's jobs for idle time (candidates, not a priority order):\n${list(plan.jobs)}`,
-    'Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers. Neither queue position nor the previous suggestion decides the next delivery.',
+    'Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers. The previous suggestion does not decide the next delivery.',
     `Allowed in a woken turn:\n${list(plan.allowed)}`,
     `Never in a woken turn:\n${list(plan.never)}`,
     `Recorded state:\n${tail(state || '(none)', STATE_MAX)}`,
@@ -195,7 +186,7 @@ export function promptText(message: AgentMessage): string | undefined {
   return wakeTask(text) === undefined ? undefined : text;
 }
 
-const UTC_MINUS_3 = 3 * 60 * 60_000;
+export const UTC_MINUS_3 = 3 * 60 * 60_000;
 /** HH:MM in Brasília time (UTC-3; Brazil has no daylight saving time since 2019), the zone the operator reads. */
 export const brasiliaTime = (at: number) => new Date(at - UTC_MINUS_3).toISOString().slice(11, 16);
 
@@ -212,11 +203,6 @@ If that wake left something open or unconfirmed (a CI run still running, a PR no
 export const DELIVERY_RULE = 'Choose useful work within the operator’s instructions, and verify any change before reporting it.';
 
 
-/** The council script path is substituted into configured wake instructions. */
-export const COUNCIL_SCRIPT = fileURLToPath(new URL('../scripts/council.mjs', import.meta.url));
-
-export const BRAINSTORM_NOTE = 'Consider alternative work and choose based on evidence, impact, and the operator’s priorities.';
-
 /** Default notice when the radar has not moved since the last wake. */
 export const NEW_WORK_NOTE = 'The radar is unchanged since the last wake: nothing pending moved.';
 
@@ -224,7 +210,7 @@ export const NEW_WORK_NOTE = 'The radar is unchanged since the last wake: nothin
 export const WAKE_SILENCE = 'This call is a turn, not a compaction. Do not repeat questions already waiting on the operator.';
 
 /** The whole text of a woken turn: the wake text from wakeText(), the previous wake to close first (when there is one), and the report language. */
-export interface HeartbeatInstructions { delivery?: string; brainstorm?: string; newWork?: string; silence?: string }
+export interface HeartbeatInstructions { delivery?: string; newWork?: string; silence?: string }
 
 export function wakeTurn(wake: string, previous?: WakeRecord, unchanged = false, instructions: HeartbeatInstructions = {}) {
   return [wake, ...previous ? [previousWakeNote(previous)] : [], ...unchanged ? [instructions.newWork ?? NEW_WORK_NOTE] : [],
@@ -240,20 +226,15 @@ export function parkedTakeoverNote(runs: readonly { id: string; task: string; pa
 }
 
 /** What the woken main agent reads: the suggestion, the operator's configured jobs, and the limits of a turn nobody is watching. */
-export function wakeText(task: string, model: string, idleMinutes: number, plan: HeartbeatPlan, queue?: { path: string; item?: string }, radar?: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[], shadow?: string, nightShift?: string, ideas?: string) {
+export function wakeText(task: string, model: string, idleMinutes: number, plan: HeartbeatPlan, radar?: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[], nightShift?: string) {
   const opening = task
     ? `A cheap check (${model}) woke you and suggests: ${task}
 The check only wakes you; you do the work yourself, with your own judgment and tools. Confirm the suggestion against the view first; it is a candidate, not a selection or permission.`
     : `The operator's fixed ${idleMinutes}-min schedule woke you; no check ran. Choose the delivery with your own judgment and tools.`;
-  const intro = `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away.`;
-  const backlog = queue?.item && `Work queue candidate: ${queue.path} is the operator's backlog, not a priority order. One open item is:
-${queue.item}
-Read the backlog to inspect other open items before choosing, within the limits below. Mark an item \`- [x]\` only after delivery, or \`- [!]\` with a concrete blocker; not being selected is not a blocker. Never take an item marked \`- [!]\` or described as blocked. Do not drain the backlog automatically.`;
   const obligationsBlock = obligations?.length ? formatObligations(obligations) : '';
-  return `${backlog ? `${intro}\n${backlog}\n${opening}` : `${intro} ${opening}`}${radar ? `\n${RADAR_NOTE}\n${radar}\n` : ''}${obligationsBlock ? `\n${obligationsBlock}\n` : ''}${shadow ? `\n${shadow}\n` : ''}${nightShift ? `\n${nightShift}\n` : ''}${ideas ? `\n${ideas}\n` : ''}
+  return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. ${opening}${radar ? `\n${RADAR_NOTE}\n${radar}\n` : ''}${obligationsBlock ? `\n${obligationsBlock}\n` : ''}${nightShift ? `\n${nightShift}\n` : ''}
 A question you left for the operator does not wait on them when their earlier words already answer it: a broad order ("merge all the PRs", "fix everything") covers fixing whatever blocks it, within the limits below. Answer it from the view and do the work; ask only what no earlier word of theirs settles.
-Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers, including recent outcomes and new information. Explicit current operator priorities prevail; list order, a queued item, the cheap suggestion or category rotation do not decide the result. Choose one useful, feasible delivery and state why it wins now, its user-visible result and acceptance evidence before tools. Tests validate that delivery, not a default agenda. Stop at acceptance. ${instructions.delivery ?? DELIVERY_RULE}
-${(instructions.brainstorm ?? BRAINSTORM_NOTE).replaceAll('{{councilScript}}', COUNCIL_SCRIPT)}
+Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers, including recent outcomes and new information. Explicit current operator priorities prevail; list order, the cheap suggestion or category rotation do not decide the result. Choose one useful, feasible delivery and state why it wins now, its user-visible result and acceptance evidence before tools. Tests validate that delivery, not a default agenda. Stop at acceptance. ${instructions.delivery ?? DELIVERY_RULE}
 The operator's jobs for idle time (candidates, not a priority order):
 ${list(plan.jobs)}
 Allowed, unattended:
@@ -281,7 +262,6 @@ export function signalWakeText(idleMinutes: number, plan: HeartbeatPlan, note: s
   return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. Project signals woke you (no model check ran): the projects below moved since the last wake.
 ${note}${obligationsBlock}
 Settle each signal first, with the evidence you read from its project now, not from the line alone. A signal that needs the operator waits for him: do not guess it and do not report it again. When settling them left no commit or PR, the wake is not done: ${instructions.delivery ?? DELIVERY_RULE}
-${(instructions.brainstorm ?? BRAINSTORM_NOTE).replaceAll('{{councilScript}}', COUNCIL_SCRIPT)}
 Allowed, unattended:
 ${list(plan.allowed)}
 Never, unless the operator already asked for exactly that:
@@ -304,7 +284,7 @@ export interface HeartbeatDeps {
   busy: () => string | undefined;
   /** The operator's radar snapshot, taken before each check or scheduled wake; absent when no radar is configured. */
   radar?: () => Promise<string | undefined>;
-  /** Whether the work queue has an open item; a queued item is never skipped as an unchanged radar. */
+  /** Whether the mission has an open task; the wake that would take it is never skipped as an unchanged radar. */
   queued?: () => boolean;
   check: (radar?: string) => Promise<Beat>;
   /** What a wake may run on, asked before any radar or check so a blocked heartbeat costs nothing. `blocks` are the providers whose last wake
@@ -321,14 +301,8 @@ export interface HeartbeatDeps {
   heapMb?: () => number;
   /** The Pi process RSS in MB, sampled with the heap for the native-memory watch. Default: this process's rss. */
   rssMb?: () => number;
-  /** Reconciles any previously staged shadow branches that have since been merged. */
-  reconcileShadow?: () => Promise<unknown>;
-  /** Stages at most one buildable nightly prediction on an idle wake when worker quota allows. */
-  stageShadow?: () => StagedEntry | undefined;
   /** Live obligations inputs (commitments and unanswered operator messages) merged on each tick and event. */
   obligations?: () => Omit<ObligationsInput, 'now'>;
-  /** Ideas board configuration for deterministic WAKE triggers (dailyTarget 0 = off). */
-  ideas?: () => IdeasConfig | undefined;
   wakeSweep?: (signal: AbortSignal) => Promise<readonly string[]>;
   wake: (beat: Beat, radar?: string, choice?: ModelChoice) => void;
   note: (text: string) => void;
@@ -359,11 +333,11 @@ export interface WakeRecord {
 /** One Brasília day of what the heartbeat did: wakes started, wakes that ended in an error, ticks skipped for quota, ticks the cheap check put back to sleep. */
 export interface DailyCount { day: string; wakes: number; errors: number; skippedQuota: number; skippedIdle: number }
 type Counter = Exclude<keyof DailyCount, 'day'>;
-type Seen = Pick<Saved, 'projectDigests' | 'stalled' | 'dueSeen' | 'escalated' | 'patrolAt' | 'patrolled' | 'escalations' | 'heap' | 'heapAlarm' | 'rssAlarm' | 'obligationSeen'>;
+type Seen = Pick<Saved, 'projectDigests' | 'dueSeen' | 'escalated' | 'patrolAt' | 'patrolled' | 'escalations' | 'heap' | 'heapAlarm' | 'rssAlarm' | 'obligationSeen'>;
 interface Saved {
   wakes: number[]; checks: Check[]; wakeLog: WakeRecord[]; radarDigest?: string;
 
-  projectDigests?: Record<string, string>; stalled?: string[];
+  projectDigests?: Record<string, string>;
 
   dueSeen?: string[]; escalated?: Record<string, number>; obligationSeen?: string[];
 
@@ -396,7 +370,7 @@ function limitMinutes(reply: string): number | undefined {
 function readSaved(file: string): Saved {
   if (!existsSync(file)) return emptySaved();
   try {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as { wakes?: unknown; checks?: unknown; wakeLog?: unknown; radarDigest?: unknown; projectDigests?: unknown; stalled?: unknown; dueSeen?: unknown; escalated?: unknown; obligationSeen?: unknown; patrolAt?: unknown; patrolled?: unknown; escalations?: unknown; heap?: unknown; heapAlarm?: unknown; rssAlarm?: unknown; routeBlocks?: unknown; routeFailures?: unknown; daily?: unknown } | null;
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as { wakes?: unknown; checks?: unknown; wakeLog?: unknown; radarDigest?: unknown; projectDigests?: unknown; dueSeen?: unknown; escalated?: unknown; obligationSeen?: unknown; patrolAt?: unknown; patrolled?: unknown; escalations?: unknown; heap?: unknown; heapAlarm?: unknown; rssAlarm?: unknown; routeBlocks?: unknown; routeFailures?: unknown; daily?: unknown } | null;
     const wakes = Array.isArray(saved?.wakes) ? saved.wakes.filter((at): at is number => typeof at === 'number') : [];
     const timed = <T>(items: unknown) => Array.isArray(items) ? items.filter((c): c is T => !!c && typeof c === 'object' && typeof (c as { at?: unknown }).at === 'number') : [];
     return { wakes, checks: timed<Check>(saved?.checks), wakeLog: timed<WakeRecord>(saved?.wakeLog),
@@ -404,7 +378,6 @@ function readSaved(file: string): Saved {
       ...typeof saved?.radarDigest === 'string' ? { radarDigest: saved.radarDigest } : {},
       ...saved?.projectDigests !== null && typeof saved?.projectDigests === 'object' && !Array.isArray(saved.projectDigests)
         ? { projectDigests: Object.fromEntries(Object.entries(saved.projectDigests).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {},
-      ...isStrings(saved?.stalled) ? { stalled: saved.stalled } : {},
       ...isStrings(saved?.dueSeen) ? { dueSeen: saved.dueSeen } : {},
       ...isStrings(saved?.obligationSeen) ? { obligationSeen: saved.obligationSeen } : {},
       ...saved?.escalated !== null && typeof saved?.escalated === 'object' && !Array.isArray(saved.escalated) ? { escalated: numbers(saved.escalated) } : {},
@@ -618,12 +591,6 @@ export class Heartbeat {
     return nextObligationAt({ ...this.deps.obligations(), now: at });
   }
 
-  private readIdeaReasons(at: number): string[] {
-    const cfg = this.deps.ideas?.();
-    if (!cfg || cfg.dailyTarget <= 0) return [];
-    return ideasWakeReasons(readIdeas(this.deps.dir), cfg, at);
-  }
-
   private async fire() {
     if (this.deps.paused?.()) return;
     const reason = this.deps.busy();
@@ -636,11 +603,6 @@ export class Heartbeat {
     await runProbes(this.deps.dir, this.deps.now());
     if (spoke()) return;
     if (this.deps.busy() !== undefined) { this.arm(); return; }
-    if (this.deps.reconcileShadow) {
-      await this.deps.reconcileShadow().catch(() => undefined);
-      if (spoke()) return;
-      if (this.deps.busy() !== undefined) { this.arm(); return; }
-    }
     const route = this.deps.route?.(this.blocks());
     if (route && !route.choice && route.until !== undefined) {
       const text = `quota: every route out until ${brasiliaTime(route.until)} (UTC-3)`;
@@ -663,18 +625,14 @@ export class Heartbeat {
       const checked = dueFindings(readCommitments(this.deps.dir).filter(c => c.probeState?.failure !== undefined).map(c => ({ ...c, due: undefined })), { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} }, now);
       const obChecked = this.deps.obligations ? urgentObligations(live, saved.obligationSeen ?? [], saved.dueSeen ?? []) : undefined;
       const obligationFindings: DueFinding[] = (obChecked?.fresh ?? []).map(o => ({ id: o.commitmentId ?? o.key, project: o.project, kind: 'due', line: o.summary }));
-      const ideaFindings: DueFinding[] = this.readIdeaReasons(now).map((line, i) => ({ id: `idea-wake-${i}`, project: 'global', kind: 'due', line }));
-      const findings = [...checked.findings, ...obligationFindings, ...ideaFindings];
+      const findings = [...checked.findings, ...obligationFindings];
       if (findings.length) {
         seen = {
           ...checked.findings.length ? checked.state : {},
           ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {},
         };
         const signals = withCommitments([], findings);
-        const text = ideaFindings.length && !checked.findings.length && !obligationFindings.length
-          ? ideaFindings[0]!.line
-          : `signal: ${signals.map(signal => signal.project).join(', ')}`;
-        beat = { wake: true, trigger: 'signal', signals, text, ...checked.findings.length || obligationFindings.length ? { urgent: true } : {}, ...live.length ? { obligations: live } : {} };
+        beat = { wake: true, trigger: 'signal', signals, text: `signal: ${signals.map(signal => signal.project).join(', ')}`, urgent: true, ...live.length ? { obligations: live } : {} };
       } else if (obChecked && saved.obligationSeen?.length && obChecked.seen.length < saved.obligationSeen.length) {
         seen = { obligationSeen: obChecked.seen };
       }
@@ -750,20 +708,19 @@ export class Heartbeat {
     const digest = radarDigest(radar), last = this.saved().radarDigest;
     this.keep({ radarDigest: digest, ...seen });
     this.open = at;
-    const staged = beat.trigger !== 'signal' ? this.deps.stageShadow?.() : undefined;
-    const enriched: Beat = { ...beat, ...(live.length && !beat.obligations ? { obligations: live } : {}), ...(staged ? { staged } : {}) };
+    const enriched: Beat = { ...beat, ...(live.length && !beat.obligations ? { obligations: live } : {}) };
     this.deps.wake(digest !== undefined && digest === last && enriched.trigger !== 'signal' ? { ...enriched, unchanged: true } : enriched, radar, route?.choice);
   }
   /** What a wakeTriage tick decides: the beat (a signal wake, or the build wake once its cadence has run), or none for a quiet tick; and what the tick saw,
    * which is recorded only once the tick is settled (a wake started, or nothing to wake for), so a signal a full day's cap held back is still one next tick.
-   * The first tick has no radar to compare with: it records the radar as it is, and still signals a stalled mission or the last turn's error. */
+   * The first tick has no radar to compare with: it records the radar as it is, and still signals the last turn's error. */
   private triage(triage: Triage, radar: string | undefined, live: readonly Obligation[]): { beat?: Beat; seen: Seen } {
-    const saved = this.saved(), at = this.deps.now(), stallHours = triage.stallHours;
+    const saved = this.saved(), at = this.deps.now();
     const readable = radarDigest(radar) !== undefined, first = saved.projectDigests === undefined;
-    const { missions, lastRuns, lastStop } = triage;
+    const { lastStop, areas } = triage;
     const stop = projectDigests(undefined, lastStop);
     const { 'global:stop': stopSeen, ...kept } = saved.projectDigests ?? {};
-    const digests = readable ? projectDigests(radar, lastStop) : { ...kept, ...stop };
+    const digests = readable ? projectDigests(radar, lastStop, areas) : { ...kept, ...stop };
     const { 'global:stop': _stop, ...radarOnly } = digests;
     const before = { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} }, patrol = this.deps.patrol?.();
     const checked = triage.commitments ? dueFindings(triage.commitments, before, at, triage.commitmentProjects) : undefined;
@@ -783,9 +740,8 @@ export class Heartbeat {
     if (heapLine && !saved.heapAlarm) asked.push({ id: '', project: 'global', kind: 'due', line: heapLine });
     const rssText = rssLine(heap);
     if (rssText && !saved.rssAlarm) asked.push({ id: '', project: 'global', kind: 'due', line: rssText });
-    for (const line of this.readIdeaReasons(at)) asked.push({ id: '', project: 'global', kind: 'due', line });
-    const seen: Seen = { projectDigests: digests, stalled: stalledMissions({ missions, lastRuns, now: at, stallHours }), ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
-    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, missions, lastRuns, now: at, stallHours, stalled: saved.stalled ?? [], lastStop }), [...due?.findings ?? [], ...asked]);
+    const seen: Seen = { projectDigests: digests, ...due ? { ...due.state, ...diverted ? { patrolAt: diverted.patrolAt, patrolled: diverted.patrolled } : {} } : {}, ...patrol ? { escalations: [] } : {}, ...obChecked && (obChecked.seen.length || saved.obligationSeen?.length) ? { obligationSeen: obChecked.seen } : {}, heap, heapAlarm: heapLine !== undefined, rssAlarm: rssText !== undefined };
+    const found = withCommitments(findSignals({ radar: readable ? radar : undefined, previous: first && readable ? radarOnly : saved.projectDigests ?? {}, lastStop, areas }), [...due?.findings ?? [], ...asked]);
     if (found.length) return { seen, beat: { wake: true, trigger: 'signal', signals: found, text: `signal: ${found.map(signal => signal.project).join(', ')}`, ...urgent ? { urgent } : {}, ...live.length ? { obligations: [...live] } : {} } };
     const lastWake = saved.wakes.at(-1) ?? this.startedAt;
     if (at - lastWake >= triage.buildMinutes * 60_000) return { seen, beat: { wake: true, trigger: 'build', text: 'build cadence', ...live.length ? { obligations: [...live] } : {} } };

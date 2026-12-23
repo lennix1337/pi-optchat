@@ -1,19 +1,15 @@
 import { createHash } from 'node:crypto';
 import { errorCategory } from './compactor-diagnostics.ts';
 import { dueFindings, type DueItem, type DueState, type ProjectPatterns } from './commitment-due.ts';
-import { missionProjects, specialistOf } from './crew.ts';
+import { areaOfRepo, type Area } from './projects.ts';
 import type { RunInfo } from './runs.ts';
 
 /** What a wake triage reads, per tick, besides the radar: the profile's cadence and what the crew is doing. */
 export interface Triage {
   /** A wake with no signal still starts every this many minutes, to build something new. */
   buildMinutes: number;
-  /** A tagged mission whose project had no worker run for this long counts as stalled (default 24). */
-  stallHours?: number;
-  /** The crew's missions.md. */
-  missions: string;
-  /** project -> when its last worker run was last active (ms). */
-  lastRuns: Record<string, number>;
+  /** The crew's areas: a radar line about one of their repos is that area's signal, any other is global. */
+  areas?: readonly Area[];
   /** How the last turn ended, when it was not a normal stop. */
   lastStop?: string;
   /** The profile's commitments: a due time that passes, and an item overdue for a day, are signals (see commitment-due.ts). Absent: none. */
@@ -26,8 +22,6 @@ export interface Signal { project: string; lines: string[]; lastRun?: string }
 export const GLOBAL = 'global';
 
 const STOP_KEY = 'global:stop';
-const DEFAULT_STALL_HOURS = 24;
-const HOUR = 3_600_000;
 
 
 const RADAR_VOLATILE: [RegExp, string][] = [
@@ -55,14 +49,14 @@ const OWNER_REPO = /^([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.-]*)(?=[#\s:@]|$)/;
 const BARE_REPO = /^([A-Za-z][\w.-]*)(?: @ |:\s)/;
 
 
-function projectOfBullet(text: string): string {
+function areaOfBullet(text: string, areas: readonly Area[]): string {
   const repo = OWNER_REPO.exec(text)?.[2] ?? BARE_REPO.exec(text)?.[1];
-  return (repo && specialistOf(`C:/projetos/${repo}`)) || GLOBAL;
+  return (repo && areaOfRepo(areas, repo)?.slug) || GLOBAL;
 }
 
 
 
-function radarLines(radar: string | undefined): Map<string, string[]> {
+function radarLines(radar: string | undefined, areas: readonly Area[]): Map<string, string[]> {
   const by = new Map<string, string[]>();
   if (!radar || radar.startsWith(UNAVAILABLE)) return by;
   const sections: string[][] = [];
@@ -76,7 +70,7 @@ function radarLines(radar: string | undefined): Map<string, string[]> {
     for (const line of section) {
       if (!line.trim() || /^-\s+nothing notable$/.test(line.trim()) || WAITING_ON_MAINTAINER.test(line.trim())) continue;
 
-      if (/^-\s/.test(line)) project = projectOfBullet(line.replace(/^-\s+/, ''));
+      if (/^-\s/.test(line)) project = areaOfBullet(line.replace(/^-\s+/, ''), areas);
       else if (!/^\s/.test(line)) project = GLOBAL;
       by.set(project, [...by.get(project) ?? [], line.trim()]);
     }
@@ -91,36 +85,23 @@ const stopLine = (lastStop: string | undefined) => lastStop && /^error\b/i.test(
 const sha = (lines: string[]) => createHash('sha256').update(lines.map(steadyLine).join('\n')).digest('hex');
 
 /** project -> digest of its radar lines, volatile figures left out. The last turn's error, if any, is under `global:stop`. */
-export function projectDigests(radar: string | undefined, lastStop?: string): Record<string, string> {
+export function projectDigests(radar: string | undefined, lastStop?: string, areas: readonly Area[] = []): Record<string, string> {
   const digests: Record<string, string> = {};
-  for (const [project, lines] of radarLines(radar)) digests[project] = sha(lines);
+  for (const [project, lines] of radarLines(radar, areas)) digests[project] = sha(lines);
   const stop = stopLine(lastStop);
   if (stop) digests[STOP_KEY] = sha([stop]);
   return digests;
 }
 
-/** The open missions that are stalled now, as their text: tagged with a project that had no worker run for `stallHours`. */
-export function stalledMissions({ missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS }:
-  { missions: string; lastRuns: Record<string, number>; now: number; stallHours?: number }): string[] {
-  return missionProjects(missions).flatMap(({ project, text }) => project && now - (lastRuns[project] ?? -Infinity) >= stallHours * HOUR ? [text] : []);
-}
-
-/** Projects with something new since `previous`: a digest that differs (a project with none before counts), a tagged mission that
- * has stalled since `stalled` was taken, and the last turn's error. Projects that disappeared signal nothing. */
-export function signals({ radar, previous, missions, lastRuns, now, stallHours = DEFAULT_STALL_HOURS, stalled = [], lastStop }: {
-  radar: string | undefined; previous: Record<string, string>; missions: string; lastRuns: Record<string, number>; now: number;
-  stallHours?: number;   stalled?: readonly string[]; lastStop?: string }): Signal[] {
+/** Projects with something new since `previous`: a digest that differs (a project with none before counts) and the last turn's error.
+ * Projects that disappeared signal nothing. */
+export function signals({ radar, previous, lastStop, areas = [] }: {
+  radar: string | undefined; previous: Record<string, string>; lastStop?: string; areas?: readonly Area[] }): Signal[] {
   const found = new Map<string, string[]>();
   const add = (project: string, lines: string[]) => found.set(project, [...found.get(project) ?? [], ...lines]);
-  for (const [project, lines] of radarLines(radar)) if (previous[project] !== sha(lines)) add(project, lines);
+  for (const [project, lines] of radarLines(radar, areas)) if (previous[project] !== sha(lines)) add(project, lines);
   const stop = stopLine(lastStop);
   if (stop && previous[STOP_KEY] !== sha([stop])) add(GLOBAL, [stop]);
-  for (const text of stalledMissions({ missions, lastRuns, now, stallHours })) {
-    if (stalled.includes(text)) continue;
-    const project = missionProjects(missions).find(mission => mission.text === text)!.project!;
-    const last = lastRuns[project];
-    add(project, [`mission stalled: ${text} (${last === undefined ? `no ${project} worker run yet` : `no ${project} worker run for ${Math.round((now - last) / HOUR)} h`})`]);
-  }
   return [...found].map(([project, lines]) => ({ project, lines }));
 }
 
@@ -141,8 +122,8 @@ export function invalidTriage(value: unknown) {
   if (value === undefined) return undefined;
   const plan = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0;
-  return plan && positive(plan.buildMinutes) && (plan.stallHours === undefined || positive(plan.stallHours)) ? undefined
-    : 'wakeTriage must be { "buildMinutes": minutes, "stallHours": hours (optional) }, each a positive number.';
+  return plan && positive(plan.buildMinutes) ? undefined
+    : 'wakeTriage must be { "buildMinutes": minutes }, a positive number.';
 }
 
 export type TriageDecision = 'drop' | 'react';
@@ -152,7 +133,7 @@ export interface PreTriageInput {
   radar?: string;
   /** Normalized radar digest from the previous tick/wake, if any. */
   previousRadarDigest?: string;
-  /** Whether the work queue (`heartbeat-queue.md`) has an open `[ ]` item. */
+  /** Whether the mission has an open task. */
   queued?: boolean;
   /** How the last turn ended, when it was not a normal stop. */
   lastStop?: string;
@@ -217,7 +198,7 @@ export function normalizedRadarDigest(radar: string | undefined): string | undef
  */
 export function preTriage(input: PreTriageInput): PreTriageResult {
   const digest = normalizedRadarDigest(input.radar);
-  if (input.queued) return { decision: 'react', reason: 'queued work item', ...digest ? { radarDigest: digest } : {} };
+  if (input.queued) return { decision: 'react', reason: 'open mission task', ...digest ? { radarDigest: digest } : {} };
   const stop = input.lastStop?.trim();
   if (stop && !/^(?:normally|stop)$/i.test(stop)) {
     return { decision: 'react', reason: `last turn stopped (${stop.slice(0, 60)})`, ...digest ? { radarDigest: digest } : {} };

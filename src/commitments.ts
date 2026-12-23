@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ESCALATION_RULE, overdueDay } from './commitment-due.ts';
-import { brasiliaTime } from './heartbeat.ts';
+import { brasiliaTime, UTC_MINUS_3 } from './heartbeat.ts';
 import { ghIssueState, IssueStateCache } from './commitment-issues.ts';
 import { logBackgroundFailure } from './exec-log.ts';
+import { areaNamed, areasOf } from './projects.ts';
 import { SLUG } from './slug.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
@@ -59,7 +60,9 @@ const MAX_NOTES = 5;
 const MAX_TEXT = 400;
 const CLOSED_KEEP_MS = 14 * 86_400_000;
 export const STALE_MS = 24 * 3_600_000;
-const CONTEXT_MAX = 2_000;
+const CONTEXT_MAX = 3_200;
+const CONTEXT_TEXT = 80;
+const CONTEXT_NEXT = 120;
 export const MAX_CHOICES = 4;
 export const CHOICE_MAX = 40;
 const MAX_LINKED = 5;
@@ -339,10 +342,10 @@ export function attention(c: Commitment, now: number): string | undefined {
   return undefined;
 }
 
+const dueText = (at: number, now: number) => `, due ${brasiliaTime(at)}${at > now ? ` (in ${span(at - now)})` : ''}`;
 export function describe(c: Commitment, now: number): string {
   const flag = attention(c, now);
-  const due = c.due ? `, due ${brasiliaTime(Date.parse(c.due))}${Date.parse(c.due) > now ? ` (in ${span(Date.parse(c.due) - now)})` : ''}` : '';
-  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.owner} · ${c.status}${c.project ? ` · project ${c.project}` : ''} · ${span(now - Date.parse(c.createdAt))} old${due}] ${c.text}${c.next ? ` — next: ${c.next}` : ''}`;
+  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.owner} · ${c.status}${c.project ? ` · project ${c.project}` : ''} · ${span(now - Date.parse(c.createdAt))} old${c.due ? dueText(Date.parse(c.due), now) : ''}] ${c.text}${c.next ? ` — next: ${c.next}` : ''}`;
 }
 
 /** Open items, the ones needing attention first, then by deadline, then oldest. */
@@ -352,16 +355,31 @@ export function openCommitments(items: readonly Commitment[], now: number) {
     .sort((a, b) => rank(a) - rank(b) || (a.due && b.due ? a.due.localeCompare(b.due) : 0) || a.createdAt.localeCompare(b.createdAt));
 }
 
-/** The block every turn reads; empty when nothing is open. Times in Brasília (UTC-3). */
+const dueSoon = (c: Commitment, now: number) => c.due !== undefined && Date.parse(c.due) - now < STALE_MS;
+function contextLine(c: Commitment, now: number): string {
+  const near = dueSoon(c, now), flag = near || !c.due ? attention(c, now) : undefined;
+  const due = !c.due ? '' : near ? dueText(Date.parse(c.due), now) : `, due ${iso(Date.parse(c.due) - UTC_MINUS_3).slice(0, 10)}`;
+  return `${flag ? `⚠ ${flag} · ` : ''}${c.id} [${c.status}${due}] ${clip(c.text, CONTEXT_TEXT)}`;
+}
+
+/** The block every turn reads; empty when nothing is open. Every item gets its line first, then the ones due within a day get their next step while there is room. Times in Brasília (UTC-3). */
 export function commitmentsContext(items: readonly Commitment[], now = Date.now(), issueHint: (c: Commitment) => string | undefined = () => undefined): string {
   const open = openCommitments(items, now);
   if (!open.length) return '';
-  const lines = [`Open commitments (${open.length}; ages now, times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence):`];
+  const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; details: action list):`];
+  let ruled = false, room = CONTEXT_MAX - lines[0]!.length;
   for (const [index, c] of open.entries()) {
+    const late = overdueDay(c, now);
     const hint = c.due && Date.parse(c.due) > now ? undefined : issueHint(c);
-    const line = `- ${describe(c, now)}${hint ? ` · ${hint}` : ''}${overdueDay(c, now) ? ` · overdue 24h+: ${ESCALATION_RULE}` : ''}`;
-    if ([...lines, line].join('\n').length > CONTEXT_MAX) { lines.push(`- … ${open.length - index} more: commitments {action:"list"}`); break; }
-    lines.push(line);
+    const line = `- ${contextLine(c, now)}${hint ? ` · ${hint}` : ''}${late ? ` · overdue 24h+${ruled ? '' : `: ${ESCALATION_RULE}`}` : ''}`;
+    ruled ||= late;
+    if (line.length + 1 > room) { lines.push(`- … ${open.length - index} more: commitments {action:"list"}`); room = 0; break; }
+    lines.push(line); room -= line.length + 1;
+  }
+  for (const [index, c] of open.slice(0, lines.length - 1).entries()) {
+    const next = dueSoon(c, now) && c.next ? ` — next: ${clip(c.next, CONTEXT_NEXT)}` : '';
+    if (!next || next.length > room) continue;
+    lines[index + 1] += next; room -= next.length;
   }
   return lines.join('\n');
 }
@@ -377,10 +395,10 @@ export function summaryLines(items: readonly Commitment[], now: number) {
 }
 
 /** What waits on the operator, as the App Home lists it: the item, what is asked of him and the answers he can tap. */
-export type WaitingItem = { text: string; ask?: string; choices?: string[] };
+export type WaitingItem = { text: string; ask?: string; choices?: string[]; since?: number };
 export function waitingItems(items: readonly Commitment[], now: number): WaitingItem[] {
   return openCommitments(items, now).filter(c => c.owner === 'operator' || c.status === 'waiting_operator')
-    .map(c => ({ text: c.text, ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
+    .map(c => ({ text: c.text, since: Date.parse(c.createdAt), ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
 }
 
 /**
@@ -465,6 +483,7 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
     parameters: params,
     async execute(_id: string, args: Params) {
       const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
+      if (args.project) args = { ...args, project: areaNamed(areasOf({ dir }), args.project)?.slug ?? args.project };
       if (args.action === 'list') return result(listText(dir, args.all === true, now));
       if (args.action === 'add') {
         if (!args.text?.trim()) throw new Error('add needs text');

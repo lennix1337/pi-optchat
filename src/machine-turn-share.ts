@@ -26,7 +26,7 @@ export function classifyTrigger(event: SessionEvent): Trigger {
   const kind = kindOf(text, event.customType);
   if (inWake(kind)) return 'heartbeat';
   if (kind === 'worker' && event.customType === 'optchat-report') return 'worker';
-  if (event.customType === 'optchat-report' || isNotice(kind)) return 'machine';
+  if (event.customType === 'optchat-report' || isNotice(kind) || kind === 'claim-check') return 'machine';
   if (event.type !== 'message' || event.message?.role !== 'user') return 'unknown';
   return kind === 'human' && text.startsWith('[') ? 'machine' : 'human';
 }

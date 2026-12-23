@@ -49,7 +49,7 @@ test('the status keeps the oldest and newest lines within its budget, names what
   const memory = await memoryWith(dir, 400, i => `message ${i} ${'x'.repeat(400)}`);
   try {
     const file = join(dir, 'operational-state.json');
-    updateOperationalState(file, { kind: 'objective', text: 'Ship sync A+B', sourceMessageId: '1' });
+    updateOperationalState(file, { kind: 'authorization', text: 'Ship sync A+B', sourceMessageId: '1' });
     const text = renderStatus({ profile: 'p', model: 'prov/model', memory, operationalFile: file, now: new Date('2026-01-01T00:00:00Z') }, 8_000);
     assert.ok(bytes(text) <= 8_000, `${bytes(text)}`);
     assert.match(text, /^# OptChat status: profile p/);

@@ -6,10 +6,8 @@ import { isNudge } from './slack-metrics.ts';
 import { appendRecent, readJsonl } from './store.ts';
 
 /**
- * Operator corrections become tests or rules. When an operator message reads as a correction ("já falei", "não era
- * isso", "para de…"), the next tool result of that run carries one reminder to turn it into a regression test or a rule.
  * Every message of friction (he chases, repeats himself or corrects) is logged for the weekly scoreboard with its time,
- * origin and cause, never the text. Both are cue matches over the words he typed.
+ * origin and cause, never the text. The cause is a cue match over the words he typed.
  */
 export const CORRECTIONS = 'corrections.jsonl';
 const KEEP_MS = 35 * 86_400_000;
@@ -65,23 +63,13 @@ export function frictionWeek(dir: string, since: number): Friction & { recording
   return { ...week, ...all.length ? { recordingSince: Math.min(...all.map(e => e.at)) } : {} };
 }
 
-export const CORRECTION_NOTICE = '[OptChat correction] The operator\'s latest message reads as a correction. Before this run ends, add a scoped rule to src/correction-rules.json and its runnable detector and tests in src/correction-scan.ts and test/correction-scan.test.ts; also add a regression test for the underlying fix where applicable, and run `npm run replay` before shipping a guard or claim-check change.';
-
-/** Logs the operator's messages of friction and reminds the run that received a correction, once, on its next tool result. */
+/** Logs the operator's messages of friction. */
 export function registerCorrections(pi: ExtensionAPI, owner: () => { dir: string } | undefined, now: () => number = Date.now) {
-  let due = false;
   pi.on('input', event => {
     const o = owner(), words = operatorText(event.text, event.source);
     if (!o || !words) return;
-    if (isCorrection(words.text)) due = true;
     const cause = frictionOf(words.text);
     if (cause) try { recordFriction(o.dir, words.origin, cause, now()); }
     catch (error) { console.error(`Friction log not written: ${error instanceof Error ? error.message : String(error)}`); }
-  });
-  pi.on('tool_result', event => {
-    if (!due) return;
-    due = false;
-    if (!owner()) return;
-    return { content: [...event.content, { type: 'text' as const, text: `\n${CORRECTION_NOTICE}` }] };
   });
 }

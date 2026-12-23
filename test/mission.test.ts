@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DEFAULT_HEARTBEAT, wakeTask } from '../src/heartbeat.ts';
 import { afterRetry, MORE_WAKE_RETRY, silentWake, wakeRetry } from '../src/heartbeat-report.ts';
-import { creditResults, hasOpenTask, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, parseMission, readMission, readNumbers } from '../src/mission.ts';
+import { creditResults, hasOpenTask, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, parseMission, parseTasks, readMission, readNumbers } from '../src/mission.ts';
 import type { OperationalState } from '../src/operational-state.ts';
 
 const NOW = Date.parse('2026-12-22T15:00:00Z');
@@ -106,4 +106,22 @@ test('every turn knows the mission and where an objective said in chat is writte
   writeFileSync(missionFile(dir), FILE.replace('- [ ] Shorten', '- [x] Shorten'));
   assert.equal(missionNote(dir, NOW), text);
   assert.match(missionNote(mkdtempSync(join(tmpdir(), 'mission-')), NOW), /You have no mission.*states an objective/);
+});
+
+test('the task list is a markdown checklist a person can edit: [ ] open, [x] done, [!] blocked', () => {
+  assert.deepEqual(parseTasks(`Notes it ignores.
+- [x] shipped thing
+- [!] needs the prod password
+* [ ] second job
+- [ ]   first open job  
+- [X] also done
+- not a checkbox`), [
+    { text: 'shipped thing', state: 'done' }, { text: 'needs the prod password', state: 'blocked' },
+    { text: 'second job', state: 'open' }, { text: 'first open job', state: 'open' }, { text: 'also done', state: 'done' }]);
+});
+
+test('an open task annotated as blocked instead of marked [!] is not taken', () => {
+  const open = parseTasks(['- [ ] deploy the site (blocked: needs approval)', '- [ ] publish — blocked: no token', '- [ ] wait [blocked] on review',
+    '- [ ] Blocked: waiting for the vendor', '- [ ] fix the PRs that are blocked by CI'].join('\n')).filter(task => task.state === 'open');
+  assert.deepEqual(open.map(task => task.text), ['fix the PRs that are blocked by CI'], 'a plain mention of the word does not block a task');
 });
