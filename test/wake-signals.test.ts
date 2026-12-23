@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crewWakeNote, missionProjects } from '../src/crew.ts';
-import { BRAINSTORM_NOTE, DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, composeWakeBody, withWakeNotes } from '../src/heartbeat.ts';
+import { DEFAULT_HEARTBEAT, DELIVERY_RULE, NEW_WORK_NOTE, signalWakeText, wakeTask, wakeText, composeWakeBody, withWakeNotes } from '../src/heartbeat.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { AREAS } from './support.ts';
 import { lastRunsOf, projectDigests, signals, stalledMissions } from '../src/wake-signals.ts';
@@ -180,12 +180,12 @@ test('wakeTriage is validated in the profile config', () => {
 
 
 
-test('a signal wake text names the signals and, when settling them changes nothing, still delivers through the brainstorm', () => {
+test('a signal wake text names the signals and, when settling them changes nothing, still asks for a delivery', () => {
   const note = crewWakeNote('', [{ project: 'harness', lines: ['- pi-optchat @ main: 1 behind origin/main'], specialist: 'harness', lastRun: 'c_42ab' }]);
   const text = signalWakeText(15, DEFAULT_HEARTBEAT, note);
   assert.equal(wakeTask(text), '', 'recognised as a wake that no model check suggested');
   assert.ok(text.includes(note));
-  assert.ok(text.includes(DELIVERY_RULE) && text.includes(BRAINSTORM_NOTE));
+  assert.ok(text.includes(DELIVERY_RULE));
   assert.ok(!text.includes(NEW_WORK_NOTE));
   assert.ok(!/only the projects below moved/.test(text), 'the signals are where to start, not the whole wake');
   assert.ok(wakeText('', 'haiku', 15, DEFAULT_HEARTBEAT).includes(DELIVERY_RULE), 'the build wake keeps it');

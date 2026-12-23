@@ -79,7 +79,6 @@ test('a contract worker declares only its kind\'s tools and a lean prompt; a pla
 test('plan and hard workers add lsp, codemode and the web tools to the code set; the lean rules drop only what the manager acts on', () => {
   for (const kind of ['plan', 'hard'] as const) for (const name of [...WORKER_TOOLS.code, 'lsp', 'codemode', 'web_enable', 'web_search', 'fetch_content']) assert.ok(WORKER_TOOLS[kind].includes(name), `${kind} has ${name}`);
   assert.ok(!WORKER_TOOLS.code.includes('codemode') && !WORKER_TOOLS.mechanical.includes('project_checks'));
-  for (const kind of ['code', 'mechanical', 'plan', 'hard'] as const) assert.ok(WORKER_TOOLS[kind].includes('tell_peer'), `${kind} keeps tell_peer`);
   const lean = leanRules(PROFILE);
   assert.deepEqual([...lean.matchAll(/^## (.*)$/gm)].map(m => m[1]), ['How you work', 'Yours, do and report', 'His (the short list)', 'Talking to him', 'Projects', 'A heading of tomorrow']);
   assert.match(lean, /^# profile\nwho the operator is/);

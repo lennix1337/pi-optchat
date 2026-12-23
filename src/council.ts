@@ -7,9 +7,6 @@ import { accounts } from './quota-health.ts';
 export const ADVISOR_MODEL = 'gpt-6.2-sol';
 export interface Advisor { account: string; model: string; used: number }
 
-/** The second advisor: agy (Gemini, its own quota) on the PC, through agy-pc.mjs --ask (plan mode, no repo). */
-export const AGY_ADVISOR: Advisor = { account: 'agy', model: 'agy/gemini-4-neon-high', used: 0 };
-
 /** What agy-worker answered, from agy-pc's output: the lines after agy-worker's conversation line and before its
  *  "(agy model: ...)" footer; undefined when the footer is missing (a refused or failed run). */
 export function agyAnswer(output: string): string | undefined {
@@ -30,41 +27,60 @@ export function pickAdvisor(state: unknown, now: number, offers: (account: strin
   return best && { account: best.id, model: `${best.id}/${ADVISOR_MODEL}`, used: best.used! };
 }
 
-export type DebateRole = 'critic' | 'second' | 'rebuttal';
-export interface DebateTurn { advisor: Advisor; role: DebateRole }
+/** The model behind the counsellor who runs on agy (Gemini, its own quota) on the PC, through agy-pc.mjs --ask. */
+export const AGY_MODEL = 'gemini-4-neon-high';
+/** The longest a counsellor is waited for: two turns at most, so a council ends in four minutes. */
+export const ANSWER_MS = 120_000;
+/** The people of the crew folder who vote, in the order their votes are listed. */
+export const COUNSELLORS = [{ slug: 'bento', name: 'Bento' }, { slug: 'iris', name: 'Íris' }] as const;
 
-/** Who speaks, in order. With two advisors: the first criticizes, the second disagrees with what was said, the
- *  first answers it; with one, a single critique. The proposal and the wake's decision make it 5 messages at most. */
-export function debateTurns(advisors: Advisor[]): DebateTurn[] {
-  const [a, b] = advisors;
-  if (!a) return [];
-  if (!b) return [{ advisor: a, role: 'critic' }];
-  return [{ advisor: a, role: 'critic' }, { advisor: b, role: 'second' }, { advisor: a, role: 'rebuttal' }];
-}
+export interface Answer { text?: string; error?: string }
+export interface Counsellor { name: string; charter: string; ask: (prompt: string) => Promise<Answer> }
+/** What one counsellor said, in order, and the letter it stands on; `error` says why it did not answer. */
+export interface Vote { name: string; said: string[]; letter?: string; error?: string }
 
-const ROLE_ASK: Record<DebateRole, string> = {
-  critic: `Você abre o debate. Não concorde por padrão: concordar só vale se você procurou a falha e não achou, e então diga qual verificação sustenta a escolha. Ataque a inclinação do wake: a objeção mais forte (pouca ambição, evidência que falta, ou por que não é o que mais importa agora). Proponha uma alternativa fora da lista ou um jeito diferente de fazer, e diga por que ela ganharia.`,
-  second: `Discorde de pelo menos um ponto do que já foi dito (do wake ou do outro conselheiro) e diga por quê. Não repita argumentos já postos: traga um ângulo novo (o operador, o negócio, o que pode dar errado, o que é mais simples). Termine com a sua escolha.`,
-  rebuttal: `Responda ao segundo conselheiro: diga o que você concede e o que mantém, com o motivo. Não mude de lado só para agradar, nem fique só por teimosia. Termine com a recomendação final em uma frase.`,
-};
+/** The letters of the options in a text: lines that open with "A)", "B." or "C:". */
+export const optionsOf = (facts: string) => [...facts.matchAll(/^[\s*•-]*([A-Z])[*]*[).:]/gm)].map(([, letter]) => letter!);
+export const letterOf = (answer: string) => /[Vv]oto\s*:[\s*]*([A-Z])\b/.exec(answer)?.[1];
 
-/** One turn's prompt: the operator's context, the wake's candidates and leaning, what was said so far, and the turn's
- *  job. The council exists to bring disagreement and other ideas, not approval (operator, 19/11). */
-export function debatePrompt(candidates: string, transcript: string[], role: DebateRole, context = ''): string {
-  const said = transcript.length ? `\n\nO debate até agora:\n${transcript.join('\n')}` : '';
-  return `${context || 'Você é um conselheiro crítico num debate de no máximo 5 mensagens sobre o que um wake vai fazer agora: um turno autônomo de um assistente.'}
-O wake propôs estes candidatos, com notas e a inclinação dele:
+const about = (charter: string, facts: string) => `${charter.trim()}
 
-${candidates}${said}
+O Jarvis precisa fazer a escolha abaixo e pediu o seu voto. Ela gasta dinheiro ou vai a público. Tudo o que se sabe agora está aqui:
 
-${ROLE_ASK[role]}
-Responda em português, em até 90 palavras, em prosa direta, sem cumprimentos e sem lista numerada.`;
-}
+${facts}
+`;
+const FORM = 'Escreva para ele em português, em até 90 palavras, sem cumprimento, lista ou título. Comece com "Voto: X", com a letra da opção.';
 
-/** Whether the wake's decision says the debate changed its leaning ("Mudou: sim|não"); undefined when unsaid. */
-export function decisionChanged(decision: string): boolean | undefined {
-  const m = /mudou\s*:\s*(sim|não|nao)/i.exec(decision);
-  return m ? m[1].toLowerCase() === 'sim' : undefined;
+/** A counsellor's first turn: who it is and the facts. It never holds the leaning or the other's vote, so the two votes are independent. */
+export const votePrompt = (charter: string, facts: string) => `${about(charter, facts)}
+Antes de votar, confira o plano inteiro, não só a diferença entre as opções: o erro mais caro costuma estar no que todas dão como certo.
+${FORM} Depois diga o motivo: o fato que mais pesa e onde o dinheiro ou a chance se perde. Vote na melhor da lista, mesmo que queira um ajuste nela. Letra nova só quando todas repetem o mesmo erro: diga qual é e o que fazer.`;
+
+/** The second and last turn, only when the letters differ: the other's words, and keep or change. */
+export const answerPrompt = (charter: string, facts: string, own: string, other: { name: string; text: string }) => `${about(charter, facts)}
+Você disse: ${own}
+
+${other.name} votou diferente: ${other.text}
+
+${FORM} Repita a sua letra se mantém o voto, ou troque. Responda ao ponto mais forte de ${other.name} e diga o que ele muda, ou por que não muda. Não troque para agradar.`;
+
+/** The votes: everyone at the same time, then one answer each when they differ. `said` gets each turn as it arrives. */
+export async function holdCouncil(members: readonly Counsellor[], facts: string, said: (name: string, text: string) => void): Promise<Vote[]> {
+  const turn = async ({ name, ask }: Counsellor, prompt: string) => {
+    const { text, error } = await ask(prompt);
+    if (text) said(name, text);
+    return text ? { text, letter: letterOf(text) } : { error: error ?? 'resposta vazia' };
+  };
+  const first = await Promise.all(members.map(async (member): Promise<Vote> => {
+    const { text, letter, error } = await turn(member, votePrompt(member.charter, facts));
+    return { name: member.name, said: text ? [text] : [], letter, error };
+  }));
+  const [a, b] = first;
+  if (!a?.letter || !b?.letter || a.letter === b.letter) return first;
+  return Promise.all(first.map(async (vote, i) => {
+    const other = first[1 - i]!, { text, letter } = await turn(members[i]!, answerPrompt(members[i]!.charter, facts, vote.said[0]!, { name: other.name, text: other.said[0]! }));
+    return text ? { ...vote, said: [...vote.said, text], letter: letter ?? vote.letter } : vote;
+  }));
 }
 
 /** Whether a provider in Pi's models.json lists the advisor model; a missing or unreadable file offers none. */
@@ -76,8 +92,8 @@ export function offersModel(modelsJson: string | undefined, model = ADVISOR_MODE
 
 /** Runs the advisor (`pi -p ...` by default) and returns its answer or a short error. Stdin is closed at once:
  *  `pi -p` reads a piped stdin to its end, so an open pipe hangs it until the timeout. */
-export function askAdvisor(args: string[], options: { command?: string; timeoutMs?: number } = {}): Promise<{ text?: string; error?: string }> {
-  const timeoutMs = options.timeoutMs ?? 180_000;
+export function askAdvisor(args: string[], options: { command?: string; timeoutMs?: number } = {}): Promise<Answer> {
+  const timeoutMs = options.timeoutMs ?? ANSWER_MS;
   return new Promise(resolve => {
     const child = execFile(options.command ?? 'pi', args, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
       if (!error) return resolve({ text: stdout.trim() });
@@ -88,19 +104,12 @@ export function askAdvisor(args: string[], options: { command?: string; timeoutM
   });
 }
 
-/** The thread line that shows who said it. */
-export function advisorLine(advisor: Advisor, answer: string): string {
-  return `🤖 *${advisor.model.slice(advisor.account.length + 1)} · ${advisor.account}* (conselheiro): ${answer.trim()}`;
+/** What Jarvis reads: every turn whole, one per line, then the exact command that records the decision. */
+export function councilReport(votes: readonly Vote[], next: string): string {
+  const lines = votes.flatMap(({ name, said, error }) => error ? [`${name} não respondeu: ${error}`] : said.map((text, i) => `${name}${i ? ', depois de ler o outro voto' : ''}: ${text.trim().replace(/\s*\n\s*/g, ' ')}`));
+  return [...lines, `decida (nenhum voto obriga) e rode, com a decisão e o motivo em português no stdin: ${next}`].join('\n');
 }
 
-export interface CouncilAnswer { advisor: Advisor; role: DebateRole; answer?: string; error?: string }
-
-/** What the wake reads after the debate: each answer whole, one per line, then how to post the decision.
- *  A single JSON line got cut by the tool output limit and the verdict was never read. */
-export function councilReport(ts: string, channel: string, answers: readonly CouncilAnswer[]): string {
-  const lines = answers.map(({ advisor, role, answer, error }) => {
-    const who = `${role} · ${advisor.model.slice(advisor.account.length + 1)}`;
-    return answer ? `${who}: ${answer.trim().replace(/\s*\n\s*/g, ' ')}` : `${who}: não respondeu: ${error ?? 'resposta vazia'}`;
-  });
-  return [...lines, `decida e responda com: council.mjs --me "<modelo · conta>" --reply ${ts}${channel === 'wakes' ? '' : ` --channel ${channel}`}`].join('\n');
-}
+/** The decision's post: Jarvis's words under the letter he takes and the one he leaned to before the votes. */
+export const decisionPost = (vote: string, lean: string, text: string) => `*Decisão: ${vote}.* ${vote === lean ? 'Eu já pendia para ela.' : `Antes eu pendia para ${lean}.`}\n${text}`;
+export const councilRow = (at: string, ts: string | undefined, lean: string, votes: string | undefined, vote: string) => ({ at, ts: ts ?? null, lean, votes: votes?.split(',') ?? [], vote, changed: lean !== vote });

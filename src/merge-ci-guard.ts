@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commandWords, segments, unquote } from './effect-classifier.ts';
-import { REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
+import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
 
 /**
  * A pull request is merged only over green CI. A `gh pr merge` is checked here first and runs only when every check on
@@ -69,7 +69,7 @@ export function openMajors(body?: string | null): string[] {
   const content = lines.slice(heading + 1, end).filter(line => line.trim() && line.trim() !== REVISOR_WAITING);
   if (!content.length) return [MALFORMED_REVISOR];
   return content.flatMap(line => {
-    if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line) || new RegExp(`^${REVISOR_ROUND}\\d+ de \\d+`).test(line)) return [];
+    if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line) || line.startsWith(REVISOR_ANSWER) || new RegExp(`^${REVISOR_ROUND}\\d+ de \\d+`).test(line)) return [];
     if (line === 'O revisor pediu mudanças sem detalhar.') return ['sem local'];
     const finding = /^- \[[\w./-]+:(major|minor|nit|suggestion)\](?: (.+?))?: \s*\S/.exec(line);
     if (!finding) return [MALFORMED_REVISOR];
@@ -106,7 +106,7 @@ export async function mergeRefusal(command: string, cwd: string, exec: Exec): Pr
           const reviewProblem = majors.includes(MALFORMED_REVISOR)
             ? `has a ${MALFORMED_REVISOR} (possible open major findings). Regenerate it with`
             : `still has open major findings from the Revisor (${majors.slice(0, 5).join(', ')}). Fix each with a red-first test and rerun`;
-          return `Not run: PR ${merge.pr ?? '(current branch)'} ${reviewProblem} \`node scripts/ship.mjs --pr ${merge.pr ?? '<N>'}\`, which reviews the new head, rewrites the block and queues the merge; a finding you judge wrong goes back to the Revisor through that rerun with the evidence in the PR (a test or log), never past it by hand.`;
+          return `Not run: PR ${merge.pr ?? '(current branch)'} ${reviewProblem} \`node scripts/ship.mjs --pr ${merge.pr ?? '<N>'}\`, which reviews the new head, rewrites the block and queues the merge; a finding you judge wrong goes back to the Revisor through that rerun with --answer "reason and test", never past it by hand.`;
         }
         problem = ciProblem(view, merge.auto);
         const noChecks = problem?.startsWith('no CI check');

@@ -5,12 +5,14 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, inWake, kindOf, type MessageKind } from './message-kind.ts';
 import { slackSafe } from './shell-digest.ts';
-import { closedCard, endedAs, endLine, endsPost, jobPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
+import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
 import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
+import { JOB_TOPIC, keepTopic, openTopic, PR_TOPIC, readTopics } from './slack-topics.ts';
+import { revisorText, revisorWords, shippedPr } from './revisor-notice.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
@@ -32,7 +34,8 @@ import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-polic
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
-import { WAKE_LOG_CHANNEL, councilThread, wakeEffects, wakeLogPost } from './wake-log.ts';
+import { WAKE_LOG_CHANNEL, wakeEffects, wakeLogPost } from './wake-log.ts';
+import { afterWake } from './wake-model.ts';
 import type { WaitingItem } from './commitments.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
@@ -116,12 +119,7 @@ const SETTLED_TEXT: Record<Settled | 'phone-approved' | 'phone-denied' | 'phone-
   expired: '\u231b *Expirou sem decis\u00e3o*', 'phone-approved': '\u2705 *Aprovado no Slack*', 'phone-denied': '\u{1f6ab} *Negado no Slack*',
 };
 type Post = { request: ApprovalRequest; channel: string | null };
-const TOPICS = 'slack-threads.json';
-const TOPIC_DAYS = 14, TOPICS_KEPT = 600;
-type Topics = Record<string, { channel: string | null; ts: string; at: number }>;
-const readTopics = (dir: string) => readJsonOr<Topics>(join(dir, TOPICS), {});
-const JOB_TOPIC = 'job:';
-const HELPER = 'ajudante', HELPER_NAME = 'Ajudante';
+const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISOR_NAME = 'Revisor';
 const author = ({ user, username }: { user?: unknown; username?: unknown }) => typeof user === 'string' && user ? `<@${user}>` : typeof username === 'string' ? username : 'autor desconhecido';
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
@@ -696,17 +694,20 @@ export class SlackBridge {
     const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
     await this.options.request(owner, '/v1/slack/home', {
       ...homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
-        quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings() }),
+        quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }),
       ...(this.compaction ? { compaction: this.compaction } : {}),
     });
   }
 
-  /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command. */
-  private settings(): { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] } | undefined {
+  /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command.
+   * While an automatic turn borrows the session for a cheaper model, they show what answers the operator, not the borrowed one. */
+  private settings(dir: string): { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] } | undefined {
     const refs = this.options.models().map(m => `${m.provider}/${m.id}`).filter(ref => HOME_SETTING_VALUE.test(ref)).slice(0, 100);
     if (!refs.length) return undefined;
-    const model = this.options.model(), thinking = this.options.thinking?.();
-    return { ...(model && refs.includes(model) ? { model } : {}), models: refs.map(value => ({ value, label: modelName(value).slice(0, 75) })), ...(thinking ? { level: thinking.level, levels: thinking.levels } : {}) };
+    const current = this.options.model(), thinking = this.options.thinking?.(), slash = current?.indexOf('/') ?? -1;
+    const back = current ? afterWake(dir, { provider: current.slice(0, slash), id: current.slice(slash + 1) }) : undefined;
+    const model = back ? `${back.provider}/${back.model}` : current;
+    return { ...(model && refs.includes(model) ? { model } : {}), models: refs.map(value => ({ value, label: modelName(value).slice(0, 75) })), ...(thinking ? { level: back?.thinking ?? thinking.level, levels: thinking.levels } : {}) };
   }
 
   private homeWarn(message: string): void {
@@ -875,13 +876,18 @@ export class SlackBridge {
     void this.settle(this.takeEnds(), this.answer(answering, replied, false, this.cardPost)).then(told => { if (!told && this.delivered === replied) this.delivered = ''; });
   }
 
-  private readonly mirrored = new Set<string>();
+  private readonly shown = new Set<string>();
+  /** Whether this is the first time this session that a text goes out: the same output reaches a turn twice when a log is read again. */
+  private first(text: string): boolean {
+    if (this.shown.has(text)) return false;
+    this.shown.add(text);
+    if (this.shown.size > REPORTS_KEPT) this.shown.delete(this.shown.values().next().value!);
+    return true;
+  }
   /** The `line` of a titled or failed shell that ends while its order's own run works, in the thread of that order. Any other end is not posted. */
   private mirrorJob(text: string, job: OrderJob | undefined, line: string | undefined): void {
     const order = job?.order, thread = order && (order.thread ?? order.ts);
-    if (!this.options.mirrorJobs?.() || !order || !thread || !line || plainEnd(line) || kindOf(text) !== 'shell' || this.mirrored.has(text)) return;
-    this.mirrored.add(text);
-    if (this.mirrored.size > REPORTS_KEPT) this.mirrored.delete(this.mirrored.values().next().value!);
+    if (!this.options.mirrorJobs?.() || !order || !thread || !line || plainEnd(line) || kindOf(text) !== 'shell' || !this.first(text)) return;
     order.threaded = true;
     void this.machinePost(line, thread, order.channel)
       .catch(error => this.options.warn(`Shell end not shown on Slack: ${error instanceof Error ? error.message : String(error)}`));
@@ -898,23 +904,67 @@ export class SlackBridge {
   private readonly refusedChannels = new Set<string>();
   /**
    * Shows what Jarvis and a worker say to each other: one thread per job in its area's channel, else in #wakes, each post under the name and
-   * icon of who wrote it. `✅` or `❌` on the opening post says how the last report came, until Jarvis writes again. Nobody waits for Slack
-   * here: what it refuses is a warning, and never goes to the DM.
+   * icon of who wrote it. `✅` or `❌` on the opening post says how the last report came, until Jarvis writes again.
    */
   say(run: RunInfo, talk: JobTalk, text: string): void {
     const owner = this.owner();
     if (!owner || owner.bot) return;
-    const area = areasOf(owner).find(({ slug }) => slug === run.project), channel = area?.channel ?? WAKE_LOG_CHANNEL;
-    const { name, icon } = area ?? faceOf(join(owner.dir, 'crew'), run.project ?? HELPER) ?? { name: run.project ?? HELPER_NAME, icon: undefined };
-    const persona = talk === 'note' || talk === 'report' ? { name, ...(icon ? { icon } : {}) } : undefined;
-    const post = jobPost(run, talk, text, name), end = talk !== 'report' ? undefined : run.state === 'completed' ? DONE : FAILED;
-    this.talking = this.talking.then(async () => {
+    const { channel, face } = this.placeOf(owner, run), end = talk !== 'report' ? undefined : run.state === 'completed' ? DONE : FAILED;
+    const post = jobPost(run, talk, text, face.name), persona = talk === 'note' || talk === 'report' ? face : undefined;
+    this.talk(owner, channel, `Job ${run.id}`, async () => {
       const { ts, thread, channel: id } = await this.inTopic(owner.dir, `${JOB_TOPIC}${run.id}`, channel, open => this.machinePost(post, open, channel, persona, owner));
-      if (id && (end || talk === 'tell' && thread !== ts)) for (const mark of [DONE, FAILED]) await this.react(owner, id, thread, mark, mark !== end);
-    }).catch(error => {
+      if (id && (end || talk === 'tell' && thread !== ts)) await this.mark(owner, id, thread, end);
+    });
+  }
+
+  /**
+   * Shows what the Revisor said in a ship.mjs output, under his own name: in the thread of the job, else in the PR's when its area shows PRs,
+   * else nowhere. The author's answer to him goes first (`own`: the worker ran the ship itself, so it wrote it). A pass is worth a post only
+   * after an objection. The PR of a job continues in the job's thread. `back`: the points went to the worker, so the job is open again.
+   */
+  reviewed(output: string, run: RunInfo | undefined, { own = false, back = false } = {}): void {
+    const owner = this.owner(), words = revisorWords(output), pr = shippedPr(output);
+    if (!owner || owner.bot || !words && !(run && pr)) return;
+    let channel: string, topic: string, author: Face | undefined;
+    if (run) {
+      const place = this.placeOf(owner, run);
+      channel = place.channel; topic = `${JOB_TOPIC}${run.id}`; if (own) author = place.face;
+    } else {
+      const area = pr && areaOfRepo(areasOf(owner), pr.repo);
+      if (!pr || !area?.channel || area.prs === 'off') return;
+      channel = area.channel; topic = `${PR_TOPIC}${pr.key}`;
+    }
+    const news = words && (words.verdict !== 'approve' || words.stoppedBefore)
+      && this.first([topic, words.round, words.verdict, (words.points[0] ?? '').slice(0, 40)].join(' ')) ? words : undefined;
+    this.talk(owner, channel, run ? `Job ${run.id}` : `PR ${pr!.key}`, async () => {
+      const post = (text: string, persona?: Face) => this.inTopic(owner.dir, topic, channel, open =>
+        this.machinePost(run || open ? text : `<${pr!.url}|${pr!.key.split('/')[1]}>\n${text}`, open, channel, persona, owner));
+      if (news?.answer && (author || !own)) await post(talkPost(news.answer), author);
+      const posted = news && await post(talkPost(revisorText(news)), faceOf(join(owner.dir, 'crew'), REVISOR) ?? { name: REVISOR_NAME });
+      if (posted?.channel && back) await this.mark(owner, posted.channel, posted.thread);
+      const thread = run && pr && openTopic(owner.dir, topic, channel, this.options.now());
+      if (thread) keepTopic(owner.dir, `${PR_TOPIC}${pr.key}`, channel, thread, this.options.now());
+    });
+  }
+
+  /** The channel of a job and the face of who works on it. */
+  private placeOf(owner: SlackOwner, { project = HELPER }: RunInfo): { channel: string; face: Face } {
+    const area = areasOf(owner).find(({ slug }) => slug === project);
+    const { name, icon } = area ?? faceOf(join(owner.dir, 'crew'), project) ?? { name: project === HELPER ? HELPER_NAME : project, icon: undefined };
+    return { channel: area?.channel ?? WAKE_LOG_CHANNEL, face: { name, ...(icon ? { icon } : {}) } };
+  }
+
+  /** Leaves on a thread's opening post only the mark of how its job stands. */
+  private async mark(owner: SlackOwner, channel: string, thread: string, end?: string): Promise<void> {
+    for (const mark of [DONE, FAILED]) await this.react(owner, channel, thread, mark, mark !== end);
+  }
+
+  /** Queues posts of the agents' talk. Nobody waits for Slack here: what it refuses is a warning, and never goes to the DM. */
+  private talk(owner: SlackOwner, channel: string, what: string, posts: () => Promise<void>): void {
+    this.talking = this.talking.then(posts).catch(error => {
       if (refused(error)) { if (this.refusedChannels.has(channel)) return; this.refusedChannels.add(channel); }
       const why = refused(error) ? 'the assistant service has no such channel, or runs older code and needs a restart' : error instanceof HttpError ? `HTTP ${error.status}` : String(error);
-      this.options.warn(`Job ${run.id} not shown on Slack #${channel}: ${why}.`);
+      this.options.warn(`${what} not shown on Slack #${channel}: ${why}.`);
     });
   }
 
@@ -1343,11 +1393,11 @@ export class SlackBridge {
 
 
     if (!text && !wakeEffects(messages).length) { this.wakeTopic = ''; return 'done'; }
-    const council = councilThread(messages), topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
+    const topic = text.trim().replace(/^(?:proponho|sugiro)\s+/i, '').replace(/[.!?]+$/, '') || this.wakeTopic;
     this.wakeTopic = '';
     try {
-      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), council ?? null, WAKE_LOG_CHANNEL, council ? { broadcast: true } : {});
-      if (owner && !council && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
+      const post = await this.publish(wakeLogPost({ start: work?.since ?? this.options.now(), end: this.options.now(), steps, messages, report: text }), null, WAKE_LOG_CHANNEL);
+      if (owner && post.channel) try { for (const ts of post.timestamps ?? [post.ts]) rememberWake(owner.dir, post.channel, ts, topic, this.options.now()); }
       catch (error) { this.options.warn(`Wake post not recorded: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
     }
@@ -1466,14 +1516,9 @@ export class SlackBridge {
 
   /** Posts in the thread of a topic, or opens it. The file is read again once Slack answered: another topic may have opened meanwhile. */
   private async inTopic<T extends { ts: string }>(dir: string, topic: string, channel: string | null, post: (open: string | null) => Promise<T>): Promise<T & { thread: string }> {
-    const now = this.options.now(), fresh = ({ at }: Topics[string]) => now - at < TOPIC_DAYS * 86_400_000;
-    const known = readTopics(dir)[topic], open = known && known.channel === channel && fresh(known) ? known.ts : null;
+    const now = this.options.now(), open = openTopic(dir, topic, channel, now) ?? null;
     const sent = await post(open);
-    if (!open) {
-      const { [topic]: _old, ...others } = readTopics(dir);
-      const kept = Object.entries({ ...others, [topic]: { channel, ts: sent.ts, at: now } }).filter(([, known]) => fresh(known)).slice(-TOPICS_KEPT);
-      atomicWrite(join(dir, TOPICS), JSON.stringify(Object.fromEntries(kept)));
-    }
+    if (!open) keepTopic(dir, topic, channel, sent.ts, now);
     return { ...sent, thread: open ?? sent.ts };
   }
 

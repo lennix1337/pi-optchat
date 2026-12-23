@@ -5,15 +5,16 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { defaultManifestPath, readMetricFromFile, recordChange } from './change-manifest.mjs';
 
-import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, reviewRounds, ReviewerUnavailable } from './ship-review.mjs';
+import { REVISOR_MAX_ROUNDS } from '../src/revisor-notice.ts';
+import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, reviewRounds, ReviewerUnavailable, stoppedLast } from './ship-review.mjs';
 import { IncompletePrHistory, hasBinaryPatch, isCommitSha, remoteHistory } from './ship-pr-history.mjs';
 
-const PR_FIELDS = 'number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName';
+const PR_FIELDS = 'number,url,state,mergeStateStatus,autoMergeRequest,statusCheckRollup,headRefOid,title,body,baseRefName,headRefName';
 
 const TIMEOUT_MS = { local: 60_000, commit: 1_200_000, push: 180_000, gh: 60_000, create: 120_000 };
 const SAFE_REF = /^[A-Za-z0-9._/-]+$/;
@@ -27,7 +28,7 @@ const FORBIDDEN_HINT = {
   '--no-verify': 'ship não pula hooks', '--admin': 'merge com --admin é decisão do operador',
   '--delete-branch': 'ship não apaga branches',
 };
-const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model'];
+const SUGGESTED_FLAGS = ['--help', '--message', '--body', '--body-file', '--title', '--all', '--pr', '--no-auto', '--subscriber', '--metric', '--before', '--metrics-file', '--direction', '--manifest', '--closes-verified', '--sync', '--branch', '--base', '--wait', '--dry-run', '--review-model', '--answer'];
 const PROTECTED_FLAGS = [...Object.keys(FORBIDDEN_HINT), '--allow-rules', '--skip-review', '--direct-main'];
 const flagLetters = flag => flag.replace(/-/g, '');
 const editDistance = (a, b) => {
@@ -58,7 +59,7 @@ const unknownFlagHint = arg => {
 };
 const MAX_WAIT_SECONDS = 120;
 const SYNC_COMMAND = 'node scripts/ship.mjs --sync';
-const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--dry-run]
+const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--answer "motivo"] [--dry-run]
      ${SYNC_COMMAND} [--base BRANCH] [--dry-run]
   -m, --message TEXTO  assunto do commit (obrigatório com caminhos ou --all)
   --title TEXTO        título da PR (padrão: o assunto do commit revisado)
@@ -82,7 +83,8 @@ const USAGE = `uso: node scripts/ship.mjs [-m "assunto"] [-b "descrição" | --b
   --base BRANCH        base da PR (padrão: branch padrão do origin)
   --wait S             espera até S segundos pelos checks (padrão 20, máximo ${MAX_WAIT_SECONDS})
   --dry-run            roda a revisão determinística e mostra o plano; não chama o modelo nem altera a branch ou o index
-  --review-model       com --dry-run, revisa o diff local completo com o modelo, sem consultar o GitHub
+  --review-model       com --dry-run, revisa o diff local completo com o modelo, sem consultar o GitHub; conta como rodada
+  --answer TEXTO       discorda de um ponto do Revisor, com motivo e teste: esta revisão e as próximas da branch leem a resposta
   --sync               depois do merge: vai para a branch padrão, puxa só com fast-forward e apaga a branch local anterior se o git a considera mesclada; num worktree, atualiza o checkout principal e deixa o worktree
 saída: "status" final. exit 0 feito · 1 falhou · 2 recusado antes de qualquer efeito · 3 PR aberta sem auto-merge · 4 efeito incerto: reconcilie, não repita`;
 
@@ -118,8 +120,8 @@ const timingOf = () => (Object.values(spent).some(Boolean)
   ? `commit ${spent.commit}ms, push ${spent.push}ms, gh ${spent.gh}ms, total ${Date.now() - STARTED}ms`
   : undefined);
 
-function emit(status, fields) {
-  const lines = Object.entries({ status, ...fields, timing: timingOf() })
+function emit(status, { url, review_answer, review_model, review_previous, review_round, review, review_findings, ...fields }) {
+  const lines = Object.entries({ status, ...fields, timing: timingOf(), url, review_answer, review_model, review_previous, review_round, review, review_findings })
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([key, value]) => `${key}: ${toon(value)}`);
   const code = EXIT[status];
@@ -286,7 +288,7 @@ function nextFor(reason, number) {
   switch (reason) {
     case 'checks_not_reported': return `quando os checks aparecerem: node scripts/ship.mjs --pr ${number}`;
     case 'checks_failed': return `corrija o CI da PR ${number} e rode: node scripts/ship.mjs --pr ${number}`;
-    case 'review_changes': return `corrija os pontos do Revisor e rode: node scripts/ship.mjs --pr ${number}`;
+    case 'review_changes': return `${FIX_OR_ANSWER}. Depois: node scripts/ship.mjs --pr ${number}`;
     case 'merge_would_be_immediate':
     case 'merge_state_unstable': return `sem check obrigatório o GitHub não enfileira o auto-merge (repetir --pr não muda isso): espere os checks ficarem verdes (o gitwatch avisa) e mescle com: gh pr merge ${number} --squash --delete-branch`;
     case 'auto_merge_disabled': return 'o repositório desligou o auto-merge: decida com o operador';
@@ -349,39 +351,50 @@ async function cancelQueuedReview(opts, ctx, pr) {
   if (pr?.autoMergeRequest && !opts.dryRun) await disableAutoMerge(pr, ctx);
 }
 
-const reviewLedgerPath = url => join(process.env.SHIP_REVIEW_LEDGER ?? join(homedir(), '.pi', 'agent', 'ship-reviews'), `${createHash('sha256').update(url).digest('hex').slice(0, 16)}.md`);
+const LEDGER_MS = 3 * 86_400_000;
+function reviewLedger(remote, branch) {
+  const repo = /[/:\\]([^/:\\]+[/\\][^/:\\]+?)(?:\.git)?$/.exec((remote ?? '').trim())?.[1].toLowerCase();
+  return repo && branch ? join(process.env.SHIP_REVIEW_LEDGER ?? join(homedir(), '.pi', 'agent', 'ship-reviews'), `${createHash('sha256').update(`${repo} ${branch}`).digest('hex').slice(0, 16)}.md`) : undefined;
+}
 
-function withLedger(body, pr) {
-  const file = pr?.url && reviewLedgerPath(pr.url);
-  if (!file || !existsSync(file)) return body;
+function withLedger(body, file) {
+  if (!file || !existsSync(file) || Date.now() - statSync(file).mtimeMs > LEDGER_MS) return body;
   const saved = readFileSync(file, 'utf8');
   return reviewRounds(saved) > reviewRounds(body) ? keepReview(body, saved) : body;
 }
 
-function saveLedger(pr, body) {
-  if (!pr?.url || !reviewRounds(body)) return;
-  const file = reviewLedgerPath(pr.url);
+function saveLedger(file, body) {
+  if (!file) return;
   mkdirSync(join(file, '..'), { recursive: true });
   writeFileSync(`${file}.${process.pid}`, `${body}\n`);
   renameSync(`${file}.${process.pid}`, file);
 }
 
+const FIX_OR_ANSWER = 'corrija os pontos do Revisor ou discorde com --answer "motivo e teste"';
+function reviewHint({ verdict, model, round }) {
+  if (!model) return 'Revisor bloqueou: remova o problema e revise novamente.';
+  return verdict === 'block' && round >= REVISOR_MAX_ROUNDS
+    ? `rodada ${round} e ainda bloqueado: pare de remendar e diga ao seu gerente o que recomenda (cortar o escopo, desistir da mudança ou mais uma tentativa).`
+    : `${FIX_OR_ANSWER} e revise de novo.`;
+}
+
 async function review(opts, ctx, input, pr) {
   let result;
-  input = { ...input, body: withLedger(input.body, pr) };
-  try { result = await reviewChange({ ...input, dryRun: opts.dryRun && !opts.reviewModel, fullDiff: opts.reviewModel, allowRules: opts.allowRules, skipReason: opts.skipReview }); }
+  const body = withLedger(input.body, opts.ledger);
+  try { result = await reviewChange({ ...input, body, answer: opts.answer, dryRun: opts.dryRun && !opts.reviewModel, fullDiff: opts.reviewModel, allowRules: opts.allowRules, skipReason: opts.skipReview }); }
   catch (e) {
     await cancelQueuedReview(opts, ctx, pr);
     throw refuse('review_unavailable', e instanceof ReviewerUnavailable ? e.message : firstLine(e.message));
   }
   ctx.review = result.verdict;
-  if (result.model) ctx.review_model = result.model;
+  if (result.model) {
+    saveLedger(opts.ledger, reviewBody(body, result));
+    Object.assign(ctx, { review_model: result.model, review_round: result.round, review_previous: stoppedLast(body) ? 'stopped' : undefined, review_answer: opts.answer });
+  }
   if (result.findings.length) ctx.review_findings = result.findings.map(findingLine).join('\n');
   if (['changes', 'block'].includes(result.verdict)) await cancelQueuedReview(opts, ctx, pr);
-  if (result.verdict === 'block') throw new Stop('refused', {
-    error: 'review_blocked', review: result.verdict, review_findings: ctx.review_findings,
-    hint: 'Revisor bloqueou: remova o problema e revise novamente.',
-  });
+  if (result.verdict === 'block') throw new Stop('refused', { error: 'review_blocked', review: result.verdict, review_findings: ctx.review_findings, hint: reviewHint(result) });
+  if (result.verdict === 'changes' && opts.dryRun) ctx.hint = reviewHint(result);
   return result;
 }
 
@@ -395,18 +408,17 @@ async function confirmPrSnapshot(pr, message) {
   return same.pr;
 }
 
-async function updatePrReview(pr, result, metadata = pr) {
-  const body = reviewBody(keepReview(metadata.body, withLedger(pr.body, pr)), result);
+async function updatePrReview(pr, result, ledger, metadata = pr) {
+  const body = reviewBody(keepReview(metadata.body, withLedger(pr.body, ledger)), result);
   const title = metadata.title;
   const changeTitle = title != null && title !== pr.title;
   const changeBody = body !== (pr.body ?? '').trim();
   const published = { title, body, baseRefName: pr.baseRefName };
-  if (!changeTitle && !changeBody) { saveLedger(pr, body); return published; }
+  if (!changeTitle && !changeBody) return published;
   const r = await gh(['pr', 'edit', String(pr.number), ...(changeTitle ? ['--title', title] : []), ...(changeBody ? ['--body-file', '-'] : [])], 'gh', title, changeBody ? `${body}\n` : undefined);
   if (r.killed) throw uncertain('pr_edit', `gh pr view ${pr.number} --json title,body para reconciliar; não repita a edição`);
   if (r.code) throw failed('pr_edit', r, 'não consegui registrar a revisão na PR; auto-merge não foi solicitado');
   await confirmPrSnapshot({ ...pr, title, body }, 'o título ou a descrição publicados não conferem com a revisão; revise novamente');
-  saveLedger(pr, body);
   return published;
 }
 
@@ -428,6 +440,7 @@ async function autoMergeOnly(opts, ctx) {
   if (!view.pr) throw refuse('pr_not_found', 'não encontrei a PR para revisar');
   const pr = view.pr;
   if (pr.state !== 'OPEN') return reportAuto(ctx, pr.state === 'MERGED' ? { auto: 'merged', pr } : { auto: 'not_queued', reason: 'pr_closed', pr });
+  opts.ledger = reviewLedger(pr.url?.replace(/\/pull\/\d+$/, ''), pr.headRefName);
   let input;
   try { input = await readRemoteReview(pr); }
   catch (error) {
@@ -437,7 +450,7 @@ async function autoMergeOnly(opts, ctx) {
   const result = await review(opts, ctx, input, pr);
   if (opts.dryRun) return emit('dry_run', { ...ctx, plan: `Revisor (prévia determinística) > ${result.verdict === 'changes' ? 'não enfileirar' : 'ver checks para auto-merge'}` });
   await confirmPrSnapshot(pr, 'a PR mudou durante a revisão; revise novamente');
-  const metadata = await updatePrReview(pr, result);
+  const metadata = await updatePrReview(pr, result, opts.ledger);
   if (result.verdict === 'changes') return reportAuto(ctx, { auto: 'not_queued', reason: 'review_changes', pr });
   return reportAuto(ctx, await autoMerge(ctx.pr, opts.wait, pr.headRefOid, metadata));
 }
@@ -644,6 +657,7 @@ async function shipBranch(opts, ctx) {
     throw new Stop('refused', { error: 'default_branch', also: 'body_required', hint: `${hint}; com --branch, a PR nova também precisa de -b "problema, mudança, pendências e evidência" ou --body-file ARQ` });
   }
   if (opts.directMain && branch !== base) throw refuse('direct_main_not_default', `--direct-main só vale na branch padrão (${base}); você está em ${branch}`);
+  if (!opts.directMain) opts.ledger = reviewLedger((await git(['remote', 'get-url', 'origin'])).out, branch);
   if (!opts.directMain && !SAFE_REF.test(branch)) throw refuse('branch_name_unsupported', `nome de branch fora do formato aceito pelo gh: ${branch}`);
   if (!selecting && staged && opts.message === undefined) throw refuse('message_required', 'há mudanças staged: passe -m "assunto"');
 
@@ -778,7 +792,7 @@ async function shipBranch(opts, ctx) {
     ctx.pr = existingOpen.number;
     ctx.url = existingOpen.url;
     const current = await confirmPrSnapshot({ ...existingOpen, headRefOid: reviewedHead }, 'push aceito, mas a PR não mostra o commit revisado ou seus metadados mudaram; nenhuma edição foi enviada');
-    updated = await updatePrReview(current, result, metadata);
+    updated = await updatePrReview(current, result, opts.ledger, metadata);
   }
   const published = updated ?? { title: metadata.title, body: reviewBody(metadata.body, result), baseRefName: base };
   const pr = existingOpen ?? await openPr(branch, base, published.body, published.title);
@@ -863,12 +877,19 @@ function parseArgs(argv) {
       }
     } else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--review-model') opts.reviewModel = true;
+    else if (arg === '--answer') {
+      opts.answer = argv[++i]?.trim();
+      if (!opts.answer) throw refuse('missing_value', '--answer pede o motivo e o teste que sustentam a sua discordância');
+    }
     else if (arg.startsWith('-')) throw refuse('unknown_flag', FORBIDDEN_HINT[arg] ?? unknownFlagHint(arg));
     else opts.paths.push(arg);
   }
   if (opts.help) return opts;
   if (opts.reviewModel && (!opts.dryRun || opts.pr !== undefined || opts.sync || opts.skipReview)) {
     throw refuse('conflicting_args', '--review-model exige --dry-run local, sem --pr, --sync ou --skip-review; para revisar uma PR, rode no worktree da branch dela com --dry-run --review-model -m "assunto" -b "descrição" (sem --pr)');
+  }
+  if (opts.answer && (opts.sync || opts.skipReview || (opts.dryRun && !opts.reviewModel))) {
+    throw refuse('conflicting_args', '--answer responde ao Revisor: precisa de uma revisão de modelo, sem --sync ou --skip-review; numa prévia, use --dry-run --review-model');
   }
   const syncConflict = option => {
     const command = [SYNC_COMMAND, opts.base && `--base ${opts.base}`, opts.dryRun && '--dry-run'].filter(Boolean).join(' ');

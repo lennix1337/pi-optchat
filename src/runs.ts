@@ -33,8 +33,6 @@ export interface RunInfo {
   mcp?: boolean;
   /** The other git checkouts of the project this run worked in (the worktree it made for its change), most recent first, at most `WORKTREES_KEPT`; its report and `crew accept` read the branch there, not in `cwd`. */
   worktrees?: string[];
-  /** The other contract worker of an author-reviewer pair (set on both records) and the messages the pair has sent, both ways. */
-  peer?: { id: string; sent: number };
   handoff?: { reason: FinishReason; text?: string; delivered?: boolean };
   /** Working when Pi closed or crashed: the next start resumes it (see `Children.resumeCutOff`). */
   cutOff?: boolean;
@@ -92,7 +90,6 @@ function isRun(value: unknown): value is RunInfo {
     && (value.parks === undefined || typeof value.parks === 'number' && Number.isInteger(value.parks) && value.parks >= 0)
     && (value.parked === undefined || record(value.parked) && typeof value.parked.until === 'number' && Number.isFinite(value.parked.until) && typeof value.parked.reason === 'string'
       && typeof value.parked.provider === 'string' && typeof value.parked.attempts === 'number' && (value.parked.queued === undefined || typeof value.parked.queued === 'boolean'))
-    && (value.peer === undefined || record(value.peer) && typeof value.peer.id === 'string' && typeof value.peer.sent === 'number' && Number.isInteger(value.peer.sent) && value.peer.sent >= 0)
     && (value.handoff === undefined || record(value.handoff) && ['complete', 'disconnected', 'owner-stopped', 'failed'].includes(String(value.handoff.reason))
       && (value.handoff.text === undefined || typeof value.handoff.text === 'string')
       && (value.handoff.delivered === undefined || typeof value.handoff.delivered === 'boolean'))
