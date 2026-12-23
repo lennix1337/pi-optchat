@@ -211,7 +211,7 @@ export default function optchat(host: ExtensionAPI) {
 
   const canStartShell = () => { required(); if (stopping) throw new Error('Profile is closing'); };
   const shellSettings = { notifyDefault: () => active?.config.shellNotify ?? 'end', durableDir: () => active && join(active.dir, 'shells'), wake: () => runContext?.sourceRef === 'wake' };
-  registerReapingBash(pi, longCommandMover(shells, shellSettings, () => active !== undefined && !stopping));
+  registerReapingBash(pi, longCommandMover(pi, shells, shellSettings, () => active !== undefined && !stopping));
   registerShells(pi, shells, canStartShell, shellSettings);
   let active: Active | undefined;
   let operatorTurn = false, pendingOperatorInput: string | undefined;

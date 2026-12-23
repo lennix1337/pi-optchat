@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Area } from '../src/projects.ts';
+import type { ShellJob, ShellJobs } from '../src/shells.ts';
 
 // external: Pi can rewrite auth.json after test cleanup, and terminated worker threads do not emit exit.
 // external: macOS Unix socket paths have a short length limit.
@@ -34,6 +35,13 @@ export function tempDir(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   return { dir, close: () => removeDir(dir) };
 }
+
+/** Resolves once a managed shell has ended. */
+export const shellEnded = (jobs: ShellJobs, id: string) => new Promise<ShellJob>(resolve => {
+  const check = () => { const job = jobs.find(id); if (job?.ended === undefined) return; stop(); resolve(job); };
+  const stop = jobs.subscribe(check);
+  check();
+});
 
 /** Runs `run` with a fresh temp dir and removes it afterwards, whether `run` is synchronous or returns a promise, and whether it throws or rejects. */
 export function withTempDir<T>(prefix: string, run: (dir: string) => T): T {

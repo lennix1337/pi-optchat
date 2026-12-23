@@ -5,138 +5,79 @@ import { ShellJobs, longCommandMover } from '../src/shells.ts';
 import { registerReapingBash } from '../src/shell-reaper.ts';
 import { LONG_COMMAND_NOTE } from '../src/long-commands.ts';
 
-const printed = `node -e "console.log('moved-ok')"`;
 const slow = `node -e "setTimeout(() => console.log('slow-ok'), 1500)"`;
+const endless = `node -e "setTimeout(() => {}, 20000)"`;
+const text = (result: { content: { text?: string }[] }) => result.content.map(part => part.text ?? '').join('\n');
 const waitEnded = async (jobs: ShellJobs) => {
   const deadline = Date.now() + 15_000;
   while (jobs.list()[0]?.ended === undefined && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
 };
-const recorder = (jobs: ShellJobs) => {
-  const reports: string[] = [];
+
+function harness(options: { canMove?: () => boolean; graceMs: number; operatorMs?: number }) {
+  const jobs = new ShellJobs(), tools = new Map<string, any>(), inputs: ((event: unknown) => void)[] = [], reports: string[] = [];
+  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool), on: (name: string, handler: (event: unknown) => void) => { if (name === 'input') inputs.push(handler); } } as unknown as ExtensionAPI;
   jobs.setReporter({ finished: job => reports.push(`${job.state}: ${job.output.trim()}`), alerted() {} });
-  return reports;
-};
-const text = (result: { content: { text?: string }[] }) => result.content.map(part => part.text ?? '').join('\n');
-
-test('a long command still running after the grace returns its background shell ID, and its end reaches the reporter', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs);
-  const moved = await longCommandMover(jobs, {}, () => true, 200)({ command: slow, timeout: 121 }, process.cwd());
-  assert.ok(moved, 'an explicit timeout above the limit is moved, not run here');
-  assert.equal(jobs.list()[0].state, 'running', 'the call returned while the command was still running');
-  const id = jobs.list()[0].id;
-  assert.match(text(moved), new RegExp(`background shell ${id}`));
-  assert.match(text(moved), /still running after 0\.2 s/);
-  await waitEnded(jobs);
-  assert.equal(jobs.list()[0].state, 'completed');
-  assert.deepEqual(reports, ['completed: slow-ok']);
-});
-
-
-
-test('a long command that ends within the grace returns its output inline, and no end notice follows', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs);
-  const result = await longCommandMover(jobs, {}, () => true, 10_000)({ command: printed, timeout: 121 }, process.cwd());
-  assert.ok(result);
-  assert.match(text(result), /moved-ok/);
-  assert.doesNotMatch(text(result), /background shell/);
-  assert.notEqual(result.isError, true);
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.deepEqual(reports, [], 'the result came back in the call, so no "[shell ID]" message repeats it');
-  assert.equal(jobs.list()[0].state, 'completed');
-});
-
-test('a failing long command that ends within the grace is an error result with its exit code', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs);
-  const result = await longCommandMover(jobs, {}, () => true, 10_000)({ command: `node -e "console.log('bad'); process.exit(3)"`, timeout: 121 }, process.cwd());
-  assert.ok(result);
-  assert.equal(result.isError, true);
-  assert.match(text(result), /bad/);
-  assert.match(text(result), /exited with code 3/);
-  assert.deepEqual(reports, []);
-});
-
-
-
-test('a long command that exits 0 after echoing a non-zero rc is not an error result', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs);
-  const result = await longCommandMover(jobs, {}, () => true, 10_000)({ command: `node -e "console.log('1 failed'); console.log('rc=1')"`, timeout: 121 }, process.cwd());
-  assert.ok(result);
-  assert.match(text(result), /rc=1/);
-  assert.notEqual(result.isError, true);
-  assert.deepEqual(reports, []);
-});
-
-test('an aborted call stops the shell it started instead of leaving it running', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs), abort = new AbortController();
-  const pending = longCommandMover(jobs, {}, () => true, 10_000)({ command: `node -e "setTimeout(() => {}, 20000)"`, timeout: 121 }, process.cwd(), abort.signal);
-  setTimeout(() => abort.abort(), 300);
-  const result = await pending;
-  assert.ok(result);
-  assert.equal(result.isError, true);
-  assert.equal(jobs.list()[0].state, 'stopped');
-  assert.deepEqual(reports, []);
-});
-
-
-
-test('a foreground wait is moved like a long command instead of refused', { timeout: 20_000 }, async () => {
-  const jobs = new ShellJobs(), reports = recorder(jobs);
-  const command = `node -e "setTimeout(() => console.log('waited'), 1500)" ; sleep 16 2>/dev/null || true`;
-  const moved = await longCommandMover(jobs, {}, () => true, 200)({ command }, process.cwd());
-  assert.ok(moved, 'a 16 s sleep is a wait, so it leaves the turn');
-  assert.match(text(moved), /it sleeps 16 s/);
-  assert.equal(jobs.list()[0].state, 'running');
-  jobs.stop(jobs.list()[0].id);
-  await waitEnded(jobs);
-  assert.deepEqual(reports, ['stopped: ' + jobs.list()[0].output.trim()]);
-});
-
-test('a short command is not moved: no shell starts and the mover returns nothing', () => {
-  const jobs = new ShellJobs();
-  assert.equal(longCommandMover(jobs, {})({ command: 'echo short' }, process.cwd()), undefined);
-  assert.equal(longCommandMover(jobs, {})({ command: 'sleep 2 && echo ready' }, process.cwd()), undefined, 'a readiness pause is not a wait');
-  assert.equal(jobs.list().length, 0);
-});
-
-test('the bash tool moves a long call to a shell, runs a short one in place, and says so in its description', { timeout: 30_000 }, async () => {
-  const jobs = new ShellJobs(), tools = new Map<string, any>();
-  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool), on() {} } as unknown as ExtensionAPI;
-  registerReapingBash(pi, longCommandMover(jobs, {}, () => true, 200));
-  const bash = tools.get('bash');
-  assert.ok(bash, 'the bash tool is registered with the mover, on every platform');
-  assert.ok(bash.description.includes(LONG_COMMAND_NOTE), 'the model reads that a long call returns a shell ID');
-  const cwd = process.cwd(), ctx = { cwd, sessionManager: { getSessionId: () => 'test-session', getSessionFile: () => undefined } };
-  const moved = await bash.execute('long', { command: slow, timeout: 121 }, undefined, undefined, ctx);
-  assert.match(text(moved), /moved to background shell/);
-  assert.equal(moved.details?.id, jobs.list()[0]?.id, 'the result carries the shell ID as data');
-  await waitEnded(jobs);
-  const short = await bash.execute('short', { command: `node -e "console.log('short-ok')"` }, undefined, undefined, ctx);
-  assert.match(text(short), /short-ok/);
-  assert.equal(jobs.list().length, 1, 'only the long call started a managed shell');
-});
-
-
-
-test('without an OptChat profile (a subagent\'s plain Pi run), a long call runs in place as plain bash, never refused', { timeout: 30_000 }, async () => {
-  const jobs = new ShellJobs(), tools = new Map<string, any>();
-  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool), on() {} } as unknown as ExtensionAPI;
-  const mover = longCommandMover(jobs, {}, () => false, 200);
-  assert.equal(mover({ command: printed, timeout: 121 }, process.cwd()), undefined, 'the mover leaves the call to bash');
-  registerReapingBash(pi, mover);
+  registerReapingBash(pi, longCommandMover(pi, jobs, {}, options.canMove ?? (() => true), options.graceMs, options.operatorMs));
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'test-session', getSessionFile: () => undefined } };
-  const result = await tools.get('bash').execute('long', { command: printed, timeout: 121 }, undefined, undefined, ctx);
-  assert.notEqual(result.isError, true, text(result));
-  assert.match(text(result), /moved-ok/);
-  assert.doesNotMatch(text(result), /background shell|profile/i);
-  assert.equal(jobs.list().length, 0, 'no managed shell without a profile to own it');
+  return { jobs, reports, bash: tools.get('bash'),
+    call: (command: string, signal?: AbortSignal, id = 'call') => tools.get('bash').execute(id, { command }, signal, undefined, ctx),
+    write: (message: string, source: string) => { for (const handler of inputs) handler({ type: 'input', text: message, source, streamingBehavior: 'steer' }); } };
+}
+
+test('a command still running after the grace returns its background shell ID, and its end reaches the reporter', { timeout: 20_000 }, async () => {
+  const h = harness({ graceMs: 200 });
+  assert.ok(h.bash.description.includes(LONG_COMMAND_NOTE), 'the model reads that a long call returns a shell ID');
+  const moved = await h.call(slow), job = h.jobs.list()[0];
+  assert.equal(job.state, 'running', 'the call returned while the command was still running');
+  assert.match(text(moved), new RegExp(`moved to background shell ${job.id}`));
+  assert.equal(moved.details?.id, job.id, 'the result carries the shell ID as data');
+  await waitEnded(h.jobs);
+  assert.deepEqual(h.reports, ['completed: slow-ok']);
 });
 
-test('through the bash tool, a long command that fails within the grace is an error result', { timeout: 30_000 }, async () => {
-  const jobs = new ShellJobs(), tools = new Map<string, any>();
-  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool), on() {} } as unknown as ExtensionAPI;
-  registerReapingBash(pi, longCommandMover(jobs, {}, () => true, 10_000));
-  const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'test-session', getSessionFile: () => undefined } };
-  const failed = await tools.get('bash').execute('fail', { command: `node -e "process.exit(4)"`, timeout: 121 }, undefined, undefined, ctx);
+test('a command that ends within the grace returns its own result, and no shell or notice follows', { timeout: 20_000 }, async () => {
+  const h = harness({ graceMs: 10_000 });
+  assert.match(text(await h.call(`node -e "console.log('inline-ok')"`)), /inline-ok/);
+  const failed = await h.call(`node -e "console.log('bad'); process.exit(3)"`);
   assert.equal(failed.isError, true);
-  assert.match(text(failed), /exited with code 4/);
+  assert.match(text(failed), /bad[^]*exited with code 3/);
+  assert.equal(h.jobs.list().length, 0);
+  assert.deepEqual(h.reports, []);
+});
+
+test('an aborted turn stops the command it waits for, but not one that already left it', { timeout: 30_000 }, async () => {
+  const waiting = harness({ graceMs: 10_000 }), turn = new AbortController();
+  setTimeout(() => turn.abort(), 300);
+  const started = Date.now();
+  await Promise.resolve(waiting.call(endless, turn.signal)).catch(() => {});
+  assert.ok(Date.now() - started < 8_000, 'the abort reached the command');
+  const left = harness({ graceMs: 200 }), next = new AbortController();
+  await left.call(endless, next.signal);
+  next.abort();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(left.jobs.list()[0].state, 'running');
+  left.jobs.stop(left.jobs.list()[0].id);
+  await waitEnded(left.jobs);
+  assert.equal(left.jobs.list()[0].state, 'stopped');
+});
+
+test('when the operator writes, a running command leaves the turn; an automatic message or a codemode script leaves it alone', { timeout: 30_000 }, async () => {
+  const h = harness({ graceMs: 20_000, operatorMs: 100 });
+  setTimeout(() => h.write('[gitwatch] checks passed', 'extension'), 100);
+  assert.match(text(await h.call(slow)), /slow-ok/);
+  setTimeout(() => h.write('[Slack] terminou?', 'extension'), 100);
+  assert.match(text(await h.call(slow, undefined, 'call/1')), /slow-ok/, 'the script gets the output it asked for');
+  assert.equal(h.jobs.list().length, 0);
+  setTimeout(() => h.write('[Slack] terminou?', 'extension'), 100);
+  const started = Date.now();
+  assert.match(text(await h.call(endless)), /moved to background shell/);
+  assert.ok(Date.now() - started < 5_000);
+  h.jobs.stop(h.jobs.list()[0].id);
+  await waitEnded(h.jobs);
+});
+
+test('without an OptChat profile (a subagent\'s plain Pi run), a long call runs in place', { timeout: 30_000 }, async () => {
+  const h = harness({ graceMs: 200, canMove: () => false });
+  assert.match(text(await h.call(slow)), /slow-ok/);
+  assert.equal(h.jobs.list().length, 0, 'no managed shell without a profile to own it');
 });
