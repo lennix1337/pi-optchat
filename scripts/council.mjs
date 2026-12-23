@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { HttpError, assistantConfig, assistantRequest } from '../src/assistant-client.ts';
 import { ADVISOR_MODEL, AGY_MODEL, ANSWER_MS, COUNSELLORS, agyAnswer, askAdvisor, councilReport, councilRow, decisionPost, holdCouncil, offersModel, optionsOf, pickAdvisor } from '../src/council.ts';
-import { slackWords } from '../src/orders.ts';
+import { talkPost } from '../src/orders.ts';
 import { areaNamed, areasOf, faceFrom, withoutHeader } from '../src/projects.ts';
 import { readQuotaState } from '../src/quota-health.ts';
 import { scrubSecrets } from '../src/secret-scrub.ts';
@@ -26,7 +26,7 @@ if (!text) refuse('nothing on stdin');
 const { lean = '', vote } = values, channel = area?.channel ?? WAKE_LOG_CHANNEL;
 
 const post = async (words, threadTs = null, persona = undefined) => {
-  try { return await assistantRequest(assistantConfig({ dir }), '/v1/slack/send', { text: slackWords(words), threadTs, channel, ...(persona ? { persona } : {}) }, 15_000); }
+  try { return await assistantRequest(assistantConfig({ dir }), '/v1/slack/send', { text: talkPost(words), threadTs, channel, ...(persona ? { persona } : {}) }, 15_000); }
   catch (error) { console.error(`not shown on Slack #${channel}: ${error instanceof HttpError ? `HTTP ${error.status}` : error.message}`); }
 };
 

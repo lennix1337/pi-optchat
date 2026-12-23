@@ -50,6 +50,15 @@ test('observed report is not treated as lost during a long processing turn', () 
   w.replied(); w.settled(false); assert.equal(w.holding, false);
 });
 
+test('a worker told to go on after its report is awaited again: the report the wake already read is not the new one', () => {
+  let now = 0; const w = new WakeWorkers(() => now);
+  w.called('c'); w.launched('c', ['a']); w.result('c', ['a']); now = 5; w.queued('first', ['a']); w.observed('first'); w.replied();
+  now = 10; w.called('t'); w.launched('t', ['a']); w.result('t', ['a']); w.settled(false);
+  assert.equal(w.holding, true);
+  w.queued('second', ['a']); w.observed('second'); w.replied(); w.settled(false);
+  assert.equal(w.holding, false);
+});
+
 test('a peer resumed by a wake-owned partner is owned too, whether the partner\'s launch is confirmed yet or not', () => {
   const w = new WakeWorkers(() => 0);
   w.adopt('author', 'stranger'); assert.equal(w.holding, false, 'a partner the wake does not own adopts nothing');

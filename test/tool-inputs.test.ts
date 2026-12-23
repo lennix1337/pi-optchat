@@ -130,9 +130,9 @@ test('native bash dispatch treats the literal "null" as absent without accepting
   const calls: { command: string; timeout?: number }[] = [];
   let definition!: ToolDefinition;
   registerReapingBash({ registerTool: (tool: ToolDefinition) => { definition = tool; }, on() {} } as unknown as ExtensionAPI,
-    args => {
-      calls.push(args);
-      return Promise.resolve({ content: [{ type: 'text', text: 'stubbed execution' }] });
+    (_run, { command }) => {
+      calls.push({ command });
+      return Promise.resolve({ content: [{ type: 'text', text: 'stubbed execution' }], details: undefined });
     });
   const tool = { ...definition, execute: (id, args, signal, onUpdate) => definition.execute(id, args, signal, onUpdate, { cwd: process.cwd() } as never) } as AgentTool;
   const assistantMessage = { role: 'assistant' as const, content: [], api: 'openai-completions', provider: 'fixture', model: 'fixture', usage: emptyUsage(), stopReason: 'stop' as const, timestamp: 1 };

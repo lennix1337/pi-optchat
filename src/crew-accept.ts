@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prLine } from './accepted-pr.ts';
 import { closed, readCommitments, updateCommitment } from './commitments.ts';
 import { repoRoot } from './crew.ts';
+import { parseShip, REVISOR_MAX_ROUNDS, revisorText, revisorWords, type RevisorWords } from './revisor-notice.ts';
 import type { RunInfo } from './runs.ts';
 
 /** What a worker's report carries after its own text, and what the manager's one-call acceptance does (see `acceptRun`). */
@@ -61,7 +63,10 @@ export async function branchState(cwd: string, git: GitRunner = runGit): Promise
   return { branch, base, commits: lines(need('log', log)), ahead: Number(need('rev-list', count).trim()) || 0, stat: stat.slice(0, -1), summary: stat.at(-1)?.trim() ?? '', dirty };
 }
 
-const sameRoot = (a: string, b: string) => { try { return realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase(); } catch { return a.toLowerCase() === b.toLowerCase(); } };
+export const sameRoot = (a: string, b: string) => { try { return realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase(); } catch { return a.toLowerCase() === b.toLowerCase(); } };
+
+/** Whether a checkout is a linked worktree, made for one task. The main checkout is everybody's: what is on it says nothing about whose work it is. */
+export const linkedWorktree = (dir: string) => { try { return statSync(join(dir, '.git')).isFile(); } catch { return false; } };
 
 const CD_TARGET = /(?:\b(?:cd(?:\s+\/d)?|pushd|Set-Location(?:\s+-(?:Literal)?Path)?)|\bgit\s+-C)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
 const SHELLS = new Set(['bash', 'powershell']);
@@ -78,7 +83,8 @@ export function worktreeOf(tool: string, args: unknown, cwd: string): string | u
   if (SHELLS.has(tool) && typeof given.command === 'string') for (const found of given.command.matchAll(CD_TARGET)) targets.push(found[1]!.replace(/^(["'])(.*)\1$/, '$2'));
   const own = repoRoot(cwd);
   let landed: string | undefined;
-  for (const target of targets) {
+  for (let target of targets) {
+    if (/^~(?=[\\/]|$)/.test(target)) target = homedir() + target.slice(1);
     const posix = process.platform === 'win32' ? target.replace(/^\/([a-zA-Z])\//, '$1:/') : target;
     const root = repoRoot(isAbsolute(posix) ? posix : resolve(cwd, posix));
     if (root && !(own && sameRoot(root, own))) landed = root;
@@ -87,13 +93,13 @@ export function worktreeOf(tool: string, args: unknown, cwd: string): string | u
 }
 
 /** The directory a run's work lives in: the most recent worktree it worked in (see `worktreeOf`) that belongs to its repository and holds commits
- * ahead of the base or uncommitted changes, else the run's own directory. A recorded worktree that is gone, unreadable, empty or of another
- * repository is skipped. */
+ * ahead of the base or uncommitted changes, else the run's own directory. A recorded checkout that is gone, unreadable, empty, of another
+ * repository or the main one is skipped. */
 export async function workCheckout(run: Pick<RunInfo, 'cwd' | 'worktrees'>, git: GitRunner = runGit): Promise<string> {
   const common = async (dir: string) => { const got = await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return got.code === 0 ? got.out.trim() : undefined; };
   for (const dir of run.worktrees ?? []) {
     try {
-      if (!existsSync(dir)) continue;
+      if (!linkedWorktree(dir)) continue;
       const [theirs, ours] = await Promise.all([common(dir), common(run.cwd)]);
       if (!theirs || !ours || !sameRoot(theirs, ours)) continue;
       const state = await branchState(dir, git);
@@ -121,21 +127,12 @@ export async function reportAppendix(cwd: string, git: GitRunner = runGit): Prom
   } catch (error) { return `[git] appendix unavailable: ${oneLine(error instanceof Error ? error.message : String(error), 120)}`; }
 }
 
-/** scripts/ship.mjs prints a flat `key: value` object; values with colons are JSON-quoted. */
-export function parseShip(out: string) {
-  const fields: Record<string, string> = {};
-  for (const line of out.split(/\r?\n/)) {
-    const found = /^([a-z_]+): (.*)$/.exec(line);
-    if (!found) continue;
-    let value = found[2];
-    if (/^".*"$/.test(value)) { try { value = String(JSON.parse(value)); } catch { value = value.slice(1, -1); } }
-    fields[found[1]] = value;
-  }
-  return fields;
-}
-
 export interface AcceptCrew { run(id: string): RunInfo | undefined }
-export interface AcceptDeps { crew: AcceptCrew; commitmentsDir: string; git?: GitRunner; ship?: ShipRunner }
+export interface AcceptDeps { crew: AcceptCrew; commitmentsDir: string; git?: GitRunner; ship?: ShipRunner;
+  /** Sends the Revisor's points to the worker, as the tell tool does; it throws when the worker cannot take them. */
+  tell?: (runId: string, message: string) => Promise<unknown>;
+  /** Told of every ship that ran, with its output; `back`: the points went to the worker. */
+  shipped?: (runId: string, out: string, back: boolean) => void }
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 const PR_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
 
@@ -156,8 +153,19 @@ function linkCommitments(dir: string, runId: string, ref: string | undefined, pr
   return { touched, failed };
 }
 
+async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords): Promise<{ back: boolean; text: string }> {
+  const said = revisorText(words);
+  if (words.round >= REVISOR_MAX_ROUNDS) return { back: false, text: `Round ${words.round}: do not send it back to be patched again. Cut the scope, drop the change, or order one more try with tell.\n${said}` };
+  try {
+    if (!tell) throw new Error('it cannot be told from here');
+    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é o Jarvis. Se um ponto estiver errado, não mude o código por ele: rode a revisão local (ship.mjs --dry-run --review-model) com --answer "motivo e teste".`);
+    return { back: true, text: `voltou para ${runId} com os pontos do Revisor; nada a fazer até o relatório dele.` };
+  } catch (error) { return { back: false, text: `Could not send it back to ${runId} (${oneLine(error instanceof Error ? error.message : String(error))}). The points are yours:\n${said}` }; }
+}
+
 /** Accepts a finished worker's committed branch in one call: refuses a dirty tree or no commits ahead, ships it (push, PR, auto-merge queue)
- * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR and the auto-merge state.
+ * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR and the auto-merge state. What the Revisor
+ * objects to before the last round goes back to the worker by itself; from the last round on, or when it cannot take it, to the caller.
  * ship's exit 4 (uncertain effect) is returned as it is and never retried. */
 export async function acceptRun(deps: AcceptDeps, input: { runId: string; title: string; body: string }) {
   const { runId, title, body } = input, git = deps.git ?? runGit, ship = deps.ship ?? runShip;
@@ -176,9 +184,17 @@ export async function acceptRun(deps: AcceptDeps, input: { runId: string; title:
 
   const shipped = await ship(cwd, ['--title', title, '--subscriber', runId, '-b', body]);
   const fields = parseShip(shipped.out), status = fields.status ?? (shipped.code === null ? 'uncertain' : 'failed');
+  const unknown = shipped.code === null || shipped.code === 4 || status === 'uncertain', words = revisorWords(shipped.out);
+  const objection = words && words.verdict !== 'approve' && !unknown ? await sendBack(deps, runId, words) : undefined;
+  deps.shipped?.(runId, shipped.out, objection?.back === true);
   const head = `Run ${runId}, ${state.branch}, ${state.ahead} commit${state.ahead === 1 ? '' : 's'} ahead of ${state.base}`;
-  if (shipped.code === null || shipped.code === 4 || status === 'uncertain') {
+  if (unknown) {
     return `${head}: ship is UNCERTAIN (${fields.stage ?? 'killed or unreadable'}). Do not repeat accept. ${fields.next ?? 'Reconcile with gh pr view for the branch.'} Commitments were not touched.`;
+  }
+  if (objection && shipped.code === 2) {
+    const text = `${head}: blocked by the Revisor, nothing was pushed. ${objection.text}`;
+    if (objection.back) return text;
+    throw new Error(text);
   }
   if (shipped.code !== 0 && shipped.code !== 3) {
     const why = fields.error ?? fields.detail, advice = fields.hint ?? fields.next;
@@ -196,7 +212,7 @@ export async function acceptRun(deps: AcceptDeps, input: { runId: string; title:
     `${head}: ${status}`,
     prLine(url ?? `#${number ?? '?'} (url not reported)`),
     `auto-merge: ${fields.auto_merge ?? status}${fields.reason ? ` (${fields.reason})` : ''}${fields.checks ? `; checks ${fields.checks}` : ''}`,
-    ...status === 'not_queued' && fields.next ? [`next: ${fields.next}`] : [],
+    ...objection ? [objection.text] : status === 'not_queued' && fields.next ? [`next: ${fields.next}`] : [],
     `commitments: ${linked}`,
   ].join('\n');
 }

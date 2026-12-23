@@ -40,7 +40,7 @@ import { focusedChildView } from './child-context.ts';
 import { childToolSchemas } from './child-resources.ts';
 import { linkSpawnedRuns, readSpawnCommitments } from './commitments.ts';
 import { HANDOFF_MAX_BYTES, checkHandoffSummary } from './handoff-envelope.ts';
-import { reportAppendix, workCheckout, worktreeOf } from './crew-accept.ts';
+import { linkedWorktree, reportAppendix, sameRoot, workCheckout, worktreeOf } from './crew-accept.ts';
 import { routerReport } from './router-mode.ts';
 import { PARK_MARGIN_MS, PARK_MAX, parkUntil, quotaError, untilText } from './quota-hold.ts';
 import { quotaAlternates } from './quota-health.ts';
@@ -108,6 +108,7 @@ interface Options { parentSession?: string; usage?: UsageLedger; operations?: Op
 
   onRunEnd?: (run: RunInfo) => void;
   said?: (run: RunInfo, talk: JobTalk, text: string) => void;
+  ranShell?: (id: string, output: string) => void;
 
   escalated?: (project: string, id: string, run: string) => void;
 
@@ -203,7 +204,7 @@ const packageName = (path: string): string | undefined => {
 export const taskDirectory = (cwd: string, path = '.', windows = process.platform === 'win32') =>
   resolve(cwd, path.replace(windows ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/, homedir()));
 
-const FOLLOW_UP_MS = 24 * 3_600_000;
+const FOLLOW_UP_MS = 24 * 3_600_000, WORKTREE_OWNER_MS = 48 * 3_600_000;
 const isOptchat = (path: string) => packageName(path) === 'pi-optchat';
 
 // external: Pi's CLI loads built-in extensions; SDK sessions must add them explicitly.
@@ -370,6 +371,16 @@ export class Children {
   runs() { this.external.refresh(); return orderRuns([...this.history.list(), ...this.external.snapshot()]); }
   /** Native first, so every control path that only knows native runs keeps working unchanged. */
   info(id: string) { return this.history.records.get(id) ?? this.external.get(id); }
+  /** A run whose words have a thread on Slack: a patrol, a connected window and the child of an agent have none. */
+  threaded(id: string) { const run = this.history.records.get(id); return run && run.parentId === undefined && !run.patrol && !run.connected ? run : undefined; }
+  /** The newest worker of the last two days that worked in this linked worktree. */
+  runAt(dir: string | undefined) {
+    if (!dir || !linkedWorktree(dir)) return undefined;
+    const since = this.now() - WORKTREE_OWNER_MS;
+    const at = (own: string) => { const root = repoRoot(own); return root !== undefined && sameRoot(root, dir); };
+    return [...this.history.records.values()].filter(run => this.threaded(run.id) && WRITER_KINDS.includes(run.kind as WorkerKind) && (run.ended ?? this.now()) >= since)
+      .sort((a, b) => b.started - a.started).find(run => [run.cwd, ...run.worktrees ?? []].some(at));
+  }
   /** Native and external descendants, for generic inspector actions. */
   descendants(id: string) {
     const all = this.runs(), result: RunInfo[] = [], visited = new Set([id]);
@@ -493,8 +504,11 @@ export class Children {
         this.options.shells?.begin(`${live.info.id}:${event.toolCallId}`, event.args.command, live.info.cwd, 'foreground', `agent ${live.info.id.slice(0, 8)}`);
       if (event.type === 'tool_execution_update' && (event.toolName === 'bash' || event.toolName === 'powershell'))
         this.options.shells?.update(`${live.info.id}:${event.toolCallId}`, textContent(event.partialResult?.content, false));
-      if (event.type === 'tool_execution_end' && (event.toolName === 'bash' || event.toolName === 'powershell'))
-        this.options.shells?.end(`${live.info.id}:${event.toolCallId}`, textContent(event.result?.content, false), event.isError);
+      if (event.type === 'tool_execution_end' && (event.toolName === 'bash' || event.toolName === 'powershell')) {
+        const output = textContent(event.result?.content, false);
+        this.options.shells?.end(`${live.info.id}:${event.toolCallId}`, output, event.isError);
+        this.options.ranShell?.(live.info.id, output);
+      }
       if (event.type === 'turn_end' || event.type === 'agent_settled') this.options.usage?.backfill(live.session.sessionManager.getEntries(), live.info.parentSession, 'subagent', live.info.id);
       if (event.type === 'message_start' && event.message.role === 'user') {
         const text = textContent(event.message.content);
@@ -980,10 +994,10 @@ export class Children {
     catch (error) { this.warn(`Could not copy a peer message to the manager: ${String(error)}`); }
     return `${answer} ${PEER_MESSAGES - self.peer.sent} of ${PEER_MESSAGES} peer messages left for this pair.`;
   }
-  /** What was said in a job of the main agent, once it was delivered. Patrols, connected windows and the children of agents have no thread. */
+  /** What was said in a job of the main agent, once it was delivered. */
   said(id: string, talk: JobTalk, text: string) {
-    const run = this.history.records.get(id);
-    if (!run || run.parentId !== undefined || run.patrol || run.connected) return;
+    const run = this.threaded(id);
+    if (!run) return;
     try { this.options.said?.(run, talk, text); } catch (error) { this.warn(`Could not show what was said in ${id}: ${String(error)}`); }
   }
   /** A mid-run message to a child's parent: false if that parent is no longer running. `quiet`: news for the main agent, which reads it with its next turn instead of starting one. */
