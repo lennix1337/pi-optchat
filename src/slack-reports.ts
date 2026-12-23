@@ -266,7 +266,7 @@ export function composeSummary({ day, waiting, prs, briefing, approvals, autonom
 
 function scanInterventions(): Promise<string> {
   const script = fileURLToPath(new URL('../scripts/scoreboard.mjs', import.meta.url));
-  return new Promise(resolve => execFile(process.execPath, [script], { timeout: 120_000, maxBuffer: 1 << 20, windowsHide: true }, (error, stdout) => {
+  return new Promise(resolve => execFile(process.execPath, ['--experimental-transform-types', '--no-warnings', script], { timeout: 120_000, maxBuffer: 1 << 20, windowsHide: true }, (error, stdout) => {
     if (error) { console.error('Intervention scoreboard failed:', error.message); resolve('Intervenções por PR: indisponível (sessões ou GitHub).'); return; }
     const line = stdout.trim().split('\n').at(-1);
     resolve(line?.startsWith('Intervenções: ') ? line : 'Intervenções por PR: resposta inválida.');

@@ -7,7 +7,8 @@ import { Memory } from '../src/memory.ts';
 import type { Store } from '../src/store.ts';
 import { buildContext } from '../src/transcript.ts';
 import { estimatedContextTokens } from '../src/run-context.ts';
-import { MASTER, VIEW_DOC, SEARCH_DOC, IMPORT_GUIDANCE } from '../src/prompts.ts';
+import { NAVIGATION_DOC, SEARCH_DOC, IMPORT_GUIDANCE } from '../src/prompts.ts';
+import { TURN_PROMPT } from '../src/recipe-prompt.ts';
 import { memoryTools, searchTool } from '../src/tools.ts';
 import { outputReadTool, type OutputContext } from '../src/output-context.ts';
 import { PerformanceMetrics, performanceTool } from '../src/performance.ts';
@@ -25,7 +26,7 @@ const WARMUPS = 2;
 const DEFAULT_REPEATS = 9;
 const OFFLINE_DIRECTORY = 'offline-performance-fixture';
 const OFFLINE_INSTRUCTIONS = `<project_context>\nProject: synthetic offline workload.\nUse only the supplied fixture; do not access user profiles, networks, production systems, or external services. Preserve test evidence and report uncertainty.\n</project_context>`;
-const OFFLINE_PROMPT = [MASTER, VIEW_DOC, SEARCH_DOC, IMPORT_GUIDANCE, OFFLINE_INSTRUCTIONS].join('\n\n');
+const OFFLINE_PROMPT = [TURN_PROMPT, NAVIGATION_DOC, SEARCH_DOC, IMPORT_GUIDANCE, OFFLINE_INSTRUCTIONS].join('\n\n');
 const EMPTY_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 

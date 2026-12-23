@@ -76,10 +76,14 @@ const serverFile = (name: string) => {
   return (words.includes('server') || words.includes('serve')) && !namesWork(words);
 };
 
+/** Whether `command` opens a browser to be driven from outside: it stays open, with what is on its pages, until someone closes it. */
+export const opensBrowser = (command: string): boolean => /\s--remote-debugging-(?:port|pipe)\b/.test(command);
+
 function endlessSegment(input: string[], depth: number): boolean {
   const [first = '', ...args] = unwrapped(input), head = baseName(first).replace(/^[({]+/, '');
   if (NPX.has(head)) return endlessSegment(args.slice(args.findIndex(arg => !arg.startsWith('-'))), depth);
   if (['timeout', 'gh', 'git'].includes(head) || args.some(arg => PROBE_FLAGS.has(arg))) return false;
+  if (opensBrowser(` ${args.join(' ')}`)) return true;
   if (SHELLS.has(head)) {
     const at = args.findIndex(arg => SHELL_COMMAND_FLAGS.has(arg.toLowerCase()));
     return at >= 0 && depth < MAX_SHELL_DEPTH && runsForever(args.slice(at + 1).join(' '), depth + 1);

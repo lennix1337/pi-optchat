@@ -56,6 +56,8 @@ function readFrom(file: string, offset: number): { chunk: Buffer; offset: number
 }
 const tail = (file: string) => { try { const size = statSync(file).size; return readFrom(file, Math.max(0, size - TAIL_BYTES)).chunk.toString('utf8'); } catch { return ''; } };
 
+/** The abort reason that stops following a durable shell and leaves it running, for the next profile open to follow again. */
+export const LEFT_RUNNING = Symbol('left running');
 export interface FollowOptions { feed?: (chunk: Buffer) => void; pollMs?: number }
 /**
  * Follows a durable shell until its exit file appears or its process is gone; an abort (shell_stop, a timeout) kills its tree.
@@ -64,11 +66,12 @@ export interface FollowOptions { feed?: (chunk: Buffer) => void; pollMs?: number
 export async function followDurable(root: string, record: DurableRecord, signal: AbortSignal, update: (output: string, log?: string) => void, options: FollowOptions = {}) {
   const paths = durablePaths(root, record.id);
   let offset = 0, stopping = false;
-  const kill = () => { stopping = true; void killTree(record.pid); };
+  const kill = () => { if (signal.reason === LEFT_RUNNING) return; stopping = true; void killTree(record.pid); };
   if (signal.aborted) kill(); else signal.addEventListener('abort', kill, { once: true });
   const timer = record.deadline === undefined ? undefined : setTimeout(kill, Math.max(0, record.deadline - Date.now()));
   try {
     for (;;) {
+      if (signal.reason === LEFT_RUNNING) throw new Error('left running');
       const read = readFrom(paths.log, offset);
       if (read.chunk.length) { offset = read.offset; options.feed?.(read.chunk); update(tail(paths.log), paths.log); }
       const exitCode = readExit(paths.exit);

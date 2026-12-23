@@ -114,7 +114,7 @@ import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { runsForever } from './long-commands.ts';
-import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter } from './shells.ts';
+import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, workingShells } from './shells.ts';
 import { deriveRunContext, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
@@ -615,7 +615,7 @@ export default function optchat(host: ExtensionAPI) {
     rotateTimer = setTimeout(() => {
       try {
         const busy = stopping || !active || !ctx.isIdle() || working || reports.length > 0 || !!importing || pendingImport(active.dir) !== undefined || active.children.active
-          || runningShells(shells).length > 0 || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0 || !!approvals?.pendingFor(active.sessionId).length;
+          || workingShells(shells).some(job => !job.durable) || heartbeat?.awaitingReload === true || heldWakeMessages.length > 0 || !!approvals?.pendingFor(active.sessionId).length;
         const reason = rotationDue({ file: ctx.sessionManager.getSessionFile(), parentCommand: parentCommand(), limitMb: rotationLimitMb(), busy, merged: mergedCode() });
         if (reason) { ctx.ui.notify(reason, 'warning'); slack.stop(); ctx.shutdown(); return; }
         rotateSessionWhenIdle(ctx);
@@ -662,7 +662,7 @@ export default function optchat(host: ExtensionAPI) {
           commitments: readCommitments(current.dir),
           dueState,
           runningAgents: current.children.ids.flatMap(id => current.children.live(id)?.info ?? []).length,
-          runningShells: runningShells(shells).length,
+          runningShells: workingShells(shells).length,
           now: Date.now(),
         });
         if (det.decision === 'drop') return det;
@@ -1120,7 +1120,7 @@ export default function optchat(host: ExtensionAPI) {
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
-      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
+      everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
 
       items: () => {

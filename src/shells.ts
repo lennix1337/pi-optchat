@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createBashTool, type BashOperations, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { reapingBashOperations, type BashMover, type BashResult } from './shell-reaper.ts';
-import { LONG_COMMAND_GRACE_SECONDS } from './long-commands.ts';
+import { LONG_COMMAND_GRACE_SECONDS, opensBrowser, runsForever } from './long-commands.ts';
 import { operatorText } from './corrections.ts';
 import { Type } from 'typebox';
 import type { ShellNotify } from './settings.ts';
@@ -10,7 +10,7 @@ import { OutputAlerts, SHOWN_MATCHES, alertLabel, alertPattern, type ShellAlert 
 import { stringEnum } from './string-enum.ts';
 import { commandWords, segments } from './effect-classifier.ts';
 import { textContent } from './transcript.ts';
-import { followDurable, launchDurable, pendingDurable, type DurableRecord } from './durable-shells.ts';
+import { followDurable, launchDurable, LEFT_RUNNING, pendingDurable, type DurableRecord } from './durable-shells.ts';
 
 export interface ShellJob {
   id: string; command: string; cwd: string; mode: 'foreground' | 'background';
@@ -32,6 +32,8 @@ export interface ShellJob {
   matches?: number;
   /** Started by an automatic turn (a wake): what its end or alert starts is still that turn's work, under its limits. */
   wake?: boolean;
+  /** Runs detached: it goes on when Pi closes, and the next profile open follows it again. */
+  durable?: true;
 }
 /** Where a shell's messages go: its end (when its notify setting wants it) and each alert. It must not throw. */
 export interface ShellReporter {
@@ -40,7 +42,7 @@ export interface ShellReporter {
   /** Sends what is still waiting to go out together; pass `id` to flush one ended shell, or omit to flush all. */
   flush?(id?: string): void;
 }
-export interface ShellOptions { notify?: ShellNotify; alert?: string; agent?: string; label?: string; wake?: boolean;   id?: string; started?: number }
+export interface ShellOptions { notify?: ShellNotify; alert?: string; agent?: string; label?: string; wake?: boolean; durable?: true; id?: string; started?: number }
 const outputLimit = 32_000;
 
 const TERMINAL_ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()*+][ -~]|\u001b[@-_]/g;
@@ -100,7 +102,7 @@ export class ShellJobs {
   setLifecycleObserver(observer: { began(job: ShellJob): void; ended(job: ShellJob): void } | undefined) { this.lifecycle = observer; }
   private changed() { for (const listener of this.listeners) listener(); }
   begin(id: string, command: string, cwd: string, mode: ShellJob['mode'], owner = 'main', options: ShellOptions = {}) {
-    this.jobs.set(id, { id, command, cwd, mode, owner, state: 'running', started: options.started ?? Date.now(), output: '', notify: options.notify ?? 'end', alert: options.alert, ...options.label ? { label: options.label } : {}, ...options.wake ? { wake: true } : {}, ...options.agent === undefined ? {} : { agent: options.agent } });
+    this.jobs.set(id, { id, command, cwd, mode, owner, state: 'running', started: options.started ?? Date.now(), output: '', notify: options.notify ?? 'end', alert: options.alert, ...options.label ? { label: options.label } : {}, ...options.wake ? { wake: true } : {}, ...options.durable ? { durable: true } : {}, ...options.agent === undefined ? {} : { agent: options.agent } });
     this.changed();
     try { this.lifecycle?.began(this.jobs.get(id)!); } catch {   }
   }
@@ -138,7 +140,7 @@ export class ShellJobs {
       controller.signal.throwIfAborted();
       return execute(controller.signal, (output, log) => this.update(id, output, log));
     })
-      .then(result => this.end(id, result.output, result.failed, { exitCode: result.exitCode, log: result.log }), error => this.end(id, `${this.jobs.get(id)?.output ?? ''}\n${error instanceof Error ? error.message : String(error)}`, true))
+      .then(result => this.end(id, result.output, result.failed, { exitCode: result.exitCode, log: result.log }), error => controller.signal.reason === LEFT_RUNNING ? undefined : this.end(id, `${this.jobs.get(id)?.output ?? ''}\n${error instanceof Error ? error.message : String(error)}`, true))
       .finally(() => { this.controllers.delete(id); this.tasks.delete(task); });
     this.tasks.add(task); return id;
   }
@@ -150,7 +152,11 @@ export class ShellJobs {
     this.reporter?.alerted(job, alertReport(id, job.alert ?? '', alert), alert);
   }
   clear() { if (this.tasks.size) throw new Error('Stop managed shells before clearing their history'); this.jobs.clear(); this.unreported = []; this.changed(); }
-  async close() { for (const id of this.controllers.keys()) this.stop(id); await Promise.all(this.tasks); }
+  /** Stops every managed shell but the durable ones, which it leaves running. */
+  async close() {
+    for (const [id, controller] of this.controllers) if (this.jobs.get(id)?.durable) controller.abort(LEFT_RUNNING); else this.stop(id);
+    await Promise.all(this.tasks);
+  }
 }
 
 
@@ -193,6 +199,8 @@ export const endNoticeWanted = (notify: ShellNotify, state: ShellJob['state']) =
 /** A shell's title for people: its label when it has one, else its command. */
 export const shellTitle = (job: Pick<ShellJob, 'command' | 'label'>) => job.label ?? job.command;
 export const runningShells = (jobs: ShellJobs) => jobs.list().filter(job => job.mode === 'background' && (job.state === 'running' || job.state === 'stopping'));
+/** The background shells whose end is worth waiting for: a server or a browser left open has none. */
+export const workingShells = (jobs: ShellJobs) => runningShells(jobs).filter(job => !runsForever(job.command));
 /** The message the main agent receives when a managed background shell ends: its outcome, command and the end of its output, never all of it. */
 export function shellReport(job: ShellJob): string {
   const seconds = Math.max(0, ((job.ended ?? Date.now()) - job.started) / 1000);
@@ -321,7 +329,7 @@ async function runShell(id: string, cwd: string, args: ShellArgs, abort: AbortSi
 function startShell(jobs: ShellJobs, settings: ShellSettings, args: ShellArgs, cwd: string, agent?: string): string {
   const pattern = args.alert === undefined ? undefined : alertPattern(args.alert);
   const notify = args.notify ?? settings.notifyDefault?.() ?? 'end';
-  const root = args.durable && agent === undefined ? settings.durableDir?.() : undefined, wake = settings.wake?.();
+  const root = agent === undefined && (args.durable || opensBrowser(args.command)) ? settings.durableDir?.() : undefined, wake = settings.wake?.();
   if (args.durable && !root) throw new Error('durable needs the main agent with an open profile');
   if (root) {
     const started = Date.now();
@@ -353,7 +361,7 @@ function followShell(jobs: ShellJobs, settings: ShellSettings, root: string, rec
   const id: string = jobs.start(record.command, record.cwd, (abort, update) => {
     const watch = pattern && new OutputAlerts({ pattern, intervalMs: settings.alertIntervalMs ?? ALERT_INTERVAL_MS, onAlert: alert => jobs.alerted(record.id, alert) });
     return followDurable(root, record, abort, update, { feed: watch ? chunk => watch.feed(chunk) : undefined }).finally(() => watch?.end());
-  }, { notify: record.notify, alert: record.alert, id: record.id, started: record.started, label: record.label, wake: record.wake });
+  }, { notify: record.notify, alert: record.alert, id: record.id, started: record.started, label: record.label, wake: record.wake, durable: true });
   labelled(jobs, id, record.label);
   return id;
 }

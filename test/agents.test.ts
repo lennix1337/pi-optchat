@@ -253,12 +253,13 @@ test('by default (Group subagent reports off), real SDK children stream, deliver
     await assert.rejects(children.spawn(Array.from({ length: 6 }, () => ({ task: 'too-many' })), dir), /8 active agents/);
     releases.get('tree-root')!(); releases.get('grandchild')!();
     await until(() => children.history.records.get(root)?.state === 'waiting' && children.history.records.get(grandchild)?.state === 'waiting');
-    await children.tell(root, 'Please include tests.', 'user');
+    assert.equal(await children.fromOperator(root, 'Please include tests.'), true);
     await until(() => children.history.records.get(root)?.guidance[0].state === 'delivered');
     assert.equal(children.history.records.get(great)?.state, 'running', 'guidance must wake an idle parent before its descendant completes');
-    assert.ok(memory.root.some(entry => entry.kind === 'user' && entry.text.includes(`Direct guidance to subagent [${root}]`)));
+    assert.ok(memory.root.some(entry => entry.kind === 'user' && entry.text.includes(`Direct guidance to subagent [${root}]: [Slack] Please include tests.`)));
     releases.get('great-grandchild')!();
     await until(() => !children.active);
+    assert.equal(await children.fromOperator(root, 'More.'), false, 'a job that ended goes through Jarvis');
     assert.equal(reports.length, 4, 'descendants report only to their immediate parent, not directly to the manager');
     assert.match(reports[3], /tree-root incorporated: .*grandchild incorporated: .*great-grandchild/);
     const tree = children.history.list().map(r => r.id), rootIndex = tree.indexOf(root);
