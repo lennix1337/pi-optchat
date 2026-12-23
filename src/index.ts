@@ -313,7 +313,12 @@ export default function optchat(host: ExtensionAPI) {
   let view: string | undefined;
   /** While an automatic turn runs on the brief view (brief-view.ts), the message it began after; `viewed` is how many messages the last view told. */
   let brief: number | undefined, viewed = 0;
-  const captureView = (memory: Memory) => { viewed = memory.root.length; return brief === undefined ? memory.render() : briefView(memory, brief); };
+  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
+  /** The first memory message of the run's last model reply: a refresh sends that step whole, so its view ends here and waits for no summary past it. */
+  let stepAt = 0;
+  /** The status line sent after each input of this run. It stays there: a line taken back changes what came before the reply that
+   * followed it, and Anthropic then drops that reply's reasoning. */
+  const statusLines = new Map<AgentMessage, string>();
   /** The operator spoke inside an automatic turn: from here on the run sees what a turn of his sees. */
   const widenView = (memory: Memory) => {
     if (brief === undefined) return;
@@ -1184,7 +1189,7 @@ export default function optchat(host: ExtensionAPI) {
     return { action: 'continue' };
   });
   const startRun = (ctx: ExtensionContext) => {
-    flush(); run = []; logged = 0; keep = 0; brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
+    flush(); run = []; logged = 0; keep = 0; statusLines.clear(); brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
     const config = active?.config;
     previous = config?.previousExchange && !active?.memory.hasHidden ? previousExchange(ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
     pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
@@ -1318,6 +1323,7 @@ export default function optchat(host: ExtensionAPI) {
         }
       } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     }
+    if (message.role === 'assistant') stepAt = active.memory.root.length;
     run.push(message);
     if (view !== undefined) {
       try { flush(); } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
@@ -1375,7 +1381,11 @@ export default function optchat(host: ExtensionAPI) {
         .filter((value): value is number => value !== undefined)
         .reduce((min, value) => Math.min(min, value), Infinity);
       const contextBudget = Number.isFinite(targetBudget) ? targetBudget : undefined;
-      const statusLine = atWork(board?.view(12, true), deploy.active());
+      const noteStatus = () => {
+        const last = run.at(-1), line = last && last.role !== 'toolResult' && !statusLines.has(last) && atWork(board?.view(12, true), deploy.active());
+        if (last && line) statusLines.set(last, line);
+      };
+      noteStatus();
       const projectionStarted = performance.now();
       const projectedRun = a.config.recoverableOutput ? a.outputs.project(run) : run;
       a.metrics.record('projection', performance.now() - projectionStarted);
@@ -1384,25 +1394,26 @@ export default function optchat(host: ExtensionAPI) {
         lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt));
       const budgetStarted = performance.now();
       let budgeted = contextBudget === undefined ? undefined
-        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
       a.metrics.record('budget', performance.now() - budgetStarted);
       if (refresh || budgeted && !budgeted.fits) {
         const cut = refresh?.cut ?? lastStep(run);
         if (cut > keep) {
           const size = refresh?.size ?? run.slice(keep, cut).reduce((sum, message) => sum + messageChars(message), 0), began = Date.now();
           ctx.ui.setWorkingMessage(`OptChat: moving this turn's ${Math.round(size / 4000)}k tokens into memory…`);
-          try { flush(); await a.memory.settle(ctx.signal); } finally { ctx.ui.setWorkingMessage(); }
-          if (!a.memory.ready) {
+          try { flush(); await a.memory.settle(ctx.signal, 'turn', undefined, stepAt); } finally { ctx.ui.setWorkingMessage(); }
+          if (!a.memory.readyBefore(stepAt)) {
             if (!budgeted || budgeted.fits) ctx.ui.notify('OptChat skipped this refresh: some summaries are still missing. The run goes on with its originals.', 'warning');
             else {
               if (!ctx.signal?.aborted) runAbortCause = 'context-over-budget-missing-summaries';
               throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
             }
           } else {
-            view = captureView(a.memory); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
+            view = captureView(a.memory, stepAt); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
+            statusLines.clear(); noteStatus();
             ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
             budgeted = contextBudget === undefined ? undefined
-              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
           }
         }
       }
@@ -1413,7 +1424,7 @@ export default function optchat(host: ExtensionAPI) {
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();
       const messages = stableHead.apply(
-        budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLine, focusView),
+        budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLines, focusView),
         { model: `${ctx.model?.provider}/${ctx.model?.id}`, native: nativeHead(compat),
           cold: lastRequestAt === undefined || Date.now() - lastRequestAt >= coldAfter(ctx.model), epoch: viewEpoch,
           sections: getCurrentSystemMessage(event.messages)?.sections ?? {} });

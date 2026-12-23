@@ -16,14 +16,14 @@ export const automaticTurn = (text: string, customType?: string) => customType !
  * in between the view grows at its end and the prompt cache keeps it. Over seven real days it held 92% of the PRs, paths and names
  * a notice's turn took from the full view and 86% of a wake's; the compactions' coarser view held 80% and 64%.
  */
-export function briefView(memory: Memory, from = memory.root.length) {
+export function briefView(memory: Memory, from = memory.root.length, count = memory.root.length) {
   const total = from - from % STEP, his = latestOperatorMessage(memory.root.slice(Math.max(0, total - HIS), from))?.i ?? from;
   const cut = Math.min(total - NEWEST, his - his % STEP);
   const older = new Sawtooth(OLDER, OLDER, (l, i) => !!memory.node({ l, i }), (l, i) => memory.node({ l, i })?.size, () => '');
   for (const part of memory.view) if (end(part) <= cut) older.push(part);
   older.fit(total, true);
   const at = older.parts.length ? end(older.parts.at(-1)!) : 0;
-  return memory.render([...older.parts, ...Array.from({ length: memory.root.length - at }, (_, k) => ({ l: 0, i: at + k }))]);
+  return memory.render([...older.parts, ...Array.from({ length: count - at }, (_, k) => ({ l: 0, i: at + k }))]);
 }
 
 /** The full view as of message `count`: what came later (the run so far) is in the request word for word. */

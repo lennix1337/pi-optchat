@@ -40,7 +40,7 @@ test('focus counts toward the full budget and is shed before chronological coars
 });
 
 test('overflow after dropping focus still fails closed rather than trimming current instructions', () => {
-  const fitted = budgetContext(empty, [], [task], view, 'system', 1, [], 'private state', 'job active', focus);
+  const fitted = budgetContext(empty, [], [task], view, 'system', 1, [], 'private state', new Map([[task, 'job active']]), focus);
   assert.equal(fitted.fits, false);
   assert.ok(userText(fitted.messages).includes(String(task.content)));
   assert.ok(userText(fitted.messages).includes('private state'));

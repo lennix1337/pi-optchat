@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { atWork, buildContext } from '../src/transcript.ts';
 import { boardView, type BoardRun, type BoardShell } from '../src/waiting-board.ts';
-import { cachePayload, isAtWork } from '../src/cache.ts';
+import { cachePayload } from '../src/cache.ts';
 import { PROMPT } from '../src/recipe-prompt.ts';
 import { MASTER } from '../src/prompts.ts';
 
@@ -27,21 +27,21 @@ test('the status line is the waiting board: running agents by id, first task wor
 test('with no agents running there is no status line at all', () => {
   assert.equal(atWork(board()), undefined);
   assert.equal(atWork(undefined), undefined);
-  assert.deepEqual(buildContext([user], [user], view, 'prompt', [], atWork(board())).map(m => m.role), ['system', 'user']);
+  assert.deepEqual(buildContext([user], [user], view, 'prompt').map(m => m.role), ['system', 'user']);
 });
 
-test('a call that follows a tool result carries no status line: the turn already has it', () => {
+test('a status line stays right after the input it was sent with, so the reply that followed it keeps its prefix', () => {
   const line = atWork(board([{}]))!;
   const call: AgentMessage = { role: 'assistant', content: [{ type: 'toolCall', id: 't', name: 'date', arguments: { id: 0 } }], api: 'anthropic-messages', provider: 'p', model: 'm',
-    stopReason: 'toolUse', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 0 };
-  const result: AgentMessage = { role: 'toolResult', toolCallId: 't', toolName: 'date', content: [{ type: 'text', text: 'Fri' }], isError: false, timestamp: 0 };
-  assert.deepEqual(buildContext([user, call, result], [user, call, result], view, 'prompt', [], undefined, line).map(m => m.role), ['system', 'user', 'assistant', 'toolResult']);
+    stopReason: 'toolUse', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: 1 };
+  const result: AgentMessage = { role: 'toolResult', toolCallId: 't', toolName: 'date', content: [{ type: 'text', text: 'Fri' }], isError: false, timestamp: 2 };
+  const lines = new Map([[user, line]]), first = buildContext([user], [user], view, 'prompt', [], undefined, lines);
+  assert.deepEqual(first.at(-1), { role: 'user', content: [{ type: 'text', text: line }], timestamp: user.timestamp });
+  assert.deepEqual(buildContext([user, call, result], [user, call, result], view, 'prompt', [], undefined, lines), [...first, call, result]);
 });
 
-test('the status line goes last, and the turn\'s cache mark sits on the block before it', () => {
+test('the turn\'s cache mark covers the status line', () => {
   const line = atWork(board([{}]))!;
-  assert.deepEqual(buildContext([user], [user], view, 'prompt', [], undefined, line).at(-1), { role: 'user', content: [{ type: 'text', text: line }], timestamp: 0 });
-
   const payload = { messages: [
     { role: 'user', content: [{ type: 'text', text: view }, { type: 'text', text: 'question' }] },
     { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'bash', input: {} }] },
@@ -51,16 +51,12 @@ test('the status line goes last, and the turn\'s cache mark sits on the block be
     { role: 'system', content: [], output_config: { effort: 'low' } },
   ] };
   const output = cachePayload(payload) as typeof payload & { cache_control?: unknown };
-  assert.equal(output.cache_control, undefined);
-  assert.deepEqual(output.messages[2].content[0], { type: 'tool_result', tool_use_id: 't', content: 'ok', cache_control: { type: 'ephemeral' } });
-  assert.ok(!('cache_control' in output.messages[3].content[0]));
+  assert.deepEqual(output.cache_control, { type: 'ephemeral' });
   assert.equal((JSON.stringify(output).match(/cache_control/g) ?? []).length, 4, 'three view marks and the turn: Anthropic\'s limit');
 });
 
-test('the status line also names running background shells, alone or with agents; a shell-only line is still recognised as the status line', () => {
+test('the status line also names running background shells, alone or with agents', () => {
   assert.equal(atWork(board([], [{ id: 'sh1xxxxxxxx', command: 'npm run build -- --watch', last: 'built in 3s' }])), '[OptChat status] 13:49 pendente:\n- shell npm run build -- --watch · 1m · built in 3s [sh1xxxxx]');
   assert.equal(atWork(board([{}], [{}])), '[OptChat status] 13:49 pendente:\n- Fix it · 1m · m [a1]\n- shell node server.js · 1m [sh1]');
   assert.equal(atWork(board([], [])), undefined, 'nothing running, no line');
-  const line = atWork(board([], [{}]))!;
-  assert.equal(isAtWork({ role: 'user', content: [{ type: 'text', text: line }] }), true, 'cache marks skip it like the agents line');
 });

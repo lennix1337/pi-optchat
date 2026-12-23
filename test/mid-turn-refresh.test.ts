@@ -78,9 +78,9 @@ test('whole-request budgeting includes prompt, active schemas, memory, prior his
   const run: AgentMessage[] = [{ role: 'user', content: 'Current user task stays verbatim.', timestamp: 2 }];
   const view = '<chat>\n0+1|Remembered memory details.\n</chat>';
   const state = 'Working directory: /workspace/project';
-  const status = 'One background agent is still running.';
+  const status = 'One background agent is still running.', statusLines = new Map([[run[0], status]]);
   const memory = { node: () => undefined } as unknown as Memory;
-  const request = buildContext(canonical, run, view, prompt, previous, state, status);
+  const request = buildContext(canonical, run, view, prompt, previous, state, statusLines);
   const tokens = estimatedContextTokens(request);
   const withoutText = (text: string) => estimatedContextTokens(request.map(message => message.role === 'user' && typeof message.content === 'string'
     ? { ...message, content: message.content.replace(text, '') } : message.role === 'user' && Array.isArray(message.content)
@@ -98,7 +98,7 @@ test('whole-request budgeting includes prompt, active schemas, memory, prior his
   assert.ok(inputTokenBudget(window, 0) >= tokens, 'this request would fit if no output were reserved');
   const inputBudget = inputTokenBudget(window, outputReserve);
   assert.ok(inputBudget < tokens, 'reserving the model output makes the complete request too large');
-  const budgeted = budgetContext(memory, canonical, run, view, prompt, inputBudget, previous, state, status);
+  const budgeted = budgetContext(memory, canonical, run, view, prompt, inputBudget, previous, state, statusLines);
   assert.equal(budgeted.fits, false, 'one unsummarized memory tile cannot be shortened to hide overflow');
   assert.equal(budgeted.tokens, tokens);
   assert.ok(JSON.stringify(budgeted.messages).includes('Prior conversation details'));
