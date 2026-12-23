@@ -15,7 +15,7 @@ import { ArtifactRoutes } from '../artifacts/preview.ts';
 import { authenticate } from '../http/auth.ts';
 import { remoteOrigins } from './origins.ts';
 import { unavailableVoice, voiceBodyLimit, type VoiceProvider } from '../voice.ts';
-import { SETTING_VALUE } from './slack-relay.ts';
+import { SETTING_VALUE } from './home-view.ts';
 import { unavailableSessionControls, type SessionControlAction, type SessionControlsStore } from './session-controls.ts';
 import { BadRequest, Conflict, mutation, numberParam, query, readBody, send, shape, taskIdParam } from '../http/io.ts';
 

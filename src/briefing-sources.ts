@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readTail } from './file-tail.ts';
 
 /**
  * Extra senses for the 07:00 briefing, read at posting time: what GitHub says happened around the operator in the
@@ -83,10 +83,10 @@ export function activityLines(a: Activity): { needs: string[]; closed: string[] 
 /** What the harness spent in the last 24h, from the profile's usage.jsonl, by model. Reads only the file's tail. */
 export function harnessCost(dir: string, now: number, file = 'usage.jsonl'): string | undefined {
   let text: string;
-  try { text = readFileSync(join(dir, file), 'utf8'); } catch { return undefined; }
+  try { text = readTail(join(dir, file), 16 << 20); } catch { return undefined; }
   const since = now - 86_400_000, by = new Map<string, number>();
   let total = 0;
-  for (const line of text.slice(-8 << 20).split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.includes('"cost"')) continue;
     try {
       const e = JSON.parse(line) as { date?: string | number; model?: string; usage?: { cost?: { total?: number } } };

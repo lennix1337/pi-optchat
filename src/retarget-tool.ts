@@ -12,6 +12,7 @@ export function retargetTool(children: () => Children, launched: (toolId: string
       if (args.model === undefined && args.thinking === undefined) throw new Error('Specify model or thinking; use tell without overrides.');
       const text = await children().tell(args.id, args.message, 'manager', undefined, false, { model: args.model, thinking: args.thinking });
       launched(id, args.id);
+      children().said(args.id, 'tell', args.message);
       return { ...result(text), details: { runIds: [args.id] } };
     },
   };

@@ -14,7 +14,11 @@ const BOT_TOKEN = ['xoxb', 'disposable', 'controls'].join('-');
 const PROFILE = 'controls-test';
 
 const HOME_PAYLOAD = {
-  text: '✅ *Livre* desde 10:00',
+  down: [],
+  items: [],
+  jarvis: '🟢 *Livre*.',
+  status: '🟢 Cota ok',
+  details: [],
   working: false,
   settings: {
     model: 'anthropic-account-1/claude-opus-5-5',

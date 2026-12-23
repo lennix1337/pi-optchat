@@ -118,9 +118,8 @@ test('a ship.mjs run counts as a delivery: the PR it opened is logged, so the ne
 
 test('a worker\'s branch shipped with crew accept counts as a delivery: its PR is logged, the wake is not sent back as empty and the next one is not told it committed nothing', async () => {
 
-  const accepted = await acceptResult(SHIPPED, '- lição do worker\nPR: https://github.com/acme/app/pull/41');
+  const accepted = await acceptResult(SHIPPED);
   assert.equal(accepted.isError, false, accepted.text);
-  assert.match(accepted.text, /^PR: https:\/\/github\.com\/acme\/app\/pull\/41$/m, 'the answer holds the quoted line');
   const summary = summarizeTurn([
     assistant([call('1', 'spawn', { tasks: [{ task: 'Goal: x', kind: 'code', project: 'harness' }] })], 'toolUse'), result('1', 'spawn', 'Spawned run-1'),
     assistant([call('2', 'crew', ACCEPT_CALL)], 'toolUse'), result('2', 'crew', accepted.text),
@@ -142,16 +141,15 @@ test('an accept that opened no PR it can name is not a delivery: refused, uncert
   assert.match(uncertain.text, /UNCERTAIN \(auto_merge\)/);
   assert.match(killed.text, /UNCERTAIN/);
 
-  const unnamed = await acceptResult({ code: 0, out: 'status: queued\npr: 7\nauto_merge: queued\nrc: 0\n' }, '- lição do worker\nPR: https://github.com/acme/app/pull/41');
+  const unnamed = await acceptResult({ code: 0, out: 'status: queued\npr: 7\nauto_merge: queued\nrc: 0\n' });
   assert.match(unnamed.text, /^PR: #7 \(url not reported\)$/m);
-  assert.match(unnamed.text, /^PR: https:\/\/github\.com\/acme\/app\/pull\/41$/m);
   const accept = assistant([call('1', 'crew', ACCEPT_CALL)], 'toolUse');
   const turns: [string, Parameters<typeof summarizeTurn>[0]][] = [
     ['refused', [accept, result('1', 'crew', refused.text, true)]],
     ['failed, with a PR line in its error', [accept, result('1', 'crew', failed.text, true)]],
     ['uncertain', [accept, result('1', 'crew', uncertain.text)]],
     ['killed', [accept, result('1', 'crew', killed.text)]],
-    ['a PR without a URL beside a quoted PR line', [accept, result('1', 'crew', unnamed.text)]],
+    ['a PR without a URL', [accept, result('1', 'crew', unnamed.text)]],
     ['never answered', [accept]],
     ['a crew read', [assistant([call('1', 'crew', { action: 'read', project: 'harness' })], 'toolUse'), result('1', 'crew', accepted.text)]],
     ['a shell that printed an accept answer', [assistant([call('1', 'bash', { command: 'cat notes.txt' })], 'toolUse'), result('1', 'bash', accepted.text)]],

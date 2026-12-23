@@ -109,7 +109,7 @@ export class StableHead {
     for (const message of this.changes) {
 
       let at = out.findIndex((m, j) => j > anchor + 1 && m.role !== 'system' && m.timestamp > message.timestamp);
-      if (at < 0) at = out.at(-1)?.timestamp === 0 && out.length > anchor + 2 ? out.length - 1 : out.length;
+      if (at < 0) at = out.length;
       out.splice(at, 0, message);
     }
     if (this.turn) out.splice(anchor + 2, 0, this.turn);

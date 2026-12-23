@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { HOME_CHANNEL, type HomeSettings, type SlackRelay } from './slack-relay.ts';
+import { HOME_CHANNEL, type SlackRelay } from './slack-relay.ts';
+import type { HomeSettings } from './home-view.ts';
 
 export type CompactionState = 'idle' | 'running' | 'ok' | 'error';
 export type SessionCompaction = { state: CompactionState; message: string | null; updatedAt: number | null };

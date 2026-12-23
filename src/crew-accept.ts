@@ -4,9 +4,8 @@ import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prLine } from './accepted-pr.ts';
 import { closed, readCommitments, updateCommitment } from './commitments.ts';
-import { repoRoot, type Proposal } from './crew.ts';
+import { repoRoot } from './crew.ts';
 import type { RunInfo } from './runs.ts';
-import { acceptStagedBranch } from './shadow-execution.ts';
 
 /** What a worker's report carries after its own text, and what the manager's one-call acceptance does (see `acceptRun`). */
 
@@ -135,7 +134,7 @@ export function parseShip(out: string) {
   return fields;
 }
 
-export interface AcceptCrew { run(id: string): RunInfo | undefined; pending(): Proposal[] }
+export interface AcceptCrew { run(id: string): RunInfo | undefined }
 export interface AcceptDeps { crew: AcceptCrew; commitmentsDir: string; git?: GitRunner; ship?: ShipRunner }
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 const PR_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/;
@@ -158,7 +157,7 @@ function linkCommitments(dir: string, runId: string, ref: string | undefined, pr
 }
 
 /** Accepts a finished worker's committed branch in one call: refuses a dirty tree or no commits ahead, ships it (push, PR, auto-merge queue)
- * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR, the auto-merge state and the run's memory proposals.
+ * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR and the auto-merge state.
  * ship's exit 4 (uncertain effect) is returned as it is and never retried. */
 export async function acceptRun(deps: AcceptDeps, input: { runId: string; title: string; body: string }) {
   const { runId, title, body } = input, git = deps.git ?? runGit, ship = deps.ship ?? runShip;
@@ -187,20 +186,17 @@ export async function acceptRun(deps: AcceptDeps, input: { runId: string; title:
   }
   const url = fields.url, found = url ? PR_URL.exec(url) : null, number = fields.pr ?? found?.[2];
   const ref = found && number ? `${found[1]}#${number}` : undefined;
-  if (status === 'merged') { try { acceptStagedBranch(deps.commitmentsDir, state.branch, url ?? ref); } catch {   } }
   const progress = progressOf(number ?? '?', status, fields.reason);
   let linked = 'no open commitment is linked to this run';
   try {
     const { touched, failed } = linkCommitments(deps.commitmentsDir, runId, ref, progress);
     if (touched.length || failed.length) linked = `${touched.length ? `${touched.join(', ')} got ${ref ?? 'the progress line'} and "${progress}"` : ''}${failed.length ? `${touched.length ? '; ' : ''}not updated: ${failed.join(', ')}` : ''}`;
   } catch (error) { linked = `commitments unreadable: ${oneLine(error instanceof Error ? error.message : String(error), 120)}`; }
-  const proposals = deps.crew.pending().filter(p => p.runId === runId);
   return [
     `${head}: ${status}`,
     prLine(url ?? `#${number ?? '?'} (url not reported)`),
     `auto-merge: ${fields.auto_merge ?? status}${fields.reason ? ` (${fields.reason})` : ''}${fields.checks ? `; checks ${fields.checks}` : ''}`,
     ...status === 'not_queued' && fields.next ? [`next: ${fields.next}`] : [],
     `commitments: ${linked}`,
-    proposals.length ? `Memory proposals of this run (apply the true lines with crew write, part memory):\n${proposals.map(p => `[${p.specialist}] ${p.text}`).join('\n\n')}` : 'Memory proposals of this run: none pending.',
   ].join('\n');
 }

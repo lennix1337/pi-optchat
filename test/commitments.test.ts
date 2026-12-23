@@ -210,7 +210,7 @@ test('choices: a waiting item carries the answers the Home offers; an empty list
   try {
     const item = addCommitment(dir, { text: 'Confirmar o DM', source: '1', owner: 'operator', next: 'diga se chegou', choices: ['chegou', 'não chegou', 'chegou'] });
     assert.deepEqual(item.choices, ['chegou', 'não chegou'], 'duplicates folded');
-    assert.deepEqual(waitingItems(readCommitments(dir), Date.now()), [{ text: 'Confirmar o DM', ask: 'diga se chegou', choices: ['chegou', 'não chegou'] }]);
+    assert.deepEqual(waitingItems(readCommitments(dir), Date.now()), [{ text: 'Confirmar o DM', since: Date.parse(item.createdAt), ask: 'diga se chegou', choices: ['chegou', 'não chegou'] }]);
     assert.equal(updateCommitment(dir, { id: item.id, progress: 'x' }).choices?.length, 2, 'kept when not named');
     assert.equal(updateCommitment(dir, { id: item.id, choices: [] }).choices, undefined, 'cleared');
     assert.throws(() => updateCommitment(dir, { id: item.id, choices: ['a', 'b', 'c', 'd', 'e'] }), /At most 4/);
