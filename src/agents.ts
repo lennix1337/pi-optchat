@@ -871,11 +871,18 @@ export class Children {
       },
     }];
   }
+  /** His own words, written in the Slack thread of a job, to who works on it; false when it is not working now. */
+  async fromOperator(id: string, text: string): Promise<boolean> {
+    const info = this.running.get(id)?.info;
+    if (!info || info.parentId || info.connected || !['running', 'waiting', 'paused'].includes(info.state)) return false;
+    try { await this.tell(id, `[Slack] ${text}`, 'user'); return true; }
+    catch (error) { this.warn(`His Slack reply did not reach ${id}: ${String(error)}`); return false; }
+  }
   /** Lets a child message its parent mid-run, the way tell lets the parent guide it. */
   private parentTool(id: string, parentId: string | undefined, connected: boolean) {
     return { name: 'tell_parent', label: parentId ? 'Message parent agent' : 'Message main agent',
       description: parentId ? 'Send your parent agent a question or important finding while you keep working. Its reply can arrive as guidance; continue useful work instead of polling. Your final answer is delivered automatically.'
-        : 'Send the main agent a finding that changes the job, a recommendation or a question while you keep working, never progress. The user reads it on Slack too. A message with a question ("?") gives the main agent a turn to answer. Your final answer is delivered automatically.',
+        : 'Send the main agent a finding that changes the job, a recommendation or a question while you keep working, never progress. The user reads it on Slack too. Guidance that opens with [Slack] comes from the user, in the Slack thread of this job: follow it, an order to stop included, and answer it with this tool, in his language, in one to three sentences. A message with a question ("?") gives the main agent a turn to answer. Your final answer is delivered automatically.',
       parameters: childToolSchemas.parent, execute: async (_id: string, args: { message: string }) => {
         const message = args.message.trim();
         if (!message) throw new Error('Message is empty.');

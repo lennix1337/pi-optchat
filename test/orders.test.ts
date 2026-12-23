@@ -120,8 +120,10 @@ test('shell ends leave the DM: a titled or failed one goes to its order’s thre
   assert.equal(f.posts.length, 4, 'a shell nobody ordered shows nowhere');
 });
 
-test('a job is one thread in the channel of its area: each word once, in order, under the face of who wrote it, and his reply there reaches Jarvis with the job', async t => {
-  const dir = folder(t), f = session(dir, {}, ['wakes', 'harness']), run = { id: '3b809131', kind: 'code', project: 'harness', model: 'openai-codex-account-2/gpt-6.2-sol', state: 'running' } as RunInfo;
+test('a job is one thread in the channel of its area: each word once, in order, under the face of who wrote it, and his reply there reaches the worker, or Jarvis with the job', async t => {
+  const heard: string[] = [];
+  let working = true;
+  const dir = folder(t), f = session(dir, { toWorker: async (id: string, text: string) => working && !!heard.push(`${id} ${text}`) }, ['wakes', 'harness']), run = { id: '3b809131', kind: 'code', project: 'harness', model: 'openai-codex-account-2/gpt-6.2-sol', state: 'running' } as RunInfo;
   writeAreas(dir);
   mkdirSync(join(dir, 'crew', 'ajudante'));
   writeFileSync(join(dir, 'crew', 'ajudante', 'charter.md'), '---\nname: Ajudante\nicon: :robot_face:\n---\n');
@@ -147,7 +149,13 @@ test('a job is one thread in the channel of its area: each word once, in order, 
   await until(() => f.reacts.length === 10);
   assert.deepEqual(f.reacts.slice(2), ['-white_check_mark', '-x', '+white_check_mark', '-x', '-white_check_mark', '-x', '-white_check_mark', '+x']);
 
+  await f.say('usa o parser novo', thread);
+  await f.say('Jarvis, quanto falta?', thread);
+  await f.say('conversa fora de um trabalho', '1793000001.009999');
+  working = false;
   await f.say('para tudo e me explica', thread);
+  assert.deepEqual(heard, ['3b809131 usa o parser novo']);
+  assert.equal(f.received.length, 3);
   assert.match(f.received.at(-1)!, /para tudo e me explica[\s\S]*Esta thread é o trabalho \[3b809131\]/);
 });
 
