@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { COLD_LONG_MS, COLD_MS, isView } from './memory.ts';
-import { STATUS_NOTE } from './prompts.ts';
 import { record } from './record.ts';
 
 export { record };
@@ -159,15 +158,6 @@ export const prefixRetention = (model?: CacheModel): 'short' | 'long' => {
 /** How long a merge of the chat view waits after the last request: the 1-hour entry lasts that long, the 5-minute one does not. */
 export const coldAfter = (model?: CacheModel) => prefixRetention(model) === 'long' ? COLD_LONG_MS : COLD_MS;
 
-/** OptChat's status line (the waiting board: agents, shells, CI), in Pi's context and in Anthropic's payload alike. */
-export const isAtWork = (message: unknown) => record(message) && message.role === 'user' && Array.isArray(message.content) && message.content.length === 1
-  && record(message.content[0]) && typeof message.content[0].text === 'string' && message.content[0].text.startsWith(STATUS_NOTE);
-function lastBlock(message: Record<string, unknown>) {
-  if (typeof message.content === 'string') message.content = [{ type: 'text', text: message.content }];
-  const block: unknown = Array.isArray(message.content) ? message.content.at(-1) : undefined;
-  return record(block) ? block : undefined;
-}
-
 const viewMark = (options: CacheOptions): { type: 'ephemeral'; ttl?: '1h' } =>
   ({ type: 'ephemeral', ...(options.prefix === 'long' ? { ttl: '1h' as const } : {}) });
 
@@ -229,10 +219,6 @@ export function cachePayload(payload: unknown, options: CacheOptions = {}): unkn
   }
 
   if (options.end === false) return payload;
-  // external: Pi may end a request with an empty system message carrying settings.
-  const [before, last] = messages.filter(message => !record(message) || message.role !== 'system').slice(-2);
-  const turn = isAtWork(last) && record(before) && before.role === 'user' ? lastBlock(before) : undefined;
-  if (turn) turn.cache_control = { type: 'ephemeral' };
-  else payload.cache_control = { type: 'ephemeral' };
+  payload.cache_control = { type: 'ephemeral' };
   return payload;
 }

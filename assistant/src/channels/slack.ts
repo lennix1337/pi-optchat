@@ -3,7 +3,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
-import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_ACTIONS, HOME_CHANNEL, HOME_CHOICE, HOME_FLEET, HOME_SETTINGS, SETTING_VALUE, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
+import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
+import { HOME_ACTIONS, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
@@ -31,8 +32,6 @@ export type SlackOptions = {
   relay?: SlackRelay;
   bots?: SlackBots;
   drafts?: SlackDraftReviews;
-  /** Opens the Fleet modal for a Home tap's `trigger_id`. */
-  openFleet?: (triggerId: string) => void;
   /** Project channels (ids) whose operator messages join the same chat as the DM. */
   relayChannels?: ReadonlySet<string>;
   /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
@@ -70,7 +69,7 @@ export class SlackChannel {
       const plan = PLAN_ACTIONS[body.actions?.[0]?.action_id];
       if (o.relay && plan) return this.planClick(o.relay, body, plan);
       if (o.relay && /^optchat_choice_\d$/.test(String(body.actions?.[0]?.action_id))) return this.choiceClick(o.relay, body);
-      if (body.actions?.[0]?.action_id === HOME_FLEET) return o.openFleet ? this.fleetClick(o.openFleet, body) : { outcome: 'ignored' };
+      if (String(body.actions?.[0]?.action_id).startsWith(HOME_OPEN)) return { outcome: 'ignored' };
       const home = HOME_ACTIONS[body.actions?.[0]?.action_id];
       if (o.relay && home) return this.homeClick(o.relay, body, home);
       const setting = HOME_SETTINGS[body.actions?.[0]?.action_id];
@@ -195,8 +194,8 @@ export class SlackChannel {
   }
 
   /**
-   * A tap on an App Home button: only the operator sees his Home, and the sender is still checked like a DM. Status and
-   * Parar become those DM commands; Aprovar becomes `aprovar` in the thread of the approval post the Home named, so the
+   * A tap on an App Home button: only the operator sees his Home, and the sender is still checked like a DM. Atualizar
+   * and Parar become those words; Aprovar becomes `aprovar` in the thread of the approval post the Home named, so the
    * OptChat session decides it exactly as a tap on that post (one pending call, once).
    */
   /**
@@ -221,15 +220,7 @@ export class SlackChannel {
     return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text: `${command} ${value}` }) };
   }
 
-  private fleetClick(open: (triggerId: string) => void, body: Record<string, any>): Received {
-    const user = body.user?.id, trigger = body.trigger_id;
-    if (typeof user !== 'string' || typeof trigger !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
-    if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    open(trigger);
-    return { outcome: 'responded' };
-  }
-
-  private homeClick(relay: SlackRelay, body: Record<string, any>, text: 'status' | 'parar' | 'aprovar' | 'tudo' | 'menos'): Received {
+  private homeClick(relay: SlackRelay, body: Record<string, any>, text: 'atualizar' | 'parar' | 'aprovar'): Received {
     const user = body.user?.id, action = body.actions[0], at = action.action_ts;
     if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };

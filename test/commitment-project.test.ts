@@ -4,15 +4,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addCommitment, commitmentsTool, describe, readCommitments, updateCommitment } from '../src/commitments.ts';
-import { KNOWN_SPECIALISTS } from '../src/crew.ts';
+import { writeAreas } from './support.ts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'commitment-project-'));
 const T0 = Date.parse('2026-11-10T12:00:00Z');
 
-test('a commitment takes a known specialist or any valid crew slug as its project, on add and on update, and describe shows it', () => {
+test('a commitment takes any valid slug as its project, on add and on update, and describe shows it', () => {
   const dir = temp();
   try {
-    for (const slug of KNOWN_SPECIALISTS) assert.equal(addCommitment(dir, { text: slug, source: '1', project: slug }, T0).project, slug);
     const c = addCommitment(dir, { text: 'new area', source: '1', project: 'pi-gitwatch' }, T0);
     assert.equal(readCommitments(dir).find(x => x.id === c.id)!.project, 'pi-gitwatch', 'stored');
     assert.match(describe(c, T0), /\[optchat · open · project pi-gitwatch · 0m old\]/);
@@ -38,12 +37,14 @@ test('an invalid project is refused on add and on update, and nothing is written
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the commitments tool sets and shows the project, and lists it', async () => {
+test('the commitments tool sets and shows the project, and lists it; a repo or a name becomes its area', async () => {
   const dir = temp();
   try {
+    writeAreas(dir);
     const tool = commitmentsTool(() => ({ dir, sourceExists: () => true }));
     const added = await tool.execute('t', { action: 'add', text: 'watch CI', source: '1', project: 'harness' });
     assert.match(JSON.stringify(added), /project harness/);
+    for (const project of ['pi-optchat', 'Forja']) assert.match(JSON.stringify(await tool.execute('t', { action: 'add', text: project, source: '1', project })), /project harness/);
     const listed = await tool.execute('t', { action: 'list' });
     assert.match(JSON.stringify(listed), /project harness/);
     await assert.rejects(tool.execute('t', { action: 'add', text: 'x', source: '1', project: 'BAD' }), /not a valid project/);

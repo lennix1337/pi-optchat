@@ -11,7 +11,7 @@ const piPackage = JSON.parse(await readFile(resolve(piPackageRoot, 'package.json
 const loaderPath = pathToFileURL(resolve(piPackageRoot, 'dist/core/extensions/loader.js'));
 const { loadExtensions } = await import(loaderPath.href);
 
-const DEFERRED_SPECIALIZED_TOOLS = ['slack_send', 'operational_state', 'ideas', 'predictions', 'retarget'] as const;
+const DEFERRED_SPECIALIZED_TOOLS = ['slack_send', 'operational_state', 'ideas', 'retarget'] as const;
 const CORE_EAGER_TOOLS = ['zoom', 'date', 'commitments', 'spawn', 'tell', 'shell_start', 'shell_status', 'shell_stop', 'read_many', 'output_read', 'self_reload'] as const;
 
 test('performance diagnostics and specialized tools stay out of default tool schemas and are available on demand', async () => {

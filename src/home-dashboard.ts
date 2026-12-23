@@ -1,55 +1,39 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { dashboard } from './dashboard-model.ts';
-import type { HomeProduction } from '../assistant/src/channels/slack-relay.ts';
-import { runningItem, type HomeWork } from './home-items.ts';
+import { slackAgo, slackEscape, type HomeBody, type HomeItem, type HomeSettings } from '../assistant/src/channels/home-view.ts';
+import type { HomeCard } from '../assistant/src/channels/home-card.ts';
+import type { WaitingItem } from './commitments.ts';
+import type { PaceForecast } from './quota-pace.ts';
+import { safeIdentifier } from './diagnostic-metadata.ts';
+import { day, readDay } from './home-day.ts';
+import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
+import { readMission } from './mission.ts';
+import { brasiliaDayTime } from './pc-health.ts';
+import { authTypeOf } from './quota-format.ts';
+import { QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
+import { quotaWindows } from './quota-history.ts';
+import { asRecord } from './record.ts';
+import { accountLabel } from './remote-login.ts';
 
-export function shellTarget(label: string, command: string): { repo: string; pr?: number } | undefined {
-  if (!/(?:^|[\s/:])agy(?:$|[\s/:])/i.test(`${label} ${command}`)) return undefined;
-  const match = /(?:--repo(?:=|\s+)|\brepo:\s*)["']?([\w.-]+(?:\/[\w.-]+)?)(?:#([1-9]\d*))?/i.exec(`${label} ${command}`)
-    ?? /\b([\w.-]+(?:\/[\w.-]+)?)#([1-9]\d*)\b/.exec(label);
-  return match ? { repo: match[1]!, ...(match[2] ? { pr: Number(match[2]) } : {}) } : undefined;
-}
+/** What the mission's `Home` command prints, as JSON: the day's card, and in Slack mrkdwn the line under it, what is down and what is up. */
+export type HomeNumbers = { card: HomeCard; caption?: string; down?: string[]; up?: string };
+/** The run in progress; `about` is what the operator asked, empty when nobody did, and `plain` the step it is on, in everyday words. */
+export type HomeRun = { since: number; origin: string; about: string; plain?: string | undefined };
+export type HomeState = {
+  dir: string; now: number; run?: HomeRun | undefined; work: HomeWork;
+  /** Calls waiting for his approval, by the post that decides each. */
+  approvals: readonly { ts: string; summary: string; expires: number }[];
+  waiting: readonly WaitingItem[]; quota: unknown;
+  /** Where each account's week ends at the rate of now. */
+  pace?: readonly Pick<PaceForecast, 'provider' | 'verdict'>[] | undefined;
+  /** `unread`: there is a command and it failed. */
+  numbers?: HomeNumbers | 'unread' | undefined;
+  paused?: boolean | undefined; settings?: HomeSettings | undefined;
+};
 
-export function homeShell(job: { id: string; label?: string; command: string; started: number }, now: number) {
-  const supplied = job.label?.trim();
-  const label = supplied && supplied !== job.command.trim() ? supplied : 'Comando em segundo plano';
-  const target = shellTarget(job.label ?? '', job.command);
-  return {
-    job: runningItem(label, job.started, now),
-    worker: { id: job.id, kind: 'shell', model: '', label, started: job.started, ...(target ? { target } : {}) },
-  };
-}
-
-/** What a running worker shows on the Home: its worktree and goal instead of the brief's boilerplate, and the repository it works on. */
-export function workerHome(task: string, cwd?: string): { label: string; target?: { repo: string } } {
-  const parts = (cwd ?? '').split(/[\\/]+/).filter(Boolean);
-  const at = parts.lastIndexOf('worktrees');
-  const repo = at > 0 ? parts[at - 1] : parts.at(-1);
-  const tree = (at > 0 ? parts[at + 1] : undefined) ?? repo;
-  const goal = /^[ \t]*goal:[ \t]*([^\r\n]+)/im.exec(task)?.[1]
-    ?? task.replace(/you are a subagent\.?|don'?t write memory pages\.?/gi, ' ').split('\n').map(s => s.trim()).find(Boolean) ?? '';
-  const text = goal.replace(/\s+/g, ' ').trim();
-  const what = text ? (text.length > 120 ? `${text.slice(0, 119)}…` : text) : tree ? 'tarefa sem descrição' : '';
-  const label = [tree, what].filter(Boolean).join(': ');
-  return { label: label || 'Trabalho em andamento', ...(repo ? { target: { repo } } : {}) };
-}
-
-export function homeGraph(work: HomeWork, state: string): import('../assistant/src/channels/home-graph.ts').HomeGraph {
-  const nodes = [{ id: 'session', label: `Sessão · ${state}` }];
-  const edges: { from: string; to: string }[] = [];
-  const prs = work.prs.slice(0, 30);
-  prs.forEach((pr, i) => nodes.push({ id: `pr${i}`, label: `${pr.repo}#${pr.number} · ${pr.title}`.slice(0, 200) }));
-  (work.workers ?? []).slice(0, 30).forEach((worker, i) => {
-    const workerId = `worker${i}`;
-    nodes.push({ id: workerId, label: `${worker.kind} · ${worker.label}`.slice(0, 200) });
-    edges.push({ from: 'session', to: workerId });
-    const matches = prs.flatMap((p, index) => worker.target && (worker.target.pr === undefined || p.number === worker.target.pr) && (p.repo === worker.target.repo || (!worker.target.repo.includes('/') && p.repo.split('/').pop() === worker.target.repo)) ? [index] : []);
-    if (matches.length === 1) edges.push({ from: workerId, to: `pr${matches[0]}` });
-  });
-  prs.forEach((_, i) => { if (!edges.some(e => e.to === `pr${i}`)) edges.push({ from: 'session', to: `pr${i}` }); });
-  return { nodes, edges };
-}
+const several = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const listed = (names: readonly string[]) => names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names.at(-1)}` : names[0] ?? '';
+const repoName = (repo: string) => repo.split('/').pop()!;
 
 function healthTail(dir: string): string {
   const fd = openSync(join(dir, 'prod-health.history.jsonl'), 'r');
@@ -64,38 +48,95 @@ function healthTail(dir: string): string {
   } finally { closeSync(fd); }
 }
 
-export function homeProduction(dir: string, now: number): HomeProduction {
-  let content: string;
-  try { content = healthTail(dir); }
-  catch { return { level: 'unknown', detail: 'sem leitura' }; }
-  const rows: { at: number; probe: string; ms: number; ok: boolean }[] = [];
-  for (const line of content.split('\n')) {
-    if (!line.trim()) continue;
+/** The last round of production checks: what answers, what fails and since when, or why nothing is known. */
+export function homeProduction(dir: string, now: number): { up: string[]; down: { probe: string; since: number }[]; unread?: string } {
+  let content = '';
+  try { content = healthTail(dir); } catch { return { up: [], down: [], unread: 'Produção sem leitura' }; }
+  const rows = content.split('\n').flatMap(line => {
     try {
-      const row = JSON.parse(line);
-      if (!row || typeof row.at !== 'number' || !Number.isFinite(row.at) || typeof row.probe !== 'string' || !row.probe.length || typeof row.ms !== 'number' || !Number.isFinite(row.ms) || typeof row.ok !== 'boolean') continue;
-      rows.push(row);
-    } catch { continue; }
-  }
-  if (!rows.length) return { level: 'unknown', detail: 'sem leitura' };
+      const { at, probe, ok } = asRecord(JSON.parse(line));
+      return typeof at === 'number' && Number.isFinite(at) && typeof probe === 'string' && probe && typeof ok === 'boolean' ? [{ at, probe, ok }] : [];
+    } catch { return []; }
+  });
   const latest = Math.max(...rows.map(row => row.at));
-  const age = Math.max(0, Math.floor((now - latest) / 60_000));
-  if (now - latest > 15 * 60_000 || latest > now + 60_000) return { level: 'unknown', detail: `sem leitura há ${age}min` };
+  if (!rows.length || now - latest > 15 * 60_000 || latest > now + 60_000) return { up: [], down: [], unread: `Produção sem leitura${rows.length ? `, ${slackAgo(latest, 'a última foi')}` : ''}` };
   const round = rows.filter(row => row.at === latest);
-  const failed = round.find(row => !row.ok);
-  if (failed) return { level: 'red', detail: `${failed.probe.slice(0, 100)} com falha` };
-  const times = round.map(row => row.ms).sort((a, b) => a - b), middle = Math.floor(times.length / 2);
-  const p50 = times.length % 2 ? times[middle]! : (times[middle - 1]! + times[middle]!) / 2;
-  return { level: 'green', detail: `${round.length}/${round.length} ok, p50 ${Math.round(p50)} ms` };
+  const since = (probe: string) => rows.filter(row => row.probe === probe && row.at > Math.max(0, ...rows.filter(r => r.probe === probe && r.ok).map(r => r.at)))[0]!.at;
+  return { up: round.filter(row => row.ok).map(row => row.probe), down: round.filter(row => !row.ok).map(({ probe }) => ({ probe, since: since(probe) })) };
 }
 
-export function homeDashboard(work: HomeWork, waiting: string[], state: string, modelName: string | undefined, now: number) {
-  const model = dashboard({ now, pi: { state, model: modelName }, workers: work.workers ?? [], prs: work.prs, waiting, deliveries: [] });
-  const team = model.workers.slice(0, 30).map(w => {
-    const label = [w.kind, w.model, w.label].filter(Boolean).map(part => part.slice(0, 90)).join(' · ');
-    const target = w.target ? ` → ${w.target.repo.slice(0, 100)}${w.target.pr === undefined ? '' : `#${w.target.pr}`}` : '';
-    return runningItem(label + target, w.started, now);
-  });
-  const ci = work.prsKnown === false ? 'unknown' : !work.prs.length ? 'none' : work.prs.some(pr => pr.checks === 'vermelhos') ? 'red' : work.prs.some(pr => pr.checks === 'pendentes') ? 'pending' : 'green';
-  return { team, ci } as const;
+const CI: Record<PrItem['checks'], string> = { vermelhos: '🔴', pendentes: '🟡', verdes: '🟢', 'não rodaram': '⚪', 'sem checks': '⚪' };
+
+/** What Jarvis is doing, in one or two lines. `ago` writes a word and the age of a moment: a token on the Home, words in an answer. */
+export function jarvisLines({ run, work, lastEnd }: { run?: HomeRun | undefined; work: HomeWork; lastEnd?: number | undefined }, ago: (at: number, lead: string) => string): string {
+  const workers = work.workers ?? [], helpers = workers.filter(w => !w.shell), shells = workers.length - helpers.length;
+  const repos = [...new Set(helpers.flatMap(w => w.repo ?? []))].slice(0, 3);
+  const others = listed([
+    ...helpers.length ? [`${several(helpers.length, 'ajudante')}${repos.length ? ` em ${slackEscape(listed(repos))}` : ''}`] : [],
+    ...shells ? [`${several(shells, 'comando')} em segundo plano`] : [],
+  ]), since = workers.length ? `, ${ago(Math.min(...workers.map(w => w.started)), workers.length > 1 ? 'o mais antigo começou' : 'começou')}` : '';
+  if (run) return [`🔵 *Trabalhando*${run.about ? `: ${slackEscape(clipWords(run.about, 120))}` : `${run.origin === 'wake' ? ' por conta própria' : ' em avisos que chegaram'}${run.plain ? `: ${slackEscape(run.plain)}` : ''}`}`, `${ago(run.since, 'Começou')}.`, ...others ? [`⏳ Com ${others}${since}.`] : []].join('\n');
+  if (others) return `⏳ *Esperando* ${others}${since}.`;
+  return `🟢 *Livre*.${lastEnd ? ` ${ago(lastEnd, 'Terminou o último trabalho')}.` : ''}`;
+}
+
+function doneToday(dir: string, now: number): string[] {
+  const [, month, date] = day(now).split('-'), stamp = new RegExp(`^${date}/${month}\\b[\\s,~]*(?:\\d{1,2}[:h]\\d{2})?[\\s:]*`);
+  const results = (readMission(dir, 0)?.results ?? []).filter(line => stamp.test(line)).map(line => headline(line.replace(stamp, ''), 90)).filter(Boolean);
+  return results.slice(-3).reverse().map(line => `✓ ${slackEscape(line[0]!.toUpperCase() + line.slice(1))}`);
+}
+
+function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): { summary: string; lines: string[] } {
+  const usage = asRecord(asRecord(state).usageByProvider), lost = asRecord(asRecord(state).invalidatedByProvider), cooldowns = asRecord(asRecord(state).exhaustedUntilByProvider);
+  const ids = [...new Set([...Object.keys(usage), ...Object.keys(lost).filter(id => lost[id]), ...Object.keys(cooldowns)])].filter(id => safeIdentifier(id)).sort();
+  const out: string[] = [], lines: string[] = [], live: { name: string; used: number; of: string; read: string }[] = [], spent: number[] = [], early: string[] = [];
+  for (const id of ids) {
+    const name = accountLabel(id), { w5h, w7d } = quotaWindows(usage[id]), until = routeBlock(state, id, '', now), at = asRecord(usage[id]).fetchedAt;
+    if (lost[id]) { out.push(`🔐 *${name}* sem login: ${authTypeOf(id, state) === 'api_key' ? 'troque a chave com `/login` no terminal' : `mande *login ${id}* na DM`}`); continue; }
+    if (!w5h && !w7d && !until) continue;
+    const read = typeof at === 'number' && now - at > QUOTA_STALE_MS ? `, ${slackAgo(at, 'lida')}` : '';
+    if (until) { spent.push(until); lines.push(`${name}: *esgotada* até ${brasiliaDayTime(until)}`); continue; }
+    const week = w7d && w7d.resetAt > now ? w7d.used : 0, hours = w5h && w5h.resetAt > now ? w5h.used : 0;
+    const over = !read && pace.some(f => f.provider === id && f.verdict === 'over');
+    if (over) early.push(name);
+    live.push(hours > week ? { name, used: hours, of: 'das 5 horas', read } : { name, used: week, of: 'da semana', read });
+    lines.push(`${name}: ${Math.round(week)}% da semana${w7d && w7d.resetAt > now ? `, renova ${brasiliaDayTime(w7d.resetAt)}` : ''}${hours >= 50 ? `; ${Math.round(hours)}% das 5 horas` : ''}${over ? '; acaba antes de renovar' : ''}${read}`);
+  }
+  const top = live.sort((a, b) => b.used - a.used)[0];
+  const summary = top ? `${spent.length || early.length || top.used >= 80 ? '🟡' : '🟢'} Cota: ${spent.length ? `${several(spent.length, 'conta esgotada', 'contas esgotadas')}; ` : ''}${early.length ? `${listed(early)} acaba${early.length > 1 ? 'm' : ''} antes de renovar; ` : ''}a mais usada é ${top.name}, ${Math.round(top.used)}% ${top.of}${top.read}`
+    : spent.length ? `🔴 Cota esgotada até ${brasiliaDayTime(Math.min(...spent))}` : '⚪ Cota sem leitura';
+  return { summary: [...out, summary].join('\n'), lines: [...out, ...lines] };
+}
+
+const URL_IN = /https:\/\/[^\s<>|)]+/;
+function waitingItem({ text, ask = '', choices, since }: WaitingItem): HomeItem {
+  const url = URL_IN.exec(`${ask} ${text}`)?.[0].replace(/[.,;:]+$/, ''), bare = (s: string) => s.replace(URL_IN, '').replace(/\s+/g, ' ').trim();
+  const words = [...ask ? [slackEscape(clipWords(bare(ask), 200)).replace(/(?<![.!?\u2026:])$/, '.')] : [], ...since ? [`${slackAgo(since, 'Aberto')}.`] : []].join(' ');
+  return { title: clipWords(bare(text) || 'Ver o link', 140), ...words ? { text: words } : {}, ...url && URL.canParse(url) ? { url } : {}, ...choices?.length ? { choices: choices.slice(0, 4) } : {} };
+}
+
+const block = (title: string, lines: readonly string[], max = 10) => lines.length ? [[`*${title}*`, ...lines.slice(0, max), ...lines.length > max ? [`e mais ${lines.length - max}`] : []].join('\n')] : [];
+
+/** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
+export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
+  const production = homeProduction(dir, now), accounts = quotaLines(quota, now, pace), done = doneToday(dir, now);
+  const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
+  const items: HomeItem[] = [
+    ...approvals.map(({ ts, summary, expires }) => ({ title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts })),
+    ...waiting.map(waitingItem),
+  ].slice(0, 10);
+  return {
+    down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
+    ...read ? { card: read.card, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
+    items, working: !!run,
+    jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
+    ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
+    status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], accounts.summary, slackAgo(now, 'Conferido')].join('\n'),
+    details: [
+      ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs.map(pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`)),
+      ...block('Marcado para depois', work.commitments.map(c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`)),
+      ...block('Cota da semana', accounts.lines),
+    ],
+    ...settings ? { settings } : {},
+  };
 }

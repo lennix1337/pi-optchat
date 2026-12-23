@@ -1,8 +1,6 @@
 import { registerMemoryUndo } from './memory-undo.ts';
 import { ciBackToWorker, SUBSCRIBER_NOTICE_CHANNEL } from './ci-back-to-worker.ts';
-import { predictionsTool } from './predictions.ts';
 import { formatIdeasBoard, ideasConfig, ideasTool, readIdeas } from './ideas.ts';
-import { configuredShadowRepos, reconcileAcceptedShadow, shadowWakeNote, stageNextPrediction, workerRoutesForShadow } from './shadow-execution.ts';
 import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night-shift.ts';
 import { WakeWorkers, WORKER_DELIVERY_MS, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
@@ -10,9 +8,8 @@ import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
-import { NO_WORK, readHomeWork, readWatch, runningItem, stillWaiting } from './home-items.ts';
-import { homeShell, workerHome } from './home-dashboard.ts';
-import { registerWorkTracker } from './work-tracker.ts';
+import { NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
+import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { registerSkillStocktake } from './skill-stocktake.ts';
@@ -75,7 +72,8 @@ import { registerBashHints } from './bash-hints.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
 import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, pauseOnApiKey, routeFor } from './crew.ts';
-import { lastRunsOf, preTriage } from './wake-signals.ts';
+import { lastRunsOf, preTriage, type Signal } from './wake-signals.ts';
+import { areaNamed } from './projects.ts';
 import { collectWakeSweep } from '../scripts/wake-sweep.mjs';
 import { createPatrol, escalationNote } from './patrol.ts';
 import { registerPowerShellQuotingGuard } from './powershell-quoting.ts';
@@ -314,7 +312,12 @@ export default function optchat(host: ExtensionAPI) {
   let view: string | undefined;
   /** While an automatic turn runs on the brief view (brief-view.ts), the message it began after; `viewed` is how many messages the last view told. */
   let brief: number | undefined, viewed = 0;
-  const captureView = (memory: Memory) => { viewed = memory.root.length; return brief === undefined ? memory.render() : briefView(memory, brief); };
+  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
+  /** The first memory message of the run's last model reply: a refresh sends that step whole, so its view ends here and waits for no summary past it. */
+  let stepAt = 0;
+  /** The status line sent after each input of this run. It stays there: a line taken back changes what came before the reply that
+   * followed it, and Anthropic then drops that reply's reasoning. */
+  const statusLines = new Map<AgentMessage, string>();
   /** The operator spoke inside an automatic turn: from here on the run sees what a turn of his sees. */
   const widenView = (memory: Memory) => {
     if (brief === undefined) return;
@@ -414,6 +417,8 @@ export default function optchat(host: ExtensionAPI) {
   let wakeWorkerTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeWorkerContext: ExtensionContext | undefined;
   let heldWakeMessages: AgentMessage[] = [];
+  /** The operator's message that opened the turn; a turn sent back to check its claims keeps it. */
+  let operatorOrder: string | undefined;
   const clearWakeWorkers = () => {
     if (wakeWorkerTimer) clearTimeout(wakeWorkerTimer);
     wakeWorkerTimer = undefined; wakeWorkerContext = undefined; wakeWorkers.clear(); heldWakeMessages = [];
@@ -658,7 +663,7 @@ export default function optchat(host: ExtensionAPI) {
         const triage = own()?.config.wakeTriage;
         if (!triage) return undefined;
         const lastRuns = Object.fromEntries(Object.entries(lastRunsOf(profile.children.runs(), Date.now())).map(([project, run]) => [project, run.at]));
-        return { buildMinutes: hasOpenTask(profile.dir, Date.now()) ? Math.min(triage.buildMinutes, MISSION_MINUTES) : triage.buildMinutes, ...triage.stallHours ? { stallHours: triage.stallHours } : {}, missions: profile.crew.missions(), lastRuns, lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
+        return { buildMinutes: hasOpenTask(profile.dir, Date.now()) ? Math.min(triage.buildMinutes, MISSION_MINUTES) : triage.buildMinutes, ...triage.stallHours ? { stallHours: triage.stallHours } : {}, missions: profile.crew.missions(), areas: profile.crew.areas(), lastRuns, lastStop: lastStopOf(ctx), commitments: readCommitments(profile.dir), commitmentProjects: profile.config.commitmentProjects };
       },
 
       patrol: () => {
@@ -666,26 +671,6 @@ export default function optchat(host: ExtensionAPI) {
         if (!plan) return undefined;
         return createPatrol({ plan, dir: profile.dir, specialists: () => profile.crew.specialists(), runs: () => profile.children.runs(),
           spawn: (task, cwd) => profile.children.spawn([task], cwd), escalate: (project, line) => heartbeat?.escalate(project, line) });
-      },
-      reconcileShadow: () => {
-        const config = own()?.config;
-        if (!config) return Promise.resolve();
-        return reconcileAcceptedShadow(profile.dir, { repos: configuredShadowRepos(config.shadowRepos, ctx.cwd) });
-      },
-      stageShadow: () => {
-        const config = own()?.config;
-        if (!config || config.speculativeShadow === false || readMission(profile.dir, Date.now())) return undefined;
-        const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id });
-        const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
-        return stageNextPrediction({
-          dir: profile.dir,
-          enabled: config.speculativeShadow,
-          repos: configuredShadowRepos(config.shadowRepos, ctx.cwd),
-          routes: workerRoutesForShadow(config, model, state, blocks),
-          quotaState: state,
-          blocks,
-          published: choice => !!ctx.modelRegistry.find(choice.provider, choice.model),
-        }).staged;
       },
       obligations: () => { const a = own(); return a ? obligationSource(a) : {}; },
       ideas: () => { const a = own(); return a ? ideasConfig(a.config) : undefined; },
@@ -698,11 +683,11 @@ export default function optchat(host: ExtensionAPI) {
       wake: (beat, radar, choice) => {
         wakeRetried = {}; clearWakeWorkers();
         const dream = briefDream(ctx);
-        const runs = lastRunsOf(profile.children.runs(), Date.now());
-        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), [], [], beat.signals.map(signal => ({ ...signal, lastRun: runs[signal.project]?.id })))
-          : profile.config.managerMode ? crewWakeNote(profile.crew.missions(), profile.crew.auditReasons(), profile.crew.pendingCounts()) : '';
+        const runs = lastRunsOf(profile.children.runs(), Date.now()), areas = profile.crew.areas();
+        const handed = (signal: Signal) => { const specialist = areaNamed(areas, signal.project)?.slug; return { ...signal, specialist, lastRun: specialist && runs[specialist]?.id }; };
+        const note = beat.signals?.length ? crewWakeNote(profile.crew.missions(), beat.signals.map(handed))
+          : profile.config.managerMode ? crewWakeNote(profile.crew.missions()) : '';
         const instructions = profile.config.heartbeatInstructions;
-        const shadow = beat.staged ? shadowWakeNote(beat.staged) : undefined;
         const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
         const ideasNote = formatIdeasBoard(readIdeas(profile.dir), ideasConfig(profile.config), Date.now()) || undefined;
         const top = beat.obligations ?? liveObligations({ ...obligationSource(profile), now: Date.now() });
@@ -715,7 +700,7 @@ export default function optchat(host: ExtensionAPI) {
           grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
           signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n'), ...beat.model ? { check: { model: beat.model, suggests: beat.text } } : {} });
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, shadow, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), { path: queueFile(profile.dir), item: nextQueueItem(profile.dir) }, radar, instructions, top, nightShift, ideasNote), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
@@ -864,7 +849,7 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run),
+          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); },
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
@@ -1119,29 +1104,18 @@ export default function optchat(host: ExtensionAPI) {
     return active.memory;
   });
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, nextWake: () => heartbeat?.nextWakeAt, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
-      repoChannels: () => active?.config.slack?.repoChannels,
 
       items: () => {
         const a = active;
         if (!a || !inPhase('open', 'import-paused')) return NO_WORK;
-        const now = Date.now();
         const runs = a.children.ids.flatMap(id => a.children.live(id)?.info ?? []).filter(r => r.state === 'running');
-        const jobs = runningShells(shells);
-        const agents = runs.map(r => runningItem(`subagente ${r.id} \u00b7 ${oneLine(r.task)}`, r.started, now));
-        const workers = runs.map(r => ({ id: r.id, kind: r.kind ?? 'subagente', model: r.model, started: r.started, ...workerHome(r.task, r.cwd) }));
-        const homeJobs = jobs.map(job => homeShell(job, now));
-        workers.push(...homeJobs.map(job => job.worker));
-        return { ...readHomeWork(a.dir, homeJobs.map(job => job.job), now, agents), workers };
+        return readHomeWork(a.dir, [...runs.map(r => ({ id: r.id, started: r.started, repo: repoOf(r.cwd) })), ...runningShells(shells).map(({ id, started }) => ({ id, started, shell: true as const }))], Date.now());
       } });
 
-  slack.setWaiting(() => {
-    if (!active) return [];
-    const approvals$ = approvals?.pendingFor(active.sessionId) ?? [];
-    return [...approvals$.map(p => `Aprovação pendente: ${p.summary}`), ...stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir))];
-  });
+  slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
@@ -1204,7 +1178,7 @@ export default function optchat(host: ExtensionAPI) {
     return { action: 'continue' };
   });
   const startRun = (ctx: ExtensionContext) => {
-    flush(); run = []; logged = 0; keep = 0; brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
+    flush(); run = []; logged = 0; keep = 0; statusLines.clear(); brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
     const config = active?.config;
     previous = config?.previousExchange && !active?.memory.hasHidden ? previousExchange(ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
     pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
@@ -1225,6 +1199,8 @@ export default function optchat(host: ExtensionAPI) {
       : vouched?.source === 'slack' ? { source: 'slack', delivered: true, channel: vouched.channel, ref: vouched.ref, ...(bot ? { botChannels: bot.channels } : {}) }
       : vouched?.source === 'handoff' ? { source: 'handoff', delivered: true, ref: vouched.ref }
       : heartbeat?.waking || reports.some(r => r.fromWake && r.text === opening) ? { source: 'wake' } : { source: 'notice', previous: runContext ?? savedRunContext(ctx.sessionManager.getBranch()) ?? (bot ? undefined : deriveRunContext(identity(), { source: 'wake' })) };
+    if (seen.source === 'terminal' || seen.source === 'slack') operatorOrder = opening;
+    else if (!heldWakeMessages.length) operatorOrder = undefined;
     const next = deriveRunContext(identity(), seen);
     if (JSON.stringify(next) !== JSON.stringify(runContext)) pi.appendEntry(RUN_CONTEXT, next);
     runContext = next;
@@ -1336,6 +1312,7 @@ export default function optchat(host: ExtensionAPI) {
         }
       } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     }
+    if (message.role === 'assistant') stepAt = active.memory.root.length;
     run.push(message);
     if (view !== undefined) {
       try { flush(); } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
@@ -1393,7 +1370,11 @@ export default function optchat(host: ExtensionAPI) {
         .filter((value): value is number => value !== undefined)
         .reduce((min, value) => Math.min(min, value), Infinity);
       const contextBudget = Number.isFinite(targetBudget) ? targetBudget : undefined;
-      const statusLine = atWork(board?.view(12, true), deploy.active());
+      const noteStatus = () => {
+        const last = run.at(-1), line = last && last.role !== 'toolResult' && !statusLines.has(last) && atWork(board?.view(12, true), deploy.active());
+        if (last && line) statusLines.set(last, line);
+      };
+      noteStatus();
       const projectionStarted = performance.now();
       const projectedRun = a.config.recoverableOutput ? a.outputs.project(run) : run;
       a.metrics.record('projection', performance.now() - projectionStarted);
@@ -1402,25 +1383,26 @@ export default function optchat(host: ExtensionAPI) {
         lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt));
       const budgetStarted = performance.now();
       let budgeted = contextBudget === undefined ? undefined
-        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
       a.metrics.record('budget', performance.now() - budgetStarted);
       if (refresh || budgeted && !budgeted.fits) {
         const cut = refresh?.cut ?? lastStep(run);
         if (cut > keep) {
           const size = refresh?.size ?? run.slice(keep, cut).reduce((sum, message) => sum + messageChars(message), 0), began = Date.now();
           ctx.ui.setWorkingMessage(`OptChat: moving this turn's ${Math.round(size / 4000)}k tokens into memory…`);
-          try { flush(); await a.memory.settle(ctx.signal); } finally { ctx.ui.setWorkingMessage(); }
-          if (!a.memory.ready) {
+          try { flush(); await a.memory.settle(ctx.signal, 'turn', undefined, stepAt); } finally { ctx.ui.setWorkingMessage(); }
+          if (!a.memory.readyBefore(stepAt)) {
             if (!budgeted || budgeted.fits) ctx.ui.notify('OptChat skipped this refresh: some summaries are still missing. The run goes on with its originals.', 'warning');
             else {
               if (!ctx.signal?.aborted) runAbortCause = 'context-over-budget-missing-summaries';
               throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
             }
           } else {
-            view = captureView(a.memory); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
+            view = captureView(a.memory, stepAt); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
+            statusLines.clear(); noteStatus();
             ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
             budgeted = contextBudget === undefined ? undefined
-              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLine, focusView);
+              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
           }
         }
       }
@@ -1431,7 +1413,7 @@ export default function optchat(host: ExtensionAPI) {
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();
       const messages = stableHead.apply(
-        budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLine, focusView),
+        budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLines, focusView),
         { model: `${ctx.model?.provider}/${ctx.model?.id}`, native: nativeHead(compat),
           cold: lastRequestAt === undefined || Date.now() - lastRequestAt >= coldAfter(ctx.model), epoch: viewEpoch,
           sections: getCurrentSystemMessage(event.messages)?.sections ?? {} });
@@ -1602,6 +1584,8 @@ export default function optchat(host: ExtensionAPI) {
       if (active && !fault && !stopping) heartbeat?.arm();
       const unverified = [wakeWorkers.notVerified ? WORKER_UNVERIFIED : '', claims.length ? unbackedNote(claims) : ''].filter(Boolean).join('\n');
       claimRetried = false; questions.runEnded();
+      if (operatorOrder !== undefined && settledCleanly && !wake && active?.config.managerMode)
+        try { active.crew.recordTurn(messages, classify(operatorOrder).title, finalText(messages)); } catch (error) { ctx.ui.notify(`Could not add this turn to its area's history: ${errorText(error)}`, 'warning'); }
       await slack.runEnded(messages, unverified || undefined, !!wake && silentWake(wake), settledCleanly, !!wake, abortCause);
       clearWakeWorkers();
     }
@@ -1659,7 +1643,6 @@ export default function optchat(host: ExtensionAPI) {
       ctx.ui.notify(JSON.stringify({ ...a.metrics.snapshot(), output: a.outputs.stats() }, null, 2), 'info');
     } });
   pi.registerTool({ ...operationalStateTool(required, flush), defaultActive: false });
-  pi.registerTool({ ...predictionsTool(required), defaultActive: false });
   pi.registerTool({ ...ideasTool(required), defaultActive: false });
   pi.registerTool({ ...searchTool(() => required().memory), defaultActive: false });
 
@@ -1689,6 +1672,7 @@ export default function optchat(host: ExtensionAPI) {
     async execute(_id, args) {
       const children = required().children, before = children.live(args.id) ? undefined : children.info(args.id)?.started;
       const text = await children.tell(args.id, args.message), after = children.info(args.id);
+      children.said(args.id, 'tell', args.message);
 
       const resumed = before !== undefined && after !== undefined && (children.live(args.id) !== undefined || after.started !== before);
       if (resumed && heartbeat?.waking) wakeWorkers.launched(_id, [args.id]);

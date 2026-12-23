@@ -8,6 +8,7 @@ import { ESCALATION_RULE, overdueDay } from './commitment-due.ts';
 import { brasiliaTime } from './heartbeat.ts';
 import { ghIssueState, IssueStateCache } from './commitment-issues.ts';
 import { logBackgroundFailure } from './exec-log.ts';
+import { areaNamed, areasOf } from './projects.ts';
 import { SLUG } from './slug.ts';
 import { atomicWrite } from './store.ts';
 import { stringEnum } from './string-enum.ts';
@@ -377,10 +378,10 @@ export function summaryLines(items: readonly Commitment[], now: number) {
 }
 
 /** What waits on the operator, as the App Home lists it: the item, what is asked of him and the answers he can tap. */
-export type WaitingItem = { text: string; ask?: string; choices?: string[] };
+export type WaitingItem = { text: string; ask?: string; choices?: string[]; since?: number };
 export function waitingItems(items: readonly Commitment[], now: number): WaitingItem[] {
   return openCommitments(items, now).filter(c => c.owner === 'operator' || c.status === 'waiting_operator')
-    .map(c => ({ text: c.text, ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
+    .map(c => ({ text: c.text, since: Date.parse(c.createdAt), ...(c.next ? { ask: c.next } : {}), ...(c.choices?.length ? { choices: c.choices } : {}) }));
 }
 
 /**
@@ -465,6 +466,7 @@ export function commitmentsTool(owner: () => Owner, onProgress: () => void = () 
     parameters: params,
     async execute(_id: string, args: Params) {
       const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
+      if (args.project) args = { ...args, project: areaNamed(areasOf({ dir }), args.project)?.slug ?? args.project };
       if (args.action === 'list') return result(listText(dir, args.all === true, now));
       if (args.action === 'add') {
         if (!args.text?.trim()) throw new Error('add needs text');
