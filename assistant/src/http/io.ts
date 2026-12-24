@@ -17,13 +17,13 @@ export function mutation<T>(operation: () => T): T {
 export function shape(value: unknown, schema: Parameters<typeof object>[1]): void {
   try { object(value, schema); } catch (error) { if (error instanceof TypeError) throw new BadRequest(); throw error; }
 }
-export function send(res: ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}): void {
+export function send(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed || res.writableEnded) return;
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(value));
 }
 /** The request body exactly as sent (a signature covers these bytes), with the same size and stall limits as `readBody`. */
-export async function readRaw(req: IncomingMessage, limit = maxBody): Promise<Buffer> {
+export async function readRaw(req: IncomingMessage): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
@@ -38,7 +38,7 @@ export async function readRaw(req: IncomingMessage, limit = maxBody): Promise<Bu
     function resetIdle(): void { clearTimeout(idle); idle = setTimeout(refuse, bodyIdleMs); }
     function data(chunk: Buffer): void {
       size += chunk.length;
-      if (size > limit) { refuse(); return; }
+      if (size > maxBody) { refuse(); return; }
       chunks.push(chunk); resetIdle();
     }
     function end(): void { cleanup(); resolve(Buffer.concat(chunks)); }
@@ -46,9 +46,9 @@ export async function readRaw(req: IncomingMessage, limit = maxBody): Promise<Bu
     resetIdle();
   });
 }
-export async function readBody(req: IncomingMessage, limit = maxBody): Promise<unknown> {
+export async function readBody(req: IncomingMessage): Promise<unknown> {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) throw new BadRequest();
-  const bytes = await readRaw(req, limit);
+  const bytes = await readRaw(req);
   try { return JSON.parse(bytes.toString('utf8')); } catch (error) { if (error instanceof SyntaxError) throw new BadRequest(); throw error; }
 }
 export function query(url: URL, allowed: string[]): void {

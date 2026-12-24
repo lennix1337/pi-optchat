@@ -25,8 +25,8 @@ async function port(): Promise<number> {
   const number = (server.address() as { port: number }).port;
   await new Promise<void>(resolve => server.close(() => resolve())); return number;
 }
-function child(config: string, web = false) {
-  const process = spawn(processExec(), [main, '--config', config, ...(web ? ['--web'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
+function child(config: string) {
+  const process = spawn(processExec(), [main, '--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = ''; process.stdout!.on('data', data => { output += data; }); process.stderr!.on('data', data => { output += data; });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => process.once('exit', (code, signal) => resolve({ code, signal })));
   return { process, exited, output: () => output };
@@ -75,10 +75,6 @@ function configExamples(base: { version: number; profileId: string; databasePath
     { ...google, dailyAt: '7:00' }, { ...google, dailyAt: '24:00' }, { ...google, extra: 1 }, null,
     { ...google, weekly: false }, { ...google, weekly: 'sun' }, { ...google, weekly: { day: 'funday' } }, { ...google, weekly: { at: '6pm' } }, { ...google, weekly: { at: '24:00' } }, { ...google, weekly: { extra: 1 } }, { ...google, weekly: null },
   ].map(value => JSON.stringify({ ...base, google: value })));
-  invalid.push(...[[], ['http://desk.tail0000.ts.net'], ['https://desk.tail0000.ts.net/'], ['https://desk.tail0000.ts.net/web'], ['nope'], [1], 'https://desk.tail0000.ts.net']
-    .map(value => JSON.stringify({ ...base, webOrigins: value })));
-  invalid.push(...[null, {}, { piVoicePath: 'relative', settingsPath: '/local/settings' },
-    { piVoicePath: '/local/voice', settingsPath: '/local/settings', download: true }].map(value => JSON.stringify({ ...base, voice: value })));
   return { invalid, google };
 }
 
@@ -105,6 +101,9 @@ test('help is side-effect free; invalid configs cannot open a database', async (
       assert.deepEqual(readConfig(config).slack?.persona, persona);
     }
 
+    writeFileSync(config, JSON.stringify({ ...base, webOrigins: ['https://desk.tail0000.ts.net'], voice: { piVoicePath: '/local/voice', settingsPath: '/local/settings' }, learning: true }));
+    assert.equal(readConfig(config).profileId, profileId, 'a server.json from before the panel left still starts the service');
+
     writeFileSync(config, invalid[1]);
     const result = spawnSync(process.execPath, [main, '--config', config], { cwd: dir, encoding: 'utf8', timeout: 2 * ACL_INSPECTION_TIMEOUT_MS + 5000 });
     assert.equal(result.status, 1, JSON.stringify({ error: result.error?.message, signal: result.signal, stderr: result.stderr }));
@@ -124,8 +123,6 @@ test('configuration guards reject disposable mutations', { timeout: 180000 }, as
     ['slack: validSlack', 'slack: () => true'],
     ['notifications: validNotifications', 'notifications: () => true'],
     ['google: validGoogle', 'google: () => true'],
-    ['webOrigins: validWebOrigins', 'webOrigins: () => true'],
-    ['voice: validVoiceConfig', 'voice: () => true'],
     ["!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(g.dailyAt)", 'false'],
     ["typeof (value as Record<string, unknown>).local === 'boolean'", 'true'],
     ["/^xapp-[\\x21-\\x7e]+$/.test(s.appToken) &&", ''],
@@ -184,7 +181,6 @@ test('manual process persists authenticated state and handles bind collision', {
   try {
     running = child(config); await ready(running);
     const request = (path: string, body?: unknown, token = secret) => fetch(endpoint + path, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(3000) });
-    assert.equal((await request('/', undefined, 'wrong')).status, 401, 'web is off by default');
     assert.equal((await request('/v1/tasks', undefined, 'wrong')).status, 401);
     assert.equal((await request('/v1/tasks', { task, context: context('source-1') })).status, 200);
     assert.equal((await request('/v1/tasks/task-id/transition', { expectedRevision: 1, nextStatus: 'working', context: context('source-2') })).status, 200);
@@ -195,10 +191,7 @@ test('manual process persists authenticated state and handles bind collision', {
     const stopped = await stop(running);
     if (process.platform !== 'win32') assert.deepEqual(stopped, { code: 0, signal: null });
     assert.doesNotMatch(running.output(), new RegExp(`${secret}|${answer}`));
-    running = child(config, true); await ready(running);
-    const page = await request('/', undefined, 'wrong');
-    assert.equal(page.status, 200); assert.match(await page.text(), /Caixa de trabalho/);
-    assert.equal((await request('/web/api/tasks')).status, 401, 'native bearer is not web authentication');
+    running = child(config); await ready(running);
     const restored = await (await request('/v1/tasks/task-id')).json() as typeof task;
     assert.equal(restored.profileId, profileId); assert.equal(restored.status, 'working'); assert.equal(restored.revision, 4);
   } finally {

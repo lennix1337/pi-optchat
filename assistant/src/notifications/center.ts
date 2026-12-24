@@ -43,7 +43,7 @@ const lockScreenText = {
   weekly_review_degraded: 'Your weekly review is ready, but some sources were unavailable.',
   approval_pending: 'An assistant action is waiting for your review.',
   effect_uncertain: 'An assistant action needs reconciliation.',
-  tasks_burst: 'Several assistant tasks changed; open the panel.',
+  tasks_burst: 'Several assistant tasks changed; check the inbox.',
   routine_paused: 'An assistant routine was paused.',
   signal_attention: 'A monitored signal needs your attention.',
   signal_cleared: 'A monitored signal recovered.',

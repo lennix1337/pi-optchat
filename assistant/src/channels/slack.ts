@@ -36,7 +36,7 @@ export type SlackOptions = {
   relayChannels?: ReadonlySet<string>;
   /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
   heldChannels?: ReadonlySet<string>;
-  now?: () => number; reviewLink: (taskId: string) => string;
+  now?: () => number;
 };
 
 const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
@@ -76,8 +76,7 @@ export class SlackChannel {
       if (o.relay && setting) return this.homeSetting(o.relay, body, setting);
       if (o.relay && typeof body.actions?.[0]?.action_id === 'string' && body.actions[0].action_id.startsWith(`${HOME_CHOICE}_`)) return this.homeChoice(o.relay, body);
 
-      const taskId = typeof body.actions?.[0]?.value === 'string' ? body.actions[0].value : '';
-      return { outcome: 'review_required', reply: `Revise no painel autenticado: ${o.reviewLink(taskId)}` };
+      return { outcome: 'review_required' };
     }
     if (body.type === 'message_action') {
       if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };

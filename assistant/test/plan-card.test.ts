@@ -92,7 +92,7 @@ function relayFixture() {
   const f = channelFixture();
   f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
   const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, now: () => 1_793_000_000_000 });
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(['C0DENTAI']), reviewLink: id => `http://127.0.0.1:1/#tarefa=${id}` });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(['C0DENTAI']) });
   return { f, relay, channel, close() { relay.close(); f.close(); } };
 }
 

@@ -32,7 +32,7 @@ const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
 test('an envelope from the app-token connection becomes a suggested task, is acknowledged, and a redelivery stays single', async () => {
   const f = channelFixture();
   const h = harness(payload => channel.accept(payload));
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, reviewLink: id => `http://127.0.0.1:1/#tarefa=${id}` });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP });
   try {
     f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
     h.socket.start(); await settle();
@@ -54,7 +54,7 @@ test('Socket Mode still refuses foreign workspaces and unlisted senders, and sig
   const f = channelFixture();
   try {
     f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
-    const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, reviewLink: id => id });
+    const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP });
     assert.equal(channel.accept(event('EvF', { team_id: 'T0OTHER' })).outcome, 'foreign_workspace');
     assert.equal(channel.accept(event('EvA', { api_app_id: 'A0OTHER' })).outcome, 'foreign_workspace');
     assert.equal(channel.accept({ ...event('EvS'), event: { ...event('EvS').event, user: 'U0STRANGER' } }).outcome, 'unauthorized_sender');

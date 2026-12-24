@@ -1,7 +1,7 @@
 # pi-optchat
 
 - For agent-requested reload, automatic continuation, or interrupted reload recovery, read `skills/self-reload/SKILL.md`. Preserve native lifecycle APIs and extension-message provenance; validate using the offline checks before active-session use.
-- For the optional task inbox, exact memory originals/corrections, isolated offline previews or granted public HTTPS browser reads, Pi Voice panel or assistant-server operation, read `skills/personal-assistant/SKILL.md`. Starting a personal service/configuration is separate from offline validation.
+- For the optional task inbox, exact memory originals/corrections, isolated offline previews or granted public HTTPS browser reads or assistant-server operation, read `skills/personal-assistant/SKILL.md`. Starting a personal service/configuration is separate from offline validation.
 - For Jarvis health probes, cached quota or the morning forecast, read `skills/personal-assistant/SKILL.md` → “Jarvis health and quota”.
 - Task worktrees and PR bookkeeping: `node scripts/worktree.mjs <name>` creates one, `--update <name> [--check "<cmd>"]` brings the branch up to origin/main (rebase if not pushed, merge if pushed; only import-only conflict hunks auto-resolve, rerun the same command after resolving the rest), `--done <name>` after the merge removes the worktree, deletes the branch also when squash-merged (proved through a merged PR) and fast-forwards main; `--list` shows which are removable. Usage in the script header; `ship.mjs` ships.
 - One test file: `node --experimental-transform-types --import ./test/support.ts --test test/<name>.test.ts` (seconds). `npm test -- <file>` still runs the whole `test/*.test.ts` glob (minutes).

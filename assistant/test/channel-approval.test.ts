@@ -17,7 +17,7 @@ function gateway(dir: string, authority: object, policy: (m: EffectMetadata) => 
 }
 const notice = (taskId: string, over: Record<string, unknown> = {}) => ({ operationId: `op-${taskId}`, platform: 'slack' as const, account: TEAM, conversation: 'D0OWNER', taskId, text: 'Sua decis\u00e3o \u00e9 necess\u00e1ria: Escolher fornecedor', expiresAt: NOW + 60_000, ...over });
 
-test('approve buttons and "aprovar" text never decide an effect; they point to the authenticated review', async () => {
+test('approve buttons and "aprovar" text never decide an effect; they only ask for a review', async () => {
   const f = channelFixture();
   const g = gateway(f.dir, f.authority);
   try {
@@ -25,14 +25,13 @@ test('approve buttons and "aprovar" text never decide an effect; they point to t
     const task = f.needsInput();
     const review = g.prepare({ version: 1, operationId: 'pay-1', profileId: PROFILE, sessionId: 's', taskId: task.taskId, runId: 'r', adapter: 'bank', action: 'pay', account: 'acct', destination: 'vendor', policyVersion: '1', expiresAt: NOW + 60_000, payload: new TextEncoder().encode('R$ 10') });
     assert.equal(review.decision, 'review');
-    const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: 'A0TEST', signingSecret: SECRET, now: () => NOW, reviewLink: id => `http://127.0.0.1:1/#tarefa=${encodeURIComponent(id)}` });
+    const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: 'A0TEST', signingSecret: SECRET, now: () => NOW });
     const send = (body: unknown) => {
       const raw = typeof body === 'string' ? body : JSON.stringify(body); const ts = String(NOW / 1000);
       return channel.receive({ 'x-slack-request-timestamp': ts, 'x-slack-signature': `v0=${createHmac('sha256', SECRET).update(`v0:${ts}:${raw}`).digest('hex')}` }, raw);
     };
     const button = send({ type: 'block_actions', team: { id: TEAM }, api_app_id: 'A0TEST', user: { id: 'U0OWNER' }, actions: [{ action_id: 'approve', value: review.reviewId }], container: { message_ts: '1' } });
     assert.equal(button.outcome, 'review_required');
-    assert.match(button.reply!, /#tarefa=/);
     const typed = send({ type: 'event_callback', team_id: TEAM, api_app_id: 'A0TEST', event_id: 'EvApprove', event: { type: 'message', channel: 'D0OWNER', user: 'U0OWNER', text: `aprovar ${review.reviewId}`, ts: '2' } });
     assert.notEqual(typed.outcome, 'approved');
     await assert.rejects(() => g.dispatch({ version: 1, operationId: 'pay-1', profileId: PROFILE, sessionId: 's', taskId: task.taskId, runId: 'r', adapter: 'bank', action: 'pay', account: 'acct', destination: 'vendor', policyVersion: '1', expiresAt: NOW + 60_000, payload: new TextEncoder().encode('R$ 10') }, () => 'sent'), /approval_required/);

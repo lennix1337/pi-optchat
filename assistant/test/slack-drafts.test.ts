@@ -77,7 +77,7 @@ function fixture(t: TestContext) {
     if (sinkUncertain) throw new Error('fake transport lost the response');
   } };
   const drafts = new SlackDraftReviews(options);
-  const channelOptions: SlackOptions & { drafts: SlackDraftReviews } = { store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, reviewLink: id => id, drafts };
+  const channelOptions: SlackOptions & { drafts: SlackDraftReviews } = { store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, drafts };
   const channel = new SlackChannel(channelOptions);
   t.after(() => { drafts.close(); gateway.close(); relay.close(); f.close(); });
   const stage = (body = DRAFT.body as string) => drafts.prepare({ ...DRAFT, to: [...DRAFT.to], body }, WRITE);

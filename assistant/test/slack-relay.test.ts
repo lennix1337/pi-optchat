@@ -18,7 +18,7 @@ function relayFixture(now = () => 1_793_000_000_000) {
   const f = channelFixture();
   f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
   const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, now });
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(Object.values(CHANNELS)), reviewLink: id => `http://127.0.0.1:1/#tarefa=${id}` });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(Object.values(CHANNELS)) });
   return { f, relay, channel, close() { relay.close(); f.close(); } };
 }
 
@@ -318,7 +318,7 @@ test('an approval button click from the operator becomes their aprovar/negar in 
   } finally { r.close(); }
 });
 
-test('a task review button still points to the authenticated panel, even with the relay on', () => {
+test('a task review button decides nothing and never reaches the chat, even with the relay on', () => {
   const r = relayFixture();
   try {
     const result = r.channel.accept({ type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' }, container: { message_ts: POST_TS }, actions: [{ action_id: 'approve', value: 'review-1', action_ts: '1793000001.000300' }] });

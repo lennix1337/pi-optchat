@@ -1,13 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ArtifactRegistry } from '../src/artifacts/registry.ts';
-import { createAssistantServer } from '../src/http/server.ts';
-import { TaskStore } from '../src/store/db.ts';
 import { createBackup, restoreBackup, safeDatabaseName, snapshotDatabase, validateBackupEntries } from '../src/ops/backup.ts';
 import { artifactName, REGISTRY, validateArtifactImages } from '../src/ops/artifact-backup.ts';
 import { memoryProtector, privateDir } from './vault-support.ts';
@@ -30,28 +27,7 @@ function fixture(root: string) {
   return { data, target, source, artifacts, registryPath, record, secondRecord, out, ...keys, options: { databasePath, profileId: PROFILE, out, protector: keys.protector } };
 }
 
-async function visibleRecovery(databasePath: string, registry: ArtifactRegistry, id: string) {
-  const store = new TaskStore(databasePath, PROFILE), token = 'DISPOSABLE-BACKUP-TEST-TOKEN';
-  const server = createAssistantServer({ store, token, profileId: PROFILE, web: true, artifacts: registry });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  try {
-    const login = await fetch(base + '/web/session', { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
-    assert.equal(login.status, 200);
-    const { csrf } = await login.json() as { csrf: string };
-    const headers = { origin: base, cookie: login.headers.get('set-cookie')!.split(';')[0], 'x-assistant-csrf': csrf, 'content-type': 'application/json' };
-    const version = `/web/api/artifacts/${id}/versions/1`;
-    const issued = await fetch(base + version + '/preview', { method: 'POST', headers, body: '{}' });
-    assert.equal(issued.status, 200);
-    const { url } = await issued.json() as { url: string };
-    for (const path of [url, version + '/download']) {
-      const response = await fetch(base + path, { headers }); assert.equal(response.status, 200);
-      assert.deepEqual(Buffer.from(await response.arrayBuffer()), content);
-    }
-  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); store.close(); }
-}
-
-test('encrypted backup restores all artifact versions and real HTTP preview/download', () => privateDir('backup-artifacts-', async root => {
+test('encrypted backup restores all artifact versions byte-exact', () => privateDir('backup-artifacts-', async root => {
   const f = fixture(root);
   writeFileSync(join(f.artifacts, 'unregistered-secret.txt'), 'not an artifact');
   const summary = await createBackup(f.options);
@@ -63,7 +39,6 @@ test('encrypted backup restores all artifact versions and real HTTP preview/down
   try {
     assert.equal(restored.versions(f.record.artifactId).length, 2);
     assert.deepEqual(restored.read(f.record.artifactId, 1).bytes, content);
-    await visibleRecovery(join(f.target, 'tasks.sqlite'), restored, f.record.artifactId);
   } finally { restored.close(); }
   const foreign = new ArtifactRegistry({ databasePath: join(f.target, REGISTRY), profileId: 'foreign', root: join(f.target, 'artifacts'), sourceRoots: [f.source] });
   try { assert.throws(() => foreign.read(f.record.artifactId, 1), /artifact_not_found/); } finally { foreign.close(); }

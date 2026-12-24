@@ -86,8 +86,6 @@
     "scripts/wake-sweep.d.mts",
     "assistant/src",
     "assistant/scripts",
-    "assistant/web/index.html",
-    "assistant/web/src",
     "assistant/package.json",
     "assistant/README.md",
     "skills",

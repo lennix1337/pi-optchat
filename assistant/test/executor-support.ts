@@ -4,6 +4,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { TaskStore } from '../src/store/db.ts';
+import { queuedTask, storeEvent } from './task-fixtures.ts';
 
 export type Task = { taskId: string; title: string; status: string; revision: number; inputRevision: number };
 type Entry = { event: { taskId: string; channelId: string; source: { actorId: string }; evidence: { reference: string } } };
@@ -37,22 +39,32 @@ export function fixtureAgentDir(dir: string, providerUrl: string): string {
   return agentDir;
 }
 
-/** The web panel as the operator uses it: a cookie session that creates tasks in `Rascunhos` and reads tasks and events. */
-export async function panelSession(endpoint: string, token: string) {
-  const login = await fetch(endpoint + '/web/session', { method: 'POST', headers: { origin: endpoint, 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
-  assert.equal(login.status, 200);
-  const cookie = login.headers.get('set-cookie')!.split(';')[0]; const { csrf } = await login.json() as { csrf: string };
-  const headers = { cookie, origin: endpoint, 'x-assistant-csrf': csrf, 'content-type': 'application/json' };
-  const send = (path: string, body: object) => fetch(endpoint + path, { method: 'POST', headers, body: JSON.stringify({ requestId: randomUUID(), channelId: 'Rascunhos', ...body }) });
-  const post = async (path: string, body: object) => { const res = await send(path, body); assert.equal(res.status, 200, path); return res.json() as Promise<Task>; };
-  const tasks = async () => ((await (await fetch(endpoint + '/web/api/tasks', { headers })).json()) as { tasks: Task[] }).tasks;
-  const task = async (id: string) => (await tasks()).find(t => t.taskId === id)!;
-  const events = async (id: string) => ((await (await fetch(endpoint + '/web/api/events?limit=100', { headers })).json()) as Entry[]).filter(e => e.event.taskId === id).map(e => e.event);
+/** The running service as its clients use it: the operator's tasks enter the store as `google.mjs start` writes them; everything else is `/v1`. */
+export function serviceClient(config: { profileId: string; databasePath: string; endpoint: string; token: string }) {
+  const { profileId, databasePath, endpoint, token } = config;
+  const get = async (path: string) => {
+    const res = await fetch(endpoint + path, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(res.status, 200, path);
+    return res.json();
+  };
+  const create = (title: string): string => {
+    const taskId = randomUUID(), store = new TaskStore(databasePath, profileId);
+    try {
+      store.create(queuedTask(profileId, taskId, title, `create-${taskId}`), { ...storeEvent(profileId, taskId, store.nextSequence(),
+        { eventId: randomUUID(), sourceEventId: `create-${taskId}`, correlationId: randomUUID(), actorId: 'operator', sourceKind: 'trusted-local-human', reference: 'test' }), channelId: 'Rascunhos' });
+    } finally { store.close(); }
+    return taskId;
+  };
+  const respond = (task: Task, text: string) => fetch(`${endpoint}/v1/tasks/${task.taskId}/respond`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ response: { version: 1, profileId, taskId: task.taskId, revision: task.revision, inputRevision: task.inputRevision, text },
+      context: { sessionId: 'session', channelId: 'Rascunhos', runId: 'run', sourceEventId: randomUUID(), evidenceReference: 'answer' } }) });
+  const tasks = async () => (await get('/v1/tasks') as { tasks: Task[] }).tasks;
+  const task = async (id: string) => await get(`/v1/tasks/${id}`) as Task;
+  const events = async (id: string) => (await get('/v1/events?limit=100') as Entry[]).filter(e => e.event.taskId === id).map(e => e.event);
   const notes = async (id: string) => (await events(id)).filter(e => e.source.actorId === 'draft-executor').map(e => e.evidence.reference);
   const until = async (id: string, status: string, ms: number) => {
     const deadline = Date.now() + ms;
     for (;;) { const current = await task(id); if (current.status === status) return current; if (Date.now() > deadline) throw new Error(`${id} stayed ${current.status}`); await new Promise(r => setTimeout(r, 250)); }
   };
-  const prompt = async (id: string) => (await (await fetch(`${endpoint}/web/api/tasks/${id}/prompt`, { headers })).json()) as { revision: number; inputRevision: number; prompt: { question: string; options: string[] } | null };
-  return { send, post, tasks, task, events, notes, until, prompt };
+  return { create, respond, tasks, task, events, notes, until };
 }

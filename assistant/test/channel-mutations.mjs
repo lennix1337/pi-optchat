@@ -14,7 +14,7 @@ const variants = [
   ['slack-window', 'channels/slack.ts', 'if (Math.abs(now / 1000 - Number(ts)) > WINDOW_SECONDS) return false;', ''],
   ['slack-workspace', 'channels/slack.ts', "if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };", ''],
   ['slack-bot', 'channels/slack.ts', "const human = !event.bot_id && !NON_HUMAN_SUBTYPES.has(event.subtype) && typeof event.user === 'string';", 'const human = true;'],
-  ['slack-button-approves', 'channels/slack.ts', "return { outcome: 'review_required', reply: `Revise no painel autenticado: ${o.reviewLink(taskId)}` };", "return { outcome: 'ignored' };"],
+  ['slack-button-approves', 'channels/slack.ts', "return { outcome: 'review_required' };", "return { outcome: 'ignored' };"],
   ['slack-click-workspace', 'channels/slack.ts', "if (body.type === 'block_actions') {\n      if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };", "if (body.type === 'block_actions') {"],
   ['slack-click-sender', 'channels/slack.ts', "if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };\n    const original", 'const original'],
   ['slack-click-dm-only', 'channels/slack.ts', "if (!channel.startsWith('D')) return { outcome: 'ignored' };", ''],

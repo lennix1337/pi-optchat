@@ -9,12 +9,12 @@ import type { EffectMetadata, Gateway } from '../policy/gateway.ts';
 /**
  * Shared ground for remote chat channels (Slack, Teams). A remote sender is `external`: it can suggest work and
  * answer the exact input it was asked, never approve an effect or administer the profile. Approve buttons and
- * "aprovar" text resolve to a link to the authenticated local review.
+ * "aprovar" text decide nothing here.
  */
 export type Platform = 'slack' | 'teams';
 export type Outcome = 'unauthenticated' | 'foreign_workspace' | 'duplicate' | 'ignored_not_human' | 'unauthorized_sender'
   | 'task_created' | 'responded' | 'stale' | 'review_required' | 'ignored' | 'relayed';
-export type Received = { outcome: Outcome; taskId?: string; reply?: string };
+export type Received = { outcome: Outcome; taskId?: string };
 export type ThreadBinding = { platform: Platform; account: string; conversation: string; thread: string; taskId: string; revision: number; inputRevision: number };
 
 const fail = (code: string): never => { throw new Error(code); };
@@ -71,7 +71,7 @@ export type RemoteMessage = {
   platform: Platform; account: string; delivery: string; sender: string; human: boolean;
   conversation: string; messageId: string; thread?: string; text: string;
 };
-export type AdmitOptions = { store: TaskStore; ledger: ChannelLedger; profileId: string; now: () => number; reviewLink: (taskId: string) => string };
+export type AdmitOptions = { store: TaskStore; ledger: ChannelLedger; profileId: string; now: () => number };
 const MAX_TITLE = 200;
 
 /** Every remote message goes through here after the platform verified its signature and workspace. */
@@ -93,7 +93,7 @@ export function admit(message: RemoteMessage, options: AdmitOptions): Received {
   if (binding) {
     const current = store.get(binding.taskId);
 
-    if (!current || current.status !== 'needs_input' || current.revision !== binding.revision) return { outcome: 'stale', taskId: binding.taskId, reply: options.reviewLink(binding.taskId) };
+    if (!current || current.status !== 'needs_input' || current.revision !== binding.revision) return { outcome: 'stale', taskId: binding.taskId };
     store.respond({ version: 1, profileId, taskId: current.taskId, revision: current.revision, inputRevision: current.inputRevision, text: text.slice(0, 4000) }, event(current.taskId));
     return { outcome: 'responded', taskId: current.taskId };
   }

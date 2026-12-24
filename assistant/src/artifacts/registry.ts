@@ -62,7 +62,6 @@ export class ArtifactRegistry {
         artifact TEXT NOT NULL, file_name TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT,
         PRIMARY KEY (profile, artifact_id, version));`);
   }
-  matchesProfile(profileId: string): boolean { return this.profileId === profileId; }
 
   /** Registers a new artifact, or the next version of `artifactId` with the same type and owner. */
   register(input: RegisterInput): ArtifactRecord {

@@ -5,21 +5,20 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPrivateDirectory } from '../src/store/private-directory.ts';
-import { freePort, launchWeb } from './ops-support.ts';
-import { fakeProvider, fixtureAgentDir, panelSession } from './executor-support.ts';
+import { freePort, launchService } from './ops-support.ts';
+import { fakeProvider, fixtureAgentDir, serviceClient } from './executor-support.ts';
 
 test('without executor.tools the service creates no tool gateway or computer and a model-proposed preview fails the task', { timeout: 60000 }, async () => {
   const dir = join(tmpdir(), 'executor-tools-off-' + randomUUID()); createPrivateDirectory(dir);
   const provider = await fakeProvider({ preview: 'não deve abrir' });
-  const endpoint = `http://127.0.0.1:${await freePort()}`, config = join(dir, 'config.json'), token = randomUUID();
-  writeFileSync(config, JSON.stringify({ version: 1, profileId: 'tools-off', databasePath: join(dir, 'tasks.sqlite'), endpoint, token,
+  const service = { profileId: 'tools-off', databasePath: join(dir, 'tasks.sqlite'), endpoint: `http://127.0.0.1:${await freePort()}`, token: randomUUID() }, config = join(dir, 'config.json');
+  writeFileSync(config, JSON.stringify({ version: 1, ...service,
     executor: { provider: 'fixture', model: 'draft', agentDir: fixtureAgentDir(dir, provider.url), channels: ['Rascunhos'] } }));
-  let running: ReturnType<typeof launchWeb> | undefined;
+  let running: ReturnType<typeof launchService> | undefined;
   try {
-    running = launchWeb(config); await running.ready;
-    const api = await panelSession(endpoint, token);
-    const created = await api.post('/web/api/tasks', { title: 'Tentar prévia' });
-    await api.until(created.taskId, 'failed', 30000);
+    running = launchService(config); await running.ready;
+    const api = serviceClient(service);
+    await api.until(api.create('Tentar prévia'), 'failed', 30000);
     assert.equal(provider.requests.length, 1);
     assert.deepEqual(['tool-gateway.sqlite', 'computer.sqlite'].map(name => existsSync(join(dir, name))), [false, false]);
   } finally { await running?.stop(); await provider.close(); rmSync(dir, { recursive: true, force: true }); }
