@@ -10,7 +10,7 @@ import { FROM_SLACK, kindOf } from './message-kind.ts';
 export function operatorWords(raw: string): string | undefined {
   const text = raw.replace(/\s+/g, ' ').trim();
   if (!text || /^approve-(?:effect|standing)\b/.test(text)) return undefined;
-  if (kindOf(text) === 'slack') { const said = text.replace(FROM_SLACK, '').trimStart(); return /^\(aprova\u00e7\u00e3o\)/.test(said) ? undefined : said; }
+  if (kindOf(text) === 'slack') { const said = text.replace(FROM_SLACK, '').trimStart(); return /^(?:\(aprova\u00e7\u00e3o\)|\[Claude\])/.test(said) ? undefined : said; }
   return text.startsWith('[') ? undefined : text;
 }
 

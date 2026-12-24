@@ -163,7 +163,7 @@ export function providerLogProbe(file = PROVIDER_LOG_FILE, now: () => number = D
         try {
           const event = asRecord(JSON.parse(line));
           const kind = event.kind, at = typeof event.t === 'string' ? Date.parse(event.t) : NaN;
-          if (typeof kind === 'string' && /^[a-z_]+_failed$/.test(kind) && at >= since) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+          if (typeof kind === 'string' && /^[a-z_]+_failed$/.test(kind) && kind !== 'agy_quota_failed' && at >= since) counts.set(kind, (counts.get(kind) ?? 0) + 1);
         } catch {   }
       }
       const repeated = [...counts].filter(([, n]) => n >= LOG_REPEATS);
