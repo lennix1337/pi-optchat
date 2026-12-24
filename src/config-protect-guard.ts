@@ -1,6 +1,4 @@
-import type { ToolUse } from './tool-use.ts';
-
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
+import type { Hooks, ToolUse } from './tool-use.ts';
 
 /** Category of check weakening detected by the config-protect guard. */
 export type WeakeningKind =

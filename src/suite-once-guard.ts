@@ -1,4 +1,4 @@
-import type { ToolUse } from './tool-use.ts';
+import type { Hooks, ToolUse } from './tool-use.ts';
 
 export const FULL_SUITE = /(?:^|[;&|\n(])\s*(?:npm\s+(?:run\s+)?(?:test|verify)\b(?![:\w-])|node\b[^;&|\n]*\s--test\b[^;&|\n]*["']test\/\*)/u;
 
@@ -11,8 +11,6 @@ export function runsSuite(call: ToolUse): boolean {
 }
 
 const REFUSAL = 'Não executado: a suíte completa já rodou nesta rodada. Entre mudanças use só o teste focado, tsc e lint; se esta é a suíte final, repita a chamada.';
-
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
 
 /** The second full-suite command of a run is refused once; the retry passes. */
 export function registerSuiteOnceGuard(pi: Hooks) {
