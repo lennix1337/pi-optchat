@@ -23,7 +23,6 @@ export const artifactFormats: ReadonlyMap<string, readonly string[]> = new Map([
 export type ArtifactType = 'document' | 'slides' | 'page' | 'dashboard' | 'design' | 'design_system';
 export type ArtifactRecord = Artifact & { fileName: string; size: number; createdAt: string; reviewedBy: string | null; reviewedAt: string | null };
 export type RegisterInput = { sourcePath: string; type: ArtifactType; ownerId: string; producerId: string; provenance: string; artifactId?: string };
-export type ReviewDecision = 'approved' | 'rejected';
 export type ArtifactPage = { artifacts: ArtifactRecord[]; more: boolean };
 type Options = { databasePath: string; profileId: string; root: string; sourceRoots: string[]; now?: () => number };
 
@@ -118,21 +117,6 @@ export class ArtifactRegistry {
     }
     if (sha256(bytes) !== record.hash) fail('artifact_changed');
     return { record, bytes };
-  }
-  /** One review result per version; a changed artifact is a new version with its own review. */
-  review(artifactId: string, version: number, decision: ReviewDecision, reviewerId: string): ArtifactRecord {
-    if (decision !== 'approved' && decision !== 'rejected') fail('artifact_invalid');
-    if (!field(reviewerId)) fail('artifact_invalid');
-    return immediate(this.db, () => {
-      const current = this.get(artifactId, version) ?? fail('artifact_not_found');
-      if (current.review !== 'not_reviewed') fail('artifact_already_reviewed');
-      const { fileName, size, createdAt, reviewedBy, reviewedAt, ...artifact } = current;
-      const reviewed = parseArtifact({ ...artifact, review: decision });
-      const at = new Date(this.now()).toISOString();
-      this.db.prepare('UPDATE artifacts SET artifact = ?, reviewed_by = ?, reviewed_at = ? WHERE profile = ? AND artifact_id = ? AND version = ?')
-        .run(JSON.stringify(reviewed), reviewerId, at, this.profileId, artifactId, version);
-      return { ...reviewed, fileName, size, createdAt, reviewedBy: reviewerId, reviewedAt: at };
-    });
   }
   close(): void { this.db.close(); }
 

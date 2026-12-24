@@ -227,7 +227,7 @@
       "timeoutMs": 90000
     },
     "assistant-artifacts": {
-      "description": "T12 disposable artifact registry: versions, review, reopen, admission and integrity refusals",
+      "description": "T12 disposable artifact registry: versions, reopen, admission and integrity refusals",
       "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/artifact-flow.test.ts"],
       "timeoutMs": 90000
     },

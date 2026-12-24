@@ -30,21 +30,17 @@ test('each supported sample registers, lists by type and reads back byte-exact',
   for (const type of ['presentation', 'constructor']) assert.throws(() => registry.list(type), /artifact_type_unsupported/);
 }));
 
-test('versions, review and reopen keep the same hashes, review and bytes', () => artifactFixture(f => {
+test('versions and reopen keep the same hashes and bytes', () => artifactFixture(f => {
   const first = register(f.registry, f.paths.sources, 'pagina-inicial.html', 'page');
   writeFileSync(join(f.paths.sources, 'pagina-inicial.html'), '<!doctype html><title>v2</title><p>Versão 2</p>');
   const second = register(f.registry, f.paths.sources, 'pagina-inicial.html', 'page', { artifactId: first.artifactId });
   assert.equal(second.artifactVersion, 2); assert.notEqual(second.hash, first.hash);
   assert.throws(() => register(f.registry, f.paths.sources, 'pagina-inicial.html', 'page', { artifactId: first.artifactId }), /artifact_no_change/);
   assert.throws(() => register(f.registry, f.paths.sources, 'apresentacao.html', 'slides', { artifactId: first.artifactId }), /artifact_identity_mismatch/);
-  const reviewed = f.registry.review(first.artifactId, 1, 'approved', 'operator');
-  assert.deepEqual([reviewed.review, reviewed.reviewedBy], ['approved', 'operator']);
-  assert.throws(() => f.registry.review(first.artifactId, 1, 'rejected', 'operator'), /artifact_already_reviewed/);
-  assert.throws(() => f.registry.review(first.artifactId, 2, 'maybe' as never, 'operator'), /artifact_invalid/);
 
   const reopened = f.reopen();
   assert.deepEqual(reopened.list('page').artifacts.map(a => [a.artifactVersion, a.hash]), [[2, second.hash]]);
-  assert.deepEqual(reopened.versions(first.artifactId).map(v => [v.artifactVersion, v.review]), [[1, 'approved'], [2, 'not_reviewed']]);
+  assert.deepEqual(reopened.versions(first.artifactId).map(v => [v.artifactVersion, v.hash]), [[1, first.hash], [2, second.hash]]);
   assert.equal(sha256(reopened.read(first.artifactId, 1).bytes), first.hash);
   assert.throws(() => reopened.read(first.artifactId, 3), /artifact_not_found/);
 }));

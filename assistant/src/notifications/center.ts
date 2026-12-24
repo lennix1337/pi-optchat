@@ -218,7 +218,7 @@ export class NotificationCenter {
     return result;
   }
 
-  /** A human surface (terminal, authenticated web session) reports that the person opened it. Idempotent. */
+  /** A human surface reports that the person opened it. Idempotent. */
   markRead(id: string, channel: NotificationChannel): void {
     immediate(this.db, () => {
       const row = this.db.prepare('SELECT state FROM notifications WHERE id = ? AND channel = ?').get(id, channel) as { state: NotificationState } | undefined;
