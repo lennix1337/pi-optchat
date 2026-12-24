@@ -128,7 +128,50 @@ const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_
 const clock = (ms: number) => BRASILIA_TIME.format(ms);
 
 const CARD_STEP_MS = 20_000;
+const STREAM_STEP_MS = 1_500;
+const STREAM_CHUNK_CHARS = 3_900;
+const STOP_CHANNEL = 'agent-stop';
 const LIVE_MS = 2_000, SAID_CHARS = 1_500;
+
+type StreamChunk =
+  | { type: 'markdown_text'; text: string }
+  | { type: 'plan_update'; title: string }
+  | { type: 'task_update'; id: string; title: string; status: 'pending' | 'in_progress' | 'complete' | 'error' };
+
+interface LiveStream {
+  order: Origin;
+  channel: string | null;
+  threadTs: string;
+  started?: { channel: string; ts: string };
+  startPromise?: Promise<{ channel: string; ts: string } | undefined>;
+  failed: boolean;
+  stopped: boolean;
+  taskSeq: number;
+  currentTask?: { id: string; title: string };
+  lastStepAt: number;
+  lastStepTitle: string;
+  chain: Promise<unknown>;
+  planSent: boolean;
+}
+
+interface ThreadStatusState {
+  channel: string | null;
+  threadTs: string;
+  text: string;
+  at: number;
+}
+
+function splitStreamText(text: string): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > STREAM_CHUNK_CHARS) {
+    const cut = rest.lastIndexOf('\n', STREAM_CHUNK_CHARS) > STREAM_CHUNK_CHARS / 2 ? rest.lastIndexOf('\n', STREAM_CHUNK_CHARS) : STREAM_CHUNK_CHARS;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n/, '');
+  }
+  if (rest.trim()) out.push(rest);
+  return out;
+}
 const HOME_AT_LEAST_EVERY_MS = 3 * 60_000;
 
 const HOME_SETTING_VALUE = /^[\w./:-]{1,80}$/;
@@ -273,6 +316,10 @@ export class SlackBridge {
   private cardPost: Promise<void> | undefined;
   /** Edits of cards, in order. */
   private cardEdits: Promise<unknown> = Promise.resolve();
+  private stream: LiveStream | undefined;
+  private threadStatus: ThreadStatusState | undefined;
+  private statusChain: Promise<unknown> = Promise.resolve();
+  private stoppedBySlack = false;
   /** Set when a heartbeat wake started the current run: what it delivered is reported to the repo's channel. */
   private waking = false;
   private running = false;
@@ -401,6 +448,9 @@ export class SlackBridge {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
     this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
+    this.clearThreadStatus();
+    this.stream = undefined;
+    this.stoppedBySlack = false;
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
     clearInterval(this.liveTimer); this.liveTimer = undefined;
   }
@@ -436,6 +486,7 @@ export class SlackBridge {
     this.work.steps++;
     this.work.plain = plainStep(tool, args);
     this.work.trail = nextStep(this.work.trail, { at: this.options.now(), text: this.work.plain });
+    this.streamStep(this.work.plain);
     if (this.work.steps === 1 || this.options.now() - this.work.shown >= CARD_STEP_MS) this.showWork();
     if (!this.workTimer) this.scheduleWork();
   }
@@ -541,6 +592,11 @@ export class SlackBridge {
           this.pi.sendUserMessage(text, { deliverAs: 'steer' });
           this.handoff = { dir: owner.dir, seq: m.seq, text };
           return delivered + 1;
+        }
+        if (m.channel === STOP_CHANNEL) {
+          await this.handleAgentStop(m.text || undefined, typeof m.thread === 'string' ? m.thread : undefined);
+          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          continue;
         }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
@@ -1170,6 +1226,19 @@ export class SlackBridge {
    */
   private follow(order: Origin): void {
     if (order.chase || this.owner()?.bot || !order.id && !order.tap || !/^\d{1,12}\.\d{1,8}$/.test(order.ts ?? '')) return;
+    if (this.canStreamOrigin(order) && !this.card) {
+      if (this.stream && sameOrder(this.stream.order, order) && this.stream.failed) {
+        this.followCard(order);
+        return;
+      }
+      this.openStream(order);
+      return;
+    }
+    this.followCard(order);
+  }
+
+  private followCard(order: Origin, live = false): void {
+    if (order.chase || this.owner()?.bot || !order.id && !order.tap || !/^\d{1,12}\.\d{1,8}$/.test(order.ts ?? '')) return;
     if (this.card) {
       const about = order.about || 'um anexo';
       if (sameOrder(this.card.order, order)) this.card.order = order;
@@ -1177,10 +1246,234 @@ export class SlackBridge {
       return;
     }
     const known = this.saved().cards[order.ts!];
-    const card: LiveCard = this.card = { order, since: this.options.now(), live: false, extra: [], shown: '', ...(known ? { at: { channel: known.channel, ts: known.ts } } : {}) };
+    const card: LiveCard = this.card = { order, since: this.options.now(), live, extra: [], shown: '', ...(known ? { at: { channel: known.channel, ts: known.ts } } : {}) };
     if (known) { this.keep(orders => { orders.cards[order.ts!] = this.savedCard(card); }); this.showCard(); return; }
     this.cardTimer = setTimeout(() => { this.cardPost = this.postCard(card); }, this.options.taskThreadAfterMs?.() ?? CARD_AFTER_MS);
     this.cardTimer.unref?.();
+  }
+
+  private canStreamOrigin(order: Origin): boolean {
+    return !order.chase && !this.owner()?.bot && order.thread !== null && !order.tap;
+  }
+
+  private statusChannel(order: Origin): string | null {
+    return order.id ?? order.channel;
+  }
+
+  private setThreadStatus(channel: string | null, threadTs: string, status: string, force = false): Promise<boolean> {
+    const owner = this.owner();
+    if (!owner || owner.bot) return Promise.resolve(false);
+    const safe = status ? scrubSecrets(status).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    const prev = this.threadStatus;
+    if (!force && safe && prev && prev.channel === channel && prev.threadTs === threadTs
+      && (prev.text === safe || this.options.now() - prev.at < STREAM_STEP_MS)) return Promise.resolve(true);
+    this.threadStatus = safe ? { channel, threadTs, text: safe, at: this.options.now() } : undefined;
+    const next = this.statusChain
+      .then(() => this.options.request(owner, '/v1/slack/status', { ...(channel ? { channel } : {}), threadTs, status: safe }))
+      .then(res => (res as { ok?: unknown } | undefined)?.ok === true, () => false);
+    this.statusChain = next;
+    return next;
+  }
+
+  private clearThreadStatus(extra?: { channel?: string; threadTs?: string }): void {
+    const prev = this.threadStatus;
+    if (prev) void this.setThreadStatus(prev.channel, prev.threadTs, '', true);
+    if (extra?.threadTs && (!prev || prev.threadTs !== extra.threadTs || (extra.channel ?? null) !== prev.channel)) {
+      void this.setThreadStatus(extra.channel ?? null, extra.threadTs, '', true);
+    }
+  }
+
+  private openStream(order: Origin): void {
+    if (!this.canStreamOrigin(order)) return;
+    if (this.stream && sameOrder(this.stream.order, order)) {
+      this.stream.order = order;
+      return;
+    }
+    if (this.stream && !this.stream.stopped && !this.stream.failed) {
+      const prior = this.stream;
+      void this.finishStream(prior, undefined, false);
+    }
+    const channel = this.statusChannel(order);
+    const threadTs = order.thread!;
+    const stream: LiveStream = this.stream = {
+      order,
+      channel,
+      threadTs,
+      failed: false,
+      stopped: false,
+      taskSeq: 0,
+      lastStepAt: 0,
+      lastStepTitle: '',
+      chain: Promise.resolve(),
+      planSent: false,
+    };
+    void this.setThreadStatus(channel, threadTs, 'lendo o pedido', true).then(ok => {
+      if (ok || this.stream !== stream || stream.started || stream.stopped || stream.failed) return;
+      stream.failed = true;
+      if (!this.card) this.followCard(stream.order, this.running || (!!this.answering && sameOrder(this.answering, stream.order)));
+    });
+  }
+
+  private startStreamNow(stream: LiveStream, chunks?: readonly StreamChunk[], markdownText?: string, taskDisplayMode?: 'timeline' | 'plan'): Promise<{ channel: string; ts: string } | undefined> {
+    if (stream.failed || stream.stopped) return Promise.resolve(undefined);
+    if (stream.startPromise) return stream.startPromise;
+    const owner = this.owner();
+    if (!owner || owner.bot) { stream.failed = true; return Promise.resolve(undefined); }
+    stream.startPromise = (async () => {
+      try {
+        const res = await this.options.request(owner, '/v1/slack/stream/start', {
+          ...(stream.channel ? { channel: stream.channel } : {}),
+          threadTs: stream.threadTs,
+          ...(chunks?.length ? { chunks } : {}),
+          ...(markdownText ? { markdownText } : {}),
+          ...(taskDisplayMode ? { taskDisplayMode } : {}),
+        }) as { channel?: unknown; ts?: unknown; streamed?: unknown };
+        if (res?.streamed !== true || typeof res.channel !== 'string' || typeof res.ts !== 'string' || !res.ts) {
+          stream.failed = true;
+          return undefined;
+        }
+        const started = { channel: res.channel, ts: res.ts };
+        stream.started = started;
+        return started;
+      } catch {
+        stream.failed = true;
+        return undefined;
+      }
+    })();
+    return stream.startPromise;
+  }
+
+  private streamStep(step: string): void {
+    const stream = this.stream;
+    if (!stream || stream.failed || stream.stopped) return;
+    const safeStep = scrubSecrets(step).replace(/\s+/g, ' ').trim().slice(0, 200) || 'trabalhando';
+    this.setThreadStatus(stream.channel, stream.threadTs, safeStep, safeStep !== this.threadStatus?.text);
+    const now = this.options.now();
+    if (safeStep === stream.lastStepTitle && now - stream.lastStepAt < STREAM_STEP_MS) return;
+    stream.lastStepAt = now;
+    stream.lastStepTitle = safeStep;
+    const chunks: StreamChunk[] = [];
+    if (!stream.planSent) {
+      stream.planSent = true;
+      chunks.push({ type: 'plan_update', title: scrubSecrets(stream.order.about || 'Trabalhando no pedido').slice(0, 120) });
+    }
+    if (stream.currentTask) {
+      chunks.push({ type: 'task_update', id: stream.currentTask.id, title: stream.currentTask.title, status: 'complete' });
+    }
+    const task = { id: `task_${++stream.taskSeq}`, title: safeStep };
+    stream.currentTask = task;
+    chunks.push({ type: 'task_update', id: task.id, title: task.title, status: 'in_progress' });
+    if (!stream.startPromise) {
+      stream.chain = this.startStreamNow(stream, chunks, undefined, 'plan').then(started => {
+        if (!started && this.stream === stream && this.running && !this.card) this.followCard(stream.order, true);
+      });
+      return;
+    }
+    const owner = this.owner();
+    if (!owner) return;
+    stream.chain = stream.chain.then(async () => {
+      const started = await stream.startPromise;
+      if (!started || stream.failed || stream.stopped) return;
+      try {
+        await this.options.request(owner, '/v1/slack/stream/append', {
+          channel: started.channel,
+          ts: started.ts,
+          chunks,
+        });
+      } catch {
+        stream.failed = true;
+      }
+    });
+  }
+
+  private async finishStream(stream: LiveStream, text?: string, failed = false): Promise<boolean> {
+    await stream.chain.catch(() => undefined);
+    if (stream.startPromise) await stream.startPromise.catch(() => undefined);
+    if (stream.stopped || stream.failed) return false;
+    const owner = this.owner();
+    if (!owner || owner.bot) { stream.failed = true; return false; }
+    const plan = text ? extractPlan(text) : undefined;
+    if (plan && canCard(plan)) {
+      if (stream.started) {
+        const doneChunks: StreamChunk[] = stream.currentTask ? [{ type: 'task_update', id: stream.currentTask.id, title: stream.currentTask.title, status: 'complete' }] : [];
+        stream.currentTask = undefined;
+        stream.stopped = true;
+        await this.options.request(owner, '/v1/slack/stream/stop', {
+          channel: stream.started.channel,
+          ts: stream.started.ts,
+          ...(doneChunks.length ? { chunks: doneChunks } : {}),
+        }).catch(() => undefined);
+      } else {
+        stream.stopped = true;
+      }
+      return false;
+    }
+    const textParts = text ? splitStreamText(text) : [];
+    const doneChunks: StreamChunk[] = stream.currentTask
+      ? [{ type: 'task_update', id: stream.currentTask.id, title: stream.currentTask.title, status: failed ? 'error' : 'complete' }]
+      : [];
+    stream.currentTask = undefined;
+    if (!stream.started) {
+      if (!textParts.length) { stream.stopped = true; return false; }
+      const initial: StreamChunk[] = [{ type: 'markdown_text', text: textParts[0]! }];
+      const started = await this.startStreamNow(stream, initial);
+      if (!started) return false;
+      try {
+        for (const part of textParts.slice(1, -1)) {
+          await this.options.request(owner, '/v1/slack/stream/append', {
+            channel: started.channel,
+            ts: started.ts,
+            chunks: [{ type: 'markdown_text', text: part }],
+          });
+        }
+        const tail: StreamChunk[] = textParts.length > 1 ? [{ type: 'markdown_text', text: textParts.at(-1)! }] : [];
+        await this.options.request(owner, '/v1/slack/stream/stop', {
+          channel: started.channel,
+          ts: started.ts,
+          ...(tail.length ? { chunks: tail } : {}),
+        });
+        stream.stopped = true;
+        return true;
+      } catch {
+        stream.failed = true;
+        return false;
+      }
+    }
+    const active = stream.started;
+    try {
+      for (const part of textParts.slice(0, -1)) {
+        await this.options.request(owner, '/v1/slack/stream/append', {
+          channel: active.channel,
+          ts: active.ts,
+          chunks: [{ type: 'markdown_text', text: part }],
+        });
+      }
+      const stopChunks: StreamChunk[] = [
+        ...doneChunks,
+        ...(textParts.length ? [{ type: 'markdown_text' as const, text: textParts.at(-1)! }] : []),
+      ];
+      await this.options.request(owner, '/v1/slack/stream/stop', {
+        channel: active.channel,
+        ts: active.ts,
+        ...(stopChunks.length ? { chunks: stopChunks } : {}),
+      });
+      stream.stopped = true;
+      return true;
+    } catch {
+      stream.failed = true;
+      return false;
+    }
+  }
+
+  private async handleAgentStop(channel?: string, threadTs?: string): Promise<void> {
+    const stopped = this.commandState().abort?.() ?? false;
+    const stream = this.stream;
+    if (stream && !stream.stopped && !stream.failed) {
+      this.stoppedBySlack = true;
+      await this.finishStream(stream, '⏹️ Interrompido.', true);
+    }
+    this.clearThreadStatus(threadTs ? { ...(channel ? { channel } : {}), threadTs } : undefined);
+    if (stopped) this.refreshHome();
   }
 
   // external: Slack does not document whether editing a broadcast thread reply also changes its copy in the conversation, so the card is never broadcast.
@@ -1298,6 +1591,14 @@ export class SlackBridge {
       const dir = this.owner()?.dir;
       if (after) await after;
       if (this.owner()?.dir !== dir) throw new Error('Slack profile changed before delivery.');
+      if (this.stream && sameOrder(this.stream.order, answering) && !this.stream.stopped && !this.stream.failed) {
+        const streamed = await this.finishStream(this.stream, text, false);
+        if (streamed) {
+          this.answered(answering.channel);
+          if (closing) this.markDone(answering);
+          return true;
+        }
+      }
       const underOrder = answering.threaded && answering.thread === null, thread = underOrder ? answering.ts ?? null : answering.thread;
       await this.publish(text, thread, answering.channel, underOrder || thread && answering.channel === null ? { broadcast: true } : {});
       this.answered(answering.channel);
@@ -1349,6 +1650,9 @@ export class SlackBridge {
   private async finishOrder(notice: string): Promise<void> {
     const posted = this.cardPost, card = this.takeCard(), order = this.takeOrder(), how = await this.give(order, notice ? '' : order.replied, posted);
     if (notice) await this.answer(order.answering, notice, true, posted);
+    if (this.stream && !this.stream.stopped && !this.stream.failed) await this.finishStream(this.stream, undefined, !!notice);
+    this.stream = undefined;
+    this.clearThreadStatus();
     await this.closeCard(card, posted, notice ? 'failed' : how ?? endedAs(this.saved(), order.answering));
   }
 
@@ -1376,6 +1680,11 @@ export class SlackBridge {
     this.ending++;
     try {
       const how = await this.deliverEnd(messages, { unverified, quiet, settledCleanly, wake, abortCause, posted, failed: stop === 'error' });
+      if (this.stream && !this.stream.stopped && !this.stream.failed) {
+        await this.finishStream(this.stream, stop === 'aborted' && !abortCause ? '⏹️ Interrompido.' : undefined, stop === 'error' || stop === 'aborted');
+      }
+      this.stream = undefined;
+      this.clearThreadStatus();
       await this.closeCard(card, posted, stop === 'aborted' && !abortCause ? 'interrupted' : how);
     } finally { this.ending--; }
     for (const other of Object.values(this.saved().cards)) if (other.waiting && !openJobs(this.saved(), other.order)) await this.endCard(other, endedAs(this.saved(), other.order));
@@ -1385,6 +1694,8 @@ export class SlackBridge {
   private async deliverEnd(messages: readonly AgentMessage[], { unverified, quiet, settledCleanly, wake, abortCause, posted, failed }: { unverified?: string; quiet: boolean; settledCleanly: boolean; wake: boolean; abortCause?: RunAbortCause; posted?: Promise<void>; failed: boolean }): Promise<Outcome> {
     const handoffTurn = this.finishHandoff(messages, settledCleanly);
     const { handed, whatsapp } = this, order = this.takeOrder(), { answering, delivered, spoken } = order, ready = order.replied === delivered ? '' : order.replied, waking = this.waking || wake, machineOnly = this.machineOnly === true;
+    const stoppedBySlack = this.stoppedBySlack;
+    this.stoppedBySlack = false;
     const repeat = this.continuationOnly === true && this.options.now() - this.lastAnswerAt <= RESUME_WINDOW_MS;
     this.machineOnly = undefined; this.continuationOnly = undefined;
     this.waking = false; this.whatsapp = false; this.handed = ''; this.aside = undefined;
@@ -1420,6 +1731,7 @@ export class SlackBridge {
           notice = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
+      if (!notice && stoppedBySlack) return 'interrupted';
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
       if (notice) { await this.answer(answering, whole(notice), true, posted); return 'failed'; }
       return how ?? 'done';

@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
-import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
+import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, STOP_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
 import { HOME_ACTIONS, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 
@@ -87,6 +87,9 @@ export class SlackChannel {
     if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
     const event = body.event;
     if (event.type === 'reaction_added') return this.undoReaction(body.event_id, event);
+    if (event.type === 'assistant_thread_started') return this.assistantThreadStarted(body.event_id, event);
+    if (event.type === 'assistant_thread_context_changed') return this.assistantThreadContextChanged(event);
+    if (event.type === 'agent_session_stopped') return this.agentSessionStopped(body.event_id, body.event_time, event);
     if (event.type !== 'message') return { outcome: 'ignored' };
     if (typeof body.event_id !== 'string' || typeof event.channel !== 'string' || typeof event.ts !== 'string') return { outcome: 'ignored' };
     const human = !event.bot_id && !NON_HUMAN_SUBTYPES.has(event.subtype) && typeof event.user === 'string';
@@ -121,6 +124,41 @@ export class SlackChannel {
       || !this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
     return { outcome: this.enqueue(o.relay, { delivery, sender: event.user, channel, ts, text: '', undoTs: ts }) };
+  }
+
+  private assistantThreadStarted(delivery: unknown, event: Record<string, any>): Received {
+    const o = this.options;
+    const thread = event.assistant_thread ?? {};
+    const user = thread.user_id, channel = thread.channel_id, threadTs = thread.thread_ts;
+    if (!o.relay || typeof delivery !== 'string' || typeof user !== 'string'
+      || typeof channel !== 'string' || !/^[CDG][A-Z0-9]{2,20}$/.test(channel)
+      || typeof threadTs !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(threadTs)
+      || !this.isRelayChannel(channel)) return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, user)) return { outcome: 'unauthorized_sender' };
+    return { outcome: o.relay.suggestPrompts(delivery, channel, threadTs) };
+  }
+
+  private assistantThreadContextChanged(event: Record<string, any>): Received {
+    const o = this.options;
+    const thread = event.assistant_thread ?? {};
+    const user = thread.user_id, channel = thread.channel_id, threadTs = thread.thread_ts;
+    if (typeof user !== 'string' || typeof channel !== 'string' || !/^[CDG][A-Z0-9]{2,20}$/.test(channel)
+      || typeof threadTs !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(threadTs)) return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, user)) return { outcome: 'unauthorized_sender' };
+    return { outcome: 'ignored' };
+  }
+
+  private agentSessionStopped(delivery: unknown, eventTime: unknown, event: Record<string, any>): Received {
+    const o = this.options;
+    const user = typeof event.user === 'string' ? event.user : typeof event.user_id === 'string' ? event.user_id : typeof event.assistant_thread?.user_id === 'string' ? event.assistant_thread.user_id : undefined;
+    const channel = typeof event.channel === 'string' ? event.channel : typeof event.channel_id === 'string' ? event.channel_id : typeof event.assistant_thread?.channel_id === 'string' ? event.assistant_thread.channel_id : undefined;
+    const thread = typeof event.thread_ts === 'string' ? event.thread_ts : typeof event.assistant_thread?.thread_ts === 'string' ? event.assistant_thread.thread_ts : undefined;
+    if (!o.relay || typeof delivery !== 'string' || typeof user !== 'string') return { outcome: 'ignored' };
+    if (channel !== undefined && (!/^[CDG][A-Z0-9]{2,20}$/.test(channel) || !this.isAnswerableChannel(channel))) return { outcome: 'ignored' };
+    if (thread !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(thread)) return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, user)) return { outcome: 'unauthorized_sender' };
+    const ts = typeof event.event_ts === 'string' ? event.event_ts : typeof event.ts === 'string' ? event.ts : typeof eventTime === 'number' ? `${eventTime}.000000` : `${Math.floor(o.now() / 1000)}.000000`;
+    return { outcome: o.relay.enqueue({ delivery, sender: user, channel: STOP_CHANNEL, ts, ...(thread ? { thread } : {}), text: channel ?? '' }) };
   }
 
   private draftClick(drafts: SlackDraftReviews, body: Record<string, any>, action: DraftAction): Received {

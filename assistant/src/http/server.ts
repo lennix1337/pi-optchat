@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay, type StreamChunk, type TaskDisplayMode } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
@@ -133,10 +133,13 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
   if (req.method === 'POST' && extra) {
     query(url, []);
     const body = await readBody(req);
-    shape(body, typeof extra.shape === 'function' ? extra.shape(body) : extra.shape);
+    shape(body, typeof extra.shape === 'function' ? extra.shape(body, slack) : extra.shape);
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     try { send(res, 200, (await (extra.write ? slack.relay.record(extra.write, body, () => extra.run(slack.poster!, body as Record<string, any>, slack)) : extra.run(slack.poster, body as Record<string, any>, slack))) ?? { ok: true }); }
-    catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
+    catch (error) {
+      if (error instanceof BadRequest) throw error;
+      send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' });
+    }
     return;
   }
   send(res, 404, { error: 'Not found' });
@@ -144,12 +147,94 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 
 const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
 const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
+const channelTarget = (slack: SlackBridge) => (v: unknown) => typeof v === 'string' && (channelId(v) || Object.hasOwn(slack.channels ?? {}, v) || slack.poster?.canSend(v) === true);
+const isTaskStatus = oneOf('pending', 'in_progress', 'complete', 'error');
 
-const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge) => Promise<unknown> }> = {
+function isStreamChunk(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const chunk = value as Record<string, unknown>;
+  const keys = Object.keys(chunk);
+  if (chunk.type === 'markdown_text') return keys.length === 2 && boundedText(40_000)(chunk.text);
+  if (chunk.type === 'plan_update') return keys.length === 2 && boundedText(300)(chunk.title);
+  if (chunk.type === 'task_update') {
+    const allowed = new Set(['type', 'id', 'title', 'status', 'details', 'output']);
+    return keys.every(k => allowed.has(k))
+      && boundedText(80)(chunk.id)
+      && boundedText(300)(chunk.title)
+      && isTaskStatus(chunk.status)
+      && (chunk.details === undefined || boundedText(1_000)(chunk.details))
+      && (chunk.output === undefined || boundedText(1_000)(chunk.output));
+  }
+  return false;
+}
+
+const streamChunks = (v: unknown) => Array.isArray(v) && v.length >= 1 && v.length <= 50 && v.every(isStreamChunk);
+
+const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown, slack: SlackBridge) => Record<string, (v: unknown) => boolean>); write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge) => Promise<unknown> }> = {
   '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
   '/v1/slack/home': { shape: homeShape, run: (p, b) => p.publishHome(b as HomeBody) },
+  '/v1/slack/status': {
+    shape: (body, slack) => ({
+      threadTs: messageTs,
+      status: (v: unknown) => typeof v === 'string' && v.isWellFormed() && v.length <= 200,
+      ...optionalFields(body, {
+        channel: channelTarget(slack),
+        loadingMessages: (v: unknown) => Array.isArray(v) && v.length >= 1 && v.length <= 10 && v.every(boundedText(200)),
+      }),
+    }),
+    run: (p, b) => p.setThreadStatus(b.channel, b.threadTs, b.status, b.loadingMessages),
+  },
+  '/v1/slack/stream/start': {
+    shape: (body, slack) => ({
+      threadTs: messageTs,
+      ...optionalFields(body, {
+        channel: channelTarget(slack),
+        markdownText: boundedText(40_000),
+        chunks: streamChunks,
+        taskDisplayMode: oneOf('timeline', 'plan'),
+      }),
+    }),
+    write: 'stream_start',
+    run: (p, b) => p.startStream({
+      ...(b.channel !== undefined ? { channel: b.channel } : {}),
+      threadTs: b.threadTs,
+      ...(b.markdownText !== undefined ? { markdownText: b.markdownText } : {}),
+      ...(b.chunks !== undefined ? { chunks: b.chunks as StreamChunk[] } : {}),
+      ...(b.taskDisplayMode !== undefined ? { taskDisplayMode: b.taskDisplayMode as TaskDisplayMode } : {}),
+    }),
+  },
+  '/v1/slack/stream/append': {
+    shape: body => ({
+      channel: channelId,
+      ts: messageTs,
+      ...optionalFields(body, { markdownText: boundedText(40_000), chunks: streamChunks }),
+    }),
+    run: (p, b) => {
+      if (b.markdownText === undefined && b.chunks === undefined) throw new BadRequest();
+      return p.appendStream({
+        channel: b.channel,
+        ts: b.ts,
+        ...(b.markdownText !== undefined ? { markdownText: b.markdownText } : {}),
+        ...(b.chunks !== undefined ? { chunks: b.chunks as StreamChunk[] } : {}),
+      });
+    },
+  },
+  '/v1/slack/stream/stop': {
+    shape: body => ({
+      channel: channelId,
+      ts: messageTs,
+      ...optionalFields(body, { markdownText: boundedText(40_000), chunks: streamChunks }),
+    }),
+    write: 'stream_stop',
+    run: (p, b) => p.stopStream({
+      channel: b.channel,
+      ts: b.ts,
+      ...(b.markdownText !== undefined ? { markdownText: b.markdownText } : {}),
+      ...(b.chunks !== undefined ? { chunks: b.chunks as StreamChunk[] } : {}),
+    }),
+  },
   '/v1/slack/upload': { shape: body => ({ path: boundedText(500), ...optionalFields(body, { channel: (v: unknown) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(v), threadTs: messageTs }) }), write: 'upload', run: (p, b) => p.upload(b.path, { ...(b.channel ? { channel: b.channel } : {}), ...(b.threadTs ? { threadTs: b.threadTs } : {}) }) },
   '/v1/slack/download': {
     shape: { url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200) },

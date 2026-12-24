@@ -27,6 +27,22 @@ export type RelayChannelScope = { only: readonly string[] } | { except: readonly
 export const FORWARD_CHANNEL = 'forward';
 /** The relay's channel for a tap on an App Home button: answered in the DM. */
 export const HOME_CHANNEL = 'home';
+/** The relay's channel for an authorized Slack native Stop event (`agent_session_stopped`). */
+export const STOP_CHANNEL = 'agent-stop';
+/** A suggested prompt shown in a newly opened Slack assistant thread. */
+export type SuggestedPrompt = { title: string; message: string };
+/** Default prompts published on `assistant_thread_started`. */
+export const DEFAULT_SUGGESTED_PROMPTS: readonly SuggestedPrompt[] = [
+  { title: 'Resumo do dia', message: 'Me dê um resumo do que aconteceu desde minha última mensagem e dos próximos passos.' },
+  { title: 'Status atual', message: 'Qual é o status atual dos trabalhos em andamento, PRs e pendências?' },
+  { title: 'Ver cota e modelo', message: 'cota' },
+];
+/** A structured chunk accepted by Slack's native `chat.startStream`, `chat.appendStream`, and `chat.stopStream`. */
+export type StreamChunk =
+  | { type: 'markdown_text'; text: string }
+  | { type: 'plan_update'; title: string }
+  | { type: 'task_update'; id: string; title: string; status: 'pending' | 'in_progress' | 'complete' | 'error'; details?: string; output?: string };
+export type TaskDisplayMode = 'timeline' | 'plan';
 export function freeChannelKey(channels: Readonly<Record<string, string>>, base: string): string {
   let key = base;
   for (let n = 1; Object.hasOwn(channels, key); n++) key = `${base}:${n}`;
@@ -310,10 +326,21 @@ export class SlackRelay {
     return channel.startsWith('D') || channel === FORWARD_CHANNEL || channel === HOME_CHANNEL ? undefined : poster.nameOf(channel);
   }
 
+  /** Stages suggested prompts for a newly opened Slack assistant thread, deduplicated by delivery id. */
+  suggestPrompts(delivery: string, channel: string, threadTs: string, prompts: readonly SuggestedPrompt[] = DEFAULT_SUGGESTED_PROMPTS, title?: string): 'relayed' | 'duplicate' {
+    const outcome = immediate(this.db, () => this.outbox.stage({
+      id: `prompts:${delivery}`, channel: 'slack', kind: 'suggested_prompts',
+      payload: { channel, threadTs, prompts: prompts.map(p => ({ title: p.title, message: p.message })), ...(title ? { title } : {}) },
+    }));
+    if (outcome === 'duplicate') return 'duplicate';
+    this.schedule();
+    return 'relayed';
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (!this.receipts || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
+    if (!this.receipts || message.channel === HANDOFF_CHANNEL || message.channel === STOP_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, thread: message.thread ?? message.ts, ...(destination ? { destination } : {}) } });
@@ -333,9 +360,10 @@ export class SlackRelay {
     if (next !== null) { this.retryTimer = setTimeout(() => this.schedule(), Math.max(0, next - this.now())); this.retryTimer.unref(); }
   }
   private async deliver(poster: SlackPoster, row: OutboxRow): Promise<void> {
-    const payload = row.payload as Record<string, string | undefined> & { blocks?: unknown };
-    if (row.kind === 'receipt') { await poster.send(String(payload.text), payload.thread, payload.destination); return; }
+    const payload = row.payload as Record<string, unknown>;
+    if (row.kind === 'receipt') { await poster.send(String(payload.text), typeof payload.thread === 'string' ? payload.thread : undefined, typeof payload.destination === 'string' ? payload.destination : undefined); return; }
     if (row.kind === 'retire') { await poster.update(String(payload.channel), String(payload.ts), String(payload.text), Array.isArray(payload.blocks) ? payload.blocks : []); return; }
+    if (row.kind === 'suggested_prompts') { await poster.setSuggestedPrompts(String(payload.channel), String(payload.threadTs), payload.prompts as SuggestedPrompt[], typeof payload.title === 'string' ? payload.title : undefined); return; }
     throw new OutboxRefused('unknown_outbox_kind');
   }
 
@@ -691,6 +719,79 @@ export class SlackPoster {
   async update(channel: string, ts: string, text: string, blocks: unknown[] = []): Promise<void> {
     if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
     await this.call(UPDATE_URL, { channel, ts, text: slackText(text), blocks });
+  }
+
+  private async resolveChannel(channel?: string): Promise<string> {
+    if (channel === undefined) return this.operatorDm();
+    const named = this.destination(channel);
+    if (named) return named;
+    if (/^D[A-Z0-9]{2,20}$/.test(channel) || this.nameOf(channel)) return channel;
+    throw new OutboxRefused('unknown_channel');
+  }
+
+  /** Sets or clears (`status: ''`) Slack's native assistant processing status on a thread. */
+  async setThreadStatus(channel: string | undefined, threadTs: string, status: string, loadingMessages?: readonly string[]): Promise<void> {
+    const target = await this.resolveChannel(channel);
+    await this.call(`${API}assistant.threads.setStatus`, {
+      channel_id: target,
+      thread_ts: threadTs,
+      status,
+      ...(loadingMessages?.length ? { loading_messages: loadingMessages } : {}),
+    });
+  }
+
+  /** Publishes suggested prompts for a newly opened Slack assistant thread. */
+  async setSuggestedPrompts(channel: string | undefined, threadTs: string, prompts: readonly SuggestedPrompt[], title?: string): Promise<void> {
+    const target = await this.resolveChannel(channel);
+    await this.call(`${API}assistant.threads.setSuggestedPrompts`, {
+      channel_id: target,
+      thread_ts: threadTs,
+      prompts: prompts.map(p => ({ title: p.title, message: p.message })),
+      ...(title ? { title } : {}),
+    });
+  }
+
+  /** Starts a native Slack streaming message in a thread. Refuses when `chat:write.customize` persona overrides are active so callers fall back to `chat.postMessage`. */
+  async startStream(options: { channel?: string; threadTs: string; markdownText?: string; chunks?: readonly StreamChunk[]; taskDisplayMode?: TaskDisplayMode }): Promise<{ channel: string; ts: string; streamed: true }> {
+    // external: Slack chat.startStream does not support chat:write.customize username/icon persona overrides.
+    if (Object.keys(this.identity()).length) throw new OutboxRefused('stream_persona_unsupported');
+    const target = await this.resolveChannel(options.channel);
+    const body = await this.call(`${API}chat.startStream`, {
+      channel: target,
+      thread_ts: options.threadTs,
+      ...(options.markdownText ? { markdown_text: options.markdownText } : {}),
+      ...(options.chunks?.length ? { chunks: options.chunks } : {}),
+      ...(options.taskDisplayMode ? { task_display_mode: options.taskDisplayMode } : {}),
+    });
+    const ts = typeof body.ts === 'string' ? body.ts : '';
+    const channel = typeof body.channel === 'string' ? body.channel : target;
+    if (!ts) throw new OutboxRefused('slack_stream_missing_ts');
+    return { channel, ts, streamed: true };
+  }
+
+  /** Appends text or structured chunks (`task_update`, `plan_update`, `markdown_text`) to an active Slack stream. */
+  async appendStream(options: { channel: string; ts: string; markdownText?: string; chunks?: readonly StreamChunk[] }): Promise<{ channel: string; ts: string }> {
+    const target = await this.resolveChannel(options.channel);
+    await this.call(`${API}chat.appendStream`, {
+      channel: target,
+      ts: options.ts,
+      ...(options.markdownText ? { markdown_text: options.markdownText } : {}),
+      ...(options.chunks?.length ? { chunks: options.chunks } : {}),
+    });
+    return { channel: target, ts: options.ts };
+  }
+
+  /** Finalizes an active Slack stream, optionally appending final text or structured chunks. */
+  async stopStream(options: { channel: string; ts: string; markdownText?: string; chunks?: readonly StreamChunk[]; blocks?: readonly unknown[] }): Promise<{ channel: string; ts: string }> {
+    const target = await this.resolveChannel(options.channel);
+    await this.call(`${API}chat.stopStream`, {
+      channel: target,
+      ts: options.ts,
+      ...(options.markdownText ? { markdown_text: options.markdownText } : {}),
+      ...(options.chunks?.length ? { chunks: options.chunks } : {}),
+      ...(options.blocks?.length ? { blocks: options.blocks } : {}),
+    });
+    return { channel: target, ts: options.ts };
   }
 
   /** Redraws a plan card in the DM with its live N/M; an update never brings the buttons back. */
