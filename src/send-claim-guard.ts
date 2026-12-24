@@ -1,6 +1,6 @@
 import { branchEvidenceMessages, evidenceText, questionHold, unbackedClaims } from './claim-check.ts';
+import type { Hooks } from './tool-use.ts';
 
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
 type Branch = Parameters<typeof branchEvidenceMessages>[0];
 
 const SENDS = new Set(['slack_send', 'whatsapp_send']);
