@@ -528,3 +528,211 @@ test('sessionShares parses each non-empty line once and matches tallySession + w
     assert.equal(actual.wakeWithoutDelivery, `Wakes sem entrega: ${expectedWithout}/${expectedWakes} (${Math.round(100 * expectedWithout / expectedWakes)}%) — um wake sem PR/commit conta como vazio`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('PrWatch batches check-step lookups for failing PRs and caches verdicts by commit oid', async () => {
+  const dir = temp();
+  try {
+    writeAreas(dir);
+    writeFileSync(join(dir, 'assistant.json'), '{}');
+    writeFileSync(join(dir, 'pr-watch.json'), '{}');
+    const makeNode = (n: number, oid: string) => ({
+      id: `PR_node_${n}`,
+      number: n,
+      title: `PR ${n}`,
+      url: `https://github.com/lennix1337/pi-optchat/pull/${n}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2020-01-01T00:00:00Z',
+      repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' },
+      commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: 'FAILURE' } } }] },
+    });
+    const oids = Array.from({ length: 10 }, (_, i) => `sha-${i + 1}-v1`);
+    let nodes = oids.map((oid, i) => makeNode(i + 1, oid));
+    const stepsById = new Map<string, number>(nodes.map((n, i) => [n.id, i % 2 === 0 ? 0 : 4]));
+    let calls: string[][] = [];
+    const r = recorder();
+    let now = Date.parse('2026-10-29T12:00:00Z');
+    const gh = async (args: string[]) => {
+      calls.push(args);
+      const query = args.find(a => a.startsWith('query=')) ?? '';
+      if (query.includes('nodes(ids:')) {
+        const ids = args.filter(a => a.startsWith('ids[]=')).map(a => a.slice('ids[]='.length));
+        return JSON.stringify({
+          data: {
+            nodes: ids.map(id => ({
+              id,
+              commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [{ __typename: 'CheckRun', conclusion: 'FAILURE', steps: { totalCount: stepsById.get(id) ?? 1 } }] } } } }] },
+            })),
+          },
+        });
+      }
+      return JSON.stringify({ data: { search: { nodes } } });
+    };
+    const watch = new PrWatch(() => ({ dir, name: 'p' }), r.post, gh, () => now);
+
+    await watch.poll();
+    assert.equal(calls.length, 3, 'cold poll with 10 failing PRs runs 2 searches + 1 batched nodes(ids) call');
+    const batchCall = calls.find(c => c.some(a => a.includes('nodes(ids:')));
+    assert.ok(batchCall, 'expected a batched nodes(ids) call');
+    assert.equal(batchCall.filter(a => a.startsWith('ids[]=')).length, 10);
+    const saved = JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8')) as Record<string, { sig: string; oid?: string; checkedAt?: number }>;
+    assert.equal(saved['lennix1337/pi-optchat#1']?.sig, 'OPEN:NOT_RUN');
+    assert.equal(saved['lennix1337/pi-optchat#1']?.oid, 'sha-1-v1');
+    assert.equal(saved['lennix1337/pi-optchat#1']?.checkedAt, now);
+    assert.equal(saved['lennix1337/pi-optchat#2']?.sig, 'OPEN:FAILURE');
+    assert.equal(saved['lennix1337/pi-optchat#2']?.oid, 'sha-2-v1');
+
+    calls = [];
+    now += 3 * 60_000;
+    await watch.poll();
+    assert.equal(calls.length, 2, 'warm poll with unchanged commit oids runs only the 2 search calls');
+    assert.equal(calls.some(c => c.some(a => a.includes('nodes(ids:'))), false);
+
+    calls = [];
+    now += 3 * 60_000;
+    nodes[0] = makeNode(1, 'sha-1-v2');
+    stepsById.set('PR_node_1', 3);
+    await watch.poll();
+    assert.equal(calls.length, 3, 'commit oid change re-queries only the changed PR');
+    const recheckCall = calls.find(c => c.some(a => a.includes('nodes(ids:')));
+    assert.deepEqual(recheckCall?.filter(a => a.startsWith('ids[]=')), ['ids[]=PR_node_1']);
+    const afterUpdate = JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8')) as Record<string, { sig: string; oid?: string }>;
+    assert.equal(afterUpdate['lennix1337/pi-optchat#1']?.sig, 'OPEN:FAILURE');
+    assert.equal(afterUpdate['lennix1337/pi-optchat#1']?.oid, 'sha-1-v2');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PrWatch chunks batched check-step queries above 50 failing PRs', async () => {
+  const dir = temp();
+  try {
+    writeAreas(dir);
+    writeFileSync(join(dir, 'assistant.json'), '{}');
+    writeFileSync(join(dir, 'pr-watch.json'), '{}');
+    const nodes = Array.from({ length: 55 }, (_, i) => ({
+      id: `PR_chunk_${i + 1}`,
+      number: i + 1,
+      title: `PR ${i + 1}`,
+      url: `https://github.com/lennix1337/pi-optchat/pull/${i + 1}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2020-01-01T00:00:00Z',
+      repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' },
+      commits: { nodes: [{ commit: { oid: `sha-${i + 1}`, statusCheckRollup: { state: 'FAILURE' } } }] },
+    }));
+    const batchSizes: number[] = [];
+    let totalCalls = 0;
+    const gh = async (args: string[]) => {
+      totalCalls++;
+      const query = args.find(a => a.startsWith('query=')) ?? '';
+      if (query.includes('nodes(ids:')) {
+        const ids = args.filter(a => a.startsWith('ids[]=')).map(a => a.slice('ids[]='.length));
+        batchSizes.push(ids.length);
+        return JSON.stringify({
+          data: {
+            nodes: ids.map(id => ({
+              id,
+              commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [{ __typename: 'CheckRun', conclusion: 'FAILURE', steps: { totalCount: 0 } }] } } } }] },
+            })),
+          },
+        });
+      }
+      return JSON.stringify({ data: { search: { nodes } } });
+    };
+    const watch = new PrWatch(() => ({ dir, name: 'p' }), recorder().post, gh, () => Date.parse('2026-10-29T12:00:00Z'));
+    await watch.poll();
+    assert.equal(totalCalls, 4, '55 failing PRs need 2 searches + 2 batch calls');
+    assert.deepEqual(batchSizes, [50, 5]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PrWatch revalidates CI_NOT_RUN after TTL, falls back to FAILURE on batch errors, and guards overlapping polls', async () => {
+  const dir = temp();
+  try {
+    writeAreas(dir);
+    writeFileSync(join(dir, 'assistant.json'), '{}');
+    writeFileSync(join(dir, 'pr-watch.json'), '{}');
+    const makePr = (id: string, number: number, oid: string, ci = 'FAILURE') => ({
+      id,
+      number,
+      title: `PR ${number}`,
+      url: `https://github.com/lennix1337/pi-optchat/pull/${number}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2020-01-01T00:00:00Z',
+      repository: { name: 'pi-optchat', nameWithOwner: 'lennix1337/pi-optchat' },
+      commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: ci } } }] },
+    });
+    let now = Date.parse('2026-10-29T12:00:00Z');
+    let batchMode: 'not_run' | 'real_failure' | 'error' | 'missing_node' = 'not_run';
+    let nodes = [makePr('PR_ttl_1', 1, 'sha-ttl')];
+    let calls = 0;
+    const r = recorder();
+    const gh = async (args: string[]) => {
+      calls++;
+      const query = args.find(a => a.startsWith('query=')) ?? '';
+      if (query.includes('nodes(ids:')) {
+        if (batchMode === 'error') throw new Error('HTTP 502');
+        const ids = args.filter(a => a.startsWith('ids[]=')).map(a => a.slice('ids[]='.length));
+        if (batchMode === 'missing_node') return JSON.stringify({ data: { nodes: [null] } });
+        const steps = batchMode === 'not_run' ? 0 : 7;
+        return JSON.stringify({
+          data: {
+            nodes: ids.map(id => ({
+              id,
+              commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [{ __typename: 'CheckRun', conclusion: 'FAILURE', steps: { totalCount: steps } }] } } } }] },
+            })),
+          },
+        });
+      }
+      return JSON.stringify({ data: { search: { nodes } } });
+    };
+    const watch = new PrWatch(() => ({ dir, name: 'p' }), r.post, gh, () => now);
+
+    await watch.poll();
+    assert.equal(calls, 3);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#1'].sig, 'OPEN:NOT_RUN');
+
+    calls = 0;
+    now += 10 * 60_000;
+    batchMode = 'real_failure';
+    await watch.poll();
+    assert.equal(calls, 2, 'within 15-minute TTL, cached CI_NOT_RUN skips batch call');
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#1'].sig, 'OPEN:NOT_RUN');
+
+    calls = 0;
+    now += 6 * 60_000;
+    assert.equal(await watch.poll(), 1, 'after 15-minute TTL expires, rerun real failure surfaces as OPEN:FAILURE');
+    assert.equal(calls, 3);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#1'].sig, 'OPEN:FAILURE');
+    assert.match(r.posts.at(-1)!.text, /^❌ CI vermelho/);
+
+    nodes = [makePr('PR_err_2', 2, 'sha-err'), makePr('PR_miss_3', 3, 'sha-miss')];
+    batchMode = 'error';
+    await watch.poll();
+    const afterErr = JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8')) as Record<string, { sig: string }>;
+    assert.equal(afterErr['lennix1337/pi-optchat#2']?.sig, 'OPEN:FAILURE', 'batch query error falls back to OPEN:FAILURE');
+    assert.equal(afterErr['lennix1337/pi-optchat#3']?.sig, 'OPEN:FAILURE');
+
+    nodes = [makePr('PR_miss_4', 4, 'sha-miss-4')];
+    batchMode = 'missing_node';
+    await watch.poll();
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr-watch.json'), 'utf8'))['lennix1337/pi-optchat#4'].sig, 'OPEN:FAILURE', 'missing node falls back to OPEN:FAILURE');
+
+    let release!: () => void;
+    let overlapCalls = 0;
+    const blockingWatch = new PrWatch(() => ({ dir, name: 'p' }), recorder().post, async () => {
+      overlapCalls++;
+      if (overlapCalls === 1) await new Promise<void>(resolve => { release = resolve; });
+      return JSON.stringify({ data: { search: { nodes: [] } } });
+    }, () => now);
+    const first = blockingWatch.poll();
+    await new Promise(resolve => setImmediate(resolve));
+    const second = await blockingWatch.poll();
+    assert.equal(second, 0, 'overlapping poll returns 0 while a prior poll is in flight');
+    assert.equal(overlapCalls, 2, 'overlapping poll does not spawn extra gh calls');
+    release();
+    assert.equal(await first, 0);
+    await blockingWatch.poll();
+    assert.equal(overlapCalls, 4, 'guard resets after poll finishes');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

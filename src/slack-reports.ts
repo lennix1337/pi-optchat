@@ -61,24 +61,59 @@ export function latestPerLink(day: DayEntry[]): DayEntry[] {
 type Gh = (args: string[]) => Promise<string>;
 const DROPPED = /dial tcp|TLS handshake timeout|connectex|connection (?:reset|refused)|i\/o timeout|EOF/i;
 const defaultGh: Gh = args => new Promise((resolve, reject) => execFile('gh', args, { timeout: 30_000, windowsHide: true, maxBuffer: 4 << 20 }, (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(stdout)));
-const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url state isDraft createdAt updatedAt mergedAt baseRefName repository{name nameWithOwner defaultBranchRef{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
-type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; mergedAt?: string | null; baseRefName?: string; repository: { name: string; nameWithOwner: string; defaultBranchRef?: { name: string } | null }; commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] } };
+const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{id number title url state isDraft createdAt updatedAt mergedAt baseRefName repository{name nameWithOwner defaultBranchRef{name}} commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}}}}}`;
+type PrNode = { id?: string; number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; mergedAt?: string | null; baseRefName?: string; repository: { name: string; nameWithOwner: string; defaultBranchRef?: { name: string } | null }; commits: { nodes: { commit: { oid?: string; statusCheckRollup: { state: string } | null } }[] } };
 /** `since`: when `sig` was first seen; `flips`: how often CI went from green to red or back; `verdict`: the last green/red seen. */
-export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number };
+export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number; oid?: string; checkedAt?: number };
 
 const VERDICT = new Set(['SUCCESS', 'FAILURE', 'ERROR']);
 /** The CI state of a PR whose failed checks never ran a step: GitHub refused to start them (no Actions minutes, a spending limit), so nothing failed. */
 export const CI_NOT_RUN = 'NOT_RUN';
+const NOT_RUN_TTL_MS = 15 * 60_000;
+const STEPS_BATCH_SIZE = 50;
 const STEPS_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{conclusion steps(first:1){totalCount}}}}}}}}}}}`;
+const BATCH_STEPS_QUERY = `query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{id commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{conclusion steps(first:1){totalCount}}}}}}}}}}}`;
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 type Check = { __typename?: string; conclusion?: string | null; steps?: { totalCount?: number } };
+type BatchStepNode = { id?: string; commits?: { nodes?: { commit?: { statusCheckRollup?: { contexts?: { nodes?: Check[] } } | null } }[] } } | null;
+
+function allFailedNeverRan(checks: Check[] | undefined): boolean {
+  if (!Array.isArray(checks)) return false;
+  const failed = checks.filter(check => !PASSED.has(check.conclusion ?? ''));
+  return failed.length > 0 && failed.every(check => check.__typename === 'CheckRun' && !!check.conclusion && check.steps?.totalCount === 0);
+}
+
 async function neverRan(gh: Gh, pr: PrNode): Promise<boolean> {
   const [owner, name] = pr.repository.nameWithOwner.split('/');
   try {
     const out = JSON.parse(await gh(['api', 'graphql', '-f', `query=${STEPS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]));
-    const checks: Check[] = out.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes, failed = checks.filter(check => !PASSED.has(check.conclusion ?? ''));
-    return failed.length > 0 && failed.every(check => check.__typename === 'CheckRun' && !!check.conclusion && check.steps?.totalCount === 0);
+    return allFailedNeverRan(out.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes);
   } catch { return false; }
+}
+
+async function neverRanBatch(gh: Gh, ids: readonly string[]): Promise<Set<string>> {
+  const notRun = new Set<string>();
+  for (let i = 0; i < ids.length; i += STEPS_BATCH_SIZE) {
+    const chunk = ids.slice(i, i + STEPS_BATCH_SIZE);
+    try {
+      const args = ['api', 'graphql', '-f', `query=${BATCH_STEPS_QUERY}`, ...chunk.flatMap(id => ['-f', `ids[]=${id}`])];
+      const out = JSON.parse(await gh(args)) as { data?: { nodes?: BatchStepNode[] } };
+      for (const node of out.data?.nodes ?? []) {
+        if (!node?.id) continue;
+        if (allFailedNeverRan(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes)) notRun.add(node.id);
+      }
+    } catch { }
+  }
+  return notRun;
+}
+
+function cachedFailureCi(prev: PrSeen | undefined, oid: string | undefined, now: number): { ci: string; checkedAt?: number } | undefined {
+  if (!oid || !prev || prev.oid !== oid) return undefined;
+  if (prev.sig === 'OPEN:FAILURE') return { ci: 'FAILURE', ...(prev.checkedAt !== undefined ? { checkedAt: prev.checkedAt } : {}) };
+  if (prev.sig === `OPEN:${CI_NOT_RUN}` && typeof prev.checkedAt === 'number' && now >= prev.checkedAt && now - prev.checkedAt < NOT_RUN_TTL_MS) {
+    return { ci: CI_NOT_RUN, checkedAt: prev.checkedAt };
+  }
+  return undefined;
 }
 /**
  * The next record of a PR: `since` survives while its state and CI hold; `flips` counts changes of CI verdict, so
@@ -140,6 +175,7 @@ export function coalescePrChanges(changes: readonly PrChange[], threaded: (key: 
 export const outlook = (p: PrSeen): PrOutlook => ({ title: p.title, url: p.url, ci: p.sig.split(':')[1] ?? 'NONE', since: p.since ?? p.seen, flips: p.flips ?? 0, ...(p.updated ? { updated: p.updated } : {}) });
 
 export class PrWatch {
+  private polling = false;
   constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly gh: Gh = defaultGh, private readonly now: () => number = Date.now, private readonly merged?: (prs: MergedPr[]) => Promise<void>) {}
 
   open(dir: string): PrSeen[] {
@@ -151,54 +187,86 @@ export class PrWatch {
     const owner = this.owner();
 
     if (!owner || !existsSync(join(owner.dir, 'assistant.json'))) return 0;
-    const now = this.now();
-    const since = new Date(now - 2 * 86_400_000).toISOString().slice(0, 10);
+    if (this.polling) return 0;
+    this.polling = true;
+    try {
+      const now = this.now();
+      const since = new Date(now - 2 * 86_400_000).toISOString().slice(0, 10);
 
-    const read = async (q: string) => {
-      const args = ['api', 'graphql', '-f', `query=${PR_QUERY}`, '-f', `q=${q}`];
+      const read = async (q: string) => {
+        const args = ['api', 'graphql', '-f', `query=${PR_QUERY}`, '-f', `q=${q}`];
 
-      try { return await this.gh(args); }
-      catch (error) {
-        const e = error as { message?: string; stderr?: string };
-        if (!DROPPED.test(`${e?.stderr ?? ''} ${e?.message ?? ''}`)) throw error;
-        await new Promise(done => setTimeout(done, 1500));
-        return this.gh(args);
+        try { return await this.gh(args); }
+        catch (error) {
+          const e = error as { message?: string; stderr?: string };
+          if (!DROPPED.test(`${e?.stderr ?? ''} ${e?.message ?? ''}`)) throw error;
+          await new Promise(done => setTimeout(done, 1500));
+          return this.gh(args);
+        }
+      };
+      const search = async (q: string) => ((JSON.parse(await read(q)) as { data?: { search?: { nodes?: PrNode[] } } })
+        .data?.search?.nodes ?? []).filter(n => typeof n?.number === 'number');
+      const byKey = new Map<string, PrNode>();
+
+      const [open, updated] = await Promise.all([search('is:pr author:@me is:open'), search(`is:pr author:@me updated:>=${since} sort:updated-desc`)]);
+      for (const n of [...open, ...updated]) byKey.set(`${n.repository.nameWithOwner}#${n.number}`, n);
+      const nodes = [...byKey.values()];
+      let known: Record<string, PrSeen> | undefined;
+      try { known = JSON.parse(readFileSync(join(owner.dir, PRS), 'utf8')); } catch { known = undefined; }
+
+      const next: Record<string, PrSeen> = Object.fromEntries(Object.entries(known ?? {})
+        .filter(([key, p]) => now - p.seen < PR_KEEP_MS && (byKey.has(key) || !p.sig.startsWith('OPEN:'))));
+      let posted = 0;
+      const changes: PrChange[] = [], areas = areasOf(owner);
+      const entries: { pr: PrNode; channel: string; key: string; state: string; oid?: string; cached?: { ci: string; checkedAt?: number } }[] = [];
+      const batchIds: string[] = [];
+      const fallbackPrs: { key: string; pr: PrNode }[] = [];
+      for (const pr of nodes) {
+        const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
+        if (!channel || prs === 'off') continue;
+        const key = `${pr.repository.nameWithOwner}#${pr.number}`;
+        const commit = pr.commits.nodes[0]?.commit;
+        const state = commit?.statusCheckRollup?.state ?? 'NONE';
+        const oid = commit?.oid;
+        const cached = pr.state === 'OPEN' && state === 'FAILURE' ? cachedFailureCi(known?.[key], oid, now) : undefined;
+        if (pr.state === 'OPEN' && state === 'FAILURE' && !cached) {
+          if (pr.id) batchIds.push(pr.id);
+          else fallbackPrs.push({ key, pr });
+        }
+        entries.push({ pr, channel, key, state, oid, cached });
       }
-    };
-    const search = async (q: string) => ((JSON.parse(await read(q)) as { data?: { search?: { nodes?: PrNode[] } } })
-      .data?.search?.nodes ?? []).filter(n => typeof n?.number === 'number');
-    const byKey = new Map<string, PrNode>();
-
-    const [open, updated] = await Promise.all([search('is:pr author:@me is:open'), search(`is:pr author:@me updated:>=${since} sort:updated-desc`)]);
-    for (const n of [...open, ...updated]) byKey.set(`${n.repository.nameWithOwner}#${n.number}`, n);
-    const nodes = [...byKey.values()];
-    let known: Record<string, PrSeen> | undefined;
-    try { known = JSON.parse(readFileSync(join(owner.dir, PRS), 'utf8')); } catch { known = undefined; }
-
-    const next: Record<string, PrSeen> = Object.fromEntries(Object.entries(known ?? {})
-      .filter(([key, p]) => now - p.seen < PR_KEEP_MS && (byKey.has(key) || !p.sig.startsWith('OPEN:'))));
-    let posted = 0;
-    const changes: PrChange[] = [], areas = areasOf(owner);
-    for (const pr of nodes) {
-      const { channel, prs } = areaOfRepo(areas, pr.repository.name) ?? {};
-      if (!channel || prs === 'off') continue;
-      const key = `${pr.repository.nameWithOwner}#${pr.number}`;
-      const state = pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE';
-      const ci = pr.state === 'OPEN' && state === 'FAILURE' && await neverRan(this.gh, pr) ? CI_NOT_RUN : state;
-      const sig = `${pr.state}:${ci}`;
-      const change = known && prChange(known[key]?.sig, { state: pr.state, ci, createdAt: Date.parse(pr.createdAt) }, now);
-      next[key] = { sig, seen: now, title: one(pr.title, 120), url: pr.url, channel, ...nextSeen(known?.[key], sig, now), ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}) };
-      if (!change) continue;
-      changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${one(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
+      const notRunIds = batchIds.length ? await neverRanBatch(this.gh, batchIds) : new Set<string>();
+      const notRunKeys = new Set<string>();
+      for (const { key, pr } of fallbackPrs) {
+        if (await neverRan(this.gh, pr)) notRunKeys.add(key);
+      }
+      for (const { pr, channel, key, state, oid, cached } of entries) {
+        const needsCheck = pr.state === 'OPEN' && state === 'FAILURE';
+        const ci = cached ? cached.ci : needsCheck && (pr.id ? notRunIds.has(pr.id) : notRunKeys.has(key)) ? CI_NOT_RUN : state;
+        const checkedAt = cached ? cached.checkedAt : needsCheck ? now : undefined;
+        const sig = `${pr.state}:${ci}`;
+        const change = known && prChange(known[key]?.sig, { state: pr.state, ci, createdAt: Date.parse(pr.createdAt) }, now);
+        next[key] = {
+          sig, seen: now, title: one(pr.title, 120), url: pr.url, channel,
+          ...nextSeen(known?.[key], sig, now),
+          ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}),
+          ...(oid ? { oid } : {}),
+          ...(checkedAt !== undefined ? { checkedAt } : {}),
+        };
+        if (!change) continue;
+        changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${one(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
+      }
+      const topics = readTopics(owner.dir);
+      for (const [channel, line, topic] of coalescePrChanges(changes, key => `${PR_TOPIC}${key}` in topics)) {
+        try { await this.post(line, channel, topic); posted++; }
+        catch {   }
+      }
+      atomicWrite(join(owner.dir, PRS), JSON.stringify(next));
+      await this.merged?.(nodes.flatMap(pr => pr.state === 'MERGED' && pr.mergedAt && pr.baseRefName === pr.repository.defaultBranchRef?.name ? [{ key: `${pr.repository.nameWithOwner}#${pr.number}`, url: pr.url, title: pr.title, at: Date.parse(pr.mergedAt) }] : []));
+      return posted;
+    } finally {
+      this.polling = false;
     }
-    const topics = readTopics(owner.dir);
-    for (const [channel, line, topic] of coalescePrChanges(changes, key => `${PR_TOPIC}${key}` in topics)) {
-      try { await this.post(line, channel, topic); posted++; }
-      catch {   }
-    }
-    atomicWrite(join(owner.dir, PRS), JSON.stringify(next));
-    await this.merged?.(nodes.flatMap(pr => pr.state === 'MERGED' && pr.mergedAt && pr.baseRefName === pr.repository.defaultBranchRef?.name ? [{ key: `${pr.repository.nameWithOwner}#${pr.number}`, url: pr.url, title: pr.title, at: Date.parse(pr.mergedAt) }] : []));
-    return posted;
   }
 
   private read(dir: string): Record<string, PrSeen> {
