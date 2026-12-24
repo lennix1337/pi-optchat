@@ -103,6 +103,40 @@ test('bash outside a person is read-only, judged by the same reader the patrol u
   }
 });
 
+test('bash flag bypasses are refused by toolVerdict and registerEffectApprovals in unattended, routine/read, and patrol contexts', async () => {
+  const patrol = derive({ source: 'worker', parent: person, patrol: true }, 'p1');
+  const bypasses = [
+    'git -c core.fsmonitor=marker_cmd status',
+    'git --exec-path=/tmp/marker_dir status',
+    'git diff --output=/tmp/canary_diff.txt',
+    'rg --pre marker_cmd pattern file.txt',
+    'sort -o /tmp/canary_sort.txt /tmp/input.txt',
+    'tree -o /tmp/canary_tree.txt',
+    'gh api --method=POST repos/owner/repo/issues',
+    'gh api -XPOST repos/owner/repo/issues',
+    'gh api -ftitle=marker repos/owner/repo/issues',
+    'gh api --input=body.json repos/owner/repo/issues',
+  ];
+  const safeReads = [
+    'git -C /repo --no-pager log --oneline -5',
+    'git diff main...HEAD',
+    'rg pattern file.txt',
+    'gh api --method=GET repos/o/r/pulls/5',
+  ];
+  for (const ctx of [wake, read, patrol]) {
+    const call = hooks({ runContext: () => ctx });
+    for (const command of bypasses) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, false, `${ctx.kind}: ${command}`);
+      const blocked = await call('bash', { command });
+      assert.equal(blocked?.block, true, `${ctx.kind} hook: ${command}`);
+    }
+    for (const command of safeReads) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, true, `${ctx.kind} safe: ${command}`);
+      assert.equal(await call('bash', { command }), undefined, `${ctx.kind} hook safe: ${command}`);
+    }
+  }
+});
+
 test('a person keeps the intersection with the powers of the agent', () => {
   const no = (tool: string) => tool !== 'slack_send';
   assert.equal(toolVerdict(person, 'slack_send', undefined, no).allow, false);

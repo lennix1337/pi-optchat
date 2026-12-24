@@ -48,7 +48,8 @@ export function readLifecycleTail(file: string = PI_LIFECYCLE_LOG): string[] {
   } finally { closeSync(fd); }
 }
 
-const brasilia = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+const brasilia = (ms: number) => BRASILIA_TIME.format(ms);
 
 export type PiWatchOptions = { read?: () => readonly string[]; send: (text: string) => Promise<unknown>; now?: () => number; graceMs?: number };
 

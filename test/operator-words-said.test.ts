@@ -25,4 +25,6 @@ test('what the Slack bridge adds to his message is not his words', () => {
   const raw = '[Slack] pode montar completamente\n\nEm resposta à thread que começa com (<@U1>); o assunto dele é este:\n> não gaste nada\n\n(Responda em até 100 palavras)';
   assert.equal(typedWords(raw), 'pode montar completamente');
   assert.equal(typedWords('[gitwatch] o/r #1 merged'), undefined);
+  assert.equal(typedWords('[Slack] [Claude] pode fazer'), undefined);
+  assert.equal(typedWords('[Slack] [urgente] pode fazer'), '[urgente] pode fazer');
 });
