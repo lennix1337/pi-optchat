@@ -348,7 +348,7 @@ export class SlackBridge {
     /** Remote OAuth login coordinator for headless re-authentication via Slack DM. */
     remoteLogin?: RemoteLoginManager };
   /** The current run: since when, from where, what was asked, its latest step in plain words and how many. */
-  private work: { since: number; origin: string; about: string; plain?: string; steps: number; shown: number; trail?: LiveStep[] } | undefined;
+  private work: { since: number; origin: string; about: string; plain?: string; steps: number; shown: number; trail?: LiveStep[]; asked?: number } | undefined;
   private readonly live = new LiveFile();
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private numbers: Pick<LiveScreen, 'card' | 'caption' | 'down'> = {};
@@ -409,7 +409,7 @@ export class SlackBridge {
     const { work } = this;
     try {
       this.live.write(owner.dir, this.options.now(), {
-        ...work && this.running ? { run: { since: work.since, about: scrubSecrets(work.about), origin: work.origin, steps: work.trail ?? [] } } : {},
+        ...work && this.running ? { run: { since: work.since, about: scrubSecrets(work.about), origin: work.origin, ...work.about && work.asked ? { asked: work.asked } : {}, steps: work.trail ?? [] } } : {},
         agents: this.options.agents!().map(({ info, tool }) => ({ id: info.id, since: info.started, ...this.placeOf(owner, info).face, model: info.model.split('/').at(-1)!, task: clipWords(scrubSecrets(info.task).replace(/\s+/g, ' '), 200), ...tool ? { step: plainStep(tool.name, tool.args) } : {} })),
         ...this.numbers,
       });
@@ -1071,7 +1071,7 @@ export class SlackBridge {
     const about = wake || fromMachine(kindOf(text)) ? '' : scrubSecrets(text.replace(FROM_SLACK, '').replace(MID_RUN, '').split('\n')[0]!).slice(0, 300);
 
     if (!this.work || match) {
-      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match ? 'Slack' : about ? 'terminal' : 'notice', about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail };
+      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match ? 'Slack' : about ? 'terminal' : 'notice', about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
       this.refreshHome();
       this.showWork();
     }
@@ -1180,7 +1180,7 @@ export class SlackBridge {
   private resumeCard({ order, since, channel, ts }: SavedCard): void {
     const now = this.options.now();
     this.card = { order, since, live: true, extra: [], shown: '', at: { channel, ts } };
-    this.work ??= { since: now, origin: 'Slack', about: order.about ?? '', steps: 0, shown: 0 };
+    this.work ??= { since: now, origin: 'Slack', about: order.about ?? '', steps: 0, shown: 0, asked: Number(order.ts) * 1000 };
   }
   private savedCard({ order, since, at }: LiveCard): SavedCard { return { ...at!, order: orderOf(order), since }; }
 

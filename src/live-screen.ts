@@ -13,7 +13,8 @@ export type LiveAnswer = { at: number; about: string; text: string };
 export type LiveAgent = { id: string; since: number; name: string; icon?: string; model: string; task: string; step?: string };
 /** What Jarvis does now, as `agora.json` of the profile. The bridge writes it, the operator's panel (dotfiles, `payload/tools/projeto`) reads it. */
 export type LiveScreen = {
-  run?: { since: number; about: string; origin: string; steps: readonly LiveStep[] };
+  /** `asked`: when he sent `about`, which can be later than the start of the run. */
+  run?: { since: number; about: string; origin: string; asked?: number; steps: readonly LiveStep[] };
   agents: readonly LiveAgent[];
   card?: HomeCard; caption?: string; down?: readonly string[];
 };
