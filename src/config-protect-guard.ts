@@ -1,4 +1,5 @@
 import type { Hooks, ToolUse } from './tool-use.ts';
+import { withoutQuotedText } from './sleep-poll-guard.ts';
 
 /** Category of check weakening detected by the config-protect guard. */
 export type WeakeningKind =
@@ -311,19 +312,13 @@ function checkTextChange(target: string, oldText: string, newText: string, extra
   ];
 }
 
-function stripQuoted(command: string): string {
-  return command
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/gu, '')
-    .replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/gu, '""');
-}
-
 function unquoteToken(token: string): string {
   return token.replace(/^['"]|['"]$/gu, '');
 }
 
 function checkBash(command: string, extra?: Set<string>): WeakeningFinding[] {
   const out: WeakeningFinding[] = [];
-  const unquoted = stripQuoted(command);
+  const unquoted = withoutQuotedText(command);
 
   if (/\bgit\s+(?:-\S+\s+)*commit\b[^\n;&|]*(?:\s--no-verify\b|\s-[a-zA-Z]*n[a-zA-Z]*(?=\s|$))/u.test(unquoted)) {
     out.push({ kind: 'ci-check', target: 'bash', detail: 'git commit --no-verify' });
