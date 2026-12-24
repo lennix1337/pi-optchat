@@ -1,7 +1,6 @@
 /** A closed shell heredoc body together with the command segment that reads it. */
 export interface HeredocEntry {
   command: string;
-  headerLine: string;
   delimiter: string;
   stripTabs: boolean;
   body: string;
@@ -17,20 +16,12 @@ type QuoteState = '' | "'" | '"' | "$'";
 
 interface PendingHeredoc {
   command: string;
-  headerLine: string;
   delimiter: string;
   stripTabs: boolean;
   lineIndex: number;
   start: number;
   end: number;
   segmentDone: boolean;
-}
-
-interface InternalScan {
-  lines: string[];
-  consumedSpans: Map<number, { start: number; end: number }[]>;
-  consumedRanges: { start: number; end: number }[];
-  heredocs: HeredocEntry[];
 }
 
 const WORD_START_BEFORE = /[\s;|&()]/;
@@ -107,29 +98,18 @@ function stripConsumedSpans(line: string, spans: { start: number; end: number }[
   return out + line.slice(cursor);
 }
 
-function blankConsumedSpans(line: string, spans: { start: number; end: number }[]) {
-  if (!spans.length) return line;
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
-  let out = '';
-  let cursor = 0;
-  for (const span of sorted) {
-    out += line.slice(cursor, span.start) + ' '.repeat(span.end - span.start);
-    cursor = span.end;
-  }
-  return out + line.slice(cursor);
-}
-
-function blankLine(raw: string) {
-  return raw.endsWith('\r') ? `${' '.repeat(raw.length - 1)}\r` : ' '.repeat(raw.length);
-}
-
-function scanInternal(text: string): InternalScan {
+/**
+ * Scans shell text for `<<` and `<<-` heredocs outside single quotes, ANSI-C quotes, double quotes,
+ * backslash escapes, and `#` comments. Multiple heredocs on one line are consumed in order with strict
+ * delimiter matching (tab-only stripping for `<<-`). Unclosed or ambiguous heredocs fail closed by
+ * leaving remaining lines visible in `text`.
+ */
+export function scanShellHeredocs(text: string): ShellHeredocScan {
   const lines = text.split('\n');
+  const keptLines: string[] = [];
   const consumedSpans = new Map<number, { start: number; end: number }[]>();
-  const consumedRanges: { start: number; end: number }[] = [];
   const heredocs: HeredocEntry[] = [];
   let quote: QuoteState = '';
-  const substStack: { quote: QuoteState; parenDepth: number }[] = [];
   let segment = '';
   const pending: PendingHeredoc[] = [];
 
@@ -147,6 +127,8 @@ function scanInternal(text: string): InternalScan {
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const keptIndex = keptLines.length;
+    keptLines.push(raw);
     let lineContinued = false;
 
     for (let j = 0; j < line.length; j++) {
@@ -175,13 +157,6 @@ function scanInternal(text: string): InternalScan {
           }
           continue;
         }
-        if (c === '$' && line[j + 1] === '(') {
-          substStack.push({ quote, parenDepth: 0 });
-          quote = '';
-          segment += '$(';
-          j++;
-          continue;
-        }
         segment += c;
         if (c === '"') quote = '';
         continue;
@@ -207,22 +182,6 @@ function scanInternal(text: string): InternalScan {
         segment += c;
         continue;
       }
-      if (substStack.length > 0 && c === '(') {
-        substStack[substStack.length - 1].parenDepth++;
-        segment += c;
-        continue;
-      }
-      if (substStack.length > 0 && c === ')') {
-        const top = substStack[substStack.length - 1];
-        if (top.parenDepth > 0) {
-          top.parenDepth--;
-        } else {
-          substStack.pop();
-          quote = top.quote;
-        }
-        segment += c;
-        continue;
-      }
       if (c === '#' && isCommentStart(line, j)) break;
       if (c === '<' && line[j + 1] === '<') {
         if (line[j + 2] === '<') {
@@ -238,10 +197,9 @@ function scanInternal(text: string): InternalScan {
           segment += line.slice(j, parsed.end);
           pending.push({
             command: '',
-            headerLine: line,
             delimiter: parsed.delimiter,
             stripTabs: parsed.stripTabs,
-            lineIndex: i,
+            lineIndex: keptIndex,
             start: j,
             end: parsed.end,
             segmentDone: false,
@@ -296,7 +254,6 @@ function scanInternal(text: string): InternalScan {
       if (closeIndex < 0) break;
       heredocs.push({
         command: item.command,
-        headerLine: item.headerLine,
         delimiter: item.delimiter,
         stripTabs: item.stripTabs,
         body: lines.slice(cursor, closeIndex).join('\n'),
@@ -304,31 +261,14 @@ function scanInternal(text: string): InternalScan {
       const spans = consumedSpans.get(item.lineIndex) ?? [];
       spans.push({ start: item.start, end: item.end });
       consumedSpans.set(item.lineIndex, spans);
-      consumedRanges.push({ start: cursor, end: closeIndex });
       cursor = closeIndex + 1;
     }
     pending.length = 0;
     i = cursor - 1;
   }
 
-  return { lines, consumedSpans, consumedRanges, heredocs };
-}
-
-/**
- * Scans shell text for `<<` and `<<-` heredocs outside single quotes, ANSI-C quotes, double quotes,
- * backslash escapes, and `#` comments. Multiple heredocs on one line are consumed in order with strict
- * delimiter matching (tab-only stripping for `<<-`). Unclosed or ambiguous heredocs fail closed by
- * leaving remaining lines visible in `text`.
- */
-export function scanShellHeredocs(text: string): ShellHeredocScan {
-  const { lines, consumedSpans, consumedRanges, heredocs } = scanInternal(text);
-  const keptLines: string[] = [];
-  let rangeIndex = 0;
-  for (let i = 0; i < lines.length; i++) {
-    while (rangeIndex < consumedRanges.length && i > consumedRanges[rangeIndex].end) rangeIndex++;
-    if (rangeIndex < consumedRanges.length && i >= consumedRanges[rangeIndex].start) continue;
-    const spans = consumedSpans.get(i);
-    keptLines.push(spans ? stripConsumedSpans(lines[i], spans) : lines[i]);
+  for (const [lineIndex, spans] of consumedSpans) {
+    keptLines[lineIndex] = stripConsumedSpans(keptLines[lineIndex], spans);
   }
   return { text: keptLines.join('\n'), heredocs };
 }
@@ -336,24 +276,4 @@ export function scanShellHeredocs(text: string): ShellHeredocScan {
 /** Returns shell text with closed heredoc bodies removed while keeping unclosed or ambiguous lines visible. */
 export function stripHeredocBodies(text: string): string {
   return scanShellHeredocs(text).text;
-}
-
-/**
- * Returns shell text with consumed heredoc spans and body lines replaced by spaces while keeping
- * newlines and exact character offsets intact.
- */
-export function blankHeredocBodies(text: string): string {
-  const { lines, consumedSpans, consumedRanges } = scanInternal(text);
-  const out: string[] = [];
-  let rangeIndex = 0;
-  for (let i = 0; i < lines.length; i++) {
-    while (rangeIndex < consumedRanges.length && i > consumedRanges[rangeIndex].end) rangeIndex++;
-    if (rangeIndex < consumedRanges.length && i >= consumedRanges[rangeIndex].start) {
-      out.push(blankLine(lines[i]));
-      continue;
-    }
-    const spans = consumedSpans.get(i);
-    out.push(spans ? blankConsumedSpans(lines[i], spans) : lines[i]);
-  }
-  return out.join('\n');
 }

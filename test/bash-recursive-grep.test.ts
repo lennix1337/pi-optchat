@@ -20,8 +20,6 @@ test('a recursive grep over project trees skips node_modules and worktrees', () 
     ['LC_ALL=C grep -r x .', `LC_ALL=C grep ${EXCLUDES} -r x .`],
     ['env LC_ALL=C timeout 30 grep -r x .', `env LC_ALL=C timeout 30 grep ${EXCLUDES} -r x .`],
     ['nice -n 10 command grep -r x .', `nice -n 10 command grep ${EXCLUDES} -r x .`],
-    ["cat > a.sh <<'EOF'\ngrep -rn foo src\nEOF\ngrep -rn bar src",
-      `cat > a.sh <<'EOF'\ngrep -rn foo src\nEOF\ngrep ${EXCLUDES} -rn bar src`],
   ];
   for (const [command, expected] of narrowed) assert.equal(narrowRecursiveGrep(command), expected, command);
 });

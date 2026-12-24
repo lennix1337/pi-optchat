@@ -1,6 +1,5 @@
 import { homedir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
-import { scanShellHeredocs } from './shell-heredoc.ts';
 import type { Hooks, ToolUse } from './tool-use.ts';
 
 const PACKAGE_PATH = /[\\/]projetos[\\/](?!dotfiles[\\/]|dentai-mono[\\/])/u;
@@ -30,11 +29,12 @@ function writesPii(call: ToolUse, cwd: string): boolean {
   }
   if (call.name !== 'bash') return false;
   const command = String(call.arguments?.command ?? '');
-  for (const entry of scanShellHeredocs(command).heredocs) {
-    const destination = entry.headerLine.match(/(?:^|\s)>{1,2}\s*(['"]?)([^\s'";&|]+)\1/u)?.[2];
-    const cd = entry.headerLine.match(/(?:^|[;&])\s*cd\s+(['"]?)([^\s'";&|]+)\1\s*&&/u)?.[2];
+  const heredoc = /(?:^|\n)([^\n]*<<-?\s*(['"]?)([\w]+)\2[^\n]*)\n([\s\S]*?)\n\s*\3(?=\s|$)/gu;
+  for (const match of command.matchAll(heredoc)) {
+    const destination = match[1].match(/(?:^|\s)>{1,2}\s*(['"]?)([^\s'";&|]+)\1/u)?.[2];
+    const cd = match[1].match(/(?:^|[;&])\s*cd\s+(['"]?)([^\s'";&|]+)\1\s*&&/u)?.[2];
     const path = destination && packagePath(destination, cd ? resolve(cwd, cd) : cwd);
-    if (path && writesRealPhone({ name: 'write', arguments: { path, content: entry.body } })) return true;
+    if (path && writesRealPhone({ name: 'write', arguments: { path, content: match[4] } })) return true;
   }
   return false;
 }

@@ -1,5 +1,4 @@
 import type { Hooks, ToolUse } from './tool-use.ts';
-import { scanShellHeredocs } from './shell-heredoc.ts';
 import { withoutQuotedText } from './sleep-poll-guard.ts';
 
 /** Category of check weakening detected by the config-protect guard. */
@@ -351,24 +350,18 @@ function checkBash(command: string, extra?: Set<string>): WeakeningFinding[] {
     }
   }
 
-  const scanned = scanShellHeredocs(command);
-  const heredocTargets = new Set<string>();
-  for (const entry of scanned.heredocs) {
-    const target = entry.headerLine.match(/(?:>{1,2}|\btee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u)?.[1];
-    if (target) {
-      const unquotedTarget = unquoteToken(target);
-      heredocTargets.add(unquotedTarget);
-      out.push(...checkTextChange(unquotedTarget, '', entry.body, extra));
-    }
+  const heredocRe = /(?:^|\n)([^\n]*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n([\s\S]*?)\n\s*\3(?=\s|$)/gu;
+  for (const match of command.matchAll(heredocRe)) {
+    const target = match[1].match(/(?:>{1,2}|\btee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u)?.[1];
+    if (target) out.push(...checkTextChange(unquoteToken(target), '', match[4], extra));
   }
 
-  for (const line of scanned.text.split(/\r?\n|&&|\|\||;/u)) {
+  for (const line of command.split(/\r?\n|&&|\|\||;/u)) {
+    if (/<<-?\s*['"]?\w+['"]?/u.test(line)) continue;
     const redir = line.match(/^(.*?)(?:>{1,2}|\|\s*tee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u);
     if (redir) {
       const target = unquoteToken(redir[2]);
-      if (!(heredocTargets.has(target) && /^\s*cat(?:\s+-\S*)*\s*$/u.test(redir[1]))) {
-        out.push(...checkTextChange(target, '', redir[1], extra));
-      }
+      out.push(...checkTextChange(target, '', redir[1], extra));
     }
     const sed = line.match(/\bsed\s+(?:-[a-zA-Z]*i[a-zA-Z]*(?:\s+['"][^'"]*['"])?\s+)([\s\S]+)$/u);
     if (sed) {

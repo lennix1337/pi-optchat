@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { blankHeredocBodies } from './shell-heredoc.ts';
 
 
 
@@ -11,6 +10,8 @@ const EXCLUDES = SKIPPED_DIRS.map(dir => `--exclude-dir=${dir}`).join(' ');
 const NAMES_SKIPPED_DIR = new RegExp(`(?:^|[\\\\/])(?:${SKIPPED_DIRS.map(dir => dir.replace('.', '\\.')).join('|')})(?:[\\\\/]|$)`);
 const RECURSIVE = /^(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive|--dereference-recursive)$/;
 export const NOTE = `Note: grep -r skipped ${SKIPPED_DIRS.join(', ')}; name one of them in the path or pass your own --exclude-dir to search it.`;
+
+const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|$)/g;
 
 interface Word { text: string; start: number }
 
@@ -60,7 +61,8 @@ function grepCommands(command: string): number[] {
 
 /** The command with node_modules and worktrees excluded from each recursive grep that does not ask for them, or undefined. */
 export function narrowRecursiveGrep(command: string): string | undefined {
-  const scan = blankHeredocBodies(command);
+
+  const scan = command.replace(HEREDOC, match => match.replace(/[^\n]/g, ' '));
   const inserts: number[] = [];
   for (const start of grepCommands(scan)) {
     const args = commandWords(scan, start + 4);

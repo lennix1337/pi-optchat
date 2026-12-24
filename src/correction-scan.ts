@@ -7,7 +7,6 @@ import { weakensTest } from './weaken-test-guard.ts';
 import { writesRealPhone } from './package-pii-guard.ts';
 import { runsSuite } from './suite-once-guard.ts';
 import { sleepsToWait, withoutQuotedText } from './sleep-poll-guard.ts';
-import { scanShellHeredocs } from './shell-heredoc.ts';
 import { memoryShapedReply, nothingNewReply, parkedOnLimit, reasksPending } from './wake-noise.ts';
 import { inWake, kindOf } from './message-kind.ts';
 
@@ -149,10 +148,11 @@ const shippedText = (call: Content): string => {
   return call.name === 'bash' ? ghPrBodies(command).join('\n') : '';
 };
 
+const HEREDOC = /<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\1\b/gu;
 const SHELL_TOKEN = /&&|\|\||[;|\n]|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|[^\s;&|"'])+/gu;
 const unquote = (token: string): string => token.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/gu, (_, double, single) => double ?? single);
 function ghPrBodies(command: string): string[] {
-  const heredocs = scanShellHeredocs(command).heredocs.map(h => h.body);
+  const heredocs = [...command.matchAll(HEREDOC)].map(m => m[2]);
   const bodies: string[] = [];
   for (const start of command.matchAll(/\bgh\s+pr\s+(?:create|edit)\b/gu)) {
     const tokens = command.slice(start.index).match(SHELL_TOKEN) ?? [];
