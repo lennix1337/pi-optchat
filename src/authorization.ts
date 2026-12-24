@@ -6,6 +6,7 @@ import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
 import { databaseDestructive, externalEffectsOf, productionWriteHost, scriptCommands, runsDeploy, segments, planSpawn, paidDelegationCode } from './effect-classifier.ts';
 import { browserConsentEffect } from './external-effects.ts';
 import { record } from './record.ts';
+import { stripHeredocBodies } from './shell-heredoc.ts';
 
 interface Invocation { session: string; cwd: string; tool: string; input: unknown }
 interface Refusal { block: true; reason: string; token?: string }
@@ -140,8 +141,6 @@ function codemodeWritesContract(code: string, target: Target) {
 }
 
 
-const withoutHeredocBodies = (command: string) =>
-  command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, match => match.slice(0, match.indexOf('\n')));
 const redirect = /\d*>>?\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g;
 
 function loopVariablesResolved(text: string) {
@@ -173,7 +172,7 @@ const copyCommand = /^(?:cp|Copy-Item|cpi)\s/i;
 
 
 function shellWritesContract(command: string, target: Target, cwd?: string) {
-  const raw = loopVariablesResolved(withoutHeredocBodies(command).replace(/\d*>&\d/g, ''));
+  const raw = loopVariablesResolved(stripHeredocBodies(command).replace(/\d*>&\d/g, ''));
   if (!namesContract(raw)) return false;
   const text = substitutionsResolved(raw, target);
   if (text === undefined || /(?<!\\)`|\$\(/.test(text)) return true;

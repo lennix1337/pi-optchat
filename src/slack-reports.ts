@@ -23,7 +23,6 @@ import { loadEconomy } from './quota-load.ts';
 import { accountLines, weeklyLines } from './quota-format.ts';
 import { createSessionTally } from './machine-turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
-import { nightShiftDigest, readNightShiftLog, type NightShiftConfig } from './night-shift.ts';
 
 /**
  * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
@@ -212,13 +211,13 @@ const defaultRequest: Request = (owner, path, body, timeoutMs = 20_000) => assis
 const DAILY = 'slack-daily.json';
 export const localDate = (at: number) => new Date(at).toLocaleDateString('sv-SE');
 
-export type SummaryInputs = { nightShift?: string[]; day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
+export type SummaryInputs = { day: DayEntry[]; waiting: string[]; prs: PrSeen[]; briefing?: Briefing; approvals: number; autonomyProposals?: string[]; commitments?: { waiting: string[]; attention: string[] }; health?: string[]; pc?: string[]; quota?: string[]; accounts?: string[]; risks?: string[]; fixes?: string[]; github?: Activity; cost?: string; weekly?: string[]; opusMachineShare?: string; wakeWithoutDelivery?: string; interventionScoreboard?: string };
 /**
  * The full morning summary, which the agent opens when he wants more than the brief, most actionable first: what needs him today, a short plan, what closed in the last day, what
  * the harness did and noticed, then state (production, PC, quotas, PRs, agenda) and its cost. A source that failed
  * is named at the end.
  */
-export function composeSummary({ day, waiting, prs, briefing, approvals, autonomyProposals, commitments, health, pc, quota, accounts, risks, fixes, github, cost, weekly, nightShift, opusMachineShare, wakeWithoutDelivery, interventionScoreboard }: SummaryInputs): string {
+export function composeSummary({ day, waiting, prs, briefing, approvals, autonomyProposals, commitments, health, pc, quota, accounts, risks, fixes, github, cost, weekly, opusMachineShare, wakeWithoutDelivery, interventionScoreboard }: SummaryInputs): string {
   const lines = ['☀️ *Bom dia! Resumo das últimas 24h*'];
   const act = github ? activityLines(github) : { needs: [], closed: [] };
   const wait = [...(approvals ? [`${approvals} aprovação(ões) pendente(s) no terminal/Slack`] : []), ...waiting.map(t => `Pergunta minha: ${one(t, 140)}`),
@@ -228,7 +227,6 @@ export function composeSummary({ day, waiting, prs, briefing, approvals, autonom
   const plan = [...wait.slice(0, 3), ...(risks ?? []).slice(0, Math.max(0, 3 - wait.length))];
   if (plan.length) lines.push('', '*Plano do dia*', ...plan.map((p, i) => `${i + 1}. ${one(p.replace(/<([^|>]+)\|([^>]+)>/g, '$2'), 160)}`));
   if (act.closed.length) lines.push('', '*Fechado nas últimas 24h*', ...act.closed);
-  if (nightShift?.length) lines.push('', '*Turno da madrugada*', ...nightShift);
   if (fixes?.length) lines.push('', '*Resolvi sozinho*', ...fixes.slice(-8).map(f => `• ${one(f, 200)}`));
   const byChannel = new Map<string, string[]>();
   for (const e of latestPerLink(day)) if (e.channel) byChannel.set(e.channel, [...byChannel.get(e.channel) ?? [], e.line]);
@@ -276,15 +274,13 @@ function scanInterventions(): Promise<string> {
 export class DailySummary {
   private scanning = false;
   constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly prs: PrWatch,
-    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; nightShift?: () => NightShiftConfig | undefined; brief?: () => BriefSource | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
+    private readonly approvals: () => number, private readonly options: { at?: string; until?: number; now?: () => number; request?: Request; quotaFile?: string; gh?: Gh; sessionsDir?: string; interventionScoreboard?: () => Promise<string>; brief?: () => BriefSource | undefined; canPost?: (owner: ReportOwner) => boolean } = {}) {}
 
-  /** Posts the brief and then writes the full summary, once a day, the first check after `at` (07:00, or nightShift.digestAt when enabled) and before `until` (noon): a late start skips the day. */
+  /** Posts the brief and then writes the full summary, once a day, the first check after `at` (07:00) and before `until` (noon): a late start skips the day. */
   async maybePost(): Promise<boolean> {
     const owner = this.owner();
     const now = (this.options.now ?? Date.now)();
-    const ns = this.options.nightShift?.();
-    const at = this.options.at ?? (ns?.enabled ? ns.digestAt : '07:00');
-    const [hh, mm] = at.split(':').map(Number);
+    const [hh, mm] = (this.options.at ?? '07:00').split(':').map(Number);
     const local = new Date(now);
     const minutes = local.getHours() * 60 + local.getMinutes();
     const canPost = this.options.canPost ?? ((o: ReportOwner) => existsSync(join(o.dir, 'assistant.json')));
@@ -306,7 +302,7 @@ export class DailySummary {
       const github = await githubInputs(this.options.gh ?? defaultGh, now);
       const interventionScoreboard = await (this.options.interventionScoreboard ?? scanInterventions)();
       const shares = await sessionShares(this.options.sessionsDir ?? join(homedir(), '.pi', 'agent', 'sessions'), now);
-      const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir), ns), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
+      const full = composeSummary({ interventionScoreboard, ...remote, ...withQuota(localInputs(owner.dir, now, this.prs.open(owner.dir)), owner.dir, now, this.options.quotaFile ?? QUOTA_FILE),
         approvals: this.approvals(), github, cost: harnessCost(owner.dir, now), ...shares, ...quotaSection(owner.dir, now, this.options.quotaFile ?? QUOTA_FILE) });
       atomicWrite(record, `${read}\nThe full summary, which he did not get:\n\n${full}\n`);
       return true;
@@ -390,15 +386,14 @@ async function assistantInputs(owner: ReportOwner, today: string, request: Reque
  * What this profile recorded on disk (the day's reports, commitments, production health, PRs) and the forecast drawn
  * from it. A new sense adds its section here.
  */
-export function localInputs(dir: string, now: number, prs: PrSeen[], nightShift?: NightShiftConfig): Omit<SummaryInputs, 'briefing' | 'waiting' | 'approvals'> {
+export function localInputs(dir: string, now: number, prs: PrSeen[]): Omit<SummaryInputs, 'briefing' | 'waiting' | 'approvals'> {
   let items: Commitment[] = [];
   let commitments: SummaryInputs['commitments'];
   try { items = readCommitments(dir); commitments = summaryLines(items, now); } catch { commitments = undefined; }
   const health = readHealth(dir), pc = readHealth(dir, PC_FILE);
   const risks = forecast({ commitments: items, prs: prs.map(outlook), health, pc, now });
   const autonomyProposals = ladderProposalLines(dir, now);
-  const nightShiftLines = nightShift?.enabled ? nightShiftDigest(readNightShiftLog(dir), nightShift, now) : [];
-  return { ...(nightShiftLines.length ? { nightShift: nightShiftLines } : {}), day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health, now), pc: healthLines(pc, now), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
+  return { day: readDay(dir, now - 86_400_000), prs, commitments, health: healthLines(health, now), pc: healthLines(pc, now), risks, fixes: fixLines(readFixes(dir), now), ...(autonomyProposals.length ? { autonomyProposals } : {}) };
 }
 
 
@@ -437,10 +432,10 @@ export class BackgroundFailures {
 }
 
 /** Timers for the PR watch (every 3 min) and the morning summary (checked every minute), per session. */
-export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, nightShift?: () => NightShiftConfig | undefined, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
+export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
   const prs = new PrWatch(owner, post);
   let registry: ModelRegistry | undefined;
-  const daily = new DailySummary(owner, post, prs, approvals, { nightShift, brief: () => registry && brief?.(registry) });
+  const daily = new DailySummary(owner, post, prs, approvals, { brief: () => registry && brief?.(registry) });
   const weekly = new WeeklyScoreboard(owner, post);
   let timers: ReturnType<typeof setInterval>[] = [];
   const failures = new BackgroundFailures(() => owner()?.dir);

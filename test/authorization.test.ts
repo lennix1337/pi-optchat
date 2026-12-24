@@ -455,3 +455,36 @@ test('an edit of the contract file is summarised by its file and line change, no
   assert.match(pending.summary, /^edit autonomy\.json \(\+3 -2\) \(in repo\)$/);
   assert.ok(pending.detail.includes('"oldText"'), 'the whole invocation is still shown verbatim');
 });
+
+test('quoted, commented, here-string and unclosed <<EOF tokens cannot hide autonomy.json writes or risky effects', async () => {
+  const contractBypassCmd = 'echo "<<EOF"\necho "marker-written" > autonomy.json\ntrue <<\'EOF\'\nEOF';
+  for (const command of [
+    contractBypassCmd,
+    'echo \'<<EOF\'\necho "marker-written" > autonomy.json\nEOF',
+    '# <<EOF\necho "marker-written" > autonomy.json\nEOF',
+    'cat <<<EOF\necho "marker-written" > autonomy.json\nEOF',
+    'cat <<EOF\necho "marker-written" > autonomy.json',
+    'cat <<-EOF\necho "marker-written" > autonomy.json\n  EOF',
+    'cat <<EOF\nsafe\nEOF\necho "marker-written" > autonomy.json\nEOF',
+  ]) assert.equal(touchesContract({ tool: 'bash', input: { command } }), true, command);
+
+  for (const command of [
+    "cat <<'EOF'\nautonomy.json\nEOF",
+    'cat <<-EOF\n\tautonomy.json\n\tEOF',
+  ]) assert.equal(touchesContract({ tool: 'bash', input: { command } }), false, command);
+
+  const ctx = { cwd: '/repo', sessionManager: { getSessionId: () => 'owner' }, ui: { notify() {}, setWidget() {} } };
+  const riskHooks = new Map<string, (...args: any[]) => any>();
+  registerEffectApprovals({ on(name: string, fn: (...args: any[]) => any) { riskHooks.set(name, fn); } } as unknown as ExtensionAPI, { enabled: true, mode: 'risk', bell: () => {} });
+  const riskDispatch = (toolName: string, input: unknown) => riskHooks.get('tool_call')!({ toolName, toolCallId: 'c', input }, ctx);
+
+  assert.equal((await riskDispatch('bash', { command: contractBypassCmd }))?.block, true);
+  assert.equal((await riskDispatch('bash', { command: "echo '<<EOF'\ndropdb mydb" }))?.block, true);
+
+  const wakeHooks = new Map<string, (...args: any[]) => any>();
+  registerEffectApprovals({ on(name: string, fn: (...args: any[]) => any) { wakeHooks.set(name, fn); } } as unknown as ExtensionAPI, { enabled: false, unattendedWake: () => true });
+  const wakeDispatch = (toolName: string, input: unknown) => wakeHooks.get('tool_call')!({ toolName, toolCallId: 'w', input }, ctx);
+
+  assert.equal((await wakeDispatch('bash', { command: 'echo "<<EOF"\nwrangler deploy' }))?.block, true);
+  assert.equal((await wakeDispatch('bash', { command: '# <<EOF\nwrangler deploy' }))?.block, true);
+});

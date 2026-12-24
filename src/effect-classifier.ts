@@ -1,5 +1,6 @@
 import { record } from './cache.ts';
 import { browserConsentEffect, browserScriptEffects, commandExternalEffects, pageScriptEffects, scriptFileEffects, unquote } from './external-effects.ts';
+import { scanShellHeredocs, stripHeredocBodies } from './shell-heredoc.ts';
 export { unquote };
 
 /** High-impact effects the autonomy contract decides on. */
@@ -79,8 +80,8 @@ function words(text: string) {
  */
 export function segments(text: string, cwd: string, keepCase = false) {
   const out: { command: string; dir: string }[] = [];
-  let dir = normalPath(cwd, undefined, keepCase), current = '', quote = '', heredoc: string | undefined;
-  const lines = text.split('\n');
+  let dir = normalPath(cwd, undefined, keepCase), current = '', quote: '' | "'" | '"' | "$'" = '';
+  const lines = stripHeredocBodies(text).split('\n');
   const flush = () => {
     const command = current.trim();
     current = '';
@@ -88,18 +89,21 @@ export function segments(text: string, cwd: string, keepCase = false) {
     const move = /^(?:cd|pushd|Set-Location)\s+("[^"]+"|'[^']+'|\S+)$/i.exec(command)?.[1];
     if (move) dir = normalPath(move, dir, keepCase); else out.push({ command, dir });
   };
-  for (const line of lines) {
-    if (heredoc !== undefined && !quote) { if (line.trim() === heredoc) heredoc = undefined; continue; }
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
-      if (quote) { if (c === '\\' && quote === '"') { current += c + (line[++i] ?? ''); continue; } if (c === quote) quote = ''; current += c; continue; }
+      if (quote === "'") { if (c === "'") quote = ''; current += c; continue; }
+      if (quote === "$'") { if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; } if (c === "'") quote = ''; current += c; continue; }
+      if (quote === '"') { if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; } if (c === '"') quote = ''; current += c; continue; }
+      if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; }
+      if (c === '$' && line[i + 1] === "'") { quote = "$'"; current += "$'"; i++; continue; }
       if (c === '"' || c === "'") { quote = c; current += c; continue; }
+      if (c === '#' && (i === 0 || /[\s;|&()]/.test(line[i - 1]))) break;
       if (c === ';' || c === '|' || c === '&') { flush(); if (line[i + 1] === c) i++; continue; }
       current += c;
     }
     if (quote) { current += '\n'; continue; }
-
-    heredoc = /<<-?\s*['"]?(\w+)['"]?/.exec(line)?.[1] ?? heredoc;
     flush();
   }
   flush();
@@ -172,7 +176,8 @@ const commandName = (command: string) => unquote(commandWords(command)[0] ?? '')
  * of the command that reads it. Not a sandbox: obfuscated commands pass.
  */
 export function databaseDestructive(text: string) {
-  const bodies = [...text.matchAll(/^([^\n]*)<<-?\s*(['"]?)(\w+)\2[^\n]*\n([\s\S]*?)\n\s*\3\s*$/gm)].filter(([, head]) => !textCommand.test(commandName(head))).map(match => match[4]);
+  const { heredocs } = scanShellHeredocs(text);
+  const bodies = heredocs.filter(({ command }) => !textCommand.test(commandName(command))).map(({ body }) => body);
   const code = segments(text, '.').map(({ command }) => command).filter(command => !textCommand.test(commandName(command)));
   return [...code, ...bodies].some(part => destructiveCommand.test(part) || destructiveSql.test(part) || deleteWithoutWhere(part));
 }

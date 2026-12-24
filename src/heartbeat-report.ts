@@ -2,15 +2,11 @@ import { acceptedPr } from './accepted-pr.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { readHeartbeat, type WakeRecord, type WakeSummary } from './heartbeat.ts';
 import { memoryShapedReply } from './wake-noise.ts';
+import { blocks, clock, parseGitCommits, textOf, type WakeMessage } from './wake-report-helpers.ts';
 
 export { memoryShapedReply };
 
 
-interface TurnMessage { role: string; content?: unknown; toolCallId?: string; isError?: boolean; stopReason?: string; errorMessage?: string }
-interface Block { type?: string; text?: string; id?: string; name?: string; arguments?: { command?: unknown; action?: unknown } }
-
-const blocks = (content: unknown): Block[] => Array.isArray(content) ? content.filter((b): b is Block => !!b && typeof b === 'object') : [];
-const textOf = (content: unknown) => typeof content === 'string' ? content : blocks(content).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n');
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 
@@ -22,7 +18,7 @@ const MAX_COMMITS = 20;
 
 function gitLines(output: string): string[] {
   const found: string[] = [];
-  for (const m of output.matchAll(/^\[(.+?) ([0-9a-f]{7,40})\]/gm)) found.push(`commit ${m[2]} ${m[1].replace(/ \(root-commit\)$/, '')}`);
+  for (const { branch, sha } of parseGitCommits(output)) found.push(`commit ${sha} ${branch}`);
   for (const m of output.matchAll(/^[ +]\s*([0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40})\s+(\S+)\s+->/gm)) found.push(`push ${m[1]} ${m[2]}`);
   for (const m of output.matchAll(/^ \* \[new (?:branch|tag)\]\s+(\S+)\s+->/gm)) found.push(`push new ${m[1]}`);
   for (const m of output.matchAll(/^url: "(https:\/\/github\.com\/[^"\s]+\/pull\/\d+)"/gm)) found.push(`pr ${m[1]}`);
@@ -30,7 +26,7 @@ function gitLines(output: string): string[] {
 }
 
 /** The last reply, the number of tool calls and what one turn delivered: the commits and pushes of its successful bash/powershell git commands, and the PR each `crew` accept opened. */
-export function summarizeTurn(messages: TurnMessage[]): WakeSummary {
+export function summarizeTurn(messages: WakeMessage[]): WakeSummary {
   let tools = 0, deliveries = 0;
   const gitCalls = new Map<string, string>(), accepts = new Set<string>(), commits: string[] = [];
   const log = (line: string) => { if (!commits.includes(line) && commits.length < MAX_COMMITS) commits.push(line); };
@@ -109,7 +105,6 @@ export function silentWake(summary: WakeSummary): boolean {
 export interface ReportContext { now: number; cap: number; minutes: number; wakes?: number[]; proposals?: string[] }
 
 const DAY = 24 * 60 * 60_000, SHOWN_REPLY = 100;
-const clock = (at: number) => { const d = new Date(at); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
