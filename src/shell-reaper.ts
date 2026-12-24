@@ -66,11 +66,18 @@ async function msysProcesses(shell: string): Promise<MsysProcess[]> {
 
 const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
 
-/** Kills the shell started as `root` with every process it left, then resolves. Both snapshots come before any kill, while the tree is whole. */
+/**
+ * Kills the shell started as `root` with every process it left, then resolves. Both snapshots come before any kill, while the
+ * tree is whole. A stage forked between them and the kill is in neither, but keeps the shell's process group: a second look kills it.
+ */
 export async function reapShellTree(root: number, shell: string): Promise<void> {
-  const [parents, msys] = await Promise.all([windowsParents(), msysProcesses(shell)]);
-  const pids = [...ownedWindowsPids(root, parents, msys)];
-  await run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
+  const parents = await windowsParents(), msys = await msysProcesses(shell);
+  const kill = (pids: number[]) => run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
+  const owned = ownedWindowsPids(root, parents, msys);
+  await kill([...owned]);
+  const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
+  const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
+  if (late.length) await kill(late);
 }
 
 const EXIT_STDIO_GRACE_MS = 100;
