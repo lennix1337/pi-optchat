@@ -8,7 +8,7 @@ import { processInfo } from '../src/ops/service.ts';
 import { privateDir } from './vault-support.ts';
 import { PROFILE, alive, api, createTaskBody, freePort, killRecordedService, runScript, serviceHome, writeConfig } from './ops-support.ts';
 
-const assistant = fileURLToPath(new URL('../', import.meta.url));
+const repository = fileURLToPath(new URL('../../', import.meta.url));
 
 test('stop drains the service: admission closes, the database closes, no forced kill', { timeout: 60_000 }, () => privateDir('ops-drain-', async root => {
   const svc = serviceHome(root, await freePort());
@@ -76,14 +76,14 @@ test('a drained server exits even when a closed connection still waits for its p
 
 
 function version(root: string, name: string, edits: [string, string, string][] = []): string {
-  const dir = join(root, name);
-  for (const part of ['src', 'scripts', 'package.json']) cpSync(join(assistant, part), join(dir, part), { recursive: true });
+  const dir = join(root, name), assistant = join(dir, 'assistant');
+  for (const part of ['package.json', 'src', 'assistant/package.json', 'assistant/src', 'assistant/scripts']) cpSync(join(repository, part), join(dir, part), { recursive: true });
   for (const [file, before, after] of edits) {
-    const path = join(dir, file), source = readFileSync(path, 'utf8');
+    const path = join(assistant, file), source = readFileSync(path, 'utf8');
     assert.equal(source.split(before).length, 2, `${file}: unique anchor`);
     writeFileSync(path, source.replace(before, after));
   }
-  return join(dir, 'scripts');
+  return join(assistant, 'scripts');
 }
 
 test('safe update: drain, back up, migrate, health-check, then roll back to the compatible version and database', { skip: process.platform !== 'win32' && 'backups need the Windows DPAPI protector', timeout: 180_000 }, () => privateDir('ops-update-', async root => {
