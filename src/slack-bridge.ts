@@ -17,7 +17,7 @@ import { revisorText, revisorWords, shippedPr } from './revisor-notice.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
-import { areaOfRepo, areaOfWork, areasOf, delivers, faceOf, toolCalls, type Area, type Face } from './projects.ts';
+import { areaOfRepo, areaOfWork, areasOf, CrewFaceCache, delivers, faceOf, toolCalls, type Area, type Face } from './projects.ts';
 import type { JobTalk, RunInfo } from './runs.ts';
 import { awayRecap } from './away-recap.ts';
 import { readDay, recordRun } from './home-day.ts';
@@ -126,7 +126,7 @@ const author = ({ user, username }: { user?: unknown; username?: unknown }) => t
 
 const CARD_STEP_MS = 20_000;
 const PR_NEWS_MS = 14 * 86_400_000;
-const LIVE_MS = 2_000, SAID_CHARS = 1_500;
+const LIVE_MS = 2_000, SAID_CHARS = 1_500, CREW_FACE_TTL_MS = 15_000;
 const HOME_AT_LEAST_EVERY_MS = 3 * 60_000;
 
 const HOME_SETTING_VALUE = /^[\w./:-]{1,80}$/;
@@ -349,7 +349,10 @@ export class SlackBridge {
     remoteLogin?: RemoteLoginManager };
   /** The current run: since when, from where, what was asked, its latest step in plain words and how many. */
   private work: { since: number; origin: string; about: string; plain?: string; steps: number; shown: number; trail?: LiveStep[]; asked?: number } | undefined;
-  private readonly live = new LiveFile();
+  private readonly live = new LiveFile({
+    onError: error => this.homeWarn(`Panel file not written: ${error instanceof Error ? error.message : String(error)}`),
+  });
+  private readonly crewFaces = new CrewFaceCache(CREW_FACE_TTL_MS, () => this.options.now());
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private numbers: Pick<LiveScreen, 'card' | 'caption' | 'down'> = {};
   private workTimer: ReturnType<typeof setTimeout> | undefined;
@@ -374,7 +377,11 @@ export class SlackBridge {
     this.homeDisabledDir = undefined;
     this.startedAt = this.options.now(); this.recoverAt = this.startedAt + RECOVER_AFTER_MS;
     this.retryMs = CARD_RETRY_MS; this.carriedOn = false;
-    if (this.options.agents) this.liveTimer = setInterval(() => this.writeLive(), LIVE_MS).unref();
+    if (this.options.agents) {
+      const owner = this.owner();
+      if (owner && !owner.bot) void this.crewFaces.refresh(join(owner.dir, 'crew'));
+      this.liveTimer = setInterval(() => this.writeLive(), LIVE_MS).unref();
+    }
     this.cycle(++this.generation);
   }
   private cycle(generation: number): void {
@@ -401,6 +408,8 @@ export class SlackBridge {
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
     clearInterval(this.liveTimer); this.liveTimer = undefined;
+    this.live.stop();
+    this.crewFaces.clear();
   }
 
   /** What the operator's panel shows; a disk that refuses it costs only the panel. */
@@ -411,10 +420,14 @@ export class SlackBridge {
     try {
       this.live.write(owner.dir, this.options.now(), {
         ...work && this.running ? { run: { since: work.since, about: scrubSecrets(work.about), origin: work.origin, ...work.about && work.asked ? { asked: work.asked } : {}, steps: work.trail ?? [] } } : {},
-        agents: this.options.agents!().map(({ info, tool }) => ({ id: info.id, since: info.started, ...this.placeOf(owner, info).face, model: info.model.split('/').at(-1)!, task: clipWords(scrubSecrets(info.task).replace(/\s+/g, ' '), 200), ...tool ? { step: plainStep(tool.name, tool.args) } : {} })),
+        agents: this.options.agents!().map(({ info, tool }) => ({ id: info.id, since: info.started, ...this.liveFaceOf(owner, info), model: info.model.split('/').at(-1)!, task: clipWords(scrubSecrets(info.task).replace(/\s+/g, ' '), 200), ...tool ? { step: plainStep(tool.name, tool.args) } : {} })),
         ...this.numbers,
       });
     } catch (error) { this.homeWarn(`Panel file not written: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  private liveFaceOf(owner: SlackOwner, { project = HELPER }: RunInfo): Face {
+    const face = this.crewFaces.face(join(owner.dir, 'crew'), project);
+    return face ?? { name: project === HELPER ? HELPER_NAME : project };
   }
   /** The current run answers only machine notices on a Pi nobody watches: its final text goes to no one. */
   get unread(): boolean { return this.machineOnly === true && !this.answering && !this.waking && !!this.options.everyAnswer?.(); }
