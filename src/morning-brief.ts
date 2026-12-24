@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { readCommitments, summaryLines, waitingItems, type Commitment, type WaitingItem } from './commitments.ts';
+import { boardWaiting, readCommitments, summaryLines, type Commitment, type WaitingItem } from './commitments.ts';
 import { reasoningFor, resolveModel, type ModelChoice } from './compactor.ts';
 import { brasiliaTime } from './heartbeat.ts';
 import { brasiliaDayTime } from './quota-hold.ts';
@@ -37,7 +37,9 @@ export interface BriefFacts {
   done: number;
   stuck: number;
   approvals: number;
-  /** The most urgent thing that waits on him, only while it is recent. */
+  /** How many things wait on him, the decision included. */
+  waiting: number;
+  /** The one thing he is asked: what is due before the next brief, else what stops the mission, in its order, else what one tap answers. Older than two days, only what stops the mission. */
   decision?: WaitingItem;
   /** Red lines of production, this PC and the quotas; empty when all is well. */
   broken: string[];
@@ -65,17 +67,27 @@ function storyOf(chat: Chat, now: number): BriefFacts['story'] {
   return story.reverse().filter(said => said.his || (left -= said.text.length) >= 0).reverse();
 }
 
+function mostUrgent(items: readonly Commitment[], blocked: readonly string[], dir: string, now: number): WaitingItem | undefined {
+  const due = new Set(items.filter(item => item.due && Date.parse(item.due) - now < DAY_MS).map(item => item.id));
+  const rank = ({ id, choices }: { id: string; choices?: string[] }) => {
+    const task = blocked.findIndex(text => text.includes(id));
+    return due.has(id) ? -1 : task >= 0 ? task : blocked.length + (choices ? 0 : 1);
+  };
+  return stillWaiting(boardWaiting(items, now), readWatch(dir)).sort((a, b) => rank(a) - rank(b))[0];
+}
+
 /** Everything the brief may say, read at once from the mission, the chat and the profile's records. */
 export async function briefFacts(dir: string, now: number, chat: Chat = { root: [], isHidden: () => false }, approvals = 0): Promise<BriefFacts> {
   const mission = readMission(dir, now), numbers = mission?.numbers && await readNumbers(mission.numbers);
   const story = storyOf(chat, now), since = story.findLast(said => said.his)?.at;
   let items: Commitment[] = [];
   try { items = readCommitments(dir); } catch {   }
-  const decision = stillWaiting(waitingItems(items.filter(item => now - Date.parse(item.createdAt) < 2 * DAY_MS), now), readWatch(dir))[0];
+  const blocked = mission?.blocked ?? [], asked = items.filter(({ id, createdAt }) => now - Date.parse(createdAt) < 2 * DAY_MS || blocked.some(text => text.includes(id)));
+  const decision = mostUrgent(asked, blocked, dir, now);
   const red = (file?: string) => healthLines(readHealth(dir, file), now).filter(line => line.startsWith('🔴'));
   return { now, ...numbers ? { numbers } : {}, story, ...since === undefined ? {} : { since }, results: mission?.results.slice(-6) ?? [], approvals,
     done: items.filter(item => item.status === 'done' && Date.parse(item.updatedAt) >= (since ?? now - DAY_MS)).length, stuck: summaryLines(items, now).attention.length,
-    ...decision ? { decision } : {},
+    waiting: stillWaiting(boardWaiting(items, now), readWatch(dir)).length, ...decision ? { decision } : {},
     broken: [...red(), ...red(PC_FILE), ...red(QUOTA_HEALTH_FILE).filter(line => line.includes('esgotadas'))] };
 }
 
@@ -114,10 +126,14 @@ function factsText(facts: BriefFacts): string {
 }
 
 const GREETING = '☀️ Bom dia. ';
+function othersLine({ waiting, decision }: BriefFacts): string {
+  const others = waiting - (decision ? 1 : 0);
+  return others < 1 ? '' : `\n\n${decision ? others === 1 ? 'Outra decisão espera' : `Outras ${others} decisões esperam` : others === 1 ? 'Uma decisão espera' : `${others} decisões esperam`} por você em Pendências.`;
+}
 
 /** The brief without a model: the money, counts and what is broken. The notes behind the counts are internal, so it points at `resumo`. */
-export function composeBrief({ numbers, since, done, stuck, approvals, decision, broken }: BriefFacts): string {
-  const lines = numbers?.split('\n').map(line => line.trim()).filter(Boolean) ?? [], money = lines.findIndex(line => line.includes('R$')), waiting = approvals + (decision ? 1 : 0);
+export function composeBrief({ numbers, since, done, stuck, approvals, waiting: decisions, broken }: BriefFacts): string {
+  const lines = numbers?.split('\n').map(line => line.trim()).filter(Boolean) ?? [], money = lines.findIndex(line => line.includes('R$')), waiting = approvals + decisions;
   const head = !numbers ? '' : money < 0 ? '*Não consegui ler as vendas agora.*' : [`*${clip(lines[money]!.replaceAll('*', ''), 300)}*`, ...lines.slice(0, money).map(line => clip(line, 200))].join(' ');
   const counts = [...done ? [`${done} pedido${done === 1 ? '' : 's'} fechado${done === 1 ? '' : 's'}`] : [], ...stuck ? [`${stuck} parado${stuck === 1 ? '' : 's'}`] : [], ...waiting ? [`${waiting} esperando você`] : []];
   return [head ? `${GREETING}${head}` : GREETING.trimEnd(), ...counts.length ? [`• ${since === undefined ? 'Nas últimas 24 horas' : `Desde a sua última mensagem, às ${brasiliaTime(since)}`}: ${counts.join(' · ')}`] : [],
@@ -132,7 +148,7 @@ const invented = (text: string, source: string) => [...new Set(CHECKED.flatMap(k
 /** Why a text of the model cannot go out, or undefined when it can. Its numbers must be in the facts, cents aside: an amount as an amount, a count of sales as a count of sales. */
 export function briefProblem(text: string, facts: BriefFacts): string | undefined {
   if (!text.trim()) return 'it is empty';
-  const wrong = invented(text, factsText(facts)), length = GREETING.length + text.length, asks = (text.match(/\?/g) ?? []).length;
+  const wrong = invented(text, factsText(facts)), length = GREETING.length + text.length + othersLine(facts).length, asks = (text.match(/\?/g) ?? []).length;
   if (length > BRIEF_MAX) return `it has ${length} characters and the limit is ${BRIEF_MAX}`;
   if (/#\d{5,}/.test(text)) return 'it shows an internal id';
   if (wrong.length) return `these numbers are not in the input: ${wrong.join(', ')}`;
@@ -153,7 +169,7 @@ export async function writeBrief(facts: BriefFacts, ask: AskBrief | undefined, t
     const signal = AbortSignal.timeout(timeoutMs), late = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     try {
       const text = await Promise.race([ask(content, signal), late]), problem = briefProblem(text, facts);
-      if (!problem) return `${GREETING}${text}`;
+      if (!problem) return `${GREETING}${text}${othersLine(facts)}`;
       content = `${factsText(facts)}\n\nYou wrote this:\n${text}\n\nIt cannot be sent: ${problem}. Write it again.`;
     } catch {   }
   }

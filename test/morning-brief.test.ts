@@ -28,7 +28,7 @@ const NIGHT = chat(
   ['02:01', 'talk', '**Foto trocada**, conferi no celular.'],
   ['07:30', 'talk', 'Isto é depois do resumo.'],
 );
-const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({ now: NOW, numbers: SALES, since: at('01:30'), results: [], done: 0, stuck: 0, approvals: 0, broken: [],
+const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({ now: NOW, numbers: SALES, since: at('01:30'), results: [], done: 0, stuck: 0, approvals: 0, waiting: 0, broken: [],
   story: [{ at: at('01:30'), his: true, text: 'e troca a foto da capa' }, { at: at('02:01'), his: false, text: '**Foto trocada**, conferi no celular.' }], ...over });
 const GOOD = '**2 vendas até agora: R$ 58 de receita contra R$ 41,30 em anúncios.**\n- A foto da capa foi trocada.';
 
@@ -83,6 +83,17 @@ test('of two recent decisions he is asked the one that is due first', () => with
   assert.equal((await briefFacts(dir, NOW, NIGHT)).decision?.text, 'Aprovar a arte da campanha');
 }));
 
+test('with nothing due he is asked what stops the mission, then what one tap answers, and hears how many others wait', () => withTempDir('brief-', async dir => {
+  const waits = (text: string, hoursAgo: number, choices?: string[]) => addCommitment(dir, { text, source: '1', owner: 'operator', ...choices ? { choices } : {} }, NOW - hoursAgo * HOUR);
+  waits('Ler o contrato', 30);
+  const color = waits('Escolher a cor', 20, ['Azul', 'Verde']), price = waits('Definir o preço', 70);
+  assert.equal((await briefFacts(dir, NOW, NIGHT)).decision?.text, 'Escolher a cor');
+  writeFileSync(missionFile(dir), `Goal: Sell\n\n## Tasks\n- [x] (${color.id}) cor\n- [!] (${price.id}) preço\n`);
+  const read = await briefFacts(dir, NOW, NIGHT);
+  assert.deepEqual([read.decision?.text, read.waiting], ['Definir o preço', 3]);
+  assert.match(await writeBrief(facts({ waiting: 3, decision: read.decision }), async () => `${GOOD}\nQual preço?`), /Qual preço\?\n\nOutras 2 decisões esperam por você em Pendências\.$/);
+}));
+
 test('unreadable commitments leave the counts out, not the brief', () => withTempDir('brief-', async dir => {
   writeFileSync(join(dir, 'commitments.json'), '{');
   assert.equal((await briefFacts(dir, NOW, NIGHT)).done, 0);
@@ -95,7 +106,7 @@ test('every turn knows where the brief and the full summary are, once there is o
 }));
 
 test('without a model he reads the money, the counts and what is broken, never the internal notes', () => {
-  const text = composeBrief(facts({ done: 2, stuck: 1, approvals: 1, decision: { text: 'c_1 rerun e893cdac' }, broken: ['🔴 Loja: HTTP 502 desde 06:00'] }));
+  const text = composeBrief(facts({ done: 2, stuck: 1, approvals: 1, waiting: 1, decision: { text: 'c_1 rerun e893cdac' }, broken: ['🔴 Loja: HTTP 502 desde 06:00'] }));
   assert.equal(text, ['☀️ Bom dia. *Resultado: receita R$ 58,00 − anúncios R$ 41,30 = R$ 16,70.* Coletado há 3 min.', '• Desde a sua última mensagem, às 01:30: 2 pedidos fechados · 1 parado · 2 esperando você',
     '• 🔴 Loja: HTTP 502 desde 06:00', 'Não consegui resumir o resto agora: manda *resumo* que eu mostro.'].join('\n'));
   assert.equal(composeBrief(facts({ numbers: undefined })), '☀️ Bom dia.\nNão consegui resumir a noite agora: manda *resumo* que eu mostro.');
