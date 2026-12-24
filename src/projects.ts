@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { SLUG } from './slug.ts';
@@ -38,6 +39,74 @@ export function readAreas(crewDir: string): Area[] {
 
 /** The areas of a profile. */
 export const areasOf = (profile: { dir: string } | undefined) => profile ? readAreas(join(profile.dir, 'crew')) : [];
+
+const DEFAULT_FACE_CACHE_TTL_MS = 15_000;
+
+/** Async-refreshed crew face lookup for timer hot paths: never performs synchronous disk I/O. */
+export class CrewFaceCache {
+  private dir = '';
+  private generation = 0;
+  private loadedAt = -Infinity;
+  private faces = new Map<string, Face>();
+  private inflight: Promise<void> | undefined;
+
+  constructor(private readonly ttlMs = DEFAULT_FACE_CACHE_TTL_MS, private readonly now: () => number = Date.now) {}
+
+  face(crewDir: string, slug: string): Face | undefined {
+    if (crewDir !== this.dir) {
+      this.resetDir(crewDir);
+      void this.refresh(crewDir);
+      return undefined;
+    }
+    if (!this.inflight && this.now() - this.loadedAt >= this.ttlMs) void this.refresh(crewDir);
+    return this.faces.get(slug);
+  }
+
+  refresh(crewDir: string): Promise<void> {
+    if (crewDir !== this.dir) this.resetDir(crewDir);
+    if (this.inflight) return this.inflight;
+    const gen = this.generation;
+    const task = (async () => {
+      const next = new Map<string, Face>();
+      try {
+        const names = (await readdir(crewDir)).filter(name => SLUG.test(name)).sort();
+        const charters = await Promise.all(names.map(slug =>
+          readFile(join(crewDir, slug, 'charter.md'), 'utf8').then(text => [slug, text] as const, () => [slug, ''] as const),
+        ));
+        for (const [slug, charter] of charters) {
+          const face = faceFrom(charter);
+          if (face) next.set(slug, face);
+        }
+      } catch {
+        next.clear();
+      }
+      if (gen === this.generation && crewDir === this.dir) {
+        this.faces = next;
+        this.loadedAt = this.now();
+      }
+    })().finally(() => {
+      if (this.inflight === task) this.inflight = undefined;
+    });
+    this.inflight = task;
+    return task;
+  }
+
+  clear(): void {
+    this.generation++;
+    this.dir = '';
+    this.loadedAt = -Infinity;
+    this.faces = new Map();
+    this.inflight = undefined;
+  }
+
+  private resetDir(crewDir: string): void {
+    this.generation++;
+    this.dir = crewDir;
+    this.loadedAt = -Infinity;
+    this.faces = new Map();
+    this.inflight = undefined;
+  }
+}
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** The area of a repository: the one that names it whole, else the first with a `*` that takes it. */
