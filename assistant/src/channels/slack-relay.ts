@@ -664,7 +664,10 @@ export class SlackPoster {
       try {
         await this.call(POST_URL, { ...identity, channel: target, text: name, blocks: [{ type: 'image', alt_text: name, title: { type: 'plain_text', text: name.slice(0, 2000) }, slack_file: { id: file } }], ...thread });
         return { file };
-      } catch (error) { if (!(error instanceof OutboxRefused && /^slack_invalid_(?:arguments|blocks)$/.test(error.message))) throw error; }
+      } catch (error) {
+        if (!(error instanceof OutboxRefused)) throw error;
+        if (!/^slack_invalid_(?:arguments|blocks)$/.test(error.message)) break;
+      }
     }
     await this.call(`${API}files.delete`, { file }).catch(() => console.warn('Slack upload: unshown picture not deleted'));
     return { file: await this.uploadBytes(bytes, name, target, options.threadTs) };
