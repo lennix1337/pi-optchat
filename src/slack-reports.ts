@@ -91,7 +91,6 @@ async function neverRan(gh: Gh, pr: PrNode): Promise<boolean> {
   } catch { return false; }
 }
 
-/** `answered`: the PRs GitHub replied about; a verdict of any other one is a guess and must not be reused. */
 async function neverRanBatch(gh: Gh, ids: readonly string[]): Promise<{ notRun: Set<string>; answered: Set<string> }> {
   const notRun = new Set<string>(), answered = new Set<string>();
   for (let i = 0; i < ids.length; i += STEPS_BATCH_SIZE) {
