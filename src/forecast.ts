@@ -1,5 +1,6 @@
 import { closed, type Commitment } from './commitments.ts';
 import { brasiliaTime } from './heartbeat.ts';
+import { when } from './situation.ts';
 import type { HealthState } from './prod-health.ts';
 
 
@@ -39,7 +40,7 @@ export function forecast({ commitments, prs, health, pc = {}, now }: { commitmen
     .map(c => `⏰ vence às ${brasiliaTime(Date.parse(c.due!))}${c.status === 'waiting_operator' ? ' (aguarda você)' : ''}: ${clip(c.text)}${c.next ? ` → agora: ${clip(c.next)}` : ''}`);
   const pr = prs.map(p => prRisk(p, now)).filter((l): l is string => !!l);
   const down = Object.entries(health).filter(([, s]) => s.down)
-    .map(([name, s]) => `🔴 ${name} fora desde ${brasiliaTime(s.since)} (${s.problem ?? 'sem resposta'}): investigar antes de qualquer deploy`);
-  const machine = Object.entries(pc).filter(([, s]) => s.down).map(([name, s]) => `💾 ${name}: ${s.problem ?? 'com problema'} (desde ${brasiliaTime(s.since)})`);
+    .map(([name, s]) => `🔴 ${name} fora desde ${when(s.since, now)} (${s.problem ?? 'sem resposta'}): investigar antes de qualquer deploy`);
+  const machine = Object.entries(pc).filter(([, s]) => s.down).map(([name, s]) => `💾 ${name}: ${s.problem ?? 'com problema'} (desde ${when(s.since, now)})`);
   return [...down, ...machine, ...due, ...pr];
 }

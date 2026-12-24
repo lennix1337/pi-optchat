@@ -4,6 +4,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { brasiliaTime } from './heartbeat.ts';
 import { assistantProbe, ASSISTANT_HEALTH_FILE, ASSISTANT_WAKE_NOTE } from './assistant-health.ts';
 import { brasiliaDayTime, pcProbes } from './pc-health.ts';
+import { when } from './situation.ts';
 import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE } from './loaded-code-health.ts';
 import { providerLogProbe, PROVIDER_LOG_HEALTH_FILE, quotaProbe, QUOTA_HEALTH_FILE } from './quota-health.ts';
 import { sampleQuotaRound } from './quota-load.ts';
@@ -142,7 +143,7 @@ export function advance(state: HealthState, results: Map<string, ProbeResult>, n
     if (r.build) s.build = r.build;
     if (r.detail) s.detail = r.detail;
     if (r.ok) {
-      if (s.down) out.push({ probe: name, kind: 'recovered', text: `✅ ${name} voltou às ${brasiliaTime(now)} (fora desde ${brasiliaTime(s.since)}; ${r.ms} ms)`, at: now });
+      if (s.down) out.push({ probe: name, kind: 'recovered', text: `✅ ${name} voltou às ${brasiliaTime(now)} (fora desde ${when(s.since, now)}${r.ms ? `; ${r.ms} ms` : ''})`, at: now });
       Object.assign(s, { failures: 0, down: false, since: now, lastOk: now });
       delete s.problem;
       continue;
