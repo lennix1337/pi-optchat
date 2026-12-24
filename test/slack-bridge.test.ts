@@ -1766,6 +1766,8 @@ test('an approval card shows the reason and target, and offers the session butto
     assert.match(post.text, /\*Motivo:\* publica commits no remoto\n\*Alvo:\* `C:\/projetos\/pi-optchat`/);
     assert.match(post.text, /Aprovar nesta sessão\* libera só `git -C c:\/projetos\/pi-optchat push origin main`.*deploy, produção, gastos/s);
     assert.equal(post.sessionAllow, 'git -C c:/projetos/pi-optchat push origin main');
+    await settle();
+    assert.deepEqual(f.homes.at(-1)!.items.map(i => [i.approval, i.sessionAllow]), [['1.1', 'git -C c:/projetos/pi-optchat push origin main']]);
     f.inbox.push({ seq: 1, ts: '2.0', thread: '1.1', text: 'aprovar sessão' });
     await f.bridge.poll();
     assert.deepEqual(decisions, ['session'], 'the session tap calls only the session allow, never a plain approve as well');
@@ -1776,6 +1778,8 @@ test('an approval card shows the reason and target, and offers the session butto
     const card = f.requests.filter(r => r.path === '/v1/slack/send').at(-1)!.body as { text: string; sessionAllow?: string };
     assert.equal(card.sessionAllow, undefined, 'a deploy card has no session button');
     assert.doesNotMatch(card.text, /nesta sessão/);
+    await settle();
+    assert.deepEqual(f.homes.at(-1)!.items.map(i => [i.approval, i.sessionAllow]), [['1.1', undefined]]);
     f.inbox.push({ seq: 2, ts: '3.0', thread: '1.1', text: 'aprovar sessão' });
     await f.bridge.poll();
     assert.deepEqual(decisions, ['session'], 'a typed "aprovar sessão" on a card without that scope approves nothing');

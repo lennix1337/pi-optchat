@@ -667,8 +667,8 @@ pi install .
 Restart Pi after source changes. Use `OPTCHAT_HOME` to test against a throwaway data directory.
 
 ```sh
-npm run check      # type check
-npm run verify     # type check + full offline suite; waits for another local suite to finish
+npm run check      # comment lint + type check
+npm run verify     # comment lint + type check + full offline suite; waits for another local suite to finish
 npm test           # full offline suite (up to 4 file processes), same machine-wide lock; no paid model calls
 npm test -- test/<file>.test.ts # one explicit file, without the lock
 npm run test:one -- --test-name-pattern="<name>" test/<file>.test.ts # one file or test, same loader flags

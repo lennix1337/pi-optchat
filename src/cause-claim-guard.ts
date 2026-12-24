@@ -1,6 +1,4 @@
-import type { ToolUse } from './tool-use.ts';
-
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
+import type { Hooks, ToolUse } from './tool-use.ts';
 
 const SEND_CLAIM = /\b(?:achei\s+(?:o\s+buraco|a\s+causa)|causa\s+(?:achada|encontrada|raiz)|found\s+the\s+(?:cause|bug))\b/iu;
 const GH_CLAIM = /\b(?:causa\s+(?:achada|encontrada|raiz)|root\s+cause\s+(?:found|is))\b/iu;
