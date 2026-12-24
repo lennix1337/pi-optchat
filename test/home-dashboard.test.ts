@@ -169,11 +169,13 @@ test('homeBody forwards sessionAllow onto approval items and omits blank scopes'
       { ts: '1.1', summary: 'git push origin main', expires: NOW + HOUR, sessionAllow: 'git -C c:/projetos/pi-optchat push origin main' },
       { ts: '1.2', summary: 'deploy prod', expires: NOW + HOUR },
       { ts: '1.3', summary: 'blank scope', expires: NOW + HOUR, sessionAllow: '   ' },
+      { ts: '1.4', summary: 'long path', expires: NOW + HOUR, sessionAllow: `git -C c:/${'x'.repeat(140)} push origin main` },
     ],
   });
   assert.deepEqual(items.map(i => [i.approval, i.sessionAllow]), [
     ['1.1', 'git -C c:/projetos/pi-optchat push origin main'],
     ['1.2', undefined],
     ['1.3', undefined],
+    ['1.4', undefined],
   ]);
 });

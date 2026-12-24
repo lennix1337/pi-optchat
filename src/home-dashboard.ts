@@ -130,7 +130,7 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
   const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires, sessionAllow }) => {
-    const scope = sessionAllow?.trim().slice(0, 150);
+    const scope = sessionAllow && sessionAllow.length <= 150 ? sessionAllow.trim() : '';
     return { title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts, ...scope ? { sessionAllow: scope } : {} };
   });
   const items: HomeItem[] = [
