@@ -127,6 +127,83 @@ test('patrol bash: reads pass; writes, redirections, substitutions and unknown p
     assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
 });
 
+test('patrol bash: strict flag allowlists block execution, output, and attached write flags while keeping safe reads', () => {
+  const safe = [
+    'git --no-pager status',
+    'git -C /repo --no-pager log --oneline -5',
+    'git diff main...HEAD',
+    'git show HEAD --stat',
+    'rg pattern file.txt',
+    'rg -- --pre file.txt',
+    'sort -u input.txt',
+    'sort -t: -k2,2n input.txt',
+    'tree -L 2 src',
+    'gh api repos/o/r/pulls/5',
+    'gh api -X GET repos/o/r/pulls/5',
+    'gh api -XHEAD repos/o/r/pulls/5',
+    'gh api --method GET repos/o/r/pulls/5',
+    'gh api --method=GET repos/o/r/pulls/5',
+    'gh api --method=head repos/o/r/pulls/5',
+    'gh api -H "Accept: application/vnd.github+json" -q .title repos/o/r/pulls/5',
+  ];
+  for (const ok of safe) assert.equal(patrolBashRefusal(ok), undefined, ok);
+
+  const blocked = [
+    'git -c core.fsmonitor=marker_cmd status',
+    'git -ccore.fsmonitor=marker_cmd status',
+    'git --config-env=core.fsmonitor=CMD status',
+    'git --exec-path=/tmp/marker_dir status',
+    'git --git-dir=/tmp/g status',
+    'git --work-tree=/tmp/w status',
+    'git --paginate status',
+    'git -p status',
+    'git -C',
+    'git diff --output=/tmp/canary_diff.txt',
+    'git diff --output /tmp/canary_diff.txt',
+    'git log --output=/tmp/canary_log.txt',
+    'git show --output /tmp/canary_show.txt HEAD',
+    'git diff --ext-diff',
+    'git log --ext-diff',
+    'git show --ext-diff HEAD',
+    'git diff --textconv',
+    'git log --textconv',
+    'git show --textconv HEAD',
+    'git grep --open-files-in-pager=sh pattern',
+    'git grep -Osh pattern',
+    'rg --pre marker_cmd pattern file.txt',
+    'rg --pre=marker_cmd pattern file.txt',
+    'sort -o /tmp/canary_sort.txt /tmp/input.txt',
+    'sort -o/tmp/canary_sort.txt /tmp/input.txt',
+    'sort -uo /tmp/canary_sort.txt /tmp/input.txt',
+    'sort --output /tmp/canary_sort.txt /tmp/input.txt',
+    'sort --output=/tmp/canary_sort.txt /tmp/input.txt',
+    'sort --compress-program sh /tmp/input.txt',
+    'sort --compress-program=sh /tmp/input.txt',
+    'tree -o /tmp/canary_tree.txt',
+    'tree -o/tmp/canary_tree.txt',
+    'tree -ao /tmp/canary_tree.txt',
+    'tree --output /tmp/canary_tree.txt',
+    'tree --output=/tmp/canary_tree.txt',
+    'gh api --method=POST repos/owner/repo/issues',
+    'gh api --method DELETE repos/owner/repo/issues/1',
+    'gh api -XPOST repos/owner/repo/issues',
+    'gh api -iXPOST repos/owner/repo/issues',
+    'gh api -X',
+    'gh api -ftitle=marker repos/owner/repo/issues',
+    'gh api -iftitle=marker repos/owner/repo/issues',
+    'gh api -Fcount=1 repos/owner/repo/issues',
+    'gh api -F count=1 repos/owner/repo/issues',
+    'gh api --field=title=marker repos/owner/repo/issues',
+    'gh api --field title=marker repos/owner/repo/issues',
+    'gh api --raw-field=title=marker repos/owner/repo/issues',
+    'gh api --raw-field title=marker repos/owner/repo/issues',
+    'gh api --input=body.json repos/owner/repo/issues',
+    'gh api --input body.json repos/owner/repo/issues',
+    'gh api --method=GET -ftitle=marker repos/owner/repo/issues',
+  ];
+  for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
+});
+
 test('a patrol worker has no edit, write or spawn tool', () => {
   for (const tool of ['edit', 'write', 'shell_start', 'spawn', 'tell', 'tell_parent']) assert.ok(!PATROL_TOOLS.includes(tool), tool);
   assert.ok(PATROL_TOOLS.includes('commitments') && PATROL_TOOLS.includes('bash') && PATROL_TOOLS.includes('read'));

@@ -88,11 +88,83 @@ export function patrolTool(o: { dir: string; project: string; run: string; escal
 export const escalationNote = (item: Pick<Commitment, 'id' | 'text'>, project: string) => `patrol of ${project} escalated ${item.id} to the operator (waiting_operator with choices): ${clip(item.text)}`;
 
 const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'grep', 'name-rev', 'merge-base', 'for-each-ref', 'show-ref', 'reflog', 'diff-tree', 'count-objects']);
+const GIT_READ_UNSAFE_FLAGS = new Set(['--output', '--ext-diff', '--textconv', '--open-files-in-pager']);
 const GIT_BRANCH_FLAGS = new Set(['-a', '-r', '-v', '-vv', '--list', '--show-current', '--merged', '--no-merged', '--contains']);
 const GH_READS: Record<string, readonly string[]> = { pr: ['view', 'list', 'checks', 'diff', 'status'], run: ['list', 'view'], issue: ['view', 'list', 'status'], repo: ['view'], auth: ['status'], workflow: ['list', 'view'], release: ['list', 'view'] };
-const GH_API_WRITES = new Set(['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input']);
+const GH_API_WRITE_LONG_FLAGS = new Set(['--field', '--raw-field', '--input']);
+const GH_API_SAFE_METHODS = new Set(['GET', 'HEAD']);
+const GH_API_VALUE_SHORT_FLAGS = new Set(['H', 'q', 't', 'p']);
 const PLAIN = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'sort', 'uniq', 'echo', 'pwd', 'date', 'stat', 'file', 'tree', 'cut', 'tr', 'diff', 'basename', 'dirname', 'realpath', 'cd', 'true']);
+const SORT_VALUE_SHORT_FLAGS = new Set(['t', 'k', 'S', 'T']);
+const TREE_VALUE_SHORT_FLAGS = new Set(['L', 'P', 'I', 'H', 'T']);
 const FIND_WRITES = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprintf', '-fls', '-fprint0']);
+
+function matchesLongFlag(word: string, flags: ReadonlySet<string>): boolean {
+  if (!word.startsWith('--')) return false;
+  const eq = word.indexOf('=');
+  return flags.has(eq === -1 ? word : word.slice(0, eq));
+}
+
+function hasShortFlag(word: string, target: string, valueFlags: ReadonlySet<string>): boolean {
+  if (!word.startsWith('-') || word.startsWith('--') || word.length < 2) return false;
+  for (let i = 1; i < word.length; i++) {
+    const ch = word[i]!;
+    if (ch === target) return true;
+    if (valueFlags.has(ch)) return false;
+  }
+  return false;
+}
+
+function plainRefusal(name: string, args: readonly string[]): string | undefined {
+  for (const word of args) {
+    if (word === '--') break;
+    if (name === 'rg' && (word === '--pre' || word.startsWith('--pre='))) return 'rg with --pre';
+    if (name === 'sort') {
+      if (word === '--output' || word.startsWith('--output=') || hasShortFlag(word, 'o', SORT_VALUE_SHORT_FLAGS)) return 'sort with an output file';
+      if (word === '--compress-program' || word.startsWith('--compress-program=')) return 'sort with --compress-program';
+    }
+    if (name === 'tree' && (word === '--output' || word.startsWith('--output=') || hasShortFlag(word, 'o', TREE_VALUE_SHORT_FLAGS))) return 'tree with an output file';
+  }
+  return undefined;
+}
+
+function gitReadFlagRefusal(sub: string, args: readonly string[]): string | undefined {
+  for (const word of args) {
+    if (word === '--') break;
+    if (matchesLongFlag(word, GIT_READ_UNSAFE_FLAGS)) return `git ${sub} with ${word}`;
+    if (sub === 'grep' && hasShortFlag(word, 'O', new Set())) return 'git grep with -O';
+  }
+  return undefined;
+}
+
+function ghApiRefusal(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === '--') break;
+    if (matchesLongFlag(word, GH_API_WRITE_LONG_FLAGS)) return 'gh api that writes';
+    if (word === '--method' || word.startsWith('--method=')) {
+      const method = word === '--method' ? args[++i] : word.slice('--method='.length);
+      if (!method || !GH_API_SAFE_METHODS.has(method.toUpperCase())) return 'gh api that writes';
+      continue;
+    }
+    if (word.startsWith('-') && !word.startsWith('--') && word.length > 1) {
+      for (let j = 1; j < word.length; j++) {
+        const ch = word[j]!;
+        if (ch === 'f' || ch === 'F') return 'gh api that writes';
+        if (ch === 'X') {
+          const method = j + 1 < word.length ? word.slice(j + 1) : args[++i];
+          if (!method || !GH_API_SAFE_METHODS.has(method.toUpperCase())) return 'gh api that writes';
+          break;
+        }
+        if (GH_API_VALUE_SHORT_FLAGS.has(ch)) {
+          if (j + 1 === word.length) i++;
+          break;
+        }
+      }
+    }
+  }
+  return undefined;
+}
 
 
 function commandsOf(line: string): string[][] | string {
@@ -118,21 +190,31 @@ function commandsOf(line: string): string[][] | string {
 
 function commandRefusal(words: string[]): string | undefined {
   const [name, ...rest] = words;
-  if (PLAIN.has(name)) return undefined;
+  if (PLAIN.has(name)) return plainRefusal(name, rest);
   if (name === 'find') return rest.find(word => FIND_WRITES.has(word)) ? 'find with an action' : undefined;
   if (name === 'git') {
     const args = [...rest];
-    while (args[0]?.startsWith('-')) { const flag = args.shift()!; if (flag === '-C' || flag === '-c') args.shift(); }
+    while (args[0]?.startsWith('-')) {
+      const flag = args.shift()!;
+      if (flag === '-C') {
+        if (!args.length) return 'git with global flag -C';
+        args.shift();
+        continue;
+      }
+      if (flag === '--no-pager') continue;
+      return `git with global flag ${flag}`;
+    }
     const [sub, ...after] = args;
-    if (GIT_READS.has(sub)) return undefined;
+    if (GIT_READS.has(sub)) return gitReadFlagRefusal(sub, after);
     if (sub === 'branch') return after.every((word, i) => GIT_BRANCH_FLAGS.has(word) || ['--contains', '--merged', '--no-merged'].includes(after[i - 1])) ? undefined : 'git branch that is not a listing';
     if (sub === 'remote') return after.every(word => word === '-v') ? undefined : 'git remote that is not a listing';
     if (sub === 'worktree') return after[0] === 'list' ? undefined : 'git worktree that is not a listing';
     return `git ${sub ?? ''}`.trim();
   }
   if (name === 'gh') {
-    const [area, verb, ...after] = rest;
-    if (area === 'api') return [verb, ...after].some(word => GH_API_WRITES.has(word)) ? 'gh api that writes' : undefined;
+    const [area, ...after] = rest;
+    if (area === 'api') return ghApiRefusal(after);
+    const [verb] = after;
     return GH_READS[area]?.includes(verb) ? undefined : `gh ${area ?? ''} ${verb ?? ''}`.trim();
   }
   return name;
