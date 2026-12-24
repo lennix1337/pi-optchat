@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { stripHeredocBodies } from './shell-heredoc.ts';
 
 // external: Bash expands dollar variables in double quotes before PowerShell receives them.
 
@@ -6,7 +7,6 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 
 
-const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|$)/g;
 const INVOCATION = /(?:^|[\s;&|(])(?:powershell|pwsh)(?:\.exe)?(?=\s)/gi;
 
 const POWERSHELL_DOLLAR = /(?<!\\)\$(?:_(?!\w)|env:|PSItem\b|true\b|false\b|null\b|\(|[A-Za-z_]\w*[.[:])/i;
@@ -47,7 +47,7 @@ function insideQuotes(command: string, index: number): boolean {
 
 /** The PowerShell variable bash would expand first, or undefined. Pure so the patterns are testable. */
 export function bashMangledPowerShell(command: string): string | undefined {
-  const text = command.replace(HEREDOC, '');
+  const text = stripHeredocBodies(command);
   for (const match of text.matchAll(INVOCATION)) {
     if (insideQuotes(text, match.index! + match[0].search(/\S/))) continue;
     for (const body of doubleQuoted(text, match.index! + match[0].length)) {

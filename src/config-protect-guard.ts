@@ -1,4 +1,6 @@
 import type { ToolUse } from './tool-use.ts';
+import { scanShellHeredocs } from './shell-heredoc.ts';
+import { withoutQuotedText } from './sleep-poll-guard.ts';
 
 type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
 
@@ -313,19 +315,13 @@ function checkTextChange(target: string, oldText: string, newText: string, extra
   ];
 }
 
-function stripQuoted(command: string): string {
-  return command
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/gu, '')
-    .replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/gu, '""');
-}
-
 function unquoteToken(token: string): string {
   return token.replace(/^['"]|['"]$/gu, '');
 }
 
 function checkBash(command: string, extra?: Set<string>): WeakeningFinding[] {
   const out: WeakeningFinding[] = [];
-  const unquoted = stripQuoted(command);
+  const unquoted = withoutQuotedText(command);
 
   if (/\bgit\s+(?:-\S+\s+)*commit\b[^\n;&|]*(?:\s--no-verify\b|\s-[a-zA-Z]*n[a-zA-Z]*(?=\s|$))/u.test(unquoted)) {
     out.push({ kind: 'ci-check', target: 'bash', detail: 'git commit --no-verify' });
@@ -357,18 +353,24 @@ function checkBash(command: string, extra?: Set<string>): WeakeningFinding[] {
     }
   }
 
-  const heredocRe = /(?:^|\n)([^\n]*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n([\s\S]*?)\n\s*\3(?=\s|$)/gu;
-  for (const match of command.matchAll(heredocRe)) {
-    const target = match[1].match(/(?:>{1,2}|\btee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u)?.[1];
-    if (target) out.push(...checkTextChange(unquoteToken(target), '', match[4], extra));
+  const scanned = scanShellHeredocs(command);
+  const heredocTargets = new Set<string>();
+  for (const entry of scanned.heredocs) {
+    const target = entry.headerLine.match(/(?:>{1,2}|\btee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u)?.[1];
+    if (target) {
+      const unquotedTarget = unquoteToken(target);
+      heredocTargets.add(unquotedTarget);
+      out.push(...checkTextChange(unquotedTarget, '', entry.body, extra));
+    }
   }
 
-  for (const line of command.split(/\r?\n|&&|\|\||;/u)) {
-    if (/<<-?\s*['"]?\w+['"]?/u.test(line)) continue;
+  for (const line of scanned.text.split(/\r?\n|&&|\|\||;/u)) {
     const redir = line.match(/^(.*?)(?:>{1,2}|\|\s*tee(?:\s+-a)?)\s+(['"]?[^\s'";&|]+['"]?)/u);
     if (redir) {
       const target = unquoteToken(redir[2]);
-      out.push(...checkTextChange(target, '', redir[1], extra));
+      if (!(heredocTargets.has(target) && /^\s*cat(?:\s+-\S*)*\s*$/u.test(redir[1]))) {
+        out.push(...checkTextChange(target, '', redir[1], extra));
+      }
     }
     const sed = line.match(/\bsed\s+(?:-[a-zA-Z]*i[a-zA-Z]*(?:\s+['"][^'"]*['"])?\s+)([\s\S]+)$/u);
     if (sed) {
