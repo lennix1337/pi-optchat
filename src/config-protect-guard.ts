@@ -1,8 +1,6 @@
-import type { ToolUse } from './tool-use.ts';
+import type { Hooks, ToolUse } from './tool-use.ts';
 import { scanShellHeredocs } from './shell-heredoc.ts';
 import { withoutQuotedText } from './sleep-poll-guard.ts';
-
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
 
 /** Category of check weakening detected by the config-protect guard. */
 export type WeakeningKind =

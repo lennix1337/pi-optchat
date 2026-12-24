@@ -1,9 +1,8 @@
 import { homedir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { scanShellHeredocs } from './shell-heredoc.ts';
-import type { ToolUse } from './tool-use.ts';
+import type { Hooks, ToolUse } from './tool-use.ts';
 
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
 const PACKAGE_PATH = /[\\/]projetos[\\/](?!dotfiles[\\/]|dentai-mono[\\/])/u;
 const PHONE = /\b55\d{10,11}\b/gu;
 

@@ -425,10 +425,11 @@ test('HTTP: the Home carries Atualizar, Parar (with confirm) while working, and 
   assert.deepEqual(blocks.map(b => b.type), ['header', 'section', 'actions', 'section', 'actions', 'header', 'section', 'context', 'actions']);
   assert.equal(blocks[0].text.text, 'Precisa de você (2)');
   assert.equal(blocks[3].text.text, '*Comprar &lt;um&gt; teste*\nPelo celular.');
-  assert.deepEqual(buttons(blocks).map(e => [e.text.text, e.url ?? e.value]), [['Aprovar', POST_TS], ['Abrir', 'https://loja.example/x'],
+  assert.deepEqual(buttons(blocks).map(e => [e.text.text, e.url ?? e.value]), [['Aprovar', POST_TS], ['Negar', POST_TS], ['Abrir', 'https://loja.example/x'],
     ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Parar', 'optchat_home_stop']]);
   assert.ok(buttons(blocks).at(-1).confirm, 'Parar asks before stopping');
-  assert.equal(r.channel.accept(homeClick(buttons(blocks)[2].action_id, '1793000003.000100', {}, buttons(blocks)[2].value)).outcome, 'relayed', 'the service reads back the answer it wrote');
+  const choiceButton = buttons(blocks).find(e => e.text.text === 'Já comprei')!;
+  assert.equal(r.channel.accept(homeClick(choiceButton.action_id, '1793000003.000100', {}, choiceButton.value)).outcome, 'relayed', 'the service reads back the answer it wrote');
   for (const bad of [{ working: 'yes' }, { items: [{ title: 'x', approval: 'nope' }] }, { items: [{ title: 'x', url: 'javascript:alert(1)' }] }, { items: [{ title: 'x', choices: ['x'.repeat(41)] }] }, { items: [{ title: '' }] }, { extra: 1 }, { card: { title: 'x', figures: [], rows: [] } }])
     assert.equal((await publish({ ...HOME, ...bad })).status, 400, JSON.stringify(bad));
 }));

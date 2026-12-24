@@ -1,6 +1,4 @@
-import type { ToolUse } from './tool-use.ts';
-
-type Hooks = { on(event: string, handler: (event: any, ctx: any) => unknown): unknown };
+import type { Hooks, ToolUse } from './tool-use.ts';
 
 const PRESENTS = /(?:\bseguem?\s+(?:as?|os?)\s+(?:imagens?|fotos?|prints?|capturas?|arquivos?|pdfs?)\b|\bem\s+anexo\b|\banexei\b|\banexad[oa]s?\b|\bcomparativo\s+pronto\b|\b(?:imagens?|fotos?|prints?)\s+abaixo\b|\battached\b)/iu;
 
