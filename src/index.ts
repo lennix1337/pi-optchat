@@ -537,12 +537,13 @@ export default function optchat(host: ExtensionAPI) {
     else pi.sendUserMessage(text, { deliverAs: 'steer', expandPromptTemplates: false });
   };
   const deliverReport = async (text: string, { once = false, count, runIds, workerRecovery, fromWake, quiet = false }: { once?: boolean; count?: number; runIds?: string[]; workerRecovery?: boolean; fromWake?: boolean; quiet?: boolean } = {}) => {
-    if (once && (active?.memory.root.some(e => e.receipt === reportReceipt(text)) || reports.some(r => r.text === text))) return;
+    const receipt = reportReceipt(text);
+    if (once && (active?.memory.root.some(e => e.receipt === receipt) || reports.some(r => r.text === text))) return;
 
 
 
     if (quiet && !stopping && active && idle() && !(runIds && heartbeat?.waking)) {
-      logMessage(active.memory, { role: 'user', content: text, timestamp: Date.now() }, reportReceipt(text));
+      logMessage(active.memory, { role: 'user', content: text, timestamp: Date.now() }, receipt);
       pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true }, { triggerTurn: false });
       return;
     }
