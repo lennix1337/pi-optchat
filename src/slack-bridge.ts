@@ -6,7 +6,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { slackSafe } from './shell-digest.ts';
-import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, lostLine, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type Reported, type ReportPart, type SavedCard } from './orders.ts';
+import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
@@ -125,6 +125,7 @@ const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISO
 const author = ({ user, username }: { user?: unknown; username?: unknown }) => typeof user === 'string' && user ? `<@${user}>` : typeof username === 'string' ? username : 'autor desconhecido';
 
 const CARD_STEP_MS = 20_000;
+const PR_NEWS_MS = 14 * 86_400_000;
 const LIVE_MS = 2_000, SAID_CHARS = 1_500;
 const HOME_AT_LEAST_EVERY_MS = 3 * 60_000;
 
@@ -241,7 +242,7 @@ export class SlackBridge {
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
   /** Background jobs (shell or subagent IDs) started by a run that answers Slack: the turn a job's end wakes answers there. Kept in `orders.json`. */
-  private orders: Orders = { jobs: {}, cards: {} };
+  private orders: Orders = { jobs: {}, cards: {}, prs: {} };
   private ordersDir: string | undefined;
   /** What a starting shell is for, by tool call: its result names only the ID. */
   private readonly starting = new Map<string, Pick<OrderJob, 'label' | 'quiet'>>();
@@ -396,7 +397,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
+    this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
     clearInterval(this.liveTimer); this.liveTimer = undefined;
@@ -462,6 +463,7 @@ export class SlackBridge {
     change(orders);
     for (const [id, job] of Object.entries(orders.jobs)) if (now - job.at > FOLLOW_UP_MS) delete orders.jobs[id];
     for (const [ts, card] of Object.entries(orders.cards)) if ((card.end || !card.waiting) && now - card.since > FOLLOW_UP_MS) delete orders.cards[ts];
+    for (const [key, pr] of Object.entries(orders.prs)) if (now - pr.at > PR_NEWS_MS) delete orders.prs[key];
     if (this.ordersDir) try { saveOrders(this.ordersDir, { ...orders, jobs: Object.fromEntries(Object.entries(orders.jobs).map(([id, job]) => [id, { ...job, order: orderOf(job.order) }])) }); }
     catch (error) { this.options.warn(`Slack orders not saved: ${error instanceof Error ? error.message : String(error)}`); }
   }
@@ -1327,9 +1329,30 @@ export class SlackBridge {
     return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled };
   }
 
+  /** An answer may name pull requests that are still open: the order is kept with them, so `merged` knows whose thread waits. */
+  private awaitPrs(order: Origin, text: string): void {
+    const keys = linkedPrs(text);
+    if (keys.length) this.keep(({ prs }) => { for (const key of keys) prs[key] = { order: orderOf(order), at: this.options.now() }; });
+  }
+
+  /** Tells him, under the order whose answer named it, that a pull request went in; not when a later answer already covered that. What Slack refuses stays for the next pass. */
+  async merged(done: readonly MergedPr[]): Promise<void> {
+    const news = new Map<string, { order: Order; prs: MergedPr[] }>(), over: string[] = [];
+    for (const pr of done) {
+      const named = this.saved().prs[pr.key];
+      if (!named) continue;
+      if (named.at >= pr.at) { over.push(pr.key); continue; }
+      const key = orderKey(named.order), { prs } = news.get(key) ?? news.set(key, { order: named.order, prs: [] }).get(key)!;
+      prs.push(pr);
+    }
+    for (const { order, prs } of news.values()) if (await this.answer(order, mergedPost(prs), false)) over.push(...prs.map(({ key }) => key));
+    if (over.length) this.keep(({ prs }) => { for (const key of over) delete prs[key]; });
+  }
+
   /** Gives an order its reply, unless he has it, and that covers the ends its turn saw; without a reply, the ends themselves. Undefined when he was told nothing. */
   private async give({ answering, delivered, spoken, sentToOrigin, orders, ends, died }: ReturnType<SlackBridge['takeOrder']>, said: string, posted?: Promise<void>): Promise<Outcome | undefined> {
     if (died) await this.answer(died, EMPTY_RUN, true, posted);
+    if (answering) this.awaitPrs(answering, [spoken, said].join('\n'));
     let how: Outcome | undefined;
     if (said) {
       const has = said === delivered || sameAnswer(sentToOrigin, said);
