@@ -78,7 +78,7 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
     const journal = new OperationJournal(profile);
     journal.start(manager.getSessionId(), 'local-intent', 'write', { content: 'PRIVATE-LOCAL-CANARY' });
     journal.settled(manager.getSessionId());
-    const journalBeforeRead = readFileSync(join(profile, 'operations.json'), 'utf8');
+    const journalBeforeRead = readFileSync(join(profile, 'operations.jsonl'), 'utf8');
     mkdirSync(join(profile, 'runs'), { recursive: true });
     new RunHistory(profile).save({ id: 'local-worker', task: 'PRIVATE-LOCAL-CANARY', cwd: dir, model: 'fixture', thinking: 'off', parentSession: manager.getSessionId(), started: 1, ended: 2, depth: 1, state: 'failed', report: 'PRIVATE-LOCAL-CANARY', guidance: [] });
     ({ session } = await sdk.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), resourceLoader: loader, settingsManager: settings, sessionManager: manager, tools: [] }));
@@ -106,7 +106,7 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
     assert.ok(local.includes(operationId)); assert.match(local, /local-worker/);
     assert.match(local, /failed.*verification: not_verified/);
     assert.doesNotMatch(local, /PRIVATE-LOCAL-CANARY/);
-    assert.equal(readFileSync(join(profile, 'operations.json'), 'utf8'), journalBeforeRead);
+    assert.equal(readFileSync(join(profile, 'operations.jsonl'), 'utf8'), journalBeforeRead);
     assert.match(await command('list'), /Disposable journey/);
     assert.match(await command(`show ${encoded}`), /needs_input/);
     assert.match(await command(`evidence ${encoded}`), /Observed references, not verification/);
@@ -134,7 +134,7 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
     assert.match(await command(`show ${encoded}`), /succeeded.*verification: not_verified/s);
     assert.deepEqual(store.events(), beforeReload, 'native reload neither duplicates nor dispatches task work');
     assert.ok((await command('local')).includes(operationId));
-    assert.equal(readFileSync(join(profile, 'operations.json'), 'utf8'), journalBeforeRead);
+    assert.equal(readFileSync(join(profile, 'operations.jsonl'), 'utf8'), journalBeforeRead);
     step('server.close');
     await new Promise<void>(resolve => server.close(() => resolve())); store.close();
     step('reopen');

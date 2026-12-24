@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm, truncate, type FileHandle } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { runSync } from './sliced.ts';
@@ -123,6 +123,33 @@ export function atomicWrite(file: string, text: string | Uint8Array) {
   const parent = openSync(resolve(file, '..'), 'r');
   try { fsyncSync(parent); } finally { closeSync(parent); }
 }
+async function renameRetryingWindowsLocksAsync(temporary: string, file: string) {
+  const started = Date.now();
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try { await rename(temporary, file); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      const occupiedDir = code === 'EPERM' && await lstat(file).then(stat => stat.isDirectory(), () => false);
+      if (occupiedDir || !WINDOWS_LOCKS.has(code) || Date.now() - started >= RENAME_RETRY_MS) {
+        try { await rm(temporary, { force: true }); } catch {   }
+        throw error;
+      }
+      await new Promise(resolveWait => setTimeout(resolveWait, wait));
+    }
+  }
+}
+/** Atomically replaces `file` asynchronously without blocking the event loop. */
+export async function atomicWriteAsync(file: string, text: string | Uint8Array): Promise<void> {
+  const parentDir = resolve(file, '..');
+  await mkdir(parentDir, { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.tmp`;
+  // external: Windows cannot fsync read-only handles or open a directory for fsync.
+  const fh = await open(temporary, 'w+', 0o600);
+  try { await fh.writeFile(text); await fh.sync(); } finally { await fh.close(); }
+  if (process.platform === 'win32') { await renameRetryingWindowsLocksAsync(temporary, file); return; }
+  try { await rename(temporary, file); } catch (error) { try { await rm(temporary, { force: true }); } catch {   } throw error; }
+  const parent = await open(parentDir, 'r');
+  try { await parent.sync(); } finally { await parent.close(); }
+}
 const otherWriter = (file: string) => new Error(`Another process wrote ${file}. Close every other Pi on this profile and restart Pi; nothing was written.`);
 
 
@@ -159,6 +186,49 @@ export function appendJson(file: string, value: unknown, size?: number) {
     fsyncSync(fd);
     return fstatSync(fd).size;
   } finally { closeSync(fd); }
+}
+async function completeLengthAsync(fh: FileHandle, length: number) {
+  const block = Buffer.alloc(4096);
+  for (let end = length; end > 0;) {
+    const start = Math.max(0, end - block.length);
+    const { bytesRead: count } = await fh.read(block, 0, end - start, start);
+    const newline = block.lastIndexOf(0x0a, count - 1);
+    if (newline >= 0) return start + newline + 1;
+    end = start;
+  }
+  return 0;
+}
+/** Appends one newline-committed JSON record asynchronously and flushes with datasync. Discards any unterminated tail first. */
+export async function appendJsonAsync(file: string, value: unknown, size?: number): Promise<number> {
+  await mkdir(resolve(file, '..'), { recursive: true, mode: 0o700 });
+  const fh = await open(file, 'a+', 0o600);
+  try {
+    let length = (await fh.stat()).size;
+    if (size !== undefined && length !== size) throw otherWriter(file);
+    if (length > 0) {
+      const last = Buffer.alloc(1);
+      const { bytesRead } = await fh.read(last, 0, 1, length - 1);
+      if (bytesRead === 1 && last[0] !== 0x0a) {
+        length = await completeLengthAsync(fh, length);
+        // external: Windows cannot truncate through an append handle.
+        await truncate(file, length);
+      }
+    }
+    const data = Buffer.from(JSON.stringify(value) + '\n');
+    try {
+      let written = 0;
+      while (written < data.length) {
+        const { bytesWritten } = await fh.write(data, written, data.length - written);
+        if (bytesWritten <= 0) throw new Error(`Incomplete write: ${file}`);
+        written += bytesWritten;
+      }
+    } catch (error) {
+      try { await truncate(file, length); } catch {   }
+      throw error;
+    }
+    await fh.datasync();
+    return (await fh.stat()).size;
+  } finally { await fh.close(); }
 }
 
 type Located = (value: unknown, file: string, offset: number, length: number) => void;

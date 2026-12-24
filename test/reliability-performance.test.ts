@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { OperationJournal, registerOperationSafety } from '../src/operations.ts';
@@ -24,17 +24,18 @@ test('durable receipts distinguish Pi dispatch from a response alone without per
   const ctx = { sessionManager: { getSessionId: () => 's', getLeafId: () => 'leaf' } };
   // external: Pi 1.2 dispatches notifications before argument validation and tool_call.
   hooks.get('tool_execution_start')!({ toolName: 'write', toolCallId: 'one' }, ctx);
-  hooks.get('tool_call')!({ toolName: 'write', toolCallId: 'one', input: { secret: 'never-save-this' } }, ctx);
+  await hooks.get('tool_call')!({ toolName: 'write', toolCallId: 'one', input: { secret: 'never-save-this' } }, ctx);
   const interrupted = new OperationJournal(dir);
   assert.equal(interrupted.pending()[0].dispatchObserved, true, 'dispatch metadata is durable before the response, without another write');
   assert.match(interrupted.blockReason('write', { secret: 'never-save-this' })!, /uncertain/);
-  hooks.get('tool_result')!({ toolName: 'write', toolCallId: 'one', isError: true }, ctx);
+  await hooks.get('tool_result')!({ toolName: 'write', toolCallId: 'one', isError: true }, ctx);
   const reopened = new OperationJournal(dir);
   const receipt = reopened.pending()[0] as any;
   assert.equal(receipt.dispatchObserved, true);
   assert.ok(receipt.startedAt > 0 && receipt.responseAt >= receipt.startedAt);
   assert.match(reopened.blockReason('write', { secret: 'never-save-this' })!, /uncertain/);
-  assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /never-save-this/);
+  assert.doesNotMatch(readFileSync(join(dir, 'operations.jsonl'), 'utf8'), /never-save-this/);
+  if (existsSync(join(dir, 'operations.json'))) assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /never-save-this/);
   reopened.resolve(receipt.id, 'Independent readback fixture: file state inspected');
   assert.equal(reopened.blockReason('write', { secret: 'never-save-this' }), undefined);
 });

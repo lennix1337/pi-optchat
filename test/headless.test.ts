@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createAssistantMessageEventStream, type Api, type Context, type Model, type AssistantMessage } from '@earendil-works/pi-ai';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionFactory, type ExtensionUIContext } from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
+import { OperationJournal } from '../src/operations.ts';
 import { createProfile, lastProfile, loadConfig, lockProfile, profilePath, rememberProfile, saveConfig } from '../src/profiles.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -217,12 +218,12 @@ test('benchmark acceptance: real OptChat executes its write tool and returns the
   try {
     await pi.ask('Execute the isolated benchmark write probe');
     assert.equal(readFileSync(join(pi.dir, 'benchmark-probe.txt'), 'utf8'), 'real OptChat tool execution');
-    const journal = JSON.parse(readFileSync(join(profilePath('work'), 'operations.json'), 'utf8'));
-    const receipt = journal.operations.find((entry: { id: string }) => entry.id.includes('isolated-write-probe'));
-    assert.equal(receipt?.dispatchObserved, true, 'actual Pi dispatch precedes intent and is correlated to the response');
+    const receipt = new OperationJournal(profilePath('work')).snapshot().find(entry => entry.id.includes('isolated-write-probe'));
+    assert.ok(receipt);
+    assert.equal(receipt.dispatchObserved, true, 'actual Pi dispatch precedes intent and is correlated to the response');
     assert.equal(receipt.status, 'response_recorded');
     assert.equal(receipt.outcome, 'not_verified', 'a response alone is not independent verification');
-    assert.ok(receipt.responseAt >= receipt.startedAt);
+    assert.ok((receipt.responseAt ?? 0) >= (receipt.startedAt ?? 0));
     assert.equal(pi.turns.length, 2, 'the model receives a second turn after actual tool execution');
     assert.match(pi.turns[1], /toolResult/);
     assert.deepEqual(pi.bindings(), [{ name: 'work' }]);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
@@ -9,6 +9,7 @@ import { Type } from 'typebox';
 import optchat from '../src/index.ts';
 import { Children } from '../src/agents.ts';
 import { Memory } from '../src/memory.ts';
+import { OperationJournal } from '../src/operations.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -78,9 +79,9 @@ test('real Pi runtime sends preview, searches original, preserves canonical evid
     const report = JSON.parse(metrics); assert.ok(report.request.estimatedTokens > 0); assert.equal(report.output.reads, 1);
     assert.equal(report.output.stored, 3);
     assert.ok(report.stages.projection.count > 0); assert.ok(report.stages.tool.count > 0);
-    const journal = JSON.parse(readFileSync(join(profilePath(profile), 'operations.json'), 'utf8'));
-    assert.deepEqual(journal.operations.map((operation: { tool: string }) => operation.tool), ['bash', 'bash', 'bash']);
-    assert.equal(journal.operations[0].error, false);
+    const operations = new OperationJournal(profilePath(profile)).snapshot();
+    assert.deepEqual(operations.map(operation => operation.tool), ['bash', 'bash', 'bash']);
+    assert.equal(operations[0].error, false);
 
 
     calls = 0; projected = ''; retrieved = '';

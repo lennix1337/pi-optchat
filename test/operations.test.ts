@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OperationJournal, registerOperationSafety } from '../src/operations.ts';
@@ -19,7 +19,8 @@ test('interruption after execution leaves an uncertain operation and prevents re
   assert.throws(() => reopened.resolve('session:push-1', ''), /evidence/i);
   reopened.resolve('session:push-1', 'Read remote ref abc using independent readback, transcript message 12');
   assert.equal(new OperationJournal(dir).blockReason('bash', push), undefined);
-  assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /secret-token|git push/);
+  assert.doesNotMatch(readFileSync(join(dir, 'operations.jsonl'), 'utf8'), /secret-token|git push/);
+  if (existsSync(join(dir, 'operations.json'))) assert.doesNotMatch(readFileSync(join(dir, 'operations.json'), 'utf8'), /secret-token|git push/);
 });
 
 test('a recorded response is not a verified external outcome and IDs are session-scoped', () => {
@@ -52,7 +53,8 @@ test('failed response persistence immediately blocks other sessions before the f
   const dir = mkdtempSync(join(tmpdir(), 'operations-'));
   const journal = new OperationJournal(dir);
   journal.start('child', '1', 'write', {});
-  mkdirSync(join(dir, `operations.json.${process.pid}.tmp`));
+  rmSync(join(dir, 'operations.jsonl'), { force: true });
+  mkdirSync(join(dir, 'operations.jsonl'));
   assert.throws(() => journal.finish('child', '1', false));
   assert.match(journal.blockReason('write', {}) ?? '', /uncertain/);
   assert.throws(() => journal.start('main', '2', 'write', {}), /uncertain/);
@@ -61,9 +63,10 @@ test('failed response persistence immediately blocks other sessions before the f
 test('failed durable intent write leaves in-memory and disk state unchanged', () => {
   const dir = mkdtempSync(join(tmpdir(), 'operations-'));
   const journal = new OperationJournal(dir);
-  mkdirSync(join(dir, `operations.json.${process.pid}.tmp`));
+  mkdirSync(join(dir, 'operations.jsonl'));
   assert.throws(() => journal.start('a', '1', 'write', {}));
   assert.deepEqual(journal.snapshot(), []);
+  rmSync(join(dir, 'operations.jsonl'), { recursive: true, force: true });
   assert.deepEqual(new OperationJournal(dir).snapshot(), []);
 });
 
@@ -243,4 +246,129 @@ test('an interrupted call stays uncertain after its end event and stops counting
   assert.equal((await hooks.get('tool_call')!({ ...call, toolCallId: 'two' }, ctx)).block, true);
   t.mock.timers.tick(24 * 3_600_000);
   assert.deepEqual(journal.pending(), []);
+});
+
+test('start and finish append to operations.jsonl without rewriting operations.json until compaction trims settled entries above LIMIT', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operations-wal-'));
+  const jsonFile = join(dir, 'operations.json');
+  const walFile = join(dir, 'operations.jsonl');
+  const journal = new OperationJournal(dir);
+
+  await journal.startAsync('s', 'unsettled-1', 'write', { path: 'pending-a' });
+  await journal.finishAsync('s', 'unsettled-1', true);
+  await journal.startAsync('s', 'unsettled-2', 'write', { path: 'pending-b' });
+  assert.equal(existsSync(jsonFile), false, 'operations.json is not created before compaction');
+  assert.equal(existsSync(walFile), true);
+
+  for (let i = 0; i < 498; i++) {
+    await journal.startAsync('s', `settled-${i}`, 'write', { path: `f-${i}` });
+    await journal.finishAsync('s', `settled-${i}`, false);
+  }
+  assert.equal(existsSync(jsonFile), false, 'operations.json stays absent while WAL has <= 1000 records');
+
+  await journal.startAsync('s', 'trigger-compact', 'write', { path: 'trigger' });
+  await journal.finishAsync('s', 'trigger-compact', false);
+  assert.equal(existsSync(jsonFile), true, 'compaction writes operations.json once WAL exceeds LIMIT');
+  assert.equal(statSync(walFile).size, 0, 'compaction truncates operations.jsonl after atomic rename');
+  const firstMtime = statSync(jsonFile).mtimeMs;
+
+  await journal.startAsync('s', 'after-compact', 'write', { path: 'after' });
+  await journal.finishAsync('s', 'after-compact', false);
+  assert.equal(statSync(jsonFile).mtimeMs, firstMtime, 'subsequent appends do not rewrite operations.json');
+  assert.ok(statSync(walFile).size > 0);
+
+  for (let i = 498; i < 998; i++) {
+    await journal.startAsync('s', `settled-${i}`, 'write', { path: `f-${i}` });
+    await journal.finishAsync('s', `settled-${i}`, false);
+  }
+  const compacted = JSON.parse(readFileSync(jsonFile, 'utf8')) as { version: number; operations: { id: string }[] };
+  assert.equal(compacted.version, 1);
+  assert.equal(compacted.operations.length, 1000);
+  const reopened = new OperationJournal(dir);
+  const pendingIds = reopened.pending().map(o => o.id).sort();
+  assert.deepEqual(pendingIds, ['s:unsettled-1', 's:unsettled-2']);
+  assert.equal(reopened.snapshot().length, 1000);
+});
+
+test('reopening replays operations.json plus operations.jsonl, ignores an unterminated trailing line, and rejects corrupt committed WAL lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operations-recovery-'));
+  const jsonFile = join(dir, 'operations.json');
+  const walFile = join(dir, 'operations.jsonl');
+  const first = new OperationJournal(dir);
+  first.start('s', 'base', 'write', { path: 'base' });
+  const baseOp = first.snapshot()[0];
+  writeFileSync(jsonFile, JSON.stringify({ version: 1, operations: [baseOp] }));
+  writeFileSync(walFile, '');
+
+  const second = new OperationJournal(dir);
+  second.finish('s', 'base', false);
+  second.start('s', 'pending', 'bash', { command: 'git push' });
+  const committedWal = readFileSync(walFile, 'utf8');
+
+  writeFileSync(walFile, `${committedWal}{"op":"start","id":"s:torn"`);
+  const withTornTail = new OperationJournal(dir);
+  assert.deepEqual(withTornTail.snapshot().map(o => [o.id, o.status]), [['s:base', 'response_recorded'], ['s:pending', 'started']]);
+  assert.match(withTornTail.blockReason('bash', { command: 'git push' }) ?? '', /uncertain/);
+
+  writeFileSync(walFile, `${committedWal}{"op":"finish","id":"s:pending","error":false,"responseAt":123}`);
+  const withUnterminatedValidJson = new OperationJournal(dir);
+  assert.equal(withUnterminatedValidJson.pending().length, 1, 'valid JSON without commit newline is discarded');
+
+  writeFileSync(walFile, `${committedWal}{not-json\n`);
+  assert.throws(() => new OperationJournal(dir), /Invalid operation journal/);
+
+  writeFileSync(walFile, `${committedWal}${JSON.stringify({ op: 'finish', id: 's:pending', error: 'yes', responseAt: 1 })}\n`);
+  assert.throws(() => new OperationJournal(dir), /Invalid operation journal/);
+});
+
+test('onceOnlyCommand and fingerprintOf run once per non-read-only tool_call and blockReason does not clone all entries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operations-perf-'));
+  let onceCalls = 0;
+  let hashCalls = 0;
+  const baseJournal = new OperationJournal(dir);
+  for (let i = 0; i < 50; i++) {
+    baseJournal.start('seed', `c-${i}`, 'write', { path: `p-${i}` });
+    baseJournal.finish('seed', `c-${i}`, false);
+  }
+  const journal = new OperationJournal(dir, {
+    onceOnlyCommand: (tool, args) => {
+      onceCalls++;
+      return tool === 'bash' && (args as { command?: string })?.command === './deploy.sh' ? './deploy.sh' : undefined;
+    },
+    fingerprintOf: call => {
+      hashCalls++;
+      return `${String(call).length}`.padStart(64, '0');
+    },
+  });
+  let snapshotCalls = 0;
+  const origSnapshot = journal.snapshot.bind(journal);
+  journal.snapshot = () => { snapshotCalls++; return origSnapshot(); };
+
+  const hooks = new Map<string, (...args: any[]) => any>();
+  registerOperationSafety({ on: (name: string, fn: (...args: any[]) => any) => hooks.set(name, fn), getAllTools: () => [], registerTool() {} } as unknown as ExtensionAPI, () => journal);
+  const ctx = { sessionManager: { getSessionId: () => 's', getLeafId: () => 'leaf' } };
+  assert.equal(await hooks.get('tool_call')!({ toolName: 'bash', toolCallId: 'one', input: { command: './deploy.sh' } }, ctx), undefined);
+  assert.equal(onceCalls, 1);
+  assert.equal(hashCalls, 1);
+  assert.equal(snapshotCalls, 0);
+
+  journal.settled('s');
+  assert.match(journal.blockReason('bash', { command: './deploy.sh' }) ?? '', /uncertain/);
+  assert.equal(snapshotCalls, 0);
+});
+
+test('async persistence failures stay fail-closed and clear inFlight on finishAsync error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'operations-async-fail-'));
+  const journal = new OperationJournal(dir);
+  mkdirSync(join(dir, 'operations.jsonl'));
+  await assert.rejects(journal.startAsync('a', '1', 'write', {}));
+  assert.deepEqual(journal.snapshot(), []);
+  rmSync(join(dir, 'operations.jsonl'), { recursive: true, force: true });
+
+  await journal.startAsync('child', '1', 'write', {});
+  rmSync(join(dir, 'operations.jsonl'), { force: true });
+  mkdirSync(join(dir, 'operations.jsonl'));
+  await assert.rejects(journal.finishAsync('child', '1', false));
+  assert.match(journal.blockReason('write', {}) ?? '', /uncertain/);
+  await assert.rejects(journal.startAsync('main', '2', 'write', {}), /uncertain/);
 });

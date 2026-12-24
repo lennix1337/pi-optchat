@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs';
+import { truncate } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWrite } from './store.ts';
+import { appendJson, appendJsonAsync, atomicWrite, atomicWriteAsync } from './store.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
 import { classifyEffects, IRREVERSIBLE, noRepo } from './effect-classifier.ts';
 import { withPipeStatus } from './pipe-status-guard.ts';
@@ -25,6 +26,8 @@ interface Operation {
 const listed = (ops: readonly Readonly<Operation>[]) => ops.map(o => `${o.id} (${o.tool})`).join(', ');
 const READ_ONLY = new Set(['read', 'grep', 'find', 'ls', 'zoom', 'date', 'search', 'operation_state', 'operational_state', 'catchup_report']);
 const LIMIT = 1000;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const WAL_MAX_BYTES = 512 * 1024;
 const UNSETTLED_FOR_MS = 24 * 3_600_000;
 const unsettled = (o: Readonly<Operation>) => o.status === 'started' || o.status === 'response_recorded' && !!o.error;
 const fingerprintOf = (call: unknown) => createHash('sha256').update(JSON.stringify(call) ?? 'null').digest('hex');
@@ -50,84 +53,343 @@ function valid(value: unknown): value is Operation {
     && (o.error === undefined || typeof o.error === 'boolean')
     && (o.evidence === undefined || bounded(o.evidence, 1000)) && (o.status !== 'reconciled' || bounded(o.evidence, 1000));
 }
+type StartDelta = Operation & { op: 'start'; status: 'started' };
+interface FinishDelta { op: 'finish'; id: string; error: boolean; responseAt: number; dispatchObserved?: boolean }
+interface ResolveDelta { op: 'resolve'; id: string; evidence: string }
+type OperationDelta = StartDelta | FinishDelta | ResolveDelta;
+function parseDelta(value: unknown): OperationDelta | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const o = value as Record<string, unknown>;
+  if (o.op === 'start') {
+    if (!Object.keys(o).every(k => ['op', 'id', 'tool', 'fingerprint', 'status', 'outcome', 'recoveryIncidentId', 'startedAt', 'dispatchObserved'].includes(k))) return undefined;
+    const { op: _op, ...rest } = o;
+    return valid(rest) && rest.status === 'started' ? o as unknown as StartDelta : undefined;
+  }
+  if (o.op === 'finish') {
+    if (!Object.keys(o).every(k => ['op', 'id', 'error', 'responseAt', 'dispatchObserved'].includes(k))) return undefined;
+    if (!bounded(o.id, 1024) || typeof o.error !== 'boolean'
+      || typeof o.responseAt !== 'number' || !Number.isFinite(o.responseAt) || o.responseAt < 0
+      || (o.dispatchObserved !== undefined && typeof o.dispatchObserved !== 'boolean')) return undefined;
+    return o as unknown as FinishDelta;
+  }
+  if (o.op === 'resolve') {
+    if (!Object.keys(o).every(k => ['op', 'id', 'evidence'].includes(k))) return undefined;
+    if (!bounded(o.id, 1024) || !bounded(o.evidence, 1000)) return undefined;
+    return o as unknown as ResolveDelta;
+  }
+  return undefined;
+}
+class OperationBlockedError extends Error {}
+/** Optional hooks for observing command classification and call fingerprinting in tests. */
+export interface OperationJournalHooks {
+  onceOnlyCommand?: (tool: string, args: unknown) => string | undefined;
+  fingerprintOf?: (call: unknown) => string;
+}
 /** Durable intent is not proof of execution. A missing response requires independent reconciliation, never blind replay.
  * Arguments/results are deliberately not persisted here; original transcripts remain their source of truth. */
 export class OperationJournal {
+  private readonly directory: string;
   private readonly file: string;
-  private operations: Operation[];
+  private readonly walFile: string;
+  private readonly byId = new Map<string, Operation>();
+  private readonly unsettledById = new Map<string, Operation>();
   private readonly inFlight = new Set<string>();
-  constructor(directory: string) {
+  private readonly classifyOnce: (tool: string, args: unknown) => string | undefined;
+  private readonly hashCall: (call: unknown) => string;
+  private walRecords = 0;
+  private walBytes = 0;
+  private queue: Promise<void> = Promise.resolve();
+  constructor(directory: string, hooks?: OperationJournalHooks) {
+    this.directory = directory;
     this.file = join(directory, 'operations.json');
-    if (existsSync(this.file) && statSync(this.file).size > 4 * 1024 * 1024) throw new Error('Invalid operation journal; file exceeds safety limit');
+    this.walFile = join(directory, 'operations.jsonl');
+    this.classifyOnce = hooks?.onceOnlyCommand ?? onceOnlyCommand;
+    this.hashCall = hooks?.fingerprintOf ?? fingerprintOf;
+    if (existsSync(this.file) && statSync(this.file).size > MAX_FILE_BYTES) throw new Error('Invalid operation journal; file exceeds safety limit');
     let saved: unknown = { version: 1, operations: [] };
     try { if (existsSync(this.file)) saved = JSON.parse(readFileSync(this.file, 'utf8')); }
     catch { throw new Error('Invalid operation journal; unreadable JSON requires inspection before recovery'); }
     const s = saved as { version?: unknown; operations?: unknown } | null;
     if (!s || Object.keys(s).some(k => k !== 'version' && k !== 'operations') || s.version !== 1 || !Array.isArray(s.operations) || s.operations.length > LIMIT || !s.operations.every(valid)
       || new Set(s.operations.map(o => o.id)).size !== s.operations.length) throw new Error('Invalid operation journal; refusing unsafe recovery');
-    this.operations = s.operations;
+    for (const op of s.operations) {
+      this.byId.set(op.id, op);
+      if (unsettled(op)) this.unsettledById.set(op.id, op);
+    }
+    this.replayWal();
   }
-  snapshot(): readonly Readonly<Operation>[] { return this.operations.map(o => ({ ...o })); }
-  pending() { return this.snapshot().filter(o => unsettled(o) && Date.now() - (o.startedAt ?? 0) < UNSETTLED_FOR_MS); }
-  private save(next: Operation[]) {
-    atomicWrite(this.file, JSON.stringify({ version: 1, operations: next }));
-    this.operations = next;
+  private replayWal() {
+    if (!existsSync(this.walFile)) return;
+    const size = statSync(this.walFile).size;
+    if (size > MAX_FILE_BYTES) throw new Error('Invalid operation journal; WAL exceeds safety limit');
+    const raw = readFileSync(this.walFile, 'utf8');
+    const lastNewline = raw.lastIndexOf('\n');
+    const committed = lastNewline < 0 ? '' : raw.slice(0, lastNewline);
+    if (committed.length > 0) {
+      for (const line of committed.split('\n')) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(line); }
+        catch { throw new Error('Invalid operation journal; unreadable WAL JSON requires inspection before recovery'); }
+        const delta = parseDelta(parsed);
+        if (!delta) throw new Error('Invalid operation journal; refusing unsafe WAL recovery');
+        this.applyDelta(delta);
+        this.walRecords++;
+      }
+    }
+    this.walBytes = size;
+  }
+  private applyDelta(delta: OperationDelta) {
+    if (delta.op === 'start') {
+      const { op: _op, ...operation } = delta;
+      const existing = this.byId.get(operation.id);
+      if (existing) {
+        if (existing.tool !== operation.tool || existing.fingerprint !== operation.fingerprint) {
+          throw new Error('Invalid operation journal; conflicting WAL record');
+        }
+        return;
+      }
+      this.byId.set(operation.id, operation);
+      this.unsettledById.set(operation.id, operation);
+      return;
+    }
+    if (delta.op === 'finish') {
+      const existing = this.byId.get(delta.id);
+      if (!existing || existing.status !== 'started') return;
+      const updated: Operation = {
+        ...existing,
+        status: 'response_recorded',
+        error: delta.error,
+        responseAt: delta.responseAt,
+        dispatchObserved: Boolean(existing.dispatchObserved || delta.dispatchObserved),
+      };
+      this.byId.set(delta.id, updated);
+      if (unsettled(updated)) this.unsettledById.set(delta.id, updated);
+      else this.unsettledById.delete(delta.id);
+      return;
+    }
+    const existing = this.byId.get(delta.id);
+    if (!existing || existing.status === 'reconciled') return;
+    const updated: Operation = { ...existing, status: 'reconciled', evidence: delta.evidence };
+    this.byId.set(delta.id, updated);
+    this.unsettledById.delete(delta.id);
+  }
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+  private identify(tool: string, args: unknown) {
+    const once = this.classifyOnce(tool, args);
+    return { once, fingerprint: this.hashCall(once ?? args) };
+  }
+  private blockReasonFor(tool: string, once: string | undefined, fingerprint: string) {
+    const now = Date.now();
+    const same: Operation[] = [];
+    for (const o of this.unsettledById.values()) {
+      if (now - (o.startedAt ?? 0) >= UNSETTLED_FOR_MS) continue;
+      if (!this.inFlight.has(o.id) && (once !== undefined || o.tool === tool) && o.fingerprint === fingerprint) same.push(o);
+    }
+    if (same.length) return `Not executed: the outcome of this same ${once === undefined ? 'call' : 'command'} is uncertain: it was interrupted or timed out before (${listed(same)}) and may have taken effect. Check the real state with a read; if it did not happen, call operation_state with that id and the evidence, then repeat it. Any other call runs normally.`;
+  }
+  private shouldCompact() {
+    return this.walRecords > LIMIT || this.walBytes > WAL_MAX_BYTES;
+  }
+  private prunedOperations(): Operation[] {
+    if (this.byId.size <= LIMIT) return [...this.byId.values()];
+    const all = [...this.byId.values()];
+    let unsettledCount = 0;
+    for (const op of all) if (unsettled(op)) unsettledCount++;
+    if (unsettledCount >= LIMIT) return all.filter(unsettled).slice(-LIMIT);
+    let settledToDrop = all.length - LIMIT;
+    const kept: Operation[] = [];
+    for (const op of all) {
+      if (!unsettled(op) && settledToDrop > 0) {
+        settledToDrop--;
+        continue;
+      }
+      kept.push(op);
+    }
+    return kept;
+  }
+  private resetFromCompacted(kept: Operation[]) {
+    this.byId.clear();
+    this.unsettledById.clear();
+    for (const op of kept) {
+      this.byId.set(op.id, op);
+      if (unsettled(op)) this.unsettledById.set(op.id, op);
+    }
+    this.walRecords = 0;
+    this.walBytes = 0;
+  }
+  private appendSync(delta: OperationDelta) {
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    this.walBytes = appendJson(this.walFile, delta);
+    this.walRecords++;
+  }
+  private async appendAsync(delta: OperationDelta) {
+    this.walBytes = await appendJsonAsync(this.walFile, delta);
+    this.walRecords++;
+  }
+  private maybeCompactSync() {
+    if (!this.shouldCompact()) return;
+    const kept = this.prunedOperations();
+    atomicWrite(this.file, JSON.stringify({ version: 1, operations: kept }));
+    if (existsSync(this.walFile)) truncateSync(this.walFile, 0);
+    this.resetFromCompacted(kept);
+  }
+  private async maybeCompactAsync() {
+    if (!this.shouldCompact()) return;
+    const kept = this.prunedOperations();
+    await atomicWriteAsync(this.file, JSON.stringify({ version: 1, operations: kept }));
+    try { await truncate(this.walFile, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    this.resetFromCompacted(kept);
+  }
+  snapshot(): readonly Readonly<Operation>[] {
+    const out: Operation[] = [];
+    for (const o of this.byId.values()) out.push({ ...o });
+    return out;
+  }
+  pending() {
+    const now = Date.now();
+    const out: Readonly<Operation>[] = [];
+    for (const o of this.unsettledById.values()) {
+      if (now - (o.startedAt ?? 0) < UNSETTLED_FOR_MS) out.push({ ...o });
+    }
+    return out;
   }
   /** Only the same call is refused: other work goes on while one outcome is unknown. A deploy, payment, message or other
    * effect that cannot be taken back is the same call in any shell and with any time limit. */
   blockReason(tool: string, args: unknown) {
-    const once = onceOnlyCommand(tool, args), fingerprint = fingerprintOf(once ?? args);
-    const same = this.pending().filter(o => !this.inFlight.has(o.id) && (once !== undefined || o.tool === tool) && o.fingerprint === fingerprint);
-    if (same.length) return `Not executed: the outcome of this same ${once === undefined ? 'call' : 'command'} is uncertain: it was interrupted or timed out before (${listed(same)}) and may have taken effect. Check the real state with a read; if it did not happen, call operation_state with that id and the evidence, then repeat it. Any other call runs normally.`;
+    const { once, fingerprint } = this.identify(tool, args);
+    return this.blockReasonFor(tool, once, fingerprint);
+  }
+  private prepareStart(session: string, call: string, tool: string, once: string | undefined, fingerprint: string, recoveryIncidentId?: string, dispatchObserved = false): Operation {
+    const blocked = this.blockReasonFor(tool, once, fingerprint);
+    if (blocked) throw new OperationBlockedError(blocked);
+    const id = `${session}:${call}`;
+    if (!bounded(id, 1024) || !bounded(tool, 256)) throw new Error('Invalid operation identity');
+    if (this.byId.has(id)) throw new Error('Duplicate operation intent; refusing replay');
+    if (recoveryIncidentId !== undefined && !/^[a-f0-9-]{36}$/i.test(recoveryIncidentId)) throw new Error('Invalid recovery incident ID');
+    return { id, tool, fingerprint, status: 'started', outcome: 'not_verified', startedAt: Date.now(), dispatchObserved, ...(recoveryIncidentId ? { recoveryIncidentId } : {}) };
   }
   start(session: string, call: string, tool: string, args: unknown, trustedReadOnly = false, recoveryIncidentId?: string, dispatchObserved = false) {
     if (trustedReadOnly || READ_ONLY.has(tool) || isReadOnlyDiagnostic(tool, args)) return;
-    const blocked = this.blockReason(tool, args);
-    if (blocked) throw new Error(blocked);
-    const id = `${session}:${call}`;
-    if (!bounded(id, 1024) || !bounded(tool, 256)) throw new Error('Invalid operation identity');
-    if (this.operations.some(o => o.id === id)) throw new Error('Duplicate operation intent; refusing replay');
-
-    const next = this.operations.length < LIMIT ? [...this.operations] : this.operations.filter(unsettled).slice(1 - LIMIT);
-    const fingerprint = fingerprintOf(onceOnlyCommand(tool, args) ?? args);
-    if (recoveryIncidentId !== undefined && !/^[a-f0-9-]{36}$/i.test(recoveryIncidentId)) throw new Error('Invalid recovery incident ID');
-    next.push({ id, tool, fingerprint, status: 'started', outcome: 'not_verified', startedAt: Date.now(), dispatchObserved, ...(recoveryIncidentId ? { recoveryIncidentId } : {}) });
-    this.save(next);
-    this.inFlight.add(id);
+    const { once, fingerprint } = this.identify(tool, args);
+    const op = this.prepareStart(session, call, tool, once, fingerprint, recoveryIncidentId, dispatchObserved);
+    this.appendSync({ op: 'start', ...op, status: 'started' });
+    this.byId.set(op.id, op);
+    this.unsettledById.set(op.id, op);
+    this.inFlight.add(op.id);
+    this.maybeCompactSync();
+  }
+  /** Persists tool intent asynchronously on the serialized journal queue before execution proceeds. */
+  async startAsync(session: string, call: string, tool: string, args: unknown, trustedReadOnly = false, recoveryIncidentId?: string, dispatchObserved = false): Promise<void> {
+    if (trustedReadOnly || READ_ONLY.has(tool) || isReadOnlyDiagnostic(tool, args)) return;
+    const { once, fingerprint } = this.identify(tool, args);
+    await this.enqueue(async () => {
+      const op = this.prepareStart(session, call, tool, once, fingerprint, recoveryIncidentId, dispatchObserved);
+      await this.appendAsync({ op: 'start', ...op, status: 'started' });
+      this.byId.set(op.id, op);
+      this.unsettledById.set(op.id, op);
+      this.inFlight.add(op.id);
+      await this.maybeCompactAsync();
+    });
   }
   /** `error` marks a response that did not establish the outcome; such operations stay pending. */
   finish(session: string, call: string, error: boolean, dispatchObserved = false) {
     const id = `${session}:${call}`;
-    if (!this.operations.some(o => o.id === id && o.status === 'started')) return;
-    try { this.save(this.operations.map(o => o.id === id ? { ...o, status: 'response_recorded', error, responseAt: Date.now(), dispatchObserved: o.dispatchObserved || dispatchObserved } : o)); }
-    finally { this.inFlight.delete(id); }
+    const existing = this.byId.get(id);
+    if (!existing || existing.status !== 'started') return;
+    const responseAt = Date.now();
+    const mergedDispatch = Boolean(existing.dispatchObserved || dispatchObserved);
+    try {
+      this.appendSync({ op: 'finish', id, error, responseAt, dispatchObserved: mergedDispatch });
+      const updated: Operation = { ...existing, status: 'response_recorded', error, responseAt, dispatchObserved: mergedDispatch };
+      this.byId.set(id, updated);
+      if (unsettled(updated)) this.unsettledById.set(id, updated);
+      else this.unsettledById.delete(id);
+      this.maybeCompactSync();
+    } finally { this.inFlight.delete(id); }
+  }
+  /** Persists tool response metadata asynchronously on the serialized journal queue. */
+  async finishAsync(session: string, call: string, error: boolean, dispatchObserved = false): Promise<void> {
+    const id = `${session}:${call}`;
+    await this.enqueue(async () => {
+      const existing = this.byId.get(id);
+      if (!existing || existing.status !== 'started') return;
+      const responseAt = Date.now();
+      const mergedDispatch = Boolean(existing.dispatchObserved || dispatchObserved);
+      try {
+        await this.appendAsync({ op: 'finish', id, error, responseAt, dispatchObserved: mergedDispatch });
+        const updated: Operation = { ...existing, status: 'response_recorded', error, responseAt, dispatchObserved: mergedDispatch };
+        this.byId.set(id, updated);
+        if (unsettled(updated)) this.unsettledById.set(id, updated);
+        else this.unsettledById.delete(id);
+        await this.maybeCompactAsync();
+      } finally { this.inFlight.delete(id); }
+    });
   }
   /** Ids are long (`session:entry:toolCallId`) and get truncated or shortened when copied, so a prefix or
    * suffix of at least 8 characters names an operation when no other one in the journal, settled or not,
    * shares it, as a short Git hash does. A bare session id therefore stays ambiguous. */
   private match(id: string) {
-    const exact = this.operations.find(o => o.id === id);
+    const exact = this.byId.get(id);
     if (exact || id.length < 8) return exact ? [exact] : [];
-    return this.operations.filter(o => o.id.startsWith(id) || o.id.endsWith(id));
+    const matches: Operation[] = [];
+    for (const o of this.byId.values()) if (o.id.startsWith(id) || o.id.endsWith(id)) matches.push(o);
+    return matches;
+  }
+  private prepareResolve(id: string, evidence: string): { result: { id: string; status: 'reconciled' | 'already_reconciled' | 'not_uncertain' } } | { target: string; existing: Operation; trimmed: string } {
+    const found = this.match(id);
+    if (found.length > 1) throw new Error(`Ambiguous operation id ${id}: matches ${found.length} operations (${found.slice(0, 5).map(o => o.id).join(', ')}${found.length > 5 ? ', …' : ''}); pass the full id`);
+    if (!found.length) {
+      const pending = this.pending();
+      throw new Error(`Unknown uncertain operation ${id}; ${pending.length ? `pending: ${listed(pending)}` : 'nothing is pending'}`);
+    }
+    const existing = found[0];
+    const target = existing.id;
+    if (existing.status === 'reconciled') return { result: { id: target, status: 'already_reconciled' } };
+    if (!unsettled(existing) || Date.now() - (existing.startedAt ?? 0) >= UNSETTLED_FOR_MS) return { result: { id: target, status: 'not_uncertain' } };
+    if (this.inFlight.has(target)) throw new Error('Operation is still executing; wait for its response before reconciliation');
+    const trimmed = evidence.trim();
+    if (!bounded(trimmed, 1000)) throw new Error('Independent observation evidence reference is required');
+    return { target, existing, trimmed };
   }
   resolve(id: string, evidence: string): { id: string; status: 'reconciled' | 'already_reconciled' | 'not_uncertain' } {
-    const found = this.match(id), pending = this.pending();
-    if (found.length > 1) throw new Error(`Ambiguous operation id ${id}: matches ${found.length} operations (${found.slice(0, 5).map(o => o.id).join(', ')}${found.length > 5 ? ', …' : ''}); pass the full id`);
-    if (!found.length) throw new Error(`Unknown uncertain operation ${id}; ${pending.length ? `pending: ${listed(pending)}` : 'nothing is pending'}`);
-    const target = found[0].id;
-    if (found[0].status === 'reconciled') return { id: target, status: 'already_reconciled' };
-    if (!pending.some(o => o.id === target)) return { id: target, status: 'not_uncertain' };
-    if (this.inFlight.has(target)) throw new Error('Operation is still executing; wait for its response before reconciliation');
-    if (!bounded(evidence.trim(), 1000)) throw new Error('Independent observation evidence reference is required');
-    this.save(this.operations.map(o => o.id === target ? { ...o, status: 'reconciled', evidence: evidence.trim() } : o));
+    const prepared = this.prepareResolve(id, evidence);
+    if ('result' in prepared) return prepared.result;
+    const { target, existing, trimmed } = prepared;
+    this.appendSync({ op: 'resolve', id: target, evidence: trimmed });
+    const updated: Operation = { ...existing, status: 'reconciled', evidence: trimmed };
+    this.byId.set(target, updated);
+    this.unsettledById.delete(target);
+    this.maybeCompactSync();
     return { id: target, status: 'reconciled' };
+  }
+  /** Records independent reconciliation evidence asynchronously on the serialized journal queue. */
+  async resolveAsync(id: string, evidence: string): Promise<{ id: string; status: 'reconciled' | 'already_reconciled' | 'not_uncertain' }> {
+    return this.enqueue(async () => {
+      const prepared = this.prepareResolve(id, evidence);
+      if ('result' in prepared) return prepared.result;
+      const { target, existing, trimmed } = prepared;
+      await this.appendAsync({ op: 'resolve', id: target, evidence: trimmed });
+      const updated: Operation = { ...existing, status: 'reconciled', evidence: trimmed };
+      this.byId.set(target, updated);
+      this.unsettledById.delete(target);
+      await this.maybeCompactAsync();
+      return { id: target, status: 'reconciled' };
+    });
   }
   settled(session: string) {
     for (const id of this.inFlight) if (id.startsWith(`${session}:`)) this.inFlight.delete(id);
   }
   context() {
-    const pending = this.pending().filter(o => !this.inFlight.has(o.id));
-    return pending.length ? `\nOperational recovery (not an authorization): ${pending.length} tool outcomes uncertain. Do not repeat effects. Inspect operation_state; verify actual external state using read-only observations and record evidence before proceeding.\n` : '';
+    const now = Date.now();
+    let count = 0;
+    for (const o of this.unsettledById.values()) {
+      if (!this.inFlight.has(o.id) && now - (o.startedAt ?? 0) < UNSETTLED_FOR_MS) count++;
+    }
+    return count ? `\nOperational recovery (not an authorization): ${count} tool outcomes uncertain. Do not repeat effects. Inspect operation_state; verify actual external state using read-only observations and record evidence before proceeding.\n` : '';
   }
 }
 
@@ -189,23 +451,22 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
   // external: Providers can reuse tool call IDs in later turns.
   const executions = new Map<string, string>();
   const observed = new Set<string>();
-  pi.on('tool_call', (event, ctx) => {
+  pi.on('tool_call', async (event, ctx) => {
     const current = journal();
     if (!current) return;
+    const session = ctx.sessionManager.getSessionId();
+    const key = `${session}:${event.toolCallId}`;
     try {
-
-
       const readOnly = pi.getAllTools().find(tool => tool.name === event.toolName)?.annotations?.readOnlyHint === true
+        || READ_ONLY.has(event.toolName)
         || isReadOnlyDiagnostic(event.toolName, event.input);
-      const reason = readOnly || READ_ONLY.has(event.toolName) ? undefined : current.blockReason(event.toolName, event.input);
-      if (reason) return { block: true, reason };
-      const session = ctx.sessionManager.getSessionId();
+      if (readOnly) return;
       const call = `${ctx.sessionManager.getLeafId() ?? 'unbound'}:${event.toolCallId}`;
-      current.start(session, call, event.toolName, event.input, readOnly, incident(session), observed.has(`${session}:${event.toolCallId}`));
-      executions.set(`${session}:${event.toolCallId}`, call);
-    } catch {
-
-      executions.delete(`${ctx.sessionManager.getSessionId()}:${event.toolCallId}`);
+      await current.startAsync(session, call, event.toolName, event.input, false, incident(session), observed.has(key));
+      executions.set(key, call);
+    } catch (error) {
+      executions.delete(key);
+      if (error instanceof OperationBlockedError) return { block: true, reason: error.message };
       return { block: true, reason: 'Could not persist tool intent. Execution blocked; inspect the operation journal before retrying.' };
     }
   });
@@ -213,11 +474,11 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
     const key = `${ctx.sessionManager.getSessionId()}:${event.toolCallId}`;
     observed.add(key);
   });
-  pi.on('tool_result', (event, ctx) => {
+  pi.on('tool_result', async (event, ctx) => {
     const session = ctx.sessionManager.getSessionId(), key = `${session}:${event.toolCallId}`, call = executions.get(key);
     if (!call) { observed.delete(key); return; }
     executions.delete(key);
-    try { journal()?.finish(session, call, failedUnobserved(event), observed.has(key)); observed.delete(key); }
+    try { await journal()?.finishAsync(session, call, failedUnobserved(event), observed.has(key)); observed.delete(key); }
     catch { ctx.abort(); ctx.ui.notify('Could not persist tool response. Outcome remains uncertain; reconcile before repeating effects.', 'error'); }
   });
   // external: Pi skips tool_result for a call another extension blocked; it never ran.
@@ -238,7 +499,7 @@ export function registerOperationSafety(pi: ExtensionAPI, journal: () => Operati
     async execute(_id, args) {
       const current = journal();
       if (!current) throw new Error('No active operation journal');
-      const resolved = args.id !== undefined ? current.resolve(args.id, args.evidence ?? '') : undefined;
+      const resolved = args.id !== undefined ? await current.resolveAsync(args.id, args.evidence ?? '') : undefined;
       if (args.id === undefined && args.evidence !== undefined) {
         const pending = current.pending();
         throw new Error(`Evidence requires an operation ID; ${pending.length ? `pending: ${listed(pending)}` : 'nothing is pending'}`);

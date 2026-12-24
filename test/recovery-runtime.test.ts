@@ -8,6 +8,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import optchat from '../src/index.ts';
+import { OperationJournal } from '../src/operations.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -31,9 +32,8 @@ let destructiveExecutions = 0;
 let effectStarted!: () => void;
 const effectStartedPromise = new Promise<void>(resolve => { effectStarted = resolve; });
 
-function operationFile() { return join(profilePath(PROFILE), 'operations.json'); }
-function savedOperations(): { id: string; tool: string; status: string; error?: boolean; evidence?: string; recoveryIncidentId?: string }[] {
-  return JSON.parse(readFileSync(operationFile(), 'utf8')).operations;
+function savedOperations() {
+  return new OperationJournal(profilePath(PROFILE)).snapshot();
 }
 function readJsonl(path: string): Record<string, unknown>[] {
   return readFileSync(path, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
