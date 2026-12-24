@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { databaseDestructive, planModel, scriptCommands, productionWriteHost, unquote } from '../src/effect-classifier.ts';
+import { classifyEffectsAsync, databaseDestructive, noRepo, planModel, productionWriteHost, scriptCommands, segments, unquote } from '../src/effect-classifier.ts';
+import { scanShellHeredocs, stripHeredocBodies } from '../src/shell-heredoc.ts';
 
 test('databaseDestructive: flags destructive SQL and database commands', () => {
   for (const text of [
@@ -12,6 +13,10 @@ test('databaseDestructive: flags destructive SQL and database commands', () => {
     'docker volume prune',
     'docker compose down -v',
     'psql <<EOF\nDROP DATABASE app;\nEOF',
+    "echo '<<EOF'\ndropdb mydb",
+    '# <<EOF\ndropdb mydb',
+    'echo ok && psql <<EOF\nDROP TABLE users;\nEOF',
+    'cat <<EOF\nDROP TABLE users;',
   ]) assert.equal(databaseDestructive(text), true, text);
 });
 
@@ -22,8 +27,56 @@ test('databaseDestructive: ignores safe SQL and text-only commands', () => {
     'echo "DROP TABLE users"',
     'git commit -m "drop table users"',
     'cat <<EOF\nDROP TABLE users;\nEOF',
+    'cat <<-EOF\n\tDROP TABLE users;\n\tEOF',
     'docker compose down',
   ]) assert.equal(databaseDestructive(text), false, text);
+});
+
+test('scanShellHeredocs: ignores quoted, escaped, commented << tokens and <<< here-strings', async () => {
+  for (const command of [
+    'echo "<<EOF"\nwrangler deploy',
+    "echo '<<EOF'\nwrangler deploy",
+    "echo $'<<EOF'\nwrangler deploy",
+    'echo \\<<EOF\nwrangler deploy',
+    'echo <\\<EOF\nwrangler deploy',
+    '# <<EOF\nwrangler deploy',
+    'echo ok # <<EOF\nwrangler deploy',
+    'cat <<<EOF\nwrangler deploy',
+    'cat <<< "EOF"\nwrangler deploy',
+  ]) {
+    assert.deepEqual(scanShellHeredocs(command).heredocs, [], command);
+    assert.ok(segments(command, '/repo').some(s => s.command === 'wrangler deploy'), command);
+    const effects = await classifyEffectsAsync({ tool: 'bash', input: { command }, cwd: '/repo' }, noRepo);
+    assert.ok(effects.some(e => e.action === 'deploy'), command);
+  }
+});
+
+test('scanShellHeredocs: supports multiple queued heredocs in order, <<- tab-only stripping, and fail-closed unclosed bodies', () => {
+  const multi = 'cat <<A <<B # inline comment\nbody-a\nA\nbody-b\nB\necho after';
+  const scanned = scanShellHeredocs(multi);
+  assert.deepEqual(scanned.heredocs.map(h => [h.delimiter, h.body]), [['A', 'body-a'], ['B', 'body-b']]);
+  assert.deepEqual(segments(multi, '/repo').map(s => s.command), ['cat', 'echo after']);
+
+  const tabStripped = 'cat <<-EOF\n\twrangler deploy\n\t\tEOF\necho done';
+  assert.deepEqual(scanShellHeredocs(tabStripped).heredocs.map(h => h.body), ['\twrangler deploy']);
+  assert.deepEqual(segments(tabStripped, '/repo').map(s => s.command), ['cat', 'echo done']);
+
+  const spaceNotStripped = 'cat <<-EOF\nwrangler deploy\n  EOF';
+  assert.deepEqual(scanShellHeredocs(spaceNotStripped).heredocs, []);
+  assert.ok(segments(spaceNotStripped, '/repo').some(s => s.command === 'wrangler deploy'));
+
+  const exactNoTab = 'cat <<EOF\nwrangler deploy\n\tEOF';
+  assert.deepEqual(scanShellHeredocs(exactNoTab).heredocs, []);
+  assert.ok(segments(exactNoTab, '/repo').some(s => s.command === 'wrangler deploy'));
+
+  const partialUnclosed = 'cat <<A <<B\nsafe\nA\nwrangler deploy';
+  const partial = scanShellHeredocs(partialUnclosed);
+  assert.deepEqual(partial.heredocs.map(h => [h.delimiter, h.body]), [['A', 'safe']]);
+  assert.ok(segments(partialUnclosed, '/repo').some(s => s.command === 'wrangler deploy'));
+
+  const strayDelimiter = 'cat <<EOF\nsafe\nEOF\nwrangler deploy\nEOF';
+  assert.equal(stripHeredocBodies(stripHeredocBodies(strayDelimiter)), stripHeredocBodies(strayDelimiter));
+  assert.ok(segments(strayDelimiter, '/repo').some(s => s.command === 'wrangler deploy'));
 });
 
 test('planModel: accepts only the plan-covered providers', () => {
