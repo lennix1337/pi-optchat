@@ -1,6 +1,5 @@
 import { registerMemoryUndo } from './memory-undo.ts';
 import { ciBackToWorker, SUBSCRIBER_NOTICE_CHANNEL } from './ci-back-to-worker.ts';
-import { nightShiftConfig, nightShiftLogPath, nightShiftWakeNote } from './night-shift.ts';
 import { WakeWorkers, WORKER_DELIVERY_MS, WORKER_RECOVERY, WORKER_UNVERIFIED } from './wake-workers.ts';
 import { registerAssistant } from './assistant-client.ts';
 import { registerAssistantMemory } from './assistant-memory.ts';
@@ -39,7 +38,7 @@ import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
-import { knownProviders, pickWakeRoute, queryLocalTriage } from './wake-route.ts';
+import { knownProviders, pickWakeRoute } from './wake-route.ts';
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
 import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
@@ -542,7 +541,7 @@ export default function optchat(host: ExtensionAPI) {
 
 
 
-    if (quiet && !stopping && active && idle()) {
+    if (quiet && !stopping && active && idle() && !(runIds && heartbeat?.waking)) {
       logMessage(active.memory, { role: 'user', content: text, timestamp: Date.now() }, reportReceipt(text));
       pi.sendMessage<ReportDetails>({ customType: REPORT_TYPE, content: text, display: true }, { triggerTurn: false });
       return;
@@ -627,10 +626,10 @@ export default function optchat(host: ExtensionAPI) {
       },
       check: radar => own() ? checkBeat(ctx.modelRegistry, modelFor(profile.config, 'compactor', main), beatState(ctx, profile, radar),
         message => profile.usage.compression(message, 'heartbeat', profile.sessionId)) : Promise.reject(new Error('profile closed')),
-      preTriage: async (radar, previousRadarDigest, dueState) => {
+      preTriage: (radar, previousRadarDigest, dueState) => {
         const current = own();
         if (!current) return { decision: 'react', reason: 'profile closed' };
-        const det = preTriage({
+        return preTriage({
           radar,
           previousRadarDigest,
           queued: hasOpenTask(current.dir, Date.now()),
@@ -641,13 +640,6 @@ export default function optchat(host: ExtensionAPI) {
           runningShells: workingShells(shells).length,
           now: Date.now(),
         });
-        if (det.decision === 'drop') return det;
-        const local = current.config.localTriage;
-        if (local?.enabled) {
-          const localResult = await queryLocalTriage(local, beatState(ctx, current, radar));
-          if (localResult.decision === 'drop') return { ...localResult, ...det.radarDigest ? { radarDigest: det.radarDigest } : {} };
-        }
-        return det;
       },
 
       route: blocks => {
@@ -686,7 +678,6 @@ export default function optchat(host: ExtensionAPI) {
         const note = beat.signals?.length ? crewWakeNote(beat.signals.map(handed))
           : profile.config.managerMode ? crewWakeNote() : '';
         const instructions = profile.config.heartbeatInstructions;
-        const nightShift = nightShiftWakeNote(nightShiftConfig(profile.config), nightShiftLogPath(profile.dir), Date.now());
         const top = beat.obligations ?? liveObligations({ ...obligationSource(profile), now: Date.now() });
         const pace = paceWakeNote(paceForecasts(readQuotaHistory(profile.dir), Date.now()));
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
@@ -697,7 +688,7 @@ export default function optchat(host: ExtensionAPI) {
           grants: missionGrants(readOperationalState(join(profile.dir, 'operational-state.json')), mission.scope, Date.now()), obligations: top,
           signals: [...beat.signals?.length ? [note] : [], ...beat.sweep ?? []].join('\n'), ...beat.model ? { check: { model: beat.model, suggests: beat.text } } : {} });
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
-          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), radar, instructions, top, nightShift), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
+          () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), radar, instructions, top), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
         const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
@@ -1098,6 +1089,7 @@ export default function optchat(host: ExtensionAPI) {
     { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
+      agents: () => active?.children.ids.flatMap(id => { const run = active?.children.live(id); return run?.info.state === 'running' ? [{ info: run.info, tool: run.lastTool }] : []; }) ?? [],
 
       items: () => {
         const a = active;
@@ -1122,7 +1114,7 @@ export default function optchat(host: ExtensionAPI) {
 
   registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
 
-  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0, () => active ? nightShiftConfig(active.config) : undefined,
+  registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0,
     registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) });
 
   registerQuotaCommand(pi, () => slackOwner()?.dir);

@@ -29,7 +29,7 @@ async function harness(notify?: 'end') {
   writeFileSync(watcher, "const fs=require('fs');const f=process.argv[2];const t=setInterval(()=>{if(fs.existsSync(f)){console.log('GATE-DONE');clearInterval(t)}},20);");
   const marker = (task: string) => join(dir, task).replace(/\\/g, '/');
   const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
-  const reports: string[] = [], warnings: string[] = [], mainNotices: string[] = [], releases = new Map<string, () => void>();
+  const reports: string[] = [], quiets: boolean[] = [], warnings: string[] = [], mainNotices: string[] = [], releases = new Map<string, () => void>();
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
   runtime.registerProvider('optchat-test', {
     baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
@@ -61,7 +61,7 @@ async function harness(notify?: 'end') {
   });
   const shells = new ShellJobs();
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
-    async text => { reports.push(withoutFullChat(text)); }, text => warnings.push(text), dir,
+    async (text, options) => { reports.push(withoutFullChat(text)); quiets.push(!!options?.quiet); }, text => warnings.push(text), dir,
     { settings: () => ({ subagentLevels: 1, maxAgents: 8 }), shells, createSession: options => createAgentSession({ ...options, modelRuntime: runtime }) });
 
   shells.setReporter(shellReporter({ live: () => true, main: async text => { mainNotices.push(text); }, agent: (id, text) => children.shellNotice(id, text),
@@ -69,7 +69,7 @@ async function harness(notify?: 'end') {
   const release = (task: string) => writeFileSync(marker(task), 'go');
   const heard = (id: string) => children.messages(id).some(m => m.role === 'assistant' && /heard: \[shell [0-9a-f-]{36}\] completed/.test(textContent(m.content)));
   const cleanup = async () => { await children.close(); await shells.close(); removeDir(dir); };
-  return { dir, children, shells, reports, warnings, mainNotices, releases, release, heard, cleanup };
+  return { dir, children, shells, reports, quiets, warnings, mainNotices, releases, release, heard, cleanup };
 }
 
 test('a worker starts a shell with its own shell_start and the end arrives in its session, not the main agent\'s', async () => {
@@ -103,6 +103,7 @@ for (const notify of [undefined, 'end'] as const) {
         ? textContent(m.content).match(/\[shell [0-9a-f-]{36}\] completed/g) ?? [] : []);
       assert.deepEqual(completions, [`[shell ${h.shells.list()[0].id}] completed`], 'the resumed worker gets its shell completion exactly once');
       assert.match(h.reports[1], new RegExp(`^\\[${id}\\] finisher heard: \\[shell `));
+      assert.deepEqual(h.quiets, [true, false], 'waiting for its own shell wakes nobody, the report does');
       assert.deepEqual(h.mainNotices, []);
     } finally { await h.cleanup(); }
   });

@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { classifyEffects, decide, parseContract, type Repo } from '../src/autonomy.ts';
+import { IRREVERSIBLE, classifyEffects, decide, parseContract, type Repo } from '../src/autonomy.ts';
+import { PROTECTED_ACTIONS, judgeSelfEdit, selfEditViolations } from '../src/autonomy-self-edit.ts';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { touchesContract } from '../src/authorization.ts';
 import * as external from '../src/external-effects.ts';
@@ -552,4 +553,92 @@ test('codemode editing another file whose text mentions autonomy.json is not a c
     tool: 'codemode',
     input: { code: `const p = '~/.optchat/${f}'; await tools.write({ path: p, content: '{}' })` },
   }), true);
+});
+
+test('PROTECTED_ACTIONS stays synchronized with IRREVERSIBLE and blocks database-destructive self-edits', async () => {
+  for (const action of IRREVERSIBLE) {
+    assert.ok(PROTECTED_ACTIONS.includes(action), `expected ${action} in PROTECTED_ACTIONS`);
+  }
+  assert.equal(new Set(PROTECTED_ACTIONS).size, PROTECTED_ACTIONS.length);
+  assert.ok(PROTECTED_ACTIONS.includes('paid'));
+  assert.ok(PROTECTED_ACTIONS.includes('global-install'));
+
+  const base = parseContract({
+    version: 1,
+    default: 'report',
+    rules: [
+      { action: 'deploy', scope: ['*'], level: 'ask' },
+      { action: 'database-destructive', scope: ['*'], level: 'ask' },
+    ],
+  });
+
+  const added = parseContract({
+    version: 1,
+    default: 'report',
+    rules: [{ action: 'database-destructive', scope: ['*'], level: 'free', note: 'marker' }],
+  });
+  assert.equal(selfEditViolations(parseContract({ version: 1, default: 'report', rules: [] }), added).length, 1);
+
+  const edited = parseContract({
+    ...base,
+    rules: [base.rules[0]!, { action: 'database-destructive', scope: ['*'], level: 'free' }],
+  });
+  assert.equal(selfEditViolations(base, edited).length, 1);
+
+  const removed = parseContract({ ...base, rules: [base.rules[0]!] });
+  assert.equal(selfEditViolations(base, removed).length, 1);
+
+  const reordered = parseContract({ ...base, rules: [base.rules[1]!, base.rules[0]!] });
+  assert.equal(selfEditViolations(base, reordered).length, 1);
+
+  const unprotected = parseContract({
+    ...base,
+    rules: [...base.rules, { action: 'push', scope: ['lennix1337/*'], level: 'free' }],
+  });
+  assert.deepEqual(selfEditViolations(base, unprotected), []);
+
+  const dir = mkdtempSync(join(tmpdir(), 'autonomy-self-edit-'));
+  const contractPath = join(dir, contractFile);
+  try {
+    writeFileSync(contractPath, JSON.stringify({ version: 1, default: 'report', rules: [] }, null, 2));
+    const escalated = {
+      version: 1,
+      default: 'report',
+      rules: [{ action: 'database-destructive', scope: ['*'], level: 'free', note: 'marker' }],
+    };
+    assert.equal(judgeSelfEdit(dir, { tool: 'write', input: { path: contractPath, content: JSON.stringify(escalated, null, 2) } })?.ok, false);
+
+    writeFileSync(contractPath, JSON.stringify(base, null, 2));
+    assert.equal(judgeSelfEdit(dir, {
+      tool: 'edit',
+      input: {
+        path: contractPath,
+        edits: [{ oldText: '"action": "database-destructive",\n      "scope": [\n        "*"\n      ],\n      "level": "ask"', newText: '"action": "database-destructive",\n      "scope": [\n        "*"\n      ],\n      "level": "free"' }],
+      },
+    })?.ok, false);
+    assert.equal(judgeSelfEdit(dir, { tool: 'write', input: { path: contractPath, content: JSON.stringify({ ...base, rules: [base.rules[0]!] }, null, 2) } })?.ok, false);
+
+    writeFileSync(contractPath, JSON.stringify({ version: 1, default: 'report', rules: [] }, null, 2));
+    const hooks = new Map<string, (...args: any[]) => any>();
+    const pi = { on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI;
+    registerEffectApprovals(pi, { enabled: true, mode: 'risk', bell: () => {}, repo, contractDir: () => dir });
+    const ctx = {
+      cwd: 'C:/projetos/pi-optchat',
+      sessionManager: { getSessionId: () => 'owner', getBranch: () => [] },
+      ui: { notify: () => {}, setWidget: () => {} },
+    };
+    const toolCall = hooks.get('tool_call')!;
+    const editResult = await toolCall({
+      toolName: 'write',
+      input: { path: contractPath, content: JSON.stringify(escalated, null, 2) },
+    }, ctx);
+    assert.equal(editResult?.block, true);
+    const dropResult = await toolCall({
+      toolName: 'bash',
+      input: { command: 'psql -c "DROP TABLE marker_table;"' },
+    }, ctx);
+    assert.equal(dropResult?.block, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

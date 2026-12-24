@@ -1,7 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
-import { bytes, VIEW } from './memory.ts';
 import { appendRecent } from './store.ts';
 
 const DEFAULT_OUTPUT_RESERVE = 16_384;
@@ -23,21 +22,6 @@ export function inputTokenBudget(window: number, maxOutputTokens?: number) {
 /** Pi's estimate over the full assembled transcript. Main callers must pass the `context_with_system` result, whose system
  * message has the current prompt and active `toolsAdded`; child sessions use Pi's built-in compactor over that same structure. */
 export const estimatedContextTokens = (messages: readonly AgentMessage[]) => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
-/** Check the assembled request, not prior provider usage, which omits newly appended results and may be stale after refresh. */
-export function needsRunRefresh(messages: readonly AgentMessage[], run: readonly AgentMessage[], window: number, maxOutputTokens?: number) {
-  return bytes(JSON.stringify(run)) > VIEW || estimatedContextTokens(messages) > inputTokenBudget(window, maxOutputTokens);
-}
-/** All live user instructions remain exact. Older executed exchanges are now in the tree; the last exchange stays native for tool-call pairing. */
-export function retainedRun(run: readonly AgentMessage[]): AgentMessage[] {
-  const at = run.findLastIndex(message => message.role === 'assistant');
-  if (at < 0) return [...run];
-  const tail = run.slice(at), assistant = tail[0];
-  if (assistant.role === 'assistant') {
-    const results = new Set(tail.flatMap(message => message.role === 'toolResult' ? [message.toolCallId] : []));
-    if (assistant.content.some(block => block.type === 'toolCall' && !results.has(block.id))) throw new Error('Cannot refresh an incomplete tool exchange.');
-  }
-  return [...run.slice(0, at).filter(message => message.role === 'user' || message.role === 'custom'), ...tail];
-}
 export function assertContextFits(messages: readonly AgentMessage[], window: number, maxOutputTokens?: number) {
   const tokens = estimatedContextTokens(messages), budget = inputTokenBudget(window, maxOutputTokens);
   if (tokens > budget) throw new Error(`OptChat context is too large: it needs about ${tokens} tokens, over its ${budget}-token input budget after the output reserve. Reduce the current input or use a larger-context model; originals are preserved.`);

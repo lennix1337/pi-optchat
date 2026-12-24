@@ -143,13 +143,14 @@ test('a provider failure that repeats in the Pi log is a problem the radar names
     const file = join(dir, 'provider-failover-debug.log');
     const line = (kind: string, ago: number, extra = {}) => JSON.stringify({ t: new Date(NOW - ago).toISOString(), kind, ...extra });
     writeFileSync(file, [
-      line('agy_quota_failed', 50 * 60_000, { reason: 'spawn agy ENOENT' }), line('agy_quota_failed', 35 * 60_000), line('agy_quota_failed', 20 * 60_000),
-      line('agy_quota_failed', 5 * HOUR), line('other_failed', 10 * 60_000), 'not json',
+      line('relogin_failed', 50 * 60_000, { reason: 'refused' }), line('relogin_failed', 35 * 60_000), line('relogin_failed', 20 * 60_000),
+      ...[40, 30, 20, 10].map(minutes => line('agy_quota_failed', minutes * 60_000)),
+      line('relogin_failed', 5 * HOUR), line('other_failed', 10 * 60_000), 'not json',
     ].join('\n'));
     const result = providerLogProbe(file, () => NOW).check() as { ok: boolean; problem?: string };
     assert.equal(result.ok, false);
-    assert.match(result.problem!, /agy_quota_failed ×3 na última hora/);
-    assert.doesNotMatch(result.problem!, /other_failed/);
+    assert.match(result.problem!, /relogin_failed ×3 na última hora/);
+    assert.doesNotMatch(result.problem!, /other_failed|agy_quota_failed/);
     assert.equal((providerLogProbe(join(dir, 'missing.log'), () => NOW).check() as { ok: boolean }).ok, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

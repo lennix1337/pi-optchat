@@ -232,13 +232,13 @@ export function parkedTakeoverNote(runs: readonly { id: string; task: string; pa
 }
 
 /** What the woken main agent reads: the suggestion, the operator's configured jobs, and the limits of a turn nobody is watching. */
-export function wakeText(task: string, model: string, idleMinutes: number, plan: HeartbeatPlan, radar?: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[], nightShift?: string) {
+export function wakeText(task: string, model: string, idleMinutes: number, plan: HeartbeatPlan, radar?: string, instructions: HeartbeatInstructions = {}, obligations?: readonly Obligation[]) {
   const opening = task
     ? `A cheap check (${model}) woke you and suggests: ${task}
 The check only wakes you; you do the work yourself, with your own judgment and tools. Confirm the suggestion against the view first; it is a candidate, not a selection or permission.`
     : `The operator's fixed ${idleMinutes}-min schedule woke you; no check ran. Choose the delivery with your own judgment and tools.`;
   const obligationsBlock = obligations?.length ? formatObligations(obligations) : '';
-  return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. ${opening}${radar ? `\n${RADAR_NOTE}\n${radar}\n` : ''}${obligationsBlock ? `\n${obligationsBlock}\n` : ''}${nightShift ? `\n${nightShift}\n` : ''}
+  return `[OptChat heartbeat] You have been idle for ${idleMinutes} min and the operator is away. ${opening}${radar ? `\n${RADAR_NOTE}\n${radar}\n` : ''}${obligationsBlock ? `\n${obligationsBlock}\n` : ''}
 A question you left for the operator does not wait on them when their earlier words already answer it: a broad order ("merge all the PRs", "fix everything") covers fixing whatever blocks it, within the limits below. Answer it from the view and do the work; ask only what no earlier word of theirs settles.
 Reassess candidates on every wake using current impact, urgency, evidence, effort and blockers, including recent outcomes and new information. Explicit current operator priorities prevail; list order, the cheap suggestion or category rotation do not decide the result. Choose one useful, feasible delivery and state why it wins now, its user-visible result and acceptance evidence before tools. Tests validate that delivery, not a default agenda. Stop at acceptance. ${instructions.delivery ?? DELIVERY_RULE}
 The operator's jobs for idle time (candidates, not a priority order):
@@ -299,8 +299,8 @@ export interface HeartbeatDeps {
   route?: (blocks: Readonly<Record<string, number>>) => RouteDecision | undefined;
   /** A profile's `wakeTriage`: wakes only for a project with news (see wake-signals.ts) or once per build cadence, with no model check. Absent: wakes as before. */
   triage?: () => Triage | undefined;
-  /** Optional zero-cost / local pre-triage before calling `check`: decides `drop` (skip cloud model, log short dropped line) or `react`. Fails open on error. */
-  preTriage?: (radar: string | undefined, previousRadarDigest: string | undefined, dueState: DueState) => Promise<PreTriageResult> | PreTriageResult;
+  /** Optional zero-cost pre-triage before calling `check`: decides `drop` (skip cloud model, log short dropped line) or `react`. Fails open on error. */
+  preTriage?: (radar: string | undefined, previousRadarDigest: string | undefined, dueState: DueState) => PreTriageResult;
   /** A profile's `specialistPatrol` (see patrol-divert.ts): a specialist's deadline findings go to a patrol worker instead of the wake. Absent: they all go to the wake. */
   patrol?: () => Patrol | undefined;
   /** The Pi heap in MB, sampled each wakeTriage tick for the growth watch. Default: this process's heapUsed. */
@@ -649,11 +649,10 @@ export class Heartbeat {
       if (this.deps.preTriage) {
         const saved = this.saved();
         try {
-          pre = await this.deps.preTriage(radar, saved.radarDigest, { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} });
+          pre = this.deps.preTriage(radar, saved.radarDigest, { dueSeen: saved.dueSeen ?? [], escalated: saved.escalated ?? {} });
         } catch {
           pre = { decision: 'react', reason: 'pre-triage error (fail-open)' };
         }
-        if (spoke()) return;
         if (pre.decision === 'drop') {
           this.save({ verdict: 'SLEEP', text: `pre-triage drop: ${pre.reason}` }, undefined,
             { at: this.deps.now(), trigger: 'pre-triage', reason: pre.reason, outcome: 'dropped' }, 'skippedIdle');

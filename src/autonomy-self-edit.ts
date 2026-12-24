@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseContract, type Action, type Contract, type Rule } from './autonomy.ts';
+import { IRREVERSIBLE, parseContract, type Action, type Contract, type Rule } from './autonomy.ts';
 
 /**
  * Operator 03/11: the daily retro adjusts my own autonomy.json. What only he decides stays his: rules for these actions,
  * catch-all `*` rules and the default never change without him; every other rule may be added, edited or removed by me.
  */
-export const PROTECTED_ACTIONS: readonly Action[] = ['force-push', 'deploy', 'production-write', 'paid', 'global-install', 'message', 'consent', 'merge-bypass', 'publish'];
+export const PROTECTED_ACTIONS: readonly Action[] = [...new Set<Action>([...IRREVERSIBLE, 'paid', 'global-install'])];
 
 const guarded = (rule: Rule) => rule.action === '*' || PROTECTED_ACTIONS.includes(rule.action);
 const key = (rules: Rule[]) => JSON.stringify(rules.filter(guarded));

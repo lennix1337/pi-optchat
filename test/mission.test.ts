@@ -93,7 +93,7 @@ test('a new result line is a delivery even without a commit, and the nudge names
   assert.equal(wakeRetry(credited, afterRetry({}, MORE_WAKE_RETRY, credited)), undefined, 'the same line does not count twice');
   assert.equal(creditResults(summary, before, before), summary);
   assert.match(missionRetry(parseMission(FILE)!, '/p/mission.md', true), /goes on in this same wake.*\s*Next open task: Shorten the checkout/);
-  assert.match(missionRetry(parseMission(FILE.replaceAll('- [ ]', '- [x]'))!, '/p/mission.md', false), /no result written.*no open task: read the numbers/);
+  assert.match(missionRetry(parseMission(FILE.replaceAll('- [ ]', '- [x]'))!, '/p/mission.md', false), /Nothing has changed for him.*no open task: read the numbers/);
 });
 
 test('an old result line updated or shortened is not a delivery, a new one is', () => {

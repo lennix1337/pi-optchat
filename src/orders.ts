@@ -11,8 +11,8 @@ export const ORDERS = 'orders.json';
 /** A job's end is still his order's this long after the job started. */
 export const KEEP_MS = 48 * 60 * 60_000;
 
-/** Where he wrote an order, and its first words. */
-export interface Order { thread: string | null; channel: string | null; id?: string; ts?: string; threaded?: boolean; about?: string }
+/** Where he wrote an order, and its first words. `tap`: he gave it on a button or a screen, so `ts` only names it and no thread can open under it. */
+export interface Order { thread: string | null; channel: string | null; id?: string; ts?: string; threaded?: boolean; about?: string; tap?: true }
 /** A shell or subagent an order started. `end`: it ended, and the line that says so until an answer of his covers it; `ended`: he was told; `quiet`: a shell asked not to report every end. */
 export interface OrderJob { order: Order; at: number; label?: string; quiet?: true; end?: string; ended?: number }
 /** A card on Slack that is not closed for good, by its order's `ts`. `waiting`: the run ended, jobs of the order did not; `end`: its last text, until Slack takes it. */

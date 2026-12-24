@@ -11,13 +11,11 @@ import { DEFAULT_SETTINGS, readSettings, type Settings } from './settings.ts';
 import { invalidCommand, invalidPlan, invalidRadar, type HeartbeatPlan, type HeartbeatInstructions } from './heartbeat.ts';
 import { invalidPatrol, type PatrolPlan } from './patrol-divert.ts';
 import { invalidTriage } from './wake-signals.ts';
-import { invalidLocalTriage, type LocalTriageConfig } from './wake-route.ts';
 import { validRoutes, type WorkerRoutes } from './crew.ts';
 import { accountGroup } from './account.ts';
 import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
-import { invalidNightShift, type NightShiftConfig } from './night-shift.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -45,8 +43,6 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   productionHosts?: string[];
   /** Product reported in the weekly scoreboard (see BusinessTrack); no line without it. */
   businessTrack?: { label: string; repo: string; npm: string };
-  /** Optional local LLM pre-triage endpoint (Ollama/llama.cpp). Off by default; fails open. */
-  localTriage?: LocalTriageConfig;
   /** A specialist's deadline findings go to a read-only patrol worker of that specialist, at most once per `minHours`, instead of waking the manager (see patrol.ts). Absent: they wake the manager. */
   specialistPatrol?: PatrolPlan;
   /** Tools whose declarations the main agent's requests leave out while they stay callable from codemode (see lazy-tools.ts). Absent: LAZY_TOOLS; `[]`: none. */
@@ -57,8 +53,6 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   forgeToolDir?: string;
   /** Adaptive autonomy ladder thresholds (see src/autonomy-ladder.ts). */
   autonomyLadder?: AutonomyLadderConfig;
-  /** Opt-in night-shift autonomous issue-to-draft-PR mode (see src/night-shift.ts). */
-  nightShift?: NightShiftConfig;
   /** Default lookback window in days for `/skill-stocktake` (default 30). */
   skillStocktakeDays?: number }
 /** The main model the roles follow, as Pi's model_select reports it. */
@@ -167,7 +161,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'missionNumbers', 'missionBrief', 'missionHome', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'nightShift', 'skillStocktakeDays', 'wakeTriage', 'localTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'missionNumbers', 'missionBrief', 'missionHome', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -202,7 +196,7 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')
     || value.skillStocktakeDays !== undefined && !(Number.isSafeInteger(value.skillStocktakeDays) && Number(value.skillStocktakeDays) >= 1)) throw new Error(`Invalid profile config: ${dir}/config.json`);
   try {
-    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidCommand('missionNumbers', value.missionNumbers) ?? invalidCommand('missionBrief', value.missionBrief) ?? invalidCommand('missionHome', value.missionHome) ?? invalidTriage(value.wakeTriage) ?? invalidLocalTriage(value.localTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidNightShift(value.nightShift);
+    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidCommand('missionNumbers', value.missionNumbers) ?? invalidCommand('missionBrief', value.missionBrief) ?? invalidCommand('missionHome', value.missionHome) ?? invalidTriage(value.wakeTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder);
     if (problem) throw new Error(problem);
     if (value.slack !== undefined && (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
       && (typeof value.slack.taskThreadAfterMs !== 'number' || !Number.isInteger(value.slack.taskThreadAfterMs)
