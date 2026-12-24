@@ -1,4 +1,4 @@
-import { boundedText, object, optionalFields } from '../contracts/validation.ts';
+import { boundedText, object, optionalFields, positive } from '../contracts/validation.ts';
 import { cardText, validHomeCard, type HomeCard } from './home-card.ts';
 
 /** App Home buttons, each queued as a word the session answers (`optchat_home_approve` in the approval's thread). */
@@ -15,7 +15,7 @@ export type HomeSettings = { model?: string; models: { value: string; label: str
 /** One thing that waits on him: `title` is plain text, `text` what he needs to know to answer. */
 export type HomeItem = { title: string; text?: string; choices?: string[]; url?: string; approval?: string };
 /** The Home in the order he asks: is something down, did it sell, does something need him, what is Jarvis doing. Except for the titles, texts are Slack mrkdwn, already escaped. */
-export type HomeBody = { down: string[]; card?: HomeCard; caption?: string; items: HomeItem[]; jarvis: string; done?: string; status: string; details: string[]; working: boolean; settings?: HomeSettings };
+export type HomeBody = { down: string[]; card?: HomeCard; caption?: string; items: HomeItem[]; itemsTotal?: number; jarvis: string; done?: string; status: string; details: string[]; working: boolean; settings?: HomeSettings };
 
 // external: Slack cuts a section at 3,000 characters and a button label at 75; a container takes 10 blocks.
 const SECTION = 3000, LABEL = 75, ITEMS = 10;
@@ -27,7 +27,10 @@ const link = (v: unknown) => typeof v === 'string' && v.length <= SECTION && URL
 const item = shaped(v => ({ title: boundedText(160), ...optionalFields(v, { text: line, choices: listOf(4, boundedText(40)), url: link, approval: (ts: unknown) => typeof ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(ts) }) }));
 const settings = shaped(v => ({ models: listOf(100, shaped(() => ({ value: setting, label: boundedText(LABEL) }))), ...optionalFields(v, { model: setting, level, levels: listOf(7, level) }) }));
 /** What the service accepts from the session. */
-export const homeShape = (body: unknown) => ({ down: listOf(20, line), items: listOf(ITEMS, item), jarvis: line, status: line, details: listOf(5, line), working: flag, ...optionalFields(body, { card: validHomeCard, caption: line, done: line, settings }) });
+export const homeShape = (body: unknown) => {
+  const itemsCount = body != null && typeof body === 'object' && Array.isArray((body as { items?: unknown }).items) ? (body as { items: unknown[] }).items.length : 0;
+  return { down: listOf(20, line), items: listOf(ITEMS, item), jarvis: line, status: line, details: listOf(5, line), working: flag, ...optionalFields(body, { card: validHomeCard, caption: line, done: line, settings, itemsTotal: v => positive(v) && (v as number) >= itemsCount }) };
+};
 
 export const slackEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
@@ -68,13 +71,14 @@ const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { 
  * the container block. `silentSince`: the session stopped reading its inbox then, so what it said about itself is old.
  */
 export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image?: string | undefined; flat?: boolean; silentSince?: number } = {}): unknown[] {
-  const { card, items } = body, down = [...silentSince ? [`🔴 *Jarvis parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
+  const { card, items } = body, total = Math.max(body.itemsTotal ?? items.length, items.length), down = [...silentSince ? [`🔴 *Jarvis parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
   const details = [...body.details.map(section), ...body.settings ? settingBlocks(body.settings) : []];
   return [
     ...down.length ? [section(down.join('\n').slice(0, SECTION))] : [],
     ...card ? [image ? { type: 'image', slack_file: { id: image }, alt_text: cardText(card) } : section(slackEscape(cardText(card)))] : [],
     ...body.caption ? [context(body.caption)] : [],
-    header(items.length ? `Precisa de você (${items.length})` : 'Precisa de você'), ...items.length ? items.flatMap(itemBlocks) : [section('Nada esperando você.')],
+    header(total ? `Precisa de você (${total})` : 'Precisa de você'), ...items.length ? items.flatMap(itemBlocks) : [section('Nada esperando você.')],
+    ...total > items.length ? [context(`e mais ${total - items.length}`)] : [],
     header('Jarvis'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
     context(body.status),
     ...!details.length ? [] : flat ? [header(DETAILS), ...details] : [{ type: 'container', title: plain(DETAILS), is_collapsible: true, default_collapsed: true, width: 'full', child_blocks: details }],

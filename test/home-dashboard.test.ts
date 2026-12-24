@@ -122,8 +122,30 @@ test('homeBody slices approvals, waiting, PRs, and commitments before formatting
   const waiting20b = Array.from({ length: 20 }, (_, i) => ({ get text() { cappedWaiting++; return `Espera ${i}`; } }));
   const full = home({ approvals: approvals12, waiting: waiting20b });
   assert.equal(full.items.length, 10);
+  assert.equal(full.itemsTotal, 32);
   assert.equal(cappedApprovals, 10);
   assert.equal(cappedWaiting, 0);
+  assert.equal(body.itemsTotal, 200);
+  assert.equal(mixed.itemsTotal, 23);
+  assert.equal(home({ approvals: approvals3, waiting: waiting20.slice(0, 7) }).itemsTotal, undefined);
+});
+
+test('waitingItem signals hidden choices inline without exceeding the section limit', () => {
+  const four = home({ waiting: [{ text: 'Escolher', ask: 'Qual prefere?', since: NOW - HOUR, choices: ['A', 'B', 'C', 'D'] }] }).items[0]!;
+  assert.deepEqual(four.choices, ['A', 'B', 'C', 'D']);
+  assert.doesNotMatch(four.text!, /e mais/);
+
+  const five = home({ waiting: [{ text: 'Escolher', ask: 'Qual prefere?', since: NOW - HOUR, choices: ['A', 'B', 'C', 'D', 'E'] }] }).items[0]!;
+  assert.deepEqual(five.choices, ['A', 'B', 'C', 'D']);
+  assert.match(five.text!, /^Qual prefere\? <!date\^\d+\^Aberto \{ago\}\|[^>]+>\. e mais 1 opção na DM\.$/);
+
+  const sixNoAsk = home({ waiting: [{ text: 'Escolher', choices: ['A', 'B', 'C', 'D', 'E', 'F'] }] }).items[0]!;
+  assert.deepEqual(sixNoAsk.choices, ['A', 'B', 'C', 'D']);
+  assert.equal(sixNoAsk.text, 'e mais 2 opções na DM.');
+
+  const longAsk = home({ waiting: [{ text: 'Escolher', ask: '&'.repeat(250), since: NOW - HOUR, choices: ['1', '2', '3', '4', '5', '6', '7'] }] }).items[0]!;
+  assert.ok(longAsk.text!.length <= 3000);
+  assert.match(longAsk.text!, /e mais 3 opções na DM\.$/);
 });
 
 test('slackAgo matches toLocaleTimeString across timestamps', () => {

@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cardDot, cardText, validHomeCard, type HomeCard } from '../src/channels/home-card.ts';
-import type { HomeBody } from '../src/channels/home-view.ts';
+import { homeBlocks, homeShape, type HomeBody, type HomeItem } from '../src/channels/home-view.ts';
+import { object } from '../src/contracts/validation.ts';
 import { SlackPoster } from '../src/channels/slack-relay.ts';
 
 const CARD: HomeCard = { title: 'Hoje, 22/12', figures: [{ value: '0', label: 'vendas' }, { value: 'R$ 20,22', label: 'em anúncios' }],
@@ -89,4 +90,54 @@ test('a session that stops reading its inbox turns its own Home red, once, and c
   assert.doesNotMatch(red, /Livre|optchat_home_stop/);
   await poster.publishHome(HOME);
   assert.match(JSON.stringify(views[2]), /🟢 \*Livre\*/);
+});
+
+test('homeShape validates optional itemsTotal and homeBlocks renders true total and overflow under 100 blocks', () => {
+  const makeItems = (n: number): HomeItem[] => Array.from({ length: n }, (_, i) => ({
+    title: `Item ${i + 1}`,
+    text: `Detalhe ${i + 1}`,
+    url: `https://example.com/${i + 1}`,
+    approval: `1700000000.${i + 1}`,
+    choices: ['Sim', 'Não', 'Depois', 'Cancelar'],
+  }));
+
+  object(HOME, homeShape(HOME));
+  const twoItems: HomeBody = { ...HOME, items: makeItems(2) };
+  object(twoItems, homeShape(twoItems));
+  object({ ...twoItems, itemsTotal: 2 }, homeShape({ ...twoItems, itemsTotal: 2 }));
+  object({ ...twoItems, itemsTotal: 15 }, homeShape({ ...twoItems, itemsTotal: 15 }));
+
+  for (const bad of [0, -1, 1, 1.5, Number.NaN, '10', null]) {
+    const candidate = { ...twoItems, itemsTotal: bad };
+    assert.throws(() => object(candidate, homeShape(candidate)), TypeError, `reject itemsTotal=${String(bad)}`);
+  }
+
+  const compatBlocks = homeBlocks(twoItems) as any[];
+  assert.ok(compatBlocks.some(b => b.type === 'header' && b.text?.text === 'Precisa de você (2)'));
+  assert.ok(!compatBlocks.some(b => b.type === 'context' && String(b.elements?.[0]?.text).includes('e mais')));
+
+  const overflowBody: HomeBody = {
+    ...HOME,
+    down: ['🔴 *site* com falha'],
+    card: CARD,
+    caption: 'Lido agora',
+    items: makeItems(10),
+    itemsTotal: 25,
+    done: '*Terminou hoje*\n✓ Feito',
+    details: ['*D1*', '*D2*', '*D3*', '*D4*', '*D5*'],
+    settings: {
+      model: 'openai/gpt-5',
+      models: [{ value: 'openai/gpt-5', label: 'GPT-5' }],
+      level: 'high',
+      levels: ['low', 'medium', 'high'],
+    },
+    working: true,
+  };
+  object(overflowBody, homeShape(overflowBody));
+  const blocks = homeBlocks(overflowBody, { flat: true, silentSince: Date.parse('2026-12-22T22:00:00Z') }) as any[];
+  assert.ok(blocks.length <= 37 && blocks.length < 100, `expected <= 37 blocks, got ${blocks.length}`);
+  const headerIdx = blocks.findIndex(b => b.type === 'header' && b.text?.text === 'Precisa de você (25)');
+  const jarvisIdx = blocks.findIndex(b => b.type === 'header' && b.text?.text === 'Jarvis');
+  assert.ok(headerIdx >= 0 && jarvisIdx > headerIdx);
+  assert.deepEqual(blocks[jarvisIdx - 1], { type: 'context', elements: [{ type: 'mrkdwn', text: 'e mais 15' }] });
 });

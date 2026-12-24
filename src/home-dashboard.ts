@@ -111,7 +111,12 @@ function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): 
 const URL_IN = /https:\/\/[^\s<>|)]+/;
 function waitingItem({ text, ask = '', choices, since }: WaitingItem): HomeItem {
   const url = URL_IN.exec(`${ask} ${text}`)?.[0].replace(/[.,;:]+$/, ''), bare = (s: string) => s.replace(URL_IN, '').replace(/\s+/g, ' ').trim();
-  const words = [...ask ? [slackEscape(clipWords(bare(ask), 200)).replace(/(?<![.!?\u2026:])$/, '.')] : [], ...since ? [`${slackAgo(since, 'Aberto')}.`] : []].join(' ');
+  const moreChoices = choices && choices.length > 4 ? choices.length - 4 : 0;
+  const words = [
+    ...ask ? [slackEscape(clipWords(bare(ask), 200)).replace(/(?<![.!?\u2026:])$/, '.')] : [],
+    ...since ? [`${slackAgo(since, 'Aberto')}.`] : [],
+    ...moreChoices ? [`e mais ${several(moreChoices, 'opção', 'opções')} na DM.`] : [],
+  ].join(' ');
   return { title: clipWords(bare(text) || 'Ver o link', 140), ...words ? { text: words } : {}, ...url && URL.canParse(url) ? { url } : {}, ...choices?.length ? { choices: choices.slice(0, 4) } : {} };
 }
 
@@ -123,6 +128,7 @@ function block<T>(title: string, items: readonly T[], format: (item: T) => strin
 export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
   const production = homeProduction(dir, now), accounts = quotaLines(quota, now, pace), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
+  const itemsTotal = approvals.length + waiting.length;
   const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires }) => ({ title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts }));
   const items: HomeItem[] = [
     ...approvalItems,
@@ -131,7 +137,7 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
-    items, working: !!run,
+    items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
     status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], accounts.summary, slackAgo(now, 'Conferido')].join('\n'),
