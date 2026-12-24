@@ -36,7 +36,7 @@ import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { OutputStore } from './output-store.ts';
 import { OutputContext, outputReadTool } from './output-context.ts';
 import { PerformanceMetrics, registerPerformance, performanceTool } from './performance.ts';
-import { registerReadInOrder } from './read-in-order.ts';
+import { registerInOrder } from './in-order.ts';
 import { focusedChildView } from './child-context.ts';
 import { childToolSchemas } from './child-resources.ts';
 import { linkSpawnedRuns, readSpawnCommitments } from './commitments.ts';
@@ -806,7 +806,7 @@ export class Children {
       extensionsOverride: base => ({ ...base, extensions: base.extensions.filter(e => !isOptchat(e.resolvedPath)) }),
       extensionFactories: [...builtinExtensions(workerBuiltins(this.options.builtins?.() ?? [], { kind, mcp: o.mcp })), pi => {
         registerPerformance(pi, () => metrics);
-        registerReadInOrder(pi, directory);
+        registerInOrder(pi, directory);
         pi.on('model_select', event => {
           const live = this.running.get(id);
           if (live) { live.info.model = `${event.model.provider}/${event.model.id}`; live.info.thinking = pi.getThinkingLevel(); this.save(live.info); }

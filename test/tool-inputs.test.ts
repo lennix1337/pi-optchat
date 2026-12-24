@@ -7,7 +7,7 @@ import optchat from '../src/index.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { childToolSchemas } from '../src/child-resources.ts';
 import { registerReapingBash } from '../src/shell-reaper.ts';
-import { createBashToolDefinition, createReadToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createBashToolDefinition, createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition } from '@earendil-works/pi-coding-agent';
 
 
 function registeredTools() {
@@ -53,7 +53,7 @@ test('spawn accepts a worker kind and a project specialist', () => {
 });
 
 
-const native = { bash: createBashToolDefinition, read: createReadToolDefinition }, nativeOverrides = ['bash', 'read'] as const;
+const native = { bash: createBashToolDefinition, read: createReadToolDefinition, edit: createEditToolDefinition, write: createWriteToolDefinition }, nativeOverrides = ['bash', 'read', 'edit', 'write'] as const;
 const nativeExtras: Record<string, string[]> = { bash: ['full_output'] };
 const tools = registeredTools();
 test('the registered tool set is completely covered by strict input cases', () => {

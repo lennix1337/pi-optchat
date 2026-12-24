@@ -14,7 +14,7 @@ import { registerSkillStocktake } from './skill-stocktake.ts';
 import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
-import { registerReadInOrder } from './read-in-order.ts';
+import { registerInOrder } from './in-order.ts';
 import { logSent, registerSlackReports } from './slack-reports.ts';
 import { briefNote, briefWriter } from './morning-brief.ts';
 import { registerProdHealth } from './prod-health.ts';
@@ -1630,7 +1630,7 @@ export default function optchat(host: ExtensionAPI) {
   pi.registerTool(zoom); pi.registerTool({ ...date, prepareLoadout: lazyLoadout(lazy) });
   pi.registerTool(outputReadTool(() => required().outputs));
   pi.registerTool(readManyTool(process.cwd()));
-  registerReadInOrder(pi, process.cwd());
+  registerInOrder(pi, process.cwd());
   pi.registerTool({ ...performanceTool(() => required().metrics, () => required().outputs.stats()), defaultActive: false });
   pi.registerTool({ ...machineTool(machineService, () => situation), defaultActive: false });
   pi.registerTool({ ...heapReportTool(() => active && { memory: active.memory.stats(), run: run.length, reloads: reloadCount(), collections: {
