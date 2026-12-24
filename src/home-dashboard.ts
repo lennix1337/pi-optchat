@@ -22,7 +22,7 @@ export type HomeRun = { since: number; origin: string; about: string; plain?: st
 export type HomeState = {
   dir: string; now: number; run?: HomeRun | undefined; work: HomeWork;
   /** Calls waiting for his approval, by the post that decides each. */
-  approvals: readonly { ts: string; summary: string; expires: number }[];
+  approvals: readonly { ts: string; summary: string; expires: number; sessionAllow?: string }[];
   waiting: readonly WaitingItem[]; quota: unknown;
   /** Where each account's week ends at the rate of now. */
   pace?: readonly Pick<PaceForecast, 'provider' | 'verdict'>[] | undefined;
@@ -129,7 +129,10 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
   const production = homeProduction(dir, now), accounts = quotaLines(quota, now, pace), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
-  const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires }) => ({ title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts }));
+  const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires, sessionAllow }) => {
+    const scope = sessionAllow?.trim().slice(0, 150);
+    return { title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts, ...scope ? { sessionAllow: scope } : {} };
+  });
   const items: HomeItem[] = [
     ...approvalItems,
     ...waiting.slice(0, 10 - approvalItems.length).map(waitingItem),

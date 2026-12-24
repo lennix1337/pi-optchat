@@ -162,3 +162,18 @@ test('slackAgo matches toLocaleTimeString across timestamps', () => {
     assert.equal(slackAgo(at, 'Conferido'), expected);
   }
 });
+
+test('homeBody forwards sessionAllow onto approval items and omits blank scopes', () => {
+  const { items } = home({
+    approvals: [
+      { ts: '1.1', summary: 'git push origin main', expires: NOW + HOUR, sessionAllow: 'git -C c:/projetos/pi-optchat push origin main' },
+      { ts: '1.2', summary: 'deploy prod', expires: NOW + HOUR },
+      { ts: '1.3', summary: 'blank scope', expires: NOW + HOUR, sessionAllow: '   ' },
+    ],
+  });
+  assert.deepEqual(items.map(i => [i.approval, i.sessionAllow]), [
+    ['1.1', 'git -C c:/projetos/pi-optchat push origin main'],
+    ['1.2', undefined],
+    ['1.3', undefined],
+  ]);
+});

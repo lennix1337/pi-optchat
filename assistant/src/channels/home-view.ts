@@ -1,8 +1,21 @@
 import { boundedText, object, optionalFields, positive } from '../contracts/validation.ts';
 import { cardText, validHomeCard, type HomeCard } from './home-card.ts';
 
-/** App Home buttons, each queued as a word the session answers (`optchat_home_approve` in the approval's thread). */
-export const HOME_ACTIONS: Readonly<Record<string, 'atualizar' | 'parar' | 'aprovar'>> = { optchat_home_refresh: 'atualizar', optchat_home_stop: 'parar', optchat_home_approve: 'aprovar' };
+/** App Home buttons, each queued as a word the session answers (approval buttons in the approval's thread). */
+export type HomeAction = 'atualizar' | 'parar' | 'aprovar' | 'negar' | 'aprovar sessão';
+export const HOME_ACTIONS: Readonly<Record<string, HomeAction>> = {
+  optchat_home_refresh: 'atualizar',
+  optchat_home_stop: 'parar',
+  optchat_home_approve: 'aprovar',
+  optchat_home_deny: 'negar',
+  optchat_home_approve_session: 'aprovar sessão',
+};
+const HOME_APPROVAL_ACTION = /^(optchat_home_(?:approve|deny|approve_session))(?:_\d+)?$/;
+/** Resolves an App Home button action_id, including per-row suffixed approval buttons. */
+export function homeAction(actionId: unknown): HomeAction | undefined {
+  if (typeof actionId !== 'string') return undefined;
+  return HOME_ACTIONS[actionId] ?? HOME_ACTIONS[HOME_APPROVAL_ACTION.exec(actionId)?.[1] ?? ''];
+}
 /** An answer the operator taps under an item that waits on him: queued as his DM reply, the button's value. */
 export const HOME_CHOICE = 'optchat_home_choice';
 /** A button that only opens a link; Slack still reports the tap. */
@@ -13,7 +26,7 @@ export const SETTING_VALUE = /^[\w./:-]{1,80}$/;
 
 export type HomeSettings = { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] };
 /** One thing that waits on him: `title` is plain text, `text` what he needs to know to answer. */
-export type HomeItem = { title: string; text?: string; choices?: string[]; url?: string; approval?: string };
+export type HomeItem = { title: string; text?: string; choices?: string[]; url?: string; approval?: string; sessionAllow?: string };
 /** The Home in the order he asks: is something down, did it sell, does something need him, what is Jarvis doing. Except for the titles, texts are Slack mrkdwn, already escaped. */
 export type HomeBody = { down: string[]; card?: HomeCard; caption?: string; items: HomeItem[]; itemsTotal?: number; jarvis: string; done?: string; status: string; details: string[]; working: boolean; settings?: HomeSettings };
 
@@ -24,7 +37,7 @@ const listOf = (max: number, rule: (v: unknown) => boolean) => (v: unknown) => A
 const shaped = (schema: (v: unknown) => Parameters<typeof object>[1]) => (v: unknown) => { try { object(v, schema(v)); return true; } catch { return false; } };
 const level = (v: unknown) => typeof v === 'string' && /^[a-z]{2,8}$/.test(v), setting = (v: unknown) => typeof v === 'string' && SETTING_VALUE.test(v);
 const link = (v: unknown) => typeof v === 'string' && v.length <= SECTION && URL.canParse(v) && new URL(v).protocol === 'https:';
-const item = shaped(v => ({ title: boundedText(160), ...optionalFields(v, { text: line, choices: listOf(4, boundedText(40)), url: link, approval: (ts: unknown) => typeof ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(ts) }) }));
+const item = shaped(v => ({ title: boundedText(160), ...optionalFields(v, { text: line, choices: listOf(4, boundedText(40)), url: link, approval: (ts: unknown) => typeof ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(ts), sessionAllow: boundedText(150) }) }));
 const settings = shaped(v => ({ models: listOf(100, shaped(() => ({ value: setting, label: boundedText(LABEL) }))), ...optionalFields(v, { model: setting, level, levels: listOf(7, level) }) }));
 /** What the service accepts from the session. */
 export const homeShape = (body: unknown) => {
@@ -46,9 +59,13 @@ const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', te
 const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
 const button = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plain(label), ...extra });
 
-function itemBlocks({ title, text, choices = [], url, approval }: HomeItem, at: number): unknown[] {
+function itemBlocks({ title, text, choices = [], url, approval, sessionAllow }: HomeItem, at: number): unknown[] {
+  const session = approval && sessionAllow ? [button(`optchat_home_approve_session_${at}`, 'Aprovar nesta sessão', {
+    value: approval,
+    confirm: { title: plain('Liberar nesta sessão?'), text: plain(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plain('Liberar'), deny: plain('Cancelar') },
+  })] : [];
   const buttons = [
-    ...approval ? [button('optchat_home_approve', 'Aprovar', { style: 'primary', value: approval })] : [],
+    ...approval ? [button(`optchat_home_approve_${at}`, 'Aprovar', { style: 'primary', value: approval }), ...session, button(`optchat_home_deny_${at}`, 'Negar', { style: 'danger', value: approval })] : [],
     ...url ? [button(`${HOME_OPEN}_${at}`, 'Abrir', { url })] : [],
     ...choices.map((choice, i) => button(`${HOME_CHOICE}_${at}_${i}`, choice, { value: `Sobre "${title}": ${choice}` })),
   ];
