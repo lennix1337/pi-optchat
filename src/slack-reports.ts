@@ -91,8 +91,9 @@ async function neverRan(gh: Gh, pr: PrNode): Promise<boolean> {
   } catch { return false; }
 }
 
-async function neverRanBatch(gh: Gh, ids: readonly string[]): Promise<Set<string>> {
-  const notRun = new Set<string>();
+/** `answered`: the PRs GitHub replied about; a verdict of any other one is a guess and must not be reused. */
+async function neverRanBatch(gh: Gh, ids: readonly string[]): Promise<{ notRun: Set<string>; answered: Set<string> }> {
+  const notRun = new Set<string>(), answered = new Set<string>();
   for (let i = 0; i < ids.length; i += STEPS_BATCH_SIZE) {
     const chunk = ids.slice(i, i + STEPS_BATCH_SIZE);
     try {
@@ -100,11 +101,12 @@ async function neverRanBatch(gh: Gh, ids: readonly string[]): Promise<Set<string
       const out = JSON.parse(await gh(args)) as { data?: { nodes?: BatchStepNode[] } };
       for (const node of out.data?.nodes ?? []) {
         if (!node?.id) continue;
+        answered.add(node.id);
         if (allFailedNeverRan(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes)) notRun.add(node.id);
       }
     } catch { }
   }
-  return notRun;
+  return { notRun, answered };
 }
 
 function cachedFailureCi(prev: PrSeen | undefined, oid: string | undefined, now: number): { ci: string; checkedAt?: number } | undefined {
@@ -235,7 +237,7 @@ export class PrWatch {
         }
         entries.push({ pr, channel, key, state, oid, cached });
       }
-      const notRunIds = batchIds.length ? await neverRanBatch(this.gh, batchIds) : new Set<string>();
+      const { notRun: notRunIds, answered } = await neverRanBatch(this.gh, batchIds);
       const notRunKeys = new Set<string>();
       for (const { key, pr } of fallbackPrs) {
         if (await neverRan(this.gh, pr)) notRunKeys.add(key);
@@ -250,7 +252,7 @@ export class PrWatch {
           sig, seen: now, title: one(pr.title, 120), url: pr.url, channel,
           ...nextSeen(known?.[key], sig, now),
           ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}),
-          ...(oid ? { oid } : {}),
+          ...(oid && (cached || !needsCheck || answered.has(pr.id ?? '')) ? { oid } : {}),
           ...(checkedAt !== undefined ? { checkedAt } : {}),
         };
         if (!change) continue;
