@@ -56,7 +56,7 @@ export interface Store {
   /** Reads message `i`'s text back from the log, so Memory can drop old texts from RAM. Undefined when the store cannot. */
   reader?(i: number): (() => string) | undefined;
   /** Reads texts back one after another for a long scan: each log file is read whole once, off the event loop. */
-  scanReader?(): (i: number) => Promise<string>;
+  scanReader?(candidate?: (line: string) => boolean): (i: number) => Promise<string | undefined>;
   /** Reads message `i`'s full JSON record back from the log when available. */
   readRecord?(i: number): Record<string, unknown> | undefined;
   /** Whether summary node (`l`, `i`) can be read back from the tree files, so Memory can drop old summaries from RAM. */
@@ -526,7 +526,8 @@ export class FileStore implements Store {
     const line = this.getLine(i);
     return line && (() => lineText(this.readAt(line.file, line.offset, line.length), 0, line.length, i, line.file));
   }
-  scanReader() {
+  /** Reads texts in order, a day file at a time. A line that `candidate` turns down is skipped before its JSON is parsed. */
+  scanReader(candidate?: (line: string) => boolean) {
     let held: { file: string; data: Buffer } | undefined;
     return async (i: number) => {
       const line = this.getLine(i);
@@ -535,6 +536,7 @@ export class FileStore implements Store {
         held = { file: line.file, data: await readFile(line.file) };
         this.readBytes += held.data.length;
       }
+      if (candidate && !candidate(held.data.toString('utf8', line.offset, line.offset + line.length))) return undefined;
       return lineText(held.data, line.offset, line.length, i, line.file);
     };
   }
