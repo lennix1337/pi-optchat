@@ -139,7 +139,7 @@ async function renameRetryingWindowsLocksAsync(temporary: string, file: string):
         await rm(temporary, { force: true }).catch(() => {});
         throw error;
       }
-      await delay(wait, undefined, { ref: false });
+      await delay(wait);
     }
   }
 }
