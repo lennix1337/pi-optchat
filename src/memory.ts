@@ -68,6 +68,10 @@ export const labeled = (kind: Kind, text: string) => `${kind}: ${text.replace(KI
 export const flat = (s: string) => s.replace(/[\r\n]+/g, ' ');
 /** A logged zoom or search call or result: it only copies memory, so lookups skip it. */
 export const isMemoryCopy = (kind: Kind, text: string) => (kind === 'tool' || kind === 'echo') && /^(zoom|search)[ :]/.test(text);
+function lineMayHold(needle: string) {
+  const asStored = new RegExp(JSON.stringify(needle).slice(1, -1).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), 'i');
+  return (line: string) => asStored.test(line) || line.includes('\\u');
+}
 function unbuiltHead(text: string) {
   const line = flat(text);
   if (bytes(line) <= HEAD) return line;
@@ -1335,8 +1339,8 @@ export class Memory {
   }
   /** Reads message texts one after another for a long scan, giving the event loop a turn every 5 ms, so even several scans at
    * once hold it briefly. The memory can change meanwhile: a scan fixes its end first and drops messages hidden by the time it ends. */
-  scanTexts(signal?: AbortSignal) {
-    const cold = this.store.scanReader?.();
+  scanTexts(signal?: AbortSignal, candidate?: (line: string) => boolean) {
+    const cold = this.store.scanReader?.(candidate);
     let started = performance.now();
     return async (i: number) => {
       if (performance.now() - started >= 5) {
@@ -1368,11 +1372,11 @@ export class Memory {
     return index.hits;
   }
   private async extendHits(needle: string, index: HitIndex, end: number, signal?: AbortSignal) {
-    const read = this.scanTexts(signal);
+    const read = this.scanTexts(signal, lineMayHold(needle));
     for (let i = index.scanned; i < end; i++) {
       this.scans++;
       const text = await read(i);
-      if (!isMemoryCopy(this.root[i].kind, text) && text.toLowerCase().includes(needle)) index.hits.push(i);
+      if (text !== undefined && !isMemoryCopy(this.root[i].kind, text) && text.toLowerCase().includes(needle)) index.hits.push(i);
     }
     index.scanned = Math.max(index.scanned, end);
   }
