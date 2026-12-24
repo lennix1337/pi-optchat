@@ -748,7 +748,7 @@ export class SlackBridge {
   private async publishHome(owner: SlackOwner): Promise<void> {
     if (!this.homeAvailable(owner)) return;
     const numbers = await missionHome(owner.dir), now = this.options.now();
-    if (numbers && numbers !== 'unread') this.numbers = { card: numbers.card, ...numbers.caption ? { caption: numbers.caption } : {}, ...numbers.down?.length ? { down: numbers.down } : {} };
+    if (numbers && numbers !== 'unread') this.numbers = { ...numbers.card ? { card: numbers.card } : {}, ...numbers.caption ? { caption: numbers.caption } : {}, ...numbers.down?.length ? { down: numbers.down } : {} };
     let waiting: readonly WaitingItem[] = [];
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }
     const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
