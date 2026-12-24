@@ -27,7 +27,7 @@ import { missionBrief, missionHome } from './mission-brief.ts';
 import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
-import { atomicWrite, readJsonOr } from './store.ts';
+import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
@@ -123,9 +123,6 @@ const SETTLED_TEXT: Record<Settled | 'phone-approved' | 'phone-denied' | 'phone-
 type Post = { request: ApprovalRequest; channel: string | null };
 const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISOR_NAME = 'Revisor';
 const author = ({ user, username }: { user?: unknown; username?: unknown }) => typeof user === 'string' && user ? `<@${user}>` : typeof username === 'string' ? username : 'autor desconhecido';
-
-const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
-const clock = (ms: number) => BRASILIA_TIME.format(ms);
 
 const CARD_STEP_MS = 20_000;
 const LIVE_MS = 2_000, SAID_CHARS = 1_500;
@@ -751,7 +748,10 @@ export class SlackBridge {
     if (numbers && numbers !== 'unread') this.numbers = { ...numbers.card ? { card: numbers.card } : {}, ...numbers.caption ? { caption: numbers.caption } : {}, ...numbers.down?.length ? { down: numbers.down } : {} };
     let waiting: readonly WaitingItem[] = [];
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }
-    const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
+    const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({
+      ts, summary: request.summary, expires: request.expires,
+      ...(request.sessionAllow && request.allowSession ? { sessionAllow: request.sessionAllow } : {}),
+    }));
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
       quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }));
   }

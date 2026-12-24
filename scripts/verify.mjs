@@ -59,7 +59,10 @@ export function commands(testOnly, extra = []) {
     throw new Error(`Target is not a regular test file: ${extra[0]}`);
   }
   return [
-    ...testOnly ? [] : [[fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url)), '--noEmit']],
+    ...testOnly ? [] : [
+      [fileURLToPath(new URL('./lint-comments.mjs', import.meta.url))],
+      [fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url)), '--noEmit'],
+    ],
     ['--experimental-transform-types', '--import', './test/support.ts', '--test', `--test-concurrency=${TEST_CONCURRENCY}`, ...extra,
       ...singleFile ? [] : ['test/*.test.ts']],
   ];

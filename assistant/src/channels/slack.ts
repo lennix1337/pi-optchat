@@ -4,7 +4,7 @@ import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
 import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
-import { HOME_ACTIONS, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE } from './home-view.ts';
+import { homeAction, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
@@ -40,9 +40,11 @@ export type SlackOptions = {
 };
 
 const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
+const HOME_OPEN_COOLDOWN_MS = 10_000;
 
 export class SlackChannel {
   private readonly options: SlackOptions & { now: () => number };
+  private readonly homeOpenedAt = new Map<string, number>();
   constructor(options: SlackOptions) { this.options = { now: Date.now, ...options }; }
   /** Events API over HTTPS: the v0 signature authenticates the request. */
   receive(headers: Headers, rawBody: string): Received {
@@ -70,7 +72,7 @@ export class SlackChannel {
       if (o.relay && plan) return this.planClick(o.relay, body, plan);
       if (o.relay && /^optchat_choice_\d$/.test(String(body.actions?.[0]?.action_id))) return this.choiceClick(o.relay, body);
       if (String(body.actions?.[0]?.action_id).startsWith(HOME_OPEN)) return { outcome: 'ignored' };
-      const home = HOME_ACTIONS[body.actions?.[0]?.action_id];
+      const home = homeAction(body.actions?.[0]?.action_id);
       if (o.relay && home) return this.homeClick(o.relay, body, home);
       const setting = HOME_SETTINGS[body.actions?.[0]?.action_id];
       if (o.relay && setting) return this.homeSetting(o.relay, body, setting);
@@ -87,6 +89,7 @@ export class SlackChannel {
     if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
     const event = body.event;
     if (event.type === 'reaction_added') return this.undoReaction(body.event_id, event);
+    if (event.type === 'app_home_opened') return this.homeOpened(body.event_id, event);
     if (event.type !== 'message') return { outcome: 'ignored' };
     if (typeof body.event_id !== 'string' || typeof event.channel !== 'string' || typeof event.ts !== 'string') return { outcome: 'ignored' };
     const human = !event.bot_id && !NON_HUMAN_SUBTYPES.has(event.subtype) && typeof event.user === 'string';
@@ -219,12 +222,25 @@ export class SlackChannel {
     return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, text: `${command} ${value}` }) };
   }
 
-  private homeClick(relay: SlackRelay, body: Record<string, any>, text: 'atualizar' | 'parar' | 'aprovar'): Received {
+  private homeOpened(delivery: unknown, event: Record<string, any>): Received {
+    const o = this.options;
+    if (!o.relay || event.tab !== 'home' || typeof delivery !== 'string' || typeof event.user !== 'string') return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
+    const now = o.now(), last = this.homeOpenedAt.get(event.user);
+    if (last !== undefined && now - last < HOME_OPEN_COOLDOWN_MS) return { outcome: 'ignored' };
+    const ts = typeof event.event_ts === 'string' && /^\d{1,12}\.\d{1,9}$/.test(event.event_ts) ? event.event_ts : `${Math.floor(now / 1000)}.000000`;
+    const outcome = this.enqueue(o.relay, { delivery: `home_open:${delivery}`, sender: event.user, channel: HOME_CHANNEL, ts, text: 'atualizar', silent: true });
+    if (outcome === 'relayed') this.homeOpenedAt.set(event.user, now);
+    return { outcome };
+  }
+
+  private homeClick(relay: SlackRelay, body: Record<string, any>, text: HomeAction): Received {
     const user = body.user?.id, action = body.actions[0], at = action.action_ts;
     if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    const thread = text === 'aprovar' ? action.value : undefined;
-    if (text === 'aprovar' && (typeof thread !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(thread))) return { outcome: 'ignored' };
+    const isApproval = text === 'aprovar' || text === 'negar' || text === 'aprovar sessão';
+    const thread = isApproval ? action.value : undefined;
+    if (isApproval && (typeof thread !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(thread))) return { outcome: 'ignored' };
     return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), text }) };
   }
 
