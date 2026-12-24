@@ -7,7 +7,7 @@ import optchat from '../src/index.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { childToolSchemas } from '../src/child-resources.ts';
 import { registerReapingBash } from '../src/shell-reaper.ts';
-import { createBashToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createBashToolDefinition, createReadToolDefinition } from '@earendil-works/pi-coding-agent';
 
 
 function registeredTools() {
@@ -53,15 +53,15 @@ test('spawn accepts a worker kind and a project specialist', () => {
 });
 
 
-const nativeOverrides = ['bash'];
+const native = { bash: createBashToolDefinition, read: createReadToolDefinition }, nativeOverrides = ['bash', 'read'] as const;
 const nativeExtras: Record<string, string[]> = { bash: ['full_output'] };
 const tools = registeredTools();
 test('the registered tool set is completely covered by strict input cases', () => {
   assert.deepEqual([...tools.keys()].sort(), [...Object.keys(validInputs), ...nativeOverrides].sort());
 });
 test('a re-registered native tool keeps Pi\'s own input schema', () => {
-  const pi = createBashToolDefinition(process.cwd()).parameters as { properties: Record<string, unknown>; required?: string[] };
   for (const name of nativeOverrides) {
+    const pi = native[name](process.cwd()).parameters as { properties: Record<string, unknown>; required?: string[] };
     const ours = tools.get(name)!.parameters as typeof pi;
     const extras = nativeExtras[name] ?? [];
     assert.deepEqual(Object.keys(ours.properties).filter(key => !(key in pi.properties)), extras);
