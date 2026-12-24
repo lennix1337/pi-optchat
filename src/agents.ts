@@ -1060,11 +1060,12 @@ export class Children {
     const slash = info.model.indexOf('/');
     return slash > 0 ? this.options.quotaBlock?.(info.model.slice(0, slash), info.model.slice(slash + 1)) : undefined;
   }
+  // external: pi-multi-account serves a second subscription through a loopback proxy and stores a stand-in key for it, so Pi lists that account as an API key.
   private quotaRoutes(run: Pick<RunInfo, 'model' | 'thinking'>) {
     const slash = run.model.indexOf('/'), id = run.model.slice(slash + 1);
     return slash <= 0 ? [] : quotaAlternates(this.options.quotaState?.(), run.model.slice(0, slash), id, this.now()).flatMap(provider => {
       const model = this.registry.find(provider, id), route = `${provider}/${id}`;
-      return model?.provider === provider && model.id === id && planModel(route) && this.registry.isUsingOAuth(model)
+      return model?.provider === provider && model.id === id && planModel(route) && (this.registry.isUsingOAuth(model) || model.baseUrl.startsWith('http://127.0.0.1:'))
         && this.registry.hasConfiguredAuth(model) && (getSupportedThinkingLevels(model) as readonly string[]).includes(run.thinking) ? [route] : [];
     });
   }
