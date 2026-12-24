@@ -15,8 +15,8 @@ import { quotaWindows } from './quota-history.ts';
 import { asRecord } from './record.ts';
 import { accountLabel } from './remote-login.ts';
 
-/** What the mission's `Home` command prints, as JSON: the day's card, and in Slack mrkdwn the line under it, what is down and what is up. */
-export type HomeNumbers = { card: HomeCard; caption?: string; down?: string[]; up?: string };
+/** What the mission's `Home` command prints, as JSON: the day's card (left out when it has nothing to show), and in Slack mrkdwn the line under it, what is down and what is up. */
+export type HomeNumbers = { card?: HomeCard; caption?: string; down?: string[]; up?: string };
 /** The run in progress; `about` is what the operator asked, empty when nobody did, and `plain` the step it is on, in everyday words. */
 export type HomeRun = { since: number; origin: string; about: string; plain?: string | undefined };
 export type HomeState = {
@@ -130,7 +130,7 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
   ];
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
-    ...read ? { card: read.card, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
+    ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
     items, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},

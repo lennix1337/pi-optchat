@@ -27,7 +27,7 @@ export async function missionHome(dir: string): Promise<HomeNumbers | 'unread' |
   const { shell, args } = getShellConfig();
   try {
     const { card, caption, down, up } = JSON.parse(await runRadar([shell, ...args, command], { what: 'Home', timeoutMs: 15_000, maxChars: 8_000 }));
-    return validHomeCard(card) && words(caption) && words(up) && (down === undefined || Array.isArray(down) && down.length <= 10 && down.every(line => typeof line === 'string' && words(line)))
-      ? { card, ...caption ? { caption } : {}, ...down ? { down } : {}, ...up ? { up } : {} } : 'unread';
+    return (card === undefined ? caption !== undefined : validHomeCard(card)) && words(caption) && words(up) && (down === undefined || Array.isArray(down) && down.length <= 10 && down.every(line => typeof line === 'string' && words(line)))
+      ? { ...card ? { card } : {}, ...caption ? { caption } : {}, ...down ? { down } : {}, ...up ? { up } : {} } : 'unread';
   } catch { return 'unread'; }
 }
