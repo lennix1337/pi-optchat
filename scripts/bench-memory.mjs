@@ -177,13 +177,13 @@ try {
 
 
   for (let f = 0; f < 10; f++) {
-    findInRange(memory, { id: 0, n: 131072, findText: `unique_token_${f * 13 + 7}` });
+    await findInRange(memory, { id: 0, n: 131072, findText: `unique_token_${f * 13 + 7}` });
   }
   const afterFind = sample('after 10 findText');
 
 
   for (let s = 0; s < 10; s++) {
-    memory.search(`unique_token_${s * 17 + 3}`);
+    await memory.search(`unique_token_${s * 17 + 3}`);
   }
   const afterSearch = sample('after 10 memory.search');
 

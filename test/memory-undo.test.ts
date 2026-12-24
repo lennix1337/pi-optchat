@@ -56,7 +56,7 @@ test('Pi /undo match merges adjacent literal matches and one /redo restores all 
   for (const text of ['A.B older', 'Keep first gap', 'a.b first', 'A.B next', 'Keep regex near miss A0B', 'a.b last']) memory.append('talk', text);
   assert.match(await command('undo', 'match a.b'), /4 mensagens.*3 intervalos/);
   assert.doesNotMatch(memory.render(), /a\.b/i);
-  assert.deepEqual(memory.search('a.b'), []);
+  assert.deepEqual(await memory.search('a.b'), []);
   assert.match(memory.render(), /Keep first gap[\s\S]*Keep regex near miss A0B/);
   memory = await f.reopen();
   assert.doesNotMatch(memory.render(), /a\.b/i);
@@ -205,13 +205,13 @@ test('undo masks old cross-range and contextual summaries, zoom, search and futu
   m.append('user', `visible ${'y'.repeat(640)}`);
   await m.settle(undefined, 'tree');
   assert.ok(inputs.some(i => JSON.stringify(i).includes(secret)));
-  assert.ok(m.search(secret).length);
+  assert.ok((await m.search(secret)).length);
   inputs.length = 0;
   m.undo(1, 'slack:DFAKE:100.1');
   assert.doesNotMatch(m.render(), /hidden-marker/);
   assert.throws(() => m.zoom(0, 1), /ocult|hidden/i);
   assert.throws(() => m.zoom(0, 2), /ocult|hidden/i);
-  assert.deepEqual(m.search(secret), []);
+  assert.deepEqual(await m.search(secret), []);
   const reopened = await f.reopen();
   reopened.append('talk', `new ${'z'.repeat(640)}`);
   await reopened.settle(undefined, 'tree');
@@ -287,7 +287,7 @@ test('reopen normalizes unsorted, overlapping numeric and match batches without 
   const m = await f.reopen();
   const visible = () => m.root.filter(({ i }) => !m.isHidden(i)).map(({ i }) => i);
   assert.deepEqual(visible(), [0, 7, 9]);
-  assert.deepEqual(m.search('Entry').map(({ i }) => i), [9, 7, 0]);
+  assert.deepEqual((await m.search('Entry')).map(({ i }) => i), [9, 7, 0]);
   assert.deepEqual(m.redo(), match);
   assert.deepEqual(visible(), [0, 1, 2, 7, 8, 9]);
   assert.deepEqual(m.redo(), numeric);

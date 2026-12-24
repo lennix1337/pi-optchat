@@ -1,4 +1,4 @@
-import { alignedBlocks, flat, noLine, type Memory } from './memory.ts';
+import { alignedBlocks, flat, isMemoryCopy, noLine, type Memory } from './memory.ts';
 
 /** One successful read of memory, as the arguments that reopen what the caller saw. */
 export interface MemoryRead { id: number; n: number; offset?: number; limit?: number }
@@ -43,11 +43,8 @@ function fold(text: string): Folded {
 const blocks = (from: number, to: number) => alignedBlocks(from, to).reverse();
 
 
-const COPY_KINDS = new Set<string>(['tool', 'echo']);
-const isCopy = ({ kind, text }: { kind: string; text: string }) => COPY_KINDS.has(kind) && /^(zoom|search)[ :]/.test(text);
-
-/** The arguments of one findText lookup, as zoom received them. */
-export interface FindArgs { id: number; n: number; findText: string; offset?: number; limit?: number }
+/** The arguments of one findText lookup, as zoom received them, and whether the caller also has the search tool. */
+export interface FindArgs { id: number; n: number; findText: string; offset?: number; limit?: number; search?: boolean }
 interface Hit { id: number; start: number; from: number; to: number }
 interface Scan { hits: Hit[]; searched: number; examined: number; skipped: number; more: boolean; resume?: { id: number; offset: number }; older: number }
 
@@ -105,14 +102,16 @@ function scanMessage(scan: Scan, text: string, i: number, needle: string, begin:
   return false;
 }
 
-function scanRange(memory: Memory, { id, n, findText, offset }: FindArgs): Scan {
+async function scanRange(memory: Memory, { id, n, findText, offset }: FindArgs): Promise<Scan> {
   const scan: Scan = { hits: [], searched: 0, examined: 0, skipped: 0, more: false, older: id }, needle = fold(findText).text;
+  const read = n === 1 ? (i: number) => memory.root[i].text : memory.scanTexts();
   for (let i = id + n - 1; i >= id; i--) {
     if (scan.examined + scan.skipped === FIND.scanMessages) { scan.older = i + 1; break; }
-    const entry = memory.root[i];
-    if (memory.isHidden(i) || (n > 1 && isCopy(entry))) scan.skipped++;
-    else if (!scanMessage(scan, entry.text, i, needle, n === 1 ? offset ?? 0 : 0)) break;
+    const text = memory.isHidden(i) ? undefined : await read(i);
+    if (text === undefined || (n > 1 && isMemoryCopy(memory.root[i].kind, text))) scan.skipped++;
+    else if (!scanMessage(scan, text, i, needle, n === 1 ? offset ?? 0 : 0)) break;
   }
+  scan.hits = scan.hits.filter(hit => !memory.isHidden(hit.id));
   return scan;
 }
 
@@ -123,10 +122,11 @@ function renderHit(memory: Memory, hit: Hit) {
 }
 
 
-function renderNotSearched({ resume, older, more }: Scan, { id, findText }: FindArgs) {
+function renderNotSearched({ hits, resume, older, more }: Scan, { id, findText, search }: FindArgs) {
   const calls = [...resume ? [`zoom(id: ${resume.id}, n: 1, findText: ${quote(findText)}, offset: ${resume.offset})`] : [],
     ...blocks(id, older).map(block => `zoom(id: ${block.id}, n: ${block.n}, findText: ${quote(findText)})`)];
-  return calls.length ? `\nNot searched${more ? ' yet' : ''}; narrow with:\n${calls.join('\n')}` : '';
+  const everywhere = search && !hits.length ? `\nOne call searches the whole memory: search(text: ${quote(findText)})` : '';
+  return calls.length ? `${everywhere}\nNot searched${more ? ' yet' : ''}; narrow with:\n${calls.join('\n')}` : '';
 }
 
 function render(memory: Memory, scan: Scan, args: FindArgs) {
@@ -147,8 +147,8 @@ function render(memory: Memory, scan: Scan, args: FindArgs) {
  * and FIND.scanMessages; whatever was not searched is named with the exact calls that search it, never counted as no match.
  * With n = 1, `offset` starts the search inside that message. `reads` are the excerpts, for callers that track what was read.
  */
-export function findInRange(memory: Memory, args: FindArgs): { text: string; reads: MemoryRead[] } {
+export async function findInRange(memory: Memory, args: FindArgs): Promise<{ text: string; reads: MemoryRead[] }> {
   checkFind(memory, args);
-  const scan = scanRange(memory, args);
+  const scan = await scanRange(memory, args);
   return { text: render(memory, scan, args), reads: scan.hits.map(hit => ({ id: hit.id, n: 1, offset: hit.from, limit: hit.to - hit.from })) };
 }

@@ -1631,7 +1631,7 @@ export default function optchat(host: ExtensionAPI) {
   });
   registerConnectedRenderer(pi);
   registerReportRenderer(pi);
-  const [zoom, date] = memoryTools(() => required().memory, id => required().children.transcript(id), ref => required().focus.observe(ref));
+  const [zoom, date] = memoryTools(() => required().memory, id => required().children.transcript(id), ref => required().focus.observe(ref), () => required().config.memorySearch);
 
   const lazy = () => lazySet(active?.config.lazyTools);
   pi.registerTool(zoom); pi.registerTool({ ...date, prepareLoadout: lazyLoadout(lazy) });

@@ -10,8 +10,8 @@ export const SEARCH_PAGE = 20;
 const SNIPPET = 200;
 
 /** One page of hits, each with its id, the view line holding it, its date and a snippet around the first match; at most ~5 KB. */
-export function searchPage(memory: Memory, text: string, before?: number) {
-  const hits = memory.search(text, before), older = before === undefined ? '' : 'older ';
+export async function searchPage(memory: Memory, text: string, before?: number, signal?: AbortSignal) {
+  const hits = await memory.search(text, before, signal), older = before === undefined ? '' : 'older ';
   if (!hits.length) return `No ${older}messages contain "${text}".`;
   const page = hits.slice(0, SEARCH_PAGE), needle = text.toLowerCase();
   const lines = page.map(entry => {
@@ -44,10 +44,10 @@ export function runPage(text: string, offset = 0, limit = PAGE) {
 type ZoomArguments = Static<typeof zoomParameters>;
 const FIND_AGENT = 'findText searches memory messages, not an agent transcript: drop findText, or use id instead of agent.';
 
-/** A read of message or summary line id: a findText lookup (text excerpts only; the follow-up zoom on a hit returns the images its page names), or the page zoom opens. */
-export async function readMemory(m: Memory, id: number, { n = 1, offset, limit, findText }: Pick<ZoomArguments, 'n' | 'offset' | 'limit' | 'findText'>, onRead?: (read: MemoryRead) => void) {
+/** A read of message or summary line id: a findText lookup (text excerpts only; the follow-up zoom on a hit returns the images its page names), or the page zoom opens. `search`: the reader also has the search tool over this memory. */
+export async function readMemory(m: Memory, id: number, { n = 1, offset, limit, findText }: Pick<ZoomArguments, 'n' | 'offset' | 'limit' | 'findText'>, onRead?: (read: MemoryRead) => void, search?: boolean) {
   if (findText !== undefined) {
-    const found = findInRange(m, { id, n, findText, offset, limit });
+    const found = await findInRange(m, { id, n, findText, offset, limit, search });
 
     for (const read of found.reads.toReversed()) onRead?.(read);
     return result(found.text);
@@ -64,8 +64,9 @@ export async function readMemory(m: Memory, id: number, { n = 1, offset, limit, 
 const noRun = (id: string) => `No run ${id}. Subagent run ids come from spawn/subagent; a background shell is read with shell_status; a memory message is zoom {id: number, n}.`;
 
 /** `runs` gives a subagent's messages by run id, live or finished; undefined for no such run.
- * `onRead` hears each successful memory read, never a failed one nor an agent transcript; a findText read reports its excerpts, not the whole range. */
-export function memoryTools(memory: () => Memory, runs?: (id: string) => readonly AgentMessage[] | undefined, onRead?: (read: MemoryRead) => void) {
+ * `onRead` hears each successful memory read, never a failed one nor an agent transcript; a findText read reports its excerpts, not the whole range.
+ * `search` says whether the same agent has the search tool, so an incomplete findText miss can name it. */
+export function memoryTools(memory: () => Memory, runs?: (id: string) => readonly AgentMessage[] | undefined, onRead?: (read: MemoryRead) => void, search?: () => boolean) {
   return [
     { name: 'zoom', label: 'Zoom memory', description: `Open id+n into halves; n=1: original with images. agent:"id" or string id: subagent chat. offset/limit page characters (max ${PAGE}). findText: case-insensitive literal in id..id+n-1 only, newest first; bounded excerpts and exact follow-ups for hits/unsearched regions. n=1 offset starts search; no limit/agent. Prefer direct zoom for a single read, dependent tree navigation, or images. Code Mode is optional for independent text-only reads: await calls, emit every result with its id; Promise.allSettled retains partial successes. Bound output without unnecessary paging. Pi 1.1.0 drops zoom's image attachments in Code Mode.`,
       parameters: zoomParameters,
@@ -79,7 +80,7 @@ export function memoryTools(memory: () => Memory, runs?: (id: string) => readonl
         if (id === undefined) throw new Error('zoom takes id and n, or agent.');
 
         if (typeof id === 'string' && (!/^\d+$/.test(id) || id.length === 8)) throw new Error(noRun(id));
-        return readMemory(memory(), Number(id), args, onRead);
+        return readMemory(memory(), Number(id), args, onRead, search?.());
       } },
     { name: 'date', label: 'Memory date', description: 'The date and time of message id.',
       parameters: Type.Object({ id: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
@@ -90,4 +91,4 @@ export function memoryTools(memory: () => Memory, runs?: (id: string) => readonl
 export const searchTool = (memory: () => Memory) => ({ name: 'search', label: 'Search memory',
   description: `Find the original messages that contain text (plain text, any case), newest first, ${SEARCH_PAGE} at a time; before: id continues with older ones. zoom(id, 1) gives a hit whole.`,
   parameters: Type.Object({ text: Type.String({ minLength: 1 }), before: Type.Optional(Type.Integer({ minimum: 0 })) }, { additionalProperties: false }),
-  async execute(_id: string, args: { text: string; before?: number }) { return result(searchPage(memory(), args.text, args.before)); } });
+  async execute(_id: string, args: { text: string; before?: number }, signal?: AbortSignal) { return result(await searchPage(memory(), args.text, args.before, signal)); } });
