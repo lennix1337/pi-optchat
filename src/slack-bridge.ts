@@ -6,7 +6,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { slackSafe } from './shell-digest.ts';
-import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
+import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, threadOf, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
@@ -1294,14 +1294,19 @@ export class SlackBridge {
     if (owner && id && ts) { void this.react(owner, id, ts, SEEN, true); void this.react(owner, id, ts, DONE); }
   }
 
+  /** Posts under an order, where its replies go. */
+  private async publishTo(order: Order, text: string): Promise<void> {
+    const thread = threadOf(order);
+    await this.publish(text, thread, order.channel, thread && (order.channel === null || order.thread === null) ? { broadcast: true } : {});
+  }
+
   /** Posts what he is waiting for; false when Slack did not take it. */
   private async answer(answering: Origin, text: string, closing: boolean, after?: Promise<void>): Promise<boolean> {
     try {
       const dir = this.owner()?.dir;
       if (after) await after;
       if (this.owner()?.dir !== dir) throw new Error('Slack profile changed before delivery.');
-      const underOrder = answering.threaded && answering.thread === null, thread = underOrder ? answering.ts ?? null : answering.thread;
-      await this.publish(text, thread, answering.channel, underOrder || thread && answering.channel === null ? { broadcast: true } : {});
+      await this.publishTo(answering, text);
       this.answered(answering.channel);
       if (closing) this.markDone(answering);
       return true;
@@ -1336,24 +1341,28 @@ export class SlackBridge {
     if (keys.length) this.keep(({ prs }) => { for (const key of keys) if (keys.length === 1 || !prs[key] || sameOrder(prs[key].order, named)) prs[key] = { order: named, at: this.options.now() }; });
   }
 
-  /** Tells him, under the order whose answer named it, that a pull request went in; not when a later answer already covered that. What Slack refuses stays for the next pass. */
+  /** Tells him, under the order whose answer named it, that a pull request went in; not when a later answer already covered that. What Slack refuses, or what the run in that thread may still say itself, stays for the next pass. */
   async merged(done: readonly MergedPr[]): Promise<void> {
     const news = new Map<string, { order: Order; prs: MergedPr[] }>(), over: string[] = [];
     for (const pr of done) {
       const named = this.saved().prs[pr.key];
       if (!named) continue;
       if (named.at >= pr.at) { over.push(pr.key); continue; }
+      if (this.answering && this.answering.channel === named.order.channel && threadOf(this.answering) === threadOf(named.order)) continue;
       const key = orderKey(named.order), { prs } = news.get(key) ?? news.set(key, { order: named.order, prs: [] }).get(key)!;
       prs.push(pr);
     }
-    for (const { order, prs } of news.values()) if (await this.answer(order, mergedPost(prs), false)) over.push(...prs.map(({ key }) => key));
+    for (const { order, prs } of news.values()) {
+      try { await this.publishTo(order, mergedPost(prs)); over.push(...prs.map(({ key }) => key)); }
+      catch (error) { this.options.warn(`Slack merge notice not sent: ${error instanceof Error ? error.message : String(error)}`); }
+    }
     if (over.length) this.keep(({ prs }) => { for (const key of over) delete prs[key]; });
   }
 
   /** Gives an order its reply, unless he has it, and that covers the ends its turn saw; without a reply, the ends themselves. Undefined when he was told nothing. */
   private async give({ answering, delivered, spoken, sentToOrigin, orders, ends, died }: ReturnType<SlackBridge['takeOrder']>, said: string, posted?: Promise<void>): Promise<Outcome | undefined> {
     if (died) await this.answer(died, EMPTY_RUN, true, posted);
-    if (answering) this.awaitPrs(answering, [spoken, said].join('\n'));
+    if (answering) this.awaitPrs(answering, [delivered, said].join('\n'));
     let how: Outcome | undefined;
     if (said) {
       const has = said === delivered || sameAnswer(sentToOrigin, said);
@@ -1614,7 +1623,7 @@ export class SlackBridge {
       ({ thread } = await this.post(`*#${to}* (esse canal não está configurado, então veio para cá)\n${text}`, null, topic, opts));
     }
     if (aside) { if (this.aside === aside) this.aside = undefined; }
-    else if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; await this.settle(this.takeEnds(), true); }
+    else if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; this.awaitPrs(this.answering, text); await this.settle(this.takeEnds(), true); }
     for (const path of files) await this.attach(path, thread, posted);
     return { channel: posted };
   }

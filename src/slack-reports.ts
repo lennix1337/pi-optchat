@@ -169,7 +169,7 @@ export class PrWatch {
       .data?.search?.nodes ?? []).filter(n => typeof n?.number === 'number');
     const byKey = new Map<string, PrNode>();
 
-    const [open, updated] = await Promise.all([search('is:pr author:@me is:open'), search(`is:pr author:@me updated:>=${since}`)]);
+    const [open, updated] = await Promise.all([search('is:pr author:@me is:open'), search(`is:pr author:@me updated:>=${since} sort:updated-desc`)]);
     for (const n of [...open, ...updated]) byKey.set(`${n.repository.nameWithOwner}#${n.number}`, n);
     const nodes = [...byKey.values()];
     let known: Record<string, PrSeen> | undefined;

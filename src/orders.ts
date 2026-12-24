@@ -151,6 +151,8 @@ export function openJobs(orders: Orders, order: Order): string {
 }
 export const orderKey = ({ channel, thread, ts }: Order) => [channel, thread, ts].join(' ');
 export const sameOrder = (a: Order, b: Order): boolean => orderKey(a) === orderKey(b);
+/** The thread the replies to an order go to; null is the conversation itself. */
+export const threadOf = ({ thread, threaded, ts }: Order): string | null => thread ?? (threaded ? ts ?? null : null);
 
 /** The open card: at most five short lines. Without a `step` the order still waits for its turn. */
 export function openCard({ order, since, now, step, jobs, extra }: { order: Order; since: number; now: number; step?: string; jobs: string; extra: readonly string[] }): string {
