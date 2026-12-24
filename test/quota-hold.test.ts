@@ -80,8 +80,8 @@ function syntheticStream(provider: string, control: TestControl, seen: string[][
 function installProviders(runtime: ModelRuntime, control: TestControl, seen: string[][], routes: string[], calls: Map<string, number>, verdict: (task: string, call: number) => Verdict) {
   const oauth = { name: 'Synthetic OAuth', login: async () => { throw new Error('No login in test'); },
     refreshToken: async () => { throw new Error('No token refresh in test'); }, getApiKey: (credential: { access: string }) => credential.access };
-  for (const provider of ['quota-test', 'quota-test-2', 'quota-reasoning', 'openai-codex-account-2', 'anthropic-account-2', 'openai-codex-account-4']) runtime.registerProvider(provider, { baseUrl: 'https://invalid.local', api: 'openai-completions',
-    ...(provider.endsWith('-account-2') ? { oauth } : { apiKey: 'synthetic' }),
+  for (const provider of ['quota-test', 'quota-test-2', 'quota-reasoning', 'openai-codex-account-2', 'anthropic-account-2', 'openai-codex-account-4']) runtime.registerProvider(provider, { baseUrl: provider === alternate ? 'http://127.0.0.1:1/v1' : 'https://invalid.local', api: 'openai-completions',
+    ...(provider === 'anthropic-account-2' ? { oauth } : { apiKey: 'synthetic' }),
     models: [{ id: 'child', name: 'Synthetic child', reasoning: provider === 'quota-reasoning', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
     streamSimple: syntheticStream(provider, control, seen, routes, calls, verdict) });
 }
@@ -93,7 +93,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }, block: { 
   const control: TestControl = {};
   const authPath = join(dir, 'auth.json');
   const credential = { type: 'oauth', access: 'synthetic', refresh: 'synthetic', expires: Date.now() + 60 * MIN };
-  writeFileSync(authPath, JSON.stringify({ 'openai-codex-account-2': credential, 'anthropic-account-2': credential }));
+  writeFileSync(authPath, JSON.stringify({ 'anthropic-account-2': credential }));
   const runtime = await ModelRuntime.create({ authPath, modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
   installProviders(runtime, control, seen, routes, calls, verdict);
   if (extra.quotaState) await runtime.refresh({ allowNetwork: false });
