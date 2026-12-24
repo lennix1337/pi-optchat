@@ -748,7 +748,10 @@ export class SlackBridge {
     if (numbers && numbers !== 'unread') this.numbers = { ...numbers.card ? { card: numbers.card } : {}, ...numbers.caption ? { caption: numbers.caption } : {}, ...numbers.down?.length ? { down: numbers.down } : {} };
     let waiting: readonly WaitingItem[] = [];
     try { waiting = this.waiting(); } catch { waiting = [{ text: 'Não consegui ler o que espera você' }]; }
-    const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({ ts, summary: request.summary, expires: request.expires }));
+    const approvals = [...this.approvals].filter(([, { request }]) => request.expires > now).map(([ts, { request }]) => ({
+      ts, summary: request.summary, expires: request.expires,
+      ...(request.sessionAllow && request.allowSession ? { sessionAllow: request.sessionAllow } : {}),
+    }));
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
       quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }));
   }

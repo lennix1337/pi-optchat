@@ -141,3 +141,36 @@ test('homeShape validates optional itemsTotal and homeBlocks renders true total 
   assert.ok(headerIdx >= 0 && jarvisIdx > headerIdx);
   assert.deepEqual(blocks[jarvisIdx - 1], { type: 'context', elements: [{ type: 'mrkdwn', text: 'e mais 15' }] });
 });
+
+test('homeShape validates sessionAllow and homeBlocks renders Aprovar, optional Aprovar nesta sessão, and Negar with unique action_ids', () => {
+  const valid: HomeBody = {
+    ...HOME,
+    items: [
+      { title: 'Aprovar: git push', approval: '1700000000.1', sessionAllow: 'git -C c:/projetos/x push origin main' },
+      { title: 'Aprovar: deploy', approval: '1700000000.2' },
+      { title: 'Apenas aviso', sessionAllow: 'git -C c:/projetos/x push origin main' },
+    ],
+  };
+  object(valid, homeShape(valid));
+  for (const bad of ['', '   ', 'x'.repeat(151), 42, null]) {
+    const candidate = { ...HOME, items: [{ title: 'Aprovar: push', approval: '1700000000.1', sessionAllow: bad }] };
+    assert.throws(() => object(candidate, homeShape(candidate)), TypeError, `reject sessionAllow=${String(bad)}`);
+  }
+
+  const blocks = homeBlocks(valid) as any[];
+  const actions = blocks.filter(b => b.type === 'actions');
+  assert.deepEqual(actions[0].elements.map((e: any) => [e.action_id, e.text.text, e.value, e.style]), [
+    ['optchat_home_approve_0', 'Aprovar', '1700000000.1', 'primary'],
+    ['optchat_home_approve_session_0', 'Aprovar nesta sessão', '1700000000.1', undefined],
+    ['optchat_home_deny_0', 'Negar', '1700000000.1', 'danger'],
+  ]);
+  assert.equal(actions[0].elements[1].confirm.title.text, 'Liberar nesta sessão?');
+  assert.match(actions[0].elements[1].confirm.text.text, /Libera só: git -C c:\/projetos\/x push origin main\. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação\./);
+  assert.deepEqual(actions[1].elements.map((e: any) => [e.action_id, e.text.text, e.value, e.style]), [
+    ['optchat_home_approve_1', 'Aprovar', '1700000000.2', 'primary'],
+    ['optchat_home_deny_1', 'Negar', '1700000000.2', 'danger'],
+  ]);
+  assert.equal(actions.length, 3, 'an item with sessionAllow but no approval renders no action block; only the two approvals plus the footer actions exist');
+  const ids = actions.flatMap((a: any) => a.elements.map((e: any) => e.action_id));
+  assert.equal(new Set(ids).size, ids.length, 'every action_id in the Home view is unique');
+});

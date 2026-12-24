@@ -172,3 +172,81 @@ test('tapping the session button becomes the operator\'s "aprovar sessão" in th
     assert.match(String(r.calls[0]!.body.text), /Você tocou em \*Aprovar nesta sessão\*/);
   } finally { r.close(); }
 });
+
+test('App Home deny and session-approve buttons answer the named approval thread and reject invalid timestamps', () => {
+  const r = fixture();
+  const homeTap = (actionId: string, actionTs: string, value: string, over: Record<string, unknown> = {}) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: actionId, value, action_ts: actionTs }], ...over,
+  });
+  try {
+    r.relay.after(0, 0);
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_0', '1793000001.000100', QUESTION_TS)).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_deny', '1793000001.000200', QUESTION_TS)).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_deny_1', '1793000001.000300', QUESTION_TS)).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_session', '1793000001.000400', QUESTION_TS)).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_session_2', '1793000001.000500', QUESTION_TS)).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_deny_0', '1793000001.000600', 'not-a-ts')).outcome, 'ignored');
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_session_0', '1793000001.000700', '')).outcome, 'ignored');
+    assert.equal(r.channel.accept(homeTap('optchat_home_deny_0', '1793000001.000800', QUESTION_TS, { user: { id: 'U0STRANGER' } })).outcome, 'unauthorized_sender');
+    assert.deepEqual(r.relay.after(0, 10).map(m => [m.channel, m.thread, m.text]), [
+      ['home', QUESTION_TS, 'aprovar'],
+      ['home', QUESTION_TS, 'negar'],
+      ['home', QUESTION_TS, 'negar'],
+      ['home', QUESTION_TS, 'aprovar sessão'],
+      ['home', QUESTION_TS, 'aprovar sessão'],
+    ]);
+  } finally { r.close(); }
+});
+
+test('app_home_opened refreshes App Home for authorized users with a 10s cooldown and never posts an offline DM receipt', async () => {
+  const f = channelFixture();
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  let now = 1_793_000_000_000;
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE, now: () => now });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, now: () => now });
+  const calls: { url: string; body: Record<string, any> }[] = [];
+  const poster = new SlackPoster({
+    botToken: BOT_TOKEN, operator: 'U0OWNER',
+    fetch: (async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ ok: true, ts: `1793000000.00${calls.length}`, channel: 'D0OWNER' }), { status: 200 });
+    }) as typeof globalThis.fetch,
+  });
+  relay.attach(poster);
+  const openEvent = (id: string, over: Record<string, unknown> = {}) => ({
+    type: 'event_callback', team_id: TEAM, api_app_id: APP, event_id: id,
+    event: { type: 'app_home_opened', user: 'U0OWNER', channel: 'D0OWNER', tab: 'home', event_ts: `${Math.floor(now / 1000)}.000100`, ...over },
+  });
+  const refreshTap = (actionTs: string) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: 'optchat_home_refresh', value: 'optchat_home_refresh', action_ts: actionTs }],
+  });
+  try {
+    now += 3 * 60_000;
+    assert.equal(channel.accept(openEvent('EvMsgTab', { tab: 'messages' })).outcome, 'ignored');
+    assert.equal(channel.accept(openEvent('EvStranger', { user: 'U0STRANGER' })).outcome, 'unauthorized_sender');
+    assert.equal(channel.accept(openEvent('EvOpen1')).outcome, 'relayed');
+    await relay.idle();
+    assert.equal(calls.length, 0, 'passive app_home_opened never posts an offline DM receipt');
+
+    now += 5_000;
+    assert.equal(channel.accept(openEvent('EvOpen2')).outcome, 'ignored', 'throttled within 10s cooldown');
+    assert.equal(channel.accept(refreshTap('1793000185.000100')).outcome, 'relayed', 'explicit Atualizar stays unthrottled');
+    await relay.idle();
+    assert.equal(calls.length, 1, 'explicit Atualizar while offline still sends the offline receipt');
+
+    now += 5_000;
+    assert.equal(channel.accept(openEvent('EvOpen3')).outcome, 'relayed', 'allowed again once 10s elapsed');
+    await relay.idle();
+    assert.equal(calls.length, 1, 'second passive open also suppresses offline receipt');
+
+    assert.deepEqual(relay.after(0, 10).map(m => [m.channel, m.thread, m.text]), [
+      ['home', null, 'atualizar'],
+      ['home', null, 'atualizar'],
+      ['home', null, 'atualizar'],
+    ]);
+  } finally { relay.close(); f.close(); }
+});
