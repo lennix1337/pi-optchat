@@ -19,12 +19,14 @@ export interface OrderJob { order: Order; at: number; label?: string; quiet?: tr
 export interface SavedCard { channel: string; ts: string; order: Order; since: number; waiting?: true; end?: string }
 /** The order the chat works on, as one post that changes in place. `live`: its run has begun; `ended`: and is over; `extra`: what he wrote meanwhile; `at`: where the post is, once Slack took it. */
 export interface LiveCard { order: Order; since: number; live: boolean; ended?: true; extra: string[]; shown: string; at?: Pick<SavedCard, 'channel' | 'ts'> }
-export interface Orders { jobs: Record<string, OrderJob>; cards: Record<string, SavedCard>; reload?: { order: Order; at: number; card?: SavedCard } }
+/** A pull request an answer to an order named, by `owner/repo#number`. `at`: when the last such answer went out. */
+export interface NamedPr { order: Order; at: number }
+export interface Orders { jobs: Record<string, OrderJob>; cards: Record<string, SavedCard>; prs: Record<string, NamedPr>; reload?: { order: Order; at: number; card?: SavedCard } }
 
 /** The saved orders of a profile. */
 export function readOrders(dir: string): Orders {
-  const { jobs = {}, cards = {}, reload } = readJsonOr<Partial<Orders>>(join(dir, ORDERS), {});
-  return { jobs, cards, reload };
+  const { jobs = {}, cards = {}, prs = {}, reload } = readJsonOr<Partial<Orders>>(join(dir, ORDERS), {});
+  return { jobs, cards, prs, reload };
 }
 export const saveOrders = (dir: string, orders: Orders): void => atomicWrite(join(dir, ORDERS), JSON.stringify(orders));
 
@@ -77,6 +79,15 @@ export function endsPost(order: Order, jobs: readonly OrderJob[], cut = false): 
   const named = jobs.filter(job => !plainEnd(job.end!)), lines = new Set((named.length ? named : jobs.slice(-1)).map(job => job.end!));
   if (cut && ![...lines].some(line => line.endsWith(CUT))) lines.add(`⏹️ Parei no meio: ${CUT}`);
   return `${[...lines].join('\n')}${quoted(order)}`;
+}
+/** A pull request that went into the main branch, and when. */
+export interface MergedPr { key: string; url: string; title: string; at: number }
+/** The pull requests a text links, as `owner/repo#number`. */
+export const linkedPrs = (text: string): string[] => [...new Set([...text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g)].map(([, repo, n]) => `${repo}#${n}`))];
+/** The news he waits for under an order: what it was about went in. */
+export function mergedPost(prs: readonly MergedPr[]): string {
+  const lines = prs.map(({ key, url, title }) => `<${url}|${key.split('/')[1]}> ${oneLine(title, 120)}`);
+  return lines.length === 1 ? `✅ Entrou na versão principal: ${lines[0]}` : `✅ Entraram na versão principal:\n${lines.map(line => `• ${line}`).join('\n')}`;
 }
 /** How an order stands by the ends that no answer covered. */
 export function endedAs({ jobs }: Orders, order: Order): Outcome {

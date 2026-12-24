@@ -23,6 +23,7 @@ import { loadEconomy } from './quota-load.ts';
 import { accountLines, weeklyLines } from './quota-format.ts';
 import { createSessionTally } from './machine-turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
+import type { MergedPr } from './orders.ts';
 
 /**
  * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
@@ -60,8 +61,8 @@ export function latestPerLink(day: DayEntry[]): DayEntry[] {
 type Gh = (args: string[]) => Promise<string>;
 const DROPPED = /dial tcp|TLS handshake timeout|connectex|connection (?:reset|refused)|i\/o timeout|EOF/i;
 const defaultGh: Gh = args => new Promise((resolve, reject) => execFile('gh', args, { timeout: 30_000, windowsHide: true, maxBuffer: 4 << 20 }, (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(stdout)));
-const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url state isDraft createdAt updatedAt repository{name nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
-type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; repository: { name: string; nameWithOwner: string }; commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] } };
+const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url state isDraft createdAt updatedAt mergedAt repository{name nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
+type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; mergedAt?: string | null; repository: { name: string; nameWithOwner: string }; commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] } };
 /** `since`: when `sig` was first seen; `flips`: how often CI went from green to red or back; `verdict`: the last green/red seen. */
 export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number };
 
@@ -139,7 +140,7 @@ export function coalescePrChanges(changes: readonly PrChange[], threaded: (key: 
 export const outlook = (p: PrSeen): PrOutlook => ({ title: p.title, url: p.url, ci: p.sig.split(':')[1] ?? 'NONE', since: p.since ?? p.seen, flips: p.flips ?? 0, ...(p.updated ? { updated: p.updated } : {}) });
 
 export class PrWatch {
-  constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly gh: Gh = defaultGh, private readonly now: () => number = Date.now) {}
+  constructor(private readonly owner: () => ReportOwner | undefined, private readonly post: Post, private readonly gh: Gh = defaultGh, private readonly now: () => number = Date.now, private readonly merged?: (prs: MergedPr[]) => Promise<void>) {}
 
   open(dir: string): PrSeen[] {
     return Object.values(this.read(dir)).filter(p => p.sig.startsWith('OPEN:'));
@@ -196,6 +197,7 @@ export class PrWatch {
       catch {   }
     }
     atomicWrite(join(owner.dir, PRS), JSON.stringify(next));
+    await this.merged?.(nodes.flatMap(pr => pr.state === 'MERGED' && pr.mergedAt ? [{ key: `${pr.repository.nameWithOwner}#${pr.number}`, url: pr.url, title: pr.title, at: Date.parse(pr.mergedAt) }] : []));
     return posted;
   }
 
@@ -432,8 +434,8 @@ export class BackgroundFailures {
 }
 
 /** Timers for the PR watch (every 3 min) and the morning summary (checked every minute), per session. */
-export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, brief?: (registry: ModelRegistry) => BriefSource | undefined) {
-  const prs = new PrWatch(owner, post);
+export function registerSlackReports(pi: ExtensionAPI, owner: () => ReportOwner | undefined, post: Post, approvals: () => number, brief?: (registry: ModelRegistry) => BriefSource | undefined, merged?: (prs: MergedPr[]) => Promise<void>) {
+  const prs = new PrWatch(owner, post, undefined, undefined, merged);
   let registry: ModelRegistry | undefined;
   const daily = new DailySummary(owner, post, prs, approvals, { brief: () => registry && brief?.(registry) });
   const weekly = new WeeklyScoreboard(owner, post);
