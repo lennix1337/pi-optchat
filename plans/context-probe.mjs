@@ -23,7 +23,7 @@ console.log(JSON.stringify({case:'fixed-view-vs-window',window:32768,refreshRunB
  const entries=Array.from({length:256},(_,i)=>({i,kind:'talk',text:'Synthetic full-view entry '+i,date:'2026-01-01T00:00:00Z'}));
  const tree=entries.map((e,i)=>({l:0,i,text:'talk: '+String(i)+' '+ 's'.repeat(484)}));
  const m=new Memory(source({entries,tree,view:JSON.stringify(entries.map((e,i)=>[0,i]))}),async()=>{throw Error('unexpected compression')},noop);
- const render=await timed(async()=>m.render(),21);
+ const render=await timed(()=>m.render(),21);
  console.log(JSON.stringify({case:'near-budget-render',viewLines:m.view.length,renderBytes:bytes(render.value),medianMs:render.medianMs})); await m.close();
 }
 for(const count of [1000,10000,100000]) {
@@ -32,7 +32,7 @@ for(const count of [1000,10000,100000]) {
  let at=0;const parts=[];while(at<count){let l=Math.floor(Math.log2(count-at));while(at%2**l)l--;parts.push([l,at/2**l]);at+=2**l;}
  const saved={entries,tree,view:JSON.stringify(parts)};
  const before=process.memoryUsage().heapUsed;const t=performance.now();const m=new Memory(source(saved), async()=>{throw Error('unexpected compression')},noop);const loadMs=performance.now()-t;
- const render=await timed(async()=>m.render());const cold=await timed(async()=>{m.clearSearchCache?.();return (await m.search('FIND_ME')).length},1);const warm=await timed(async()=>(await m.search('FIND_ME')).length);const absent=await timed(async()=>(await m.search('DOES_NOT_EXIST')).length,1);
- const append=await timed(async()=>m.append('talk','A new unrelated synthetic reply.'),1);const afterAppend=await timed(async()=>(await m.search('FIND_ME')).length,1);
+ const render=await timed(()=>m.render());const cold=await timed(async()=>{m.clearSearchCache?.();return (await m.search('FIND_ME')).length},1);const warm=await timed(async()=>(await m.search('FIND_ME')).length);const absent=await timed(async()=>(await m.search('DOES_NOT_EXIST')).length,1);
+ const append=await timed(()=>m.append('talk','A new unrelated synthetic reply.'),1);const afterAppend=await timed(async()=>(await m.search('FIND_ME')).length,1);
  console.log(JSON.stringify({case:'scale',messages:count,nodes:tree.length,viewLines:m.view.length,loadMs:+loadMs.toFixed(2),heapDeltaMB:+((process.memoryUsage().heapUsed-before)/1048576).toFixed(2),renderMs:render.medianMs,renderBytes:bytes(render.value),coldSearchMs:cold.medianMs,warmSearchMs:warm.medianMs,absentSearchMs:absent.medianMs,appendMs:append.medianMs,searchAfterAppendMs:afterAppend.medianMs,hits:cold.value}));await m.close();
 }
