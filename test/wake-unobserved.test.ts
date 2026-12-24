@@ -56,3 +56,17 @@ test('wake report marks a truncated commitment text with an ellipsis', () => {
   assert.ok(cut?.endsWith('…'), cut);
   assert.ok(effects.includes('compromisso aberto: Curto'));
 });
+
+test('wake report strips root-commit suffix from git commit headers and falls back when output has no header', () => {
+  const messages = [
+    { role: 'assistant', content: [
+      { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'git commit -m "init"' } },
+      { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'git commit -q -m "quiet"' } },
+    ] },
+    { role: 'toolResult', toolCallId: 'c1', content: '[main (root-commit) abc1234] init\n 1 file changed, 1 insertion(+)' },
+    { role: 'toolResult', toolCallId: 'c2', content: '' },
+  ];
+  const effects = wakeEffects(messages);
+  assert.ok(effects.includes('commit abc1234 em main'));
+  assert.ok(effects.includes('commit'));
+});
