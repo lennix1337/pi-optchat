@@ -68,12 +68,12 @@ function storyOf(chat: Chat, now: number): BriefFacts['story'] {
 }
 
 function mostUrgent(items: readonly Commitment[], blocked: readonly string[], dir: string, now: number): WaitingItem | undefined {
-  const due = new Set(items.filter(item => item.due && Date.parse(item.due) - now < DAY_MS).map(item => item.id));
+  const due = new Map(items.flatMap(item => item.due && Date.parse(item.due) - now < DAY_MS ? [[item.id, Date.parse(item.due)] as const] : []));
   const rank = ({ id, choices }: { id: string; choices?: string[] }) => {
     const task = blocked.findIndex(text => text.includes(id));
     return due.has(id) ? -1 : task >= 0 ? task : blocked.length + (choices ? 0 : 1);
   };
-  return stillWaiting(boardWaiting(items, now), readWatch(dir)).sort((a, b) => rank(a) - rank(b))[0];
+  return stillWaiting(boardWaiting(items, now), readWatch(dir)).sort((a, b) => rank(a) - rank(b) || (due.get(a.id) ?? 0) - (due.get(b.id) ?? 0))[0];
 }
 
 /** Everything the brief may say, read at once from the mission, the chat and the profile's records. */
