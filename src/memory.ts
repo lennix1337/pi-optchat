@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { FileStore, localDay, type ColdSummaryRecord, type Saved, type Store, type TerminalRecord } from './store.ts';
 import { runSliced, runSync, sortSteps } from './sliced.ts';
 import { scrubSecrets } from './secret-scrub.ts';
@@ -64,6 +66,8 @@ const KIND_HEAD = new RegExp(`^\\s*(?:${KINDS.join('|')})\\s*:\\s*`, 'i');
 /** A cheap model can head a summary with the kind of a <chat> line it copied, so the code sets the message's own. */
 export const labeled = (kind: Kind, text: string) => `${kind}: ${text.replace(KIND_HEAD, '')}`;
 export const flat = (s: string) => s.replace(/[\r\n]+/g, ' ');
+/** A logged zoom or search call or result: it only copies memory, so lookups skip it. */
+export const isMemoryCopy = (kind: Kind, text: string) => (kind === 'tool' || kind === 'echo') && /^(zoom|search)[ :]/.test(text);
 function unbuiltHead(text: string) {
   const line = flat(text);
   if (bytes(line) <= HEAD) return line;
@@ -1329,29 +1333,46 @@ export class Memory {
       return `${start(part)}+${2 ** l}|${flat(node.text)}`;
     }).join('\n');
   }
+  /** Reads message texts one after another for a long scan, giving the event loop a turn every 5 ms, so even several scans at
+   * once hold it briefly. The memory can change meanwhile: a scan fixes its end first and drops messages hidden by the time it ends. */
+  scanTexts(signal?: AbortSignal) {
+    const cold = this.store.scanReader?.();
+    let started = performance.now();
+    return async (i: number) => {
+      if (performance.now() - started >= 5) {
+        await yieldLoop();
+        signal?.throwIfAborted();
+        started = performance.now();
+      }
+      const entry = this.root[i];
+      return cold && entry instanceof ColdEntry ? cold(i) : entry.text;
+    };
+  }
   /** Original messages containing `text`, ignoring case, newest first, older than message `before`. Never summaries,
    * nor the logged zoom/search calls and results, which only copy memory. Tree changes do not affect original-message hits. */
-  search(text: string, before = this.root.length) {
+  async search(text: string, before = this.root.length, signal?: AbortSignal) {
     const needle = text.toLowerCase(), limit = Math.min(before, this.root.length);
-    const hits = this.hitIndexes(needle, limit), page: Entry[] = [];
+    const hits = await this.hitIndexes(needle, limit, signal), page: Entry[] = [];
     for (let k = hits.length - 1; k >= 0; k--) if (hits[k] < limit && !this.isHidden(hits[k])) page.push(this.root[hits[k]]);
     return page;
   }
   /** Ascending indexes of the messages containing `needle`. History is append-only, so a retained query is extended over
-   * the messages added since it last ran instead of being rescanned; a query too broad to retain scans only below `limit`. */
-  private hitIndexes(needle: string, limit: number): readonly number[] {
+   * the messages added since it last ran instead of being rescanned; a query too broad to retain scans only below `limit`.
+   * Each search extends its own copy, so searches for the same text at once never record a hit twice. */
+  private async hitIndexes(needle: string, limit: number, signal?: AbortSignal): Promise<readonly number[]> {
     const retained = needle.length > 0 && needle.length <= SEARCH_CACHE_QUERY_CHARS;
-    const index = (retained && this.searchCache.get(needle)) || { scanned: 0, hits: [] as number[] };
-    this.extendHits(needle, index, retained ? this.root.length : limit);
+    const held = retained ? this.searchCache.get(needle) : undefined;
+    const index: HitIndex = { scanned: held?.scanned ?? 0, hits: [...held?.hits ?? []] };
+    await this.extendHits(needle, index, retained ? this.root.length : limit, signal);
     if (retained) this.retainHits(needle, index);
     return index.hits;
   }
-  private extendHits(needle: string, index: HitIndex, end: number) {
+  private async extendHits(needle: string, index: HitIndex, end: number, signal?: AbortSignal) {
+    const read = this.scanTexts(signal);
     for (let i = index.scanned; i < end; i++) {
       this.scans++;
-      const entry = this.root[i], text = entry.text;
-      if ((entry.kind === 'tool' || entry.kind === 'echo') && /^(zoom|search)[ :]/.test(text)) continue;
-      if (text.toLowerCase().includes(needle)) index.hits.push(i);
+      const text = await read(i);
+      if (!isMemoryCopy(this.root[i].kind, text) && text.toLowerCase().includes(needle)) index.hits.push(i);
     }
     index.scanned = Math.max(index.scanned, end);
   }

@@ -62,7 +62,7 @@ test('a memory of N rows reports root=N and keeps at most the hot texts in RAM',
     assert.ok(held > 0 || cold > 0);
     assert.equal(side.memory.storeLines, total);
     assert.equal(side.memory.searchCacheQueries, 0);
-    memory.search('Original 17');
+    await memory.search('Original 17');
     assert.equal(memory.stats().searchCacheQueries, 1);
     assert.equal(side.run, 7); assert.equal(side.reloads, 3);
   } finally { await memory.close(); removeDir(dir); }
@@ -87,6 +87,7 @@ test('the report carries process, V8, event-loop and listener numbers, and a lis
 
 test('the event-loop delay is measured from load and reset after each report', async () => {
   await heapReport({}, {}, injected());
+  await new Promise(resolve => setTimeout(resolve, 30)); // external: after a reset, Node's histogram measures only from its next timer tick on.
   await new Promise(resolve => setImmediate(resolve)); // external: libuv can under-report a block inside a timer callback.
   const end = Date.now() + 120;
   while (Date.now() < end) {   }
