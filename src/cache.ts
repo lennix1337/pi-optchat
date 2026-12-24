@@ -128,11 +128,26 @@ function restoredView(value: unknown): ViewEntriesState['previous'] {
 }
 
 
+const stripCacheControl = (key: string, item: unknown) => key === 'cache_control' ? undefined : item;
+
+function serializeHeadPart(value: unknown): string | undefined {
+  const raw = JSON.stringify(value);
+  if (raw === undefined || !raw.includes('"cache_control":')) return raw;
+  return JSON.stringify(value, stripCacheControl);
+}
+
 function viewChain(payload: Record<string, unknown>, messages: unknown[], index: number, at: number, pieces: readonly string[]) {
   const message = messages[index] as { content: unknown[] };
   const head = [payload.model, payload.thinking, payload.output_config, payload.tools, payload.system, messages.slice(0, index), message.content.slice(0, at)];
-  const [base, ...parts] = [head, ...head].map(value =>
-    createHash('sha256').update(JSON.stringify(value, (key, item) => key === 'cache_control' ? undefined : item) ?? '').digest('hex'));
+  const baseHash = createHash('sha256').update('[');
+  const parts: string[] = [];
+  for (let i = 0; i < head.length; i++) {
+    const serialized = serializeHeadPart(head[i]);
+    if (i > 0) baseHash.update(',');
+    baseHash.update(serialized ?? 'null');
+    parts.push(createHash('sha256').update(serialized ?? '').digest('hex'));
+  }
+  const base = baseHash.update(']').digest('hex');
   const chain: string[] = [];
   let digest = base;
   for (const piece of pieces) chain.push(digest = createHash('sha256').update(digest).update(piece).digest('hex'));
@@ -181,28 +196,21 @@ export function cachePayload(payload: unknown, options: CacheOptions = {}): unkn
   if (!record(payload) || !Array.isArray(payload.messages)) return payload;
   const offsets = options.prefix ? PREFIX_MARKS : MARKS;
   const messages = payload.messages;
-  const view = new Set<unknown>();
+  let viewIndex = -1;
+  let viewAt = -1;
+  let viewContent: unknown[] | undefined;
+  let viewBlock: { text: string } | undefined;
   for (const [index, message] of messages.entries()) {
     if (!record(message) || message.role !== 'user' || !Array.isArray(message.content)) continue;
     const at = message.content.findIndex((block: unknown) => record(block) && block.type === 'text' && typeof block.text === 'string' && isView(block.text));
     if (at < 0) continue;
-    const pieces = splitView(message.content[at].text);
-    const digests = options.entries && viewChain(payload, messages, index, at, pieces);
-    const chain = digests?.chain;
-    const marks = viewMarks(pieces, offsets, options.entries, chain);
-    if (digests) {
-      options.entries!.record(digests.chain, new Map([...marks.keys()].map(block => [block, viewMark(options).ttl ?? '5m'])));
-      options.entries!.observe(digests.base, digests.chain, marks.keys(), payload.model, digests.parts);
-    }
-    const blocks = pieces.map((text, j) => {
-      const back = marks.get(j);
-      return { type: 'text', text, ...(back === undefined ? {} : { cache_control: viewMark(options) }) };
-    });
-    message.content.splice(at, 1, ...blocks);
-    for (const block of blocks) view.add(block);
+    viewIndex = index;
+    viewAt = at;
+    viewContent = message.content;
+    viewBlock = message.content[at] as { text: string };
     break;
   }
-  if (!view.size) {
+  if (viewIndex < 0 || !viewContent || !viewBlock) {
     if (options.end === false) for (const message of messages) if (record(message) && Array.isArray(message.content)) for (const item of message.content) if (record(item)) delete item.cache_control;
     return payload;
   }
@@ -213,8 +221,23 @@ export function cachePayload(payload: unknown, options: CacheOptions = {}): unkn
   for (const message of messages) {
     if (!record(message)) continue;
     delete message.cache_control;
-    if (Array.isArray(message.content)) for (const item of message.content) if (record(item) && !view.has(item)) delete item.cache_control;
+    if (Array.isArray(message.content)) for (const item of message.content) if (record(item) && item !== viewBlock) delete item.cache_control;
   }
+
+  const pieces = splitView(viewBlock.text);
+  const digests = options.entries && viewChain(payload, messages, viewIndex, viewAt, pieces);
+  const chain = digests?.chain;
+  const marks = viewMarks(pieces, offsets, options.entries, chain);
+  if (digests) {
+    options.entries!.record(digests.chain, new Map([...marks.keys()].map(block => [block, viewMark(options).ttl ?? '5m'])));
+    options.entries!.observe(digests.base, digests.chain, marks.keys(), payload.model, digests.parts);
+  }
+  const blocks = pieces.map((text, j) => {
+    const back = marks.get(j);
+    return { type: 'text', text, ...(back === undefined ? {} : { cache_control: viewMark(options) }) };
+  });
+  viewContent.splice(viewAt, 1, ...blocks);
+
   if (options.prefix) {
     if (typeof payload.system === 'string' && payload.system) payload.system = [{ type: 'text', text: payload.system }];
     const last: unknown = Array.isArray(payload.system) && payload.system.length ? payload.system.at(-1) : Array.isArray(payload.tools) ? payload.tools.at(-1) : undefined;

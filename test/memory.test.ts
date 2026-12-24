@@ -1,5 +1,6 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, appendFileSync, writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -684,6 +685,165 @@ test('each call reports where its view first differs from the last call\'s, so a
   assert.equal(entries.last!.gapMs, 0, 'time since the last call');
   assert.equal(first.gapMs, undefined);
   assert.equal(reports.length, 8, 'every call is reported to the sink (cache-diagnostics.jsonl)');
+});
+
+test('single-pass streaming viewChain matches legacy [head, ...head] digests byte for byte across undefined fields and cache_control keys', () => {
+  const line = '0+1|summary of a decision\n';
+  const viewText = '<chat>\n' + line.repeat(24) + '</chat>';
+  const pieces = splitView(viewText);
+  const legacyViewChain = (payload: Record<string, unknown>, messages: unknown[], index: number, at: number) => {
+    const message = messages[index] as { content: unknown[] };
+    const head = [payload.model, payload.thinking, payload.output_config, payload.tools, payload.system, messages.slice(0, index), message.content.slice(0, at)];
+    const [base, ...parts] = [head, ...head].map(value =>
+      createHash('sha256').update(JSON.stringify(value, (key, item) => key === 'cache_control' ? undefined : item) ?? '').digest('hex'));
+    const chain: string[] = [];
+    let digest = base;
+    for (const piece of pieces) chain.push(digest = createHash('sha256').update(digest).update(piece).digest('hex'));
+    return { base, chain, parts };
+  };
+
+  const cases: Array<{ name: string; build: () => Record<string, unknown>; viewIndex: number; viewAt: number }> = [
+    {
+      name: 'undefined head fields and pre-existing top-level cache_control keys',
+      viewIndex: 1,
+      viewAt: 1,
+      build: () => ({
+        model: 'claude-opus-5-5',
+        thinking: undefined,
+        output_config: undefined,
+        tools: [{ name: 'zoom', cache_control: { type: 'ephemeral' } }],
+        system: [{ type: 'text', text: 'system prompt', cache_control: { type: 'ephemeral', ttl: '1h' } }],
+        messages: [
+          { role: 'assistant', cache_control: { type: 'ephemeral' }, content: [{ type: 'text', text: 'earlier reply', cache_control: { type: 'ephemeral' } }] },
+          {
+            role: 'user',
+            cache_control: { type: 'ephemeral' },
+            content: [
+              { type: 'text', text: 'lead context', cache_control: { type: 'ephemeral' } },
+              { type: 'text', text: viewText, cache_control: { type: 'ephemeral' } },
+              { type: 'text', text: 'question', cache_control: { type: 'ephemeral' } },
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      name: 'nested cache_control keys in prior message blocks and literal cache_control text',
+      viewIndex: 1,
+      viewAt: 1,
+      build: () => ({
+        model: 'claude-opus-5-5',
+        thinking: { type: 'enabled', budget_tokens: 4096 },
+        output_config: { effort: 'medium' },
+        tools: [{ name: 'zoom', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } }],
+        system: [{ type: 'text', text: 'Discuss "cache_control": {"type":"ephemeral"} in docs.', cache_control: { type: 'ephemeral' } }],
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'call_1',
+                content: [{ type: 'text', text: 'nested result', cache_control: { type: 'ephemeral' } }],
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'lead with "cache_control": {} text', cache_control: { type: 'ephemeral' } },
+              { type: 'text', text: viewText },
+              { type: 'text', text: 'follow-up', cache_control: { type: 'ephemeral' } },
+            ],
+          },
+        ],
+      }),
+    },
+  ];
+
+  for (const scenario of cases) {
+    const expected = legacyViewChain(scenario.build(), scenario.build().messages as unknown[], scenario.viewIndex, scenario.viewAt);
+    const entries = new ViewEntries(() => 1000);
+    const payload = scenario.build();
+    const out = cachePayload(payload, { prefix: 'long', entries }) as {
+      system: Array<Record<string, unknown>>;
+      tools: Array<Record<string, unknown>>;
+      messages: Array<{ cache_control?: unknown; content: Array<Record<string, unknown>> }>;
+      cache_control?: unknown;
+    };
+    const previous = entries.snapshot().previous;
+    assert.ok(previous, `${scenario.name}: snapshot records previous digests`);
+    assert.equal(previous.base, expected.base, `${scenario.name}: base digest matches legacy`);
+    assert.deepEqual(previous.parts, expected.parts, `${scenario.name}: part digests match legacy`);
+    assert.deepEqual(previous.chain, expected.chain, `${scenario.name}: chain digests match legacy`);
+    assert.deepEqual(out.system.at(-1)?.cache_control, { type: 'ephemeral', ttl: '1h' }, `${scenario.name}: prefix mark preserved`);
+    assert.equal('cache_control' in out.tools[0], false, `${scenario.name}: stale tool cache_control stripped`);
+    assert.equal('cache_control' in out.messages[scenario.viewIndex], false, `${scenario.name}: stale message cache_control stripped`);
+    assert.equal('cache_control' in out.messages[scenario.viewIndex].content[0], false, `${scenario.name}: stale lead block cache_control stripped`);
+    assert.equal('cache_control' in out.messages[scenario.viewIndex].content.at(-1)!, false, `${scenario.name}: stale trailing block cache_control stripped`);
+    const markedViewBlocks = out.messages[scenario.viewIndex].content.slice(1, -1).filter(block => 'cache_control' in block);
+    assert.ok(markedViewBlocks.length > 0, `${scenario.name}: view blocks keep cache_control marks`);
+    assert.deepEqual(out.cache_control, { type: 'ephemeral' }, `${scenario.name}: request end mark preserved`);
+  }
+});
+
+test('viewChain serializes each head element at most once per cachePayload call without a JS replacer', () => {
+  const line = '0+1|summary of a decision\n';
+  const counts = { tools: 0, system: 0, earlier: 0, lead: 0 };
+  const payload = {
+    model: 'claude-opus-5-5',
+    thinking: { type: 'enabled', budget_tokens: 2048 },
+    output_config: { effort: 'low' },
+    tools: [{
+      name: 'zoom',
+      cache_control: { type: 'ephemeral' },
+      toJSON() { counts.tools++; return { name: 'zoom' }; },
+    }],
+    system: [{
+      type: 'text',
+      text: 'system prompt',
+      cache_control: { type: 'ephemeral', ttl: '1h' },
+      toJSON() { counts.system++; return { type: 'text', text: 'system prompt' }; },
+    }],
+    messages: [
+      {
+        role: 'assistant',
+        cache_control: { type: 'ephemeral' },
+        content: [{
+          type: 'text',
+          text: 'prior',
+          cache_control: { type: 'ephemeral' },
+          toJSON() { counts.earlier++; return { type: 'text', text: 'prior' }; },
+        }],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'lead',
+            cache_control: { type: 'ephemeral' },
+            toJSON() { counts.lead++; return { type: 'text', text: 'lead' }; },
+          },
+          { type: 'text', text: '<chat>\n' + line.repeat(24) + '</chat>' },
+        ],
+      },
+    ],
+  };
+
+  const entries = new ViewEntries(() => 1000);
+  const stringifyMock = mock.method(JSON, 'stringify');
+  try {
+    cachePayload(payload, { prefix: 'long', entries });
+    assert.equal(stringifyMock.mock.callCount(), 7, 'viewChain calls JSON.stringify once per head part, not on [head, ...head]');
+    for (const call of stringifyMock.mock.calls) {
+      assert.equal(call.arguments[1], undefined, 'pre-stripped head parts serialize without a JS replacer');
+    }
+    assert.deepEqual(counts, { tools: 1, system: 1, earlier: 1, lead: 1 }, 'each head element is serialized exactly once');
+  } finally {
+    stringifyMock.mock.restore();
+  }
 });
 
 test('the most due pair is the one that ended longest ago in its own line size, so the view merges as Taelin\'s rollback push', () => {
