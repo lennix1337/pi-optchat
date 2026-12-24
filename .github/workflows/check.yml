@@ -85,6 +85,27 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: node scripts/assistant-checks.mjs
+  assistant-windows:
+    # Runs only the Windows-guarded assistant checks (DPAPI vault, NTFS ACLs, backup/restore, rollback, and autostart).
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify PowerShell 7 path
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'C:/Program Files/PowerShell/7/pwsh.exe' -PathType Leaf)) {
+            Write-Error 'Missing C:/Program Files/PowerShell/7/pwsh.exe required by assistant Windows tests'
+            exit 1
+          }
+      - run: node scripts/assistant-checks.mjs --only assistant-secrets,assistant-privacy,assistant-ops
   windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -123,7 +144,7 @@ jobs:
   # The one check branch protection requires: green when every job this change needed passed.
   ci-ok:
     if: always()
-    needs: [changes, test, assistant, windows]
+    needs: [changes, test, assistant, assistant-windows, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
