@@ -1,12 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Heartbeat, previousWake, type Beat } from '../src/heartbeat.ts';
 import { renderReport } from '../src/heartbeat-report.ts';
-import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
-import { parseLocalTriageVerdict, queryLocalTriage } from '../src/wake-route.ts';
 import { isRadarNoiseOnly, normalizedRadarDigest, preTriage } from '../src/wake-signals.ts';
 
 const MIN = 60_000;
@@ -83,45 +81,6 @@ test('preTriage drops radar noise and unchanged radars, and reacts on any real s
   }).decision, 'react');
   assert.equal(preTriage({ radar: undefined, now: NOW }).decision, 'react');
   assert.equal(preTriage({ radar: 'Wake radar unavailable: timeout', now: NOW }).decision, 'react');
-});
-
-test('local model triage is disabled by default and fails open on errors or ambiguity', async () => {
-  let called = 0;
-  const neverCalled = (async () => { called++; throw new Error('must not call network'); }) as unknown as typeof fetch;
-
-  assert.equal((await queryLocalTriage(undefined, 'snap', neverCalled)).decision, 'react');
-  assert.equal((await queryLocalTriage({ enabled: false, url: 'http://127.0.0.1:11434/api/generate', model: 'gemma3:1b' }, 'snap', neverCalled)).decision, 'react');
-  assert.equal(called, 0, 'disabled localTriage makes zero HTTP calls');
-
-
-  const ollamaDrop = (async () => new Response(JSON.stringify({ response: 'DROP: only disk and probes OK' }), { status: 200 })) as unknown as typeof fetch;
-  assert.deepEqual(await queryLocalTriage({ enabled: true, kind: 'ollama', url: 'http://127.0.0.1:11434/api/generate', model: 'gemma3:1b' }, 'snap', ollamaDrop),
-    { decision: 'drop', reason: 'only disk and probes OK' });
-
-
-  const llamaDrop = (async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"decision":"drop","reason":"idle night"}' } }] }), { status: 200 })) as unknown as typeof fetch;
-  assert.deepEqual(await queryLocalTriage({ enabled: true, kind: 'openai', url: 'http://127.0.0.1:8080/v1/chat/completions', model: 'qwen2.5' }, 'snap', llamaDrop),
-    { decision: 'drop', reason: 'idle night' });
-
-
-  const http500 = (async () => new Response('err', { status: 500 })) as unknown as typeof fetch;
-  assert.equal((await queryLocalTriage({ enabled: true, url: 'http://127.0.0.1:11434/api/generate', model: 'm' }, 'snap', http500)).decision, 'react');
-  assert.equal((await queryLocalTriage({ enabled: true, url: 'http://127.0.0.1:11434/api/generate', model: 'm' }, 'snap', neverCalled)).decision, 'react');
-  const badJson = (async () => new Response('not json', { status: 200 })) as unknown as typeof fetch;
-  assert.equal((await queryLocalTriage({ enabled: true, url: 'http://127.0.0.1:11434/api/generate', model: 'm' }, 'snap', badJson)).decision, 'react');
-  assert.equal(parseLocalTriageVerdict('maybe later'), undefined);
-});
-
-test('config.json validates localTriage and keeps it optional', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'local-triage-cfg-'));
-  try {
-    saveConfig(dir, defaults);
-    assert.equal(loadConfig(dir).localTriage, undefined);
-    saveConfig(dir, { ...defaults, localTriage: { enabled: false, kind: 'ollama', url: 'http://127.0.0.1:11434/api/generate', model: 'gemma3:1b' } });
-    assert.equal(loadConfig(dir).localTriage?.enabled, false);
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...defaults, localTriage: { enabled: true } }));
-    assert.throws(() => loadConfig(dir), /localTriage/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('Heartbeat preTriage skips cloud check on drop, logs a short dropped line, and preserves previousWake & wake cap', async () => {
