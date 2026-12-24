@@ -1329,11 +1329,11 @@ export class SlackBridge {
     return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled };
   }
 
-  /** An answer may name pull requests that are still open: the first order that named one is kept with it, so `merged` knows whose thread waits. A list of open ones asked for later does not take it over. */
+  /** An answer may name pull requests that are still open: the order is kept with them, so `merged` knows whose thread waits. An answer about one takes it over; a list of several only fills those no order named. */
   private awaitPrs(order: Origin, text: string): void {
     const keys = linkedPrs(text);
     const named = orderOf(order);
-    if (keys.length) this.keep(({ prs }) => { for (const key of keys) if (!prs[key] || sameOrder(prs[key].order, named)) prs[key] = { order: named, at: this.options.now() }; });
+    if (keys.length) this.keep(({ prs }) => { for (const key of keys) if (keys.length === 1 || !prs[key] || sameOrder(prs[key].order, named)) prs[key] = { order: named, at: this.options.now() }; });
   }
 
   /** Tells him, under the order whose answer named it, that a pull request went in; not when a later answer already covered that. What Slack refuses stays for the next pass. */
