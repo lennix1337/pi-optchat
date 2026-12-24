@@ -817,9 +817,9 @@ export class Children {
           const cleaned = stripTruncationContent(event.message);
           if (cleaned !== event.message) return { message: cleaned };
         });
-        pi.on('context_with_system', event => {
+        pi.on('context_with_system', async event => {
           const started = performance.now();
-          const messages = this.settings.recoverableOutput ? outputs.project(event.messages) : event.messages;
+          const messages = this.settings.recoverableOutput ? await outputs.projectAsync(event.messages) : event.messages;
           metrics.record('projection', performance.now() - started); metrics.context(messages);
           return { messages };
         });

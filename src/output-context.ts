@@ -78,6 +78,16 @@ export class OutputContext {
   private totals = { analyzed: 0, stored: 0, originalBytes: 0, previewBytes: 0, fallbacks: 0, reads: 0 };
   constructor(readonly store: OutputStore) {}
   stats() { return { ...this.totals }; }
+  private finalizeProjection(message: AgentMessage, prepared: PreparedOutput, ref: string): AgentMessage {
+    const { message: result, textPart, size, preview } = prepared;
+    const content = `[Original saved as output:${ref}; use output_read with ref "${ref}" and offset/limit or findText. Expires after 7 days. Original transcript retained. Error flag: ${result.isError}.]\n${preview}`;
+    if (Buffer.byteLength(content) >= size * 0.8) { this.unchanged.add(message); return message; }
+    const projected = { ...result, content: result.content.map(part => part === textPart ? { ...part, text: content } : part) };
+
+    this.cached.set(message, { message: projected, expires: this.store.now() + this.store.ttlMs / 2 });
+    this.totals.stored++; this.totals.originalBytes += size; this.totals.previewBytes += Buffer.byteLength(content);
+    return projected;
+  }
   project(messages: readonly AgentMessage[]): AgentMessage[] {
     const whole = fullOutputCalls(messages);
     return this.store.inBurst(() => messages.map(message => {
@@ -88,20 +98,34 @@ export class OutputContext {
       try {
         const prepared = this.prepare(message);
         if (!prepared) return message;
-        const { message: result, textPart, size, preview } = prepared;
-        const text = textPart.text;
         this.totals.analyzed++;
-        if (!preview || Buffer.byteLength(preview) + 300 >= size * 0.8) { this.unchanged.add(message); return message; }
-        const ref = this.store.put(text);
-        const content = `[Original saved as output:${ref}; use output_read with ref "${ref}" and offset/limit or findText. Expires after 7 days. Original transcript retained. Error flag: ${result.isError}.]\n${preview}`;
-        if (Buffer.byteLength(content) >= size * 0.8) { this.unchanged.add(message); return message; }
-        const projected = { ...result, content: result.content.map(part => part === textPart ? { ...part, text: content } : part) };
-
-        this.cached.set(message, { message: projected, expires: this.store.now() + this.store.ttlMs / 2 });
-        this.totals.stored++; this.totals.originalBytes += size; this.totals.previewBytes += Buffer.byteLength(content);
-        return projected;
+        if (!prepared.preview || Buffer.byteLength(prepared.preview) + 300 >= prepared.size * 0.8) { this.unchanged.add(message); return message; }
+        const ref = this.store.put(prepared.textPart.text);
+        return this.finalizeProjection(message, prepared, ref);
       } catch { this.totals.fallbacks++; return message; }
     }));
+  }
+  /** Async counterpart to `project` using non-blocking output store I/O. */
+  async projectAsync(messages: readonly AgentMessage[]): Promise<AgentMessage[]> {
+    const whole = fullOutputCalls(messages);
+    return this.store.inBurstAsync(async burst => {
+      const result: AgentMessage[] = [];
+      for (const message of messages) {
+        if (this.unchanged.has(message)) { result.push(message); continue; }
+        if (message.role === 'toolResult' && whole.has(message.toolCallId)) { this.unchanged.add(message); result.push(message); continue; }
+        const cached = this.cached.get(message);
+        if (cached && cached.expires > this.store.now()) { result.push(cached.message); continue; }
+        try {
+          const prepared = this.prepare(message);
+          if (!prepared) { result.push(message); continue; }
+          this.totals.analyzed++;
+          if (!prepared.preview || Buffer.byteLength(prepared.preview) + 300 >= prepared.size * 0.8) { this.unchanged.add(message); result.push(message); continue; }
+          const ref = await this.store.putAsync(prepared.textPart.text, burst);
+          result.push(this.finalizeProjection(message, prepared, ref));
+        } catch { this.totals.fallbacks++; result.push(message); }
+      }
+      return result;
+    });
   }
   read(ref: string, options: { offset?: number; limit?: number; findText?: string; query?: OutputQuery }) {
     const { query, ...paging } = options;

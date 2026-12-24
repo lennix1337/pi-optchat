@@ -335,3 +335,125 @@ test('shell outputs under 16 KB stay whole in context', () => {
     assert.equal(projected, original);
   } finally { f.close(); }
 });
+test('put and putAsync seed retention immediately without needing a priming scan', async () => {
+  const f = fixture();
+  try {
+    const store = new OutputStore(f.dir, 'seed');
+    const syncText = 'sync-seeded-original '.repeat(500);
+    const asyncText = 'async-seeded-original '.repeat(500);
+    const syncRef = store.put(syncText);
+    const asyncRef = await store.putAsync(asyncText);
+    let syncParses = 0, asyncParses = 0;
+    const parse = JSON.parse;
+    const tracked = mock.method(JSON, 'parse', (source: string, ...args: unknown[]) => {
+      if (source.includes(syncText)) syncParses++;
+      if (source.includes(asyncText)) asyncParses++;
+      return Reflect.apply(parse, JSON, [source, ...args]);
+    });
+    try {
+      store.put('next sync write');
+      await store.putAsync('next async write');
+      assert.equal(syncParses, 0, 'put must seed retention so subsequent scans do not re-parse');
+      assert.equal(asyncParses, 0, 'putAsync must seed retention so subsequent scans do not re-parse');
+      assert.equal(store.read(syncRef), syncText);
+      assert.equal(store.read(asyncRef), asyncText);
+      assert.equal(syncParses, 1, 'read must still validate the full sync-written record');
+      assert.equal(asyncParses, 1, 'read must still validate the full async-written record');
+    } finally { tracked.mock.restore(); }
+  } finally { f.close(); }
+});
+test('putAsync and projectAsync enforce cross-session quotas, tamper detection, and expiry revalidation', async () => {
+  const f = fixture(); let now = 1000;
+  try {
+    const one = new OutputStore(f.dir, 'one', { ttlMs: 100, maxBytes: 200, now: () => now });
+    const two = new OutputStore(f.dir, 'two', { ttlMs: 100, maxBytes: 200, now: () => now });
+    const ref = await one.putAsync('a'.repeat(80));
+    await assert.rejects(() => two.putAsync('b'.repeat(80)), /full/);
+    assert.equal(one.read(ref), 'a'.repeat(80));
+
+    const roomy = new OutputStore(f.dir, 'one', { ttlMs: 100, maxBytes: 2000, now: () => now });
+    const file = join(one.directory, `${ref}.json`);
+    const saved = readFileSync(file, 'utf8');
+    writeFileSync(file, saved.replace('aaaaaaaa', 'tampered'));
+    await assert.rejects(() => roomy.putAsync('a'.repeat(80)), /integrity/);
+    now += 101;
+    await roomy.putAsync('c');
+    assert.equal(readFileSync(file, 'utf8'), saved.replace('aaaaaaaa', 'tampered'));
+
+    writeFileSync(file, saved);
+    const parse = JSON.parse;
+    const tracked = mock.method(JSON, 'parse', (source: string, ...args: unknown[]) => {
+      if (source.includes('a'.repeat(80))) throw new Error('injected unreadable record');
+      return Reflect.apply(parse, JSON, [source, ...args]);
+    });
+    try {
+      await roomy.putAsync('d');
+      assert.equal(readFileSync(file, 'utf8'), saved);
+    } finally { tracked.mock.restore(); }
+    await roomy.putAsync('e');
+    assert.throws(() => roomy.read(ref), /unavailable/);
+
+    const projStore = new OutputStore(f.dir, 'proj');
+    const context = new OutputContext(projStore);
+    const many = Array.from({ length: 4 }, (_, i) => toolResultMessage(`a${i}`, 'bash', log.replace('CS0246', `ASYNC${i}`), { isError: true, timestamp: i }));
+    const projected = await context.projectAsync(many);
+    assert.equal(context.stats().stored, 4);
+    assert.equal(projStore.scans, 1);
+    const projectedRef = /output:([a-f0-9]{64})/.exec(JSON.stringify(projected[0]))![1];
+    assert.equal(projStore.read(projectedRef), log.replace('CS0246', 'ASYNC0'));
+  } finally { f.close(); }
+});
+test('concurrent putAsync calls serialize quota accounting without collisions or double-counting', async () => {
+  const f = fixture();
+  try {
+    const store = new OutputStore(f.dir, 'concurrent', { maxBytes: 1200 });
+    const payloads = Array.from({ length: 10 }, (_, i) => `item-${i}-${'x'.repeat(180)}`);
+    const settled = await store.inBurstAsync(burst =>
+      Promise.allSettled(payloads.map(text => store.putAsync(text, burst))));
+    const ok = settled.filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled');
+    const failed = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    assert.ok(ok.length >= 3 && ok.length < payloads.length);
+    assert.ok(failed.length > 0 && failed.every(r => /full/.test(String(r.reason))));
+    assert.equal(store.scans, 1);
+    let totalBytes = 0;
+    for (const entry of ok) {
+      const file = join(store.directory, `${entry.value}.json`);
+      totalBytes += statSync(file).size;
+      assert.ok(store.read(entry.value).startsWith('item-'));
+    }
+    assert.ok(totalBytes <= 1200, `stored ${totalBytes} bytes exceeding 1200-byte quota`);
+
+    const sameFixture = fixture();
+    try {
+      const sameStore = new OutputStore(sameFixture.dir, 'same');
+      const sameText = 'same-concurrent-payload';
+      const sameRefs = await Promise.all(Array.from({ length: 5 }, () => sameStore.putAsync(sameText)));
+      assert.equal(new Set(sameRefs).size, 1);
+      assert.equal(sameStore.read(sameRefs[0]), sameText);
+    } finally { sameFixture.close(); }
+  } finally { f.close(); }
+});
+test('putAsync yields to event-loop timers during large multi-session scans', async () => {
+  const f = fixture();
+  try {
+    const seedStore = new OutputStore(f.dir, 'seed-0', { now: () => 1 });
+    for (let s = 0; s < 10; s++) {
+      const sStore = new OutputStore(f.dir, `seed-${s}`, { now: () => 1 });
+      for (let i = 0; i < 30; i++) {
+        const text = `session-${s}-item-${i}-${'y'.repeat(1024)}`;
+        const ref = sStore.put(text);
+        const file = join(sStore.directory, `${ref}.json`);
+        utimesSync(file, new Date(1000 + i * 1000), new Date(1000 + i * 1000));
+      }
+    }
+    assert.ok(seedStore.directory.length > 0);
+    const store = new OutputStore(f.dir, 'reader-session', { now: () => 1 });
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 1);
+    try {
+      const ref = await store.putAsync('async-non-blocking-payload');
+      assert.equal(store.read(ref), 'async-non-blocking-payload');
+    } finally { clearInterval(timer); }
+    assert.ok(ticks > 0, `expected event-loop timers to fire during async scan, got ${ticks} ticks`);
+  } finally { f.close(); }
+});

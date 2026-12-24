@@ -1380,7 +1380,7 @@ export default function optchat(host: ExtensionAPI) {
       };
       noteStatus();
       const projectionStarted = performance.now();
-      const projectedRun = a.config.recoverableOutput ? a.outputs.project(run) : run;
+      const projectedRun = a.config.recoverableOutput ? await a.outputs.projectAsync(run) : run;
       a.metrics.record('projection', performance.now() - projectionStarted);
 
       const refresh = refreshPoint(projectedRun, keep, coldBudget(refreshBudget(window, refreshFraction(a.config.refreshAt), refreshTokens(a.config.refreshTokensK)),

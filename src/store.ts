@@ -1,8 +1,8 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
-import { setImmediate as yieldLoop } from 'node:timers/promises';
+import { setImmediate as yieldLoop, setTimeout as sleep } from 'node:timers/promises';
 import { runSync } from './sliced.ts';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Entry, HiddenState, Summary } from './memory.ts';
@@ -112,16 +112,59 @@ function renameRetryingWindowsLocks(temporary: string, file: string) {
     }
   }
 }
-export function atomicWrite(file: string, text: string | Uint8Array) {
+export function atomicWrite(file: string, text: string | Uint8Array, options?: { durable?: boolean }) {
+  const durable = options?.durable ?? true;
   mkdirSync(resolve(file, '..'), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
   // external: Windows cannot fsync read-only handles or open a directory for fsync.
   const fd = openSync(temporary, 'w+', 0o600);
-  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, text); if (durable) fsyncSync(fd); } finally { closeSync(fd); }
   if (process.platform === 'win32') { renameRetryingWindowsLocks(temporary, file); return; }
   try { renameSync(temporary, file); } catch (error) { rmSync(temporary, { force: true }); throw error; }
+  if (!durable) return;
   const parent = openSync(resolve(file, '..'), 'r');
   try { fsyncSync(parent); } finally { closeSync(parent); }
+}
+let asyncWriteSeq = 0;
+// external: Windows file sharing can transiently block rename with Defender or an indexer.
+async function renameRetryingWindowsLocksAsync(temporary: string, file: string) {
+  const started = Date.now();
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try { await rename(temporary, file); return; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      const occupiedDir = code === 'EPERM' && await lstat(file).then(stat => stat.isDirectory(), () => false);
+      if (occupiedDir || !WINDOWS_LOCKS.has(code) || Date.now() - started >= RENAME_RETRY_MS) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
+      await sleep(wait);
+    }
+  }
+}
+/** Writes `text` to a unique temporary file and atomically renames it into `file` without blocking the event loop. */
+export async function atomicWriteAsync(file: string, text: string | Uint8Array, options?: { durable?: boolean }) {
+  const durable = options?.durable ?? true;
+  const dir = resolve(file, '..');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.${++asyncWriteSeq}.tmp`;
+  // external: Windows cannot fsync read-only handles or open a directory for fsync.
+  const fh = await open(temporary, 'w+', 0o600);
+  let closed = false;
+  try {
+    await fh.writeFile(text);
+    if (durable) await fh.sync();
+    await fh.close();
+    closed = true;
+  } catch (error) {
+    if (!closed) await fh.close().catch(() => {});
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+  if (process.platform === 'win32') { await renameRetryingWindowsLocksAsync(temporary, file); return; }
+  try { await rename(temporary, file); } catch (error) { await rm(temporary, { force: true }).catch(() => {}); throw error; }
+  if (!durable) return;
+  const parent = await open(dir, 'r');
+  try { await parent.sync(); } finally { await parent.close(); }
 }
 const otherWriter = (file: string) => new Error(`Another process wrote ${file}. Close every other Pi on this profile and restart Pi; nothing was written.`);
 

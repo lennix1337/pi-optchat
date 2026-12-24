@@ -1,11 +1,11 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Memory, type Entry, type Summary } from '../src/memory.ts';
-import { appendRecent, atomicWrite, FileStore, localDay, readJsonl, type Lease, type Saved, type Store } from '../src/store.ts';
+import { appendRecent, atomicWrite, atomicWriteAsync, FileStore, localDay, readJsonl, type Lease, type Saved, type Store } from '../src/store.ts';
 import { holdProfile, HEARTBEAT_MS, isWindows, ProfileBusyError, profileSocket } from '../src/profiles.ts';
 import { removeDir, withTempDir } from './support.ts';
 
@@ -225,4 +225,24 @@ test('atomicWrite targeting an existing directory fails immediately without bloc
     assert.ok(elapsed < 500, `atomicWrite over a directory took ${Math.round(elapsed)} ms instead of failing immediately`);
     assert.equal(existsSync(`${target}.${process.pid}.tmp`), false, 'temp file is removed after failure');
   });
+});
+
+test('atomicWriteAsync writes atomically, handles concurrent targets, and cleans up temp files on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-atomic-async-'));
+  try {
+    const file = join(dir, 'nested', 'state.json');
+    await atomicWriteAsync(file, 'durable-payload');
+    assert.equal(readFileSync(file, 'utf8'), 'durable-payload');
+
+    await Promise.all(Array.from({ length: 8 }, (_, i) => atomicWriteAsync(file, `concurrent-${i}`, { durable: false })));
+    assert.match(readFileSync(file, 'utf8'), /^concurrent-\d$/);
+    assert.deepEqual(readdirSync(join(dir, 'nested')), ['state.json']);
+
+    const occupied = join(dir, 'occupied');
+    mkdirSync(occupied);
+    const started = performance.now();
+    await assert.rejects(() => atomicWriteAsync(occupied, 'payload', { durable: false }));
+    assert.ok(performance.now() - started < 500, 'atomicWriteAsync over a directory must fail immediately');
+    assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+  } finally { removeDir(dir); }
 });
