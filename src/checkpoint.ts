@@ -39,6 +39,13 @@ function pack(directory: string, git: (args: string[]) => Promise<unknown>) {
   return run;
 }
 
+/** Git refused only files that were replaced while it read them: the rest is staged, and the next checkpoint takes those. */
+export function onlyChanging(stderr: string) {
+  const files = (pattern: RegExp) => [...stderr.matchAll(pattern)].map(found => found[1]);
+  const changing = files(/^error: short read while indexing (.+)$/gm), refused = files(/^error: unable to index file '(.+)'$/gm);
+  return refused.length > 0 && refused.every(file => changing.includes(file));
+}
+
 export async function checkpoint(directory: string, options: { background?: boolean } = {}) {
   const git = (args: string[]) => exec('git', ['-C', directory, ...args], { maxBuffer: 1_000_000, env: { ...process.env, LC_ALL: 'C' } });
   if (!existsSync(join(directory, '.git'))) await git(['init', '-q', '-b', 'main']);
@@ -52,8 +59,8 @@ export async function checkpoint(directory: string, options: { background?: bool
     mkdirSync(join(directory, '.git', 'info'), { recursive: true });
     appendFileSync(exclude, `${excluded && !excluded.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
   }
-  await git(['add', '-A', '--', '.', ':!compactor-diagnostics.jsonl', ':!compactor-diagnostics.jsonl.1', ':!recovery-diagnostics.jsonl', ':!recovery-diagnostics.jsonl.1',
-    ':!cache-diagnostics.jsonl', ':!cache-diagnostics.jsonl.1', ':!cache-entries.json', ':!agora.json']);
+  await git(['add', '-A', '--ignore-errors', '--', '.', ':!compactor-diagnostics.jsonl', ':!compactor-diagnostics.jsonl.1', ':!recovery-diagnostics.jsonl', ':!recovery-diagnostics.jsonl.1',
+    ':!cache-diagnostics.jsonl', ':!cache-diagnostics.jsonl.1', ':!cache-entries.json', ':!agora.json']).catch(error => { if (!onlyChanging(String((error as { stderr?: string }).stderr))) throw error; });
   try {
     await git(['-c', 'user.name=OptChat', '-c', 'user.email=optchat@localhost', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Save OptChat memory']);
   } catch (error) {
