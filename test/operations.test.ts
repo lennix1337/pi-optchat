@@ -372,3 +372,59 @@ test('async persistence failures stay fail-closed and clear inFlight on finishAs
   assert.match(journal.blockReason('write', {}) ?? '', /uncertain/);
   await assert.rejects(journal.startAsync('main', '2', 'write', {}), /uncertain/);
 });
+
+test('compaction triggered by helper startAsync never erases a concurrent main-session sync operation', async () => {
+  const seedWal = (dir: string) => {
+    const lines: string[] = [];
+    for (let i = 0; i < 500; i++) {
+      lines.push(JSON.stringify({ op: 'start', id: `seed:s${i}`, tool: 'write', fingerprint: '0'.repeat(64), status: 'started', outcome: 'not_verified', startedAt: 1000 + i }));
+      lines.push(JSON.stringify({ op: 'finish', id: `seed:s${i}`, error: false, responseAt: 2000 + i }));
+    }
+    writeFileSync(join(dir, 'operations.jsonl'), `${lines.join('\n')}\n`);
+  };
+
+  for (let round = 0; round < 10; round++) {
+    const dir = mkdtempSync(join(tmpdir(), 'operations-compact-race-'));
+    seedWal(dir);
+    const journal = new OperationJournal(dir);
+    const childStart = journal.startAsync('child', `c-${round}`, 'write', { path: `child-${round}` });
+    while (!journal.snapshot().some(o => o.id === `child:c-${round}`)) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    journal.start('main', `in-flight-${round}`, 'bash', { command: 'git push' });
+    await childStart;
+
+    const inMemoryIds = new Set(journal.pending().map(o => o.id));
+    assert.equal(inMemoryIds.has(`main:in-flight-${round}`), true, `round ${round}: main in-flight op preserved in memory`);
+    assert.equal(inMemoryIds.has(`child:c-${round}`), true, `round ${round}: child op preserved in memory`);
+
+    const reopened = new OperationJournal(dir);
+    const onDiskIds = new Set(reopened.pending().map(o => o.id));
+    assert.equal(onDiskIds.has(`main:in-flight-${round}`), true, `round ${round}: main in-flight op preserved on disk`);
+    assert.equal(onDiskIds.has(`child:c-${round}`), true, `round ${round}: child op preserved on disk`);
+    assert.match(reopened.blockReason('bash', { command: 'git push' }) ?? '', /uncertain/);
+  }
+});
+
+test('sync compaction defers while startAsync is appending so neither operation is lost on disk', async () => {
+  for (let round = 0; round < 5; round++) {
+    const dir = mkdtempSync(join(tmpdir(), 'operations-sync-defer-'));
+    const lines: string[] = [];
+    for (let i = 0; i < 500; i++) {
+      lines.push(JSON.stringify({ op: 'start', id: `seed:s${i}`, tool: 'write', fingerprint: '0'.repeat(64), status: 'started', outcome: 'not_verified', startedAt: 1000 + i }));
+      lines.push(JSON.stringify({ op: 'finish', id: `seed:s${i}`, error: false, responseAt: 2000 + i }));
+    }
+    writeFileSync(join(dir, 'operations.jsonl'), `${lines.join('\n')}\n`);
+    const journal = new OperationJournal(dir);
+    const childStart = journal.startAsync('child', `c-${round}`, 'write', { path: `child-${round}` });
+    await Promise.resolve();
+    journal.start('main', `m-${round}`, 'write', { path: `main-${round}` });
+    await childStart;
+
+    const reopened = new OperationJournal(dir);
+    const pendingIds = new Set(reopened.pending().map(o => o.id));
+    assert.equal(pendingIds.has(`child:c-${round}`), true, `round ${round}: child op preserved on disk`);
+    assert.equal(pendingIds.has(`main:m-${round}`), true, `round ${round}: main op preserved on disk`);
+  }
+});
+

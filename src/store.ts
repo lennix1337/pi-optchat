@@ -137,11 +137,12 @@ async function renameRetryingWindowsLocksAsync(temporary: string, file: string) 
     }
   }
 }
+let asyncTmpSeq = 0;
 /** Atomically replaces `file` asynchronously without blocking the event loop. */
 export async function atomicWriteAsync(file: string, text: string | Uint8Array): Promise<void> {
   const parentDir = resolve(file, '..');
   await mkdir(parentDir, { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.tmp`;
+  const temporary = `${file}.${process.pid}.${++asyncTmpSeq}.tmp`;
   // external: Windows cannot fsync read-only handles or open a directory for fsync.
   const fh = await open(temporary, 'w+', 0o600);
   try { await fh.writeFile(text); await fh.sync(); } finally { await fh.close(); }
@@ -223,7 +224,14 @@ export async function appendJsonAsync(file: string, value: unknown, size?: numbe
         written += bytesWritten;
       }
     } catch (error) {
-      try { await truncate(file, length); } catch {   }
+      try {
+        const current = (await fh.stat()).size;
+        if (current > length) {
+          const last = Buffer.alloc(1);
+          const { bytesRead } = await fh.read(last, 0, 1, current - 1);
+          if (bytesRead === 1 && last[0] !== 0x0a) await truncate(file, await completeLengthAsync(fh, current));
+        }
+      } catch {   }
       throw error;
     }
     await fh.datasync();

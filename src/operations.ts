@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs';
-import { truncate } from 'node:fs/promises';
 import { join } from 'node:path';
 import { appendJson, appendJsonAsync, atomicWrite, atomicWriteAsync } from './store.ts';
 import { isReadOnlyDiagnostic } from './operation-diagnostics.ts';
@@ -94,10 +93,13 @@ export class OperationJournal {
   private readonly byId = new Map<string, Operation>();
   private readonly unsettledById = new Map<string, Operation>();
   private readonly inFlight = new Set<string>();
+  private readonly pendingStartIds = new Set<string>();
   private readonly classifyOnce: (tool: string, args: unknown) => string | undefined;
   private readonly hashCall: (call: unknown) => string;
   private walRecords = 0;
   private walBytes = 0;
+  private mutationSeq = 0;
+  private asyncActive = 0;
   private queue: Promise<void> = Promise.resolve();
   constructor(directory: string, hooks?: OperationJournalHooks) {
     this.directory = directory;
@@ -174,7 +176,11 @@ export class OperationJournal {
     this.unsettledById.delete(delta.id);
   }
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
+    const run = this.queue.then(async () => {
+      this.asyncActive++;
+      try { return await task(); }
+      finally { this.asyncActive--; }
+    });
     this.queue = run.then(() => undefined, () => undefined);
     return run;
   }
@@ -223,26 +229,33 @@ export class OperationJournal {
   }
   private appendSync(delta: OperationDelta) {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    this.walBytes = appendJson(this.walFile, delta);
+    this.walBytes = Math.max(this.walBytes, appendJson(this.walFile, delta));
     this.walRecords++;
   }
   private async appendAsync(delta: OperationDelta) {
-    this.walBytes = await appendJsonAsync(this.walFile, delta);
+    this.walBytes = Math.max(this.walBytes, await appendJsonAsync(this.walFile, delta));
     this.walRecords++;
   }
+  private truncateWalSync() {
+    try { truncateSync(this.walFile, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
   private maybeCompactSync() {
-    if (!this.shouldCompact()) return;
+    if (this.asyncActive > 0 || !this.shouldCompact()) return;
     const kept = this.prunedOperations();
     atomicWrite(this.file, JSON.stringify({ version: 1, operations: kept }));
-    if (existsSync(this.walFile)) truncateSync(this.walFile, 0);
+    this.truncateWalSync();
     this.resetFromCompacted(kept);
   }
   private async maybeCompactAsync() {
-    if (!this.shouldCompact()) return;
-    const kept = this.prunedOperations();
-    await atomicWriteAsync(this.file, JSON.stringify({ version: 1, operations: kept }));
-    try { await truncate(this.walFile, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    this.resetFromCompacted(kept);
+    for (let attempt = 0; attempt < 4 && this.shouldCompact(); attempt++) {
+      const seqBefore = this.mutationSeq;
+      const kept = this.prunedOperations();
+      await atomicWriteAsync(this.file, JSON.stringify({ version: 1, operations: kept }));
+      if (this.mutationSeq !== seqBefore) continue;
+      this.truncateWalSync();
+      this.resetFromCompacted(kept);
+      return;
+    }
   }
   snapshot(): readonly Readonly<Operation>[] {
     const out: Operation[] = [];
@@ -268,7 +281,7 @@ export class OperationJournal {
     if (blocked) throw new OperationBlockedError(blocked);
     const id = `${session}:${call}`;
     if (!bounded(id, 1024) || !bounded(tool, 256)) throw new Error('Invalid operation identity');
-    if (this.byId.has(id)) throw new Error('Duplicate operation intent; refusing replay');
+    if (this.byId.has(id) || this.pendingStartIds.has(id)) throw new Error('Duplicate operation intent; refusing replay');
     if (recoveryIncidentId !== undefined && !/^[a-f0-9-]{36}$/i.test(recoveryIncidentId)) throw new Error('Invalid recovery incident ID');
     return { id, tool, fingerprint, status: 'started', outcome: 'not_verified', startedAt: Date.now(), dispatchObserved, ...(recoveryIncidentId ? { recoveryIncidentId } : {}) };
   }
@@ -280,6 +293,7 @@ export class OperationJournal {
     this.byId.set(op.id, op);
     this.unsettledById.set(op.id, op);
     this.inFlight.add(op.id);
+    this.mutationSeq++;
     this.maybeCompactSync();
   }
   /** Persists tool intent asynchronously on the serialized journal queue before execution proceeds. */
@@ -288,10 +302,16 @@ export class OperationJournal {
     const { once, fingerprint } = this.identify(tool, args);
     await this.enqueue(async () => {
       const op = this.prepareStart(session, call, tool, once, fingerprint, recoveryIncidentId, dispatchObserved);
-      await this.appendAsync({ op: 'start', ...op, status: 'started' });
-      this.byId.set(op.id, op);
-      this.unsettledById.set(op.id, op);
-      this.inFlight.add(op.id);
+      this.pendingStartIds.add(op.id);
+      try {
+        await this.appendAsync({ op: 'start', ...op, status: 'started' });
+        this.byId.set(op.id, op);
+        this.unsettledById.set(op.id, op);
+        this.inFlight.add(op.id);
+        this.mutationSeq++;
+      } finally {
+        this.pendingStartIds.delete(op.id);
+      }
       await this.maybeCompactAsync();
     });
   }
@@ -308,6 +328,7 @@ export class OperationJournal {
       this.byId.set(id, updated);
       if (unsettled(updated)) this.unsettledById.set(id, updated);
       else this.unsettledById.delete(id);
+      this.mutationSeq++;
       this.maybeCompactSync();
     } finally { this.inFlight.delete(id); }
   }
@@ -321,10 +342,14 @@ export class OperationJournal {
       const mergedDispatch = Boolean(existing.dispatchObserved || dispatchObserved);
       try {
         await this.appendAsync({ op: 'finish', id, error, responseAt, dispatchObserved: mergedDispatch });
-        const updated: Operation = { ...existing, status: 'response_recorded', error, responseAt, dispatchObserved: mergedDispatch };
-        this.byId.set(id, updated);
-        if (unsettled(updated)) this.unsettledById.set(id, updated);
-        else this.unsettledById.delete(id);
+        const current = this.byId.get(id);
+        if (current && current.status === 'started') {
+          const updated: Operation = { ...current, status: 'response_recorded', error, responseAt, dispatchObserved: Boolean(current.dispatchObserved || mergedDispatch) };
+          this.byId.set(id, updated);
+          if (unsettled(updated)) this.unsettledById.set(id, updated);
+          else this.unsettledById.delete(id);
+          this.mutationSeq++;
+        }
         await this.maybeCompactAsync();
       } finally { this.inFlight.delete(id); }
     });
@@ -363,6 +388,7 @@ export class OperationJournal {
     const updated: Operation = { ...existing, status: 'reconciled', evidence: trimmed };
     this.byId.set(target, updated);
     this.unsettledById.delete(target);
+    this.mutationSeq++;
     this.maybeCompactSync();
     return { id: target, status: 'reconciled' };
   }
@@ -373,9 +399,13 @@ export class OperationJournal {
       if ('result' in prepared) return prepared.result;
       const { target, existing, trimmed } = prepared;
       await this.appendAsync({ op: 'resolve', id: target, evidence: trimmed });
-      const updated: Operation = { ...existing, status: 'reconciled', evidence: trimmed };
-      this.byId.set(target, updated);
-      this.unsettledById.delete(target);
+      const current = this.byId.get(target);
+      if (current && current.status !== 'reconciled') {
+        const updated: Operation = { ...current, status: 'reconciled', evidence: trimmed };
+        this.byId.set(target, updated);
+        this.unsettledById.delete(target);
+        this.mutationSeq++;
+      }
       await this.maybeCompactAsync();
       return { id: target, status: 'reconciled' };
     });
