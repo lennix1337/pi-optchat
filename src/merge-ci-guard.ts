@@ -2,7 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { commandWords, segments, unquote } from './effect-classifier.ts';
+import { commandWords, parseGhCommand, segments } from './effect-classifier.ts';
 import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
 
 /**
@@ -24,13 +24,11 @@ export type Exec = (command: string, args: string[], options: { cwd: string; tim
 export function directMerges(command: string, cwd: string) {
   const merges: { pr?: string; repo?: string; dir: string; auto?: true }[] = [];
   for (const { command: segment, dir } of segments(command, cwd, true)) {
-    const w = commandWords(segment).map(unquote);
-    if (w[0]?.replace(/\.exe$/i, '').split(/[/\\]/).at(-1) !== 'gh' || w[1] !== 'pr' || w[2] !== 'merge') continue;
-    const args = w.slice(3);
+    const gh = parseGhCommand(commandWords(segment));
+    if (!gh || gh.group !== 'pr' || gh.verb !== 'merge') continue;
+    const { args, repo } = gh;
     if (args.some(arg => arg === '--disable-auto' || arg === '--admin' || arg === '-h' || arg === '--help')) continue;
-    const at = args.findIndex(arg => arg === '-R' || arg === '--repo' || arg.startsWith('--repo='));
-    const repo = at < 0 ? undefined : args[at]!.startsWith('--repo=') ? args[at]!.slice(7) : args[at + 1];
-    const valueFlags = new Set(['-R', '--repo', '-b', '--body', '-F', '--body-file', '-t', '--subject', '-A', '--author-email', '--match-head-commit']);
+    const valueFlags = new Set(['-R', '--repo', '--hostname', '-b', '--body', '-F', '--body-file', '-t', '--subject', '-A', '--author-email', '--match-head-commit']);
     const pr = args.find((arg, i) => !arg.startsWith('-') && !valueFlags.has(args[i - 1] ?? ''));
     merges.push({ ...(pr ? { pr } : {}), ...(repo ? { repo } : {}), dir, ...(args.includes('--auto') ? { auto: true as const } : {}) });
   }
@@ -127,9 +125,7 @@ export function registerMergeCiGuard(pi: ExtensionAPI, exec: Exec = (command, ar
     if (event.toolName !== 'bash' && event.toolName !== 'shell_start') return;
     const command = (event.input as { command?: unknown } | undefined)?.command;
     if (typeof command !== 'string') return;
-    if (/\bgh\b[^\n]*\bpr\b[^\n]*\bmerge\b/.test(command)) {
-      const reason = await mergeRefusal(command, ctx?.cwd ?? process.cwd(), exec);
-      if (reason) return { block: true, reason };
-    }
+    const reason = await mergeRefusal(command, ctx?.cwd ?? process.cwd(), exec);
+    if (reason) return { block: true, reason };
   });
 }

@@ -91,12 +91,13 @@ export function segments(text: string, cwd: string, keepCase = false) {
   };
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    let continued = false;
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
       if (quote === "'") { if (c === "'") quote = ''; current += c; continue; }
       if (quote === "$'") { if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; } if (c === "'") quote = ''; current += c; continue; }
       if (quote === '"') { if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; } if (c === '"') quote = ''; current += c; continue; }
-      if (c === '\\' && i + 1 < line.length) { current += c + line[++i]; continue; }
+      if (c === '\\') { if (i + 1 < line.length) current += c + line[++i]; else continued = true; continue; }
       if (c === '$' && line[i + 1] === "'") { quote = "$'"; current += "$'"; i++; continue; }
       if (c === '"' || c === "'") { quote = c; current += c; continue; }
       if (c === '#' && (i === 0 || /[\s;|&()]/.test(line[i - 1]))) break;
@@ -104,6 +105,7 @@ export function segments(text: string, cwd: string, keepCase = false) {
       current += c;
     }
     if (quote) { current += '\n'; continue; }
+    if (continued) continue;
     flush();
   }
   flush();
@@ -117,10 +119,37 @@ export function commandWords(command: string) {
   let at = 0;
   for (let last = -1; last !== at;) {
     last = at;
-    while (at < all.length && (/^[A-Za-z_]\w*=/.test(all[at]) || /^(?:then|do|else|if|elif|while|until|sudo|time|command|exec|nohup|env|&)$/.test(all[at]))) at++;
+    while (at < all.length && (/^[A-Za-z_]\w*=/.test(all[at]) || /^(?:then|do|else|if|elif|while|until|sudo|time|exec|nohup|&)$/.test(all[at]))) at++;
+    at = afterWrapper(all, at);
     at = afterTimeout(all, at);
   }
   return all.slice(at);
+}
+
+function afterWrapper(words: string[], at: number) {
+  const head = words[at];
+  if (head === 'env') {
+    let next = at + 1;
+    while (next < words.length) {
+      const arg = words[next];
+      if (arg === '--') return next + 1;
+      if (arg === '-') { next++; continue; }
+      if (!arg.startsWith('-')) break;
+      next += /^-(?:[i0v]*[uCS]|-(?:unset|chdir|split-string|argv0))$/.test(arg) ? 2 : 1;
+    }
+    return next;
+  }
+  if (head === 'command') {
+    let next = at + 1;
+    while (next < words.length) {
+      const arg = words[next];
+      if (arg === '--') return next + 1;
+      if (!/^-[pvV]+$/.test(arg)) break;
+      next++;
+    }
+    return next;
+  }
+  return at;
 }
 
 
@@ -215,8 +244,8 @@ function processKill(lower: string, args: string[]): string[] | undefined {
 }
 
 function* repoTargets(path: string, repo: AsyncRepo, args: string[], remote?: string): Evaluation<string[]> {
-  const at = args.findIndex(arg => arg === '-R' || arg === '--repo' || arg.startsWith('--repo='));
-  const named = at < 0 ? undefined : args[at].startsWith('--repo=') ? args[at].slice(7) : args[at + 1];
+  const at = args.findIndex(arg => arg === '-R' || arg === '--repo' || arg.startsWith('--repo=') || (arg.startsWith('-R') && arg.length > 2));
+  const named = at < 0 ? undefined : args[at].startsWith('--repo=') ? args[at].slice(7) : args[at].startsWith('-R') && args[at].length > 2 ? args[at].slice(2) : args[at + 1];
   const slug = (named && /^[\w.-]+\/[\w.-]+$/.test(unquote(named)) ? unquote(named).toLowerCase() : undefined) ?? (yield* lookup(repo.slug(path, remote)));
   return [...new Set([path, ...slug ? [slug] : []])];
 }
@@ -308,14 +337,49 @@ function* mergedWork(sub: string, args: string[], path: string, repo: AsyncRepo)
 }
 
 
+const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
+
+/**
+ * Parses a `gh` command into its subcommand group, verb, remaining arguments, and persistent `--repo`/`-R` value
+ * regardless of where Cobra persistent flags appear.
+ */
+export function parseGhCommand(w: string[]): { group?: string; verb?: string; args: string[]; repo?: string } | undefined {
+  if (unquote(w[0] ?? '').replace(/\.exe$/i, '').split(/[/\\]/).at(-1)?.toLowerCase() !== 'gh') return undefined;
+  let group: string | undefined, verb: string | undefined, repo: string | undefined;
+  const args: string[] = [];
+  for (let i = 1; i < w.length; i++) {
+    const arg = unquote(w[i]);
+    if (arg === '--') { args.push(...w.slice(i).map(unquote)); break; }
+    if (arg === '-R' || arg === '--repo') {
+      args.push(arg);
+      if (i + 1 < w.length) { repo = unquote(w[++i]); args.push(repo); }
+      continue;
+    }
+    if (arg.startsWith('--repo=')) { repo = unquote(arg.slice(7)); args.push(arg); continue; }
+    if (arg.startsWith('-R') && arg.length > 2) { repo = unquote(arg.slice(2)); args.push(arg); continue; }
+    if (GH_VALUE_FLAGS.has(arg)) {
+      args.push(arg);
+      if (i + 1 < w.length) args.push(unquote(w[++i]));
+      continue;
+    }
+    if (arg.startsWith('-')) { args.push(arg); continue; }
+    if (!group) group = arg;
+    else if (!verb) verb = arg;
+    else args.push(arg);
+  }
+  return { group, verb, args, repo };
+}
+
 function* ghEffects(w: string[], dir: string, repo: AsyncRepo): Evaluation<Effect[]> {
-  const [group, verb] = w.slice(1), targets = () => repoTargets(dir, repo, w);
+  const parsed = parseGhCommand(w);
+  if (!parsed) return [];
+  const { group, verb, args } = parsed, targets = () => repoTargets(dir, repo, w);
   // external: gh merge --admin bypasses required checks.
-  if (group === 'pr' && verb === 'merge') return [{ action: w.includes('--admin') ? 'merge-bypass' : 'merge', targets: yield* targets() }];
+  if (group === 'pr' && verb === 'merge') return [{ action: args.includes('--admin') ? 'merge-bypass' : 'merge', targets: yield* targets() }];
   if ((group === 'release' && /^(?:create|upload|edit)$/.test(verb ?? '')) || (group === 'repo' && /^(?:create|delete)$/.test(verb ?? '')))
     return [{ action: 'publish', targets: yield* targets() }];
   if (group === 'workflow' && verb === 'run') {
-    const names = w.slice(3).filter(arg => !arg.startsWith('-'));
+    const names = args.filter((arg, i) => !arg.startsWith('-') && !GH_VALUE_FLAGS.has(args[i - 1] ?? ''));
 
     if (names.some(arg => /deploy|prod/i.test(arg))) return [{ action: 'deploy', targets: yield* targets() }];
     if (names.some(arg => /release|publish/i.test(arg))) return [{ action: 'publish', targets: yield* targets() }];

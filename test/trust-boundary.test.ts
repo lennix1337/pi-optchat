@@ -8,7 +8,7 @@ import { classifyEffects, decide, gitRepo, parseContract, type Effect, type Repo
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
-import { ciProblem, directMerges, mergeRefusal, openMajors, type Exec } from '../src/merge-ci-guard.ts';
+import { ciProblem, directMerges, mergeRefusal, openMajors, registerMergeCiGuard, type Exec } from '../src/merge-ci-guard.ts';
 import { capRounds, keepReview, previousFindings, promptFor, reviewBody, reviewRounds } from '../scripts/ship-review.mjs';
 import { REVISOR_WAITING } from '../src/revisor-notice.ts';
 
@@ -277,6 +277,61 @@ test('a merge runs only over green CI; --auto may wait only where GitHub itself 
   assert.equal(await mergeRefusal('gh pr merge 31 --squash', 'C:/', exec({ statusCheckRollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }] })), undefined);
   assert.match((await mergeRefusal('gh pr merge 31', 'C:/', exec(new Error('gh not found'))))!, /could not read its checks/, 'unknown CI is not green CI');
   assert.equal(await mergeRefusal('gh pr merge 31 --auto --squash', 'C:/', exec({ ...running, mergeStateStatus: 'BLOCKED' })), undefined);
+});
+
+test('shell continuations, flagged wrappers, and persistent gh flags cannot bypass merge guards or effect classification', async () => {
+  const cwd = 'C:/projetos/pi-optchat';
+  assert.deepEqual(directMerges('gh \\\npr merge 42', cwd), [{ pr: '42', dir: cwd }]);
+  assert.deepEqual(directMerges('gh \\\r\npr merge 42', cwd), [{ pr: '42', dir: cwd }]);
+  assert.deepEqual(directMerges('gh pr -R owner/repo merge 42', cwd), [{ pr: '42', repo: 'owner/repo', dir: cwd }]);
+  assert.deepEqual(directMerges('gh pr --repo=owner/repo merge 42', cwd), [{ pr: '42', repo: 'owner/repo', dir: cwd }]);
+  assert.deepEqual(directMerges('gh -R owner/repo pr merge 42', cwd), [{ pr: '42', repo: 'owner/repo', dir: cwd }]);
+  assert.deepEqual(directMerges('gh pr -Rowner/repo merge 42', cwd), [{ pr: '42', repo: 'owner/repo', dir: cwd }]);
+  assert.deepEqual(directMerges('env -u FOO gh pr merge 42', cwd), [{ pr: '42', dir: cwd }]);
+  assert.deepEqual(directMerges('env -i -C /tmp -- FOO=1 gh pr merge 42', cwd), [{ pr: '42', dir: cwd }]);
+  assert.deepEqual(directMerges('command -p gh pr merge 42', cwd), [{ pr: '42', dir: cwd }]);
+  assert.deepEqual(directMerges('gh pr -R owner/repo merge --admin 42', cwd), []);
+
+  assert.deepEqual(directMerges("echo 'gh \\\npr merge 42'", cwd), []);
+  assert.deepEqual(directMerges('cat <<EOF\ngh \\\npr merge 42\nEOF', cwd), []);
+  assert.deepEqual(directMerges('gh pr view 42; gh pr merge --disable-auto 42; gh pr merge --help', cwd), []);
+
+  assert.deepEqual(kinds('gh \\\npr merge 42'), ['merge c:/projetos/pi-optchat,lennix1337/pi-optchat']);
+  assert.deepEqual(kinds('gh pr -R owner/repo merge 42'), ['merge c:/projetos/pi-optchat,owner/repo']);
+  assert.deepEqual(kinds('gh pr --repo=owner/repo merge 42'), ['merge c:/projetos/pi-optchat,owner/repo']);
+  assert.deepEqual(kinds('gh pr -R owner/repo merge --admin 42'), ['merge-bypass c:/projetos/pi-optchat,owner/repo']);
+  assert.deepEqual(kinds('env -u FOO gh pr merge 42'), ['merge c:/projetos/pi-optchat,lennix1337/pi-optchat']);
+  assert.deepEqual(kinds('command -p gh pr -R owner/repo merge --admin 42'), ['merge-bypass c:/projetos/pi-optchat,owner/repo']);
+  assert.deepEqual(kinds("echo 'gh \\\npr merge 42'"), []);
+  assert.deepEqual(kinds('cat <<EOF\ngh \\\npr merge 42\nEOF'), []);
+
+  const hooks = new Map<string, (...args: any[]) => any>();
+  const pi = { on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI;
+  const calls: string[][] = [];
+  const failingCi: Exec = async (_c, args) => {
+    calls.push(args);
+    return { code: 0, stdout: JSON.stringify({ statusCheckRollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'FAILURE' }] }), stderr: '' };
+  };
+  registerMergeCiGuard(pi, failingCi);
+  const toolCallHandler = hooks.get('tool_call')!;
+  const bypassCases = [
+    'gh \\\npr merge 42',
+    'gh pr -R owner/repo merge 42',
+    'gh pr --repo=owner/repo merge 42',
+    'env -u FOO gh pr merge 42',
+    'command -p gh pr merge 42',
+  ];
+  for (const command of bypassCases) {
+    const res = await toolCallHandler({ toolName: 'bash', input: { command } }, { cwd });
+    assert.equal(res?.block, true, command);
+  }
+  assert.deepEqual(calls[1], ['pr', 'view', '42', '--repo', 'owner/repo', '--json', 'statusCheckRollup,mergeStateStatus,headRefOid,headRepository,body']);
+  assert.deepEqual(calls[2], ['pr', 'view', '42', '--repo', 'owner/repo', '--json', 'statusCheckRollup,mergeStateStatus,headRefOid,headRepository,body']);
+
+  for (const safe of ['gh pr view 42', 'gh pr merge --disable-auto 42', 'gh pr merge --help', "echo 'gh \\\npr merge 42'", 'cat <<EOF\ngh \\\npr merge 42\nEOF']) {
+    const res = await toolCallHandler({ toolName: 'bash', input: { command: safe } }, { cwd });
+    assert.equal(res, undefined, safe);
+  }
 });
 
 test('a merge waits while the Revisor block in the PR description lists an open major finding (#601, #602 and dotfiles #226 merged past them)', async () => {
