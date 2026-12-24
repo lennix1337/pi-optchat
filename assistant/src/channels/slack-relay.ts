@@ -406,6 +406,7 @@ const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
 const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))].flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
 const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
 const MAX_UPLOAD = 50 * 1024 * 1024;
+const isPicture = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) || bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) || bytes.subarray(0, 4).toString('latin1') === 'GIF8';
 const PART = 3900;
 const SESSION_SILENT_AFTER_MS = 5 * 60_000;
 // external: Slack section block text is limited to 3,000 characters.
@@ -575,9 +576,8 @@ export class SlackPoster {
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
   async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
-    const { name, icon } = { ...this.options.persona, ...options.persona };
-    const identity = { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
-    const destination = channel !== undefined ? this.destination(channel) : name || icon ? await this.operatorDm() : this.options.operator;
+    const identity = this.identity(options.persona);
+    const destination = channel !== undefined ? this.destination(channel) : Object.keys(identity).length ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
     const plan = options.approval || options.choices ? undefined : extractPlan(text);
     if (plan && canCard(plan)) {
@@ -653,7 +653,29 @@ export class SlackPoster {
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');
+    const identity = this.identity();
+    if (!Object.keys(identity).length || !isPicture(bytes)) return { file: await this.uploadBytes(bytes, name, target, options.threadTs) };
+    // external: a shared file always shows the app's own name and picture; a picture in an image block keeps the persona.
+    const file = await this.uploadBytes(bytes, name);
+    const thread = options.threadTs ? { thread_ts: options.threadTs } : {};
+    for (let attempt = 0; attempt < 6; attempt++) {
+      // external: Slack refuses a just-uploaded file as invalid_blocks until it finishes processing (about 3 s).
+      if (attempt) await new Promise(resolve => setTimeout(resolve, this.options.imageRetryMs ?? 1500));
+      try {
+        await this.call(POST_URL, { ...identity, channel: target, text: name, blocks: [{ type: 'image', alt_text: name, title: { type: 'plain_text', text: name.slice(0, 2000) }, slack_file: { id: file } }], ...thread });
+        return { file };
+      } catch (error) {
+        if (!(error instanceof OutboxRefused)) throw error;
+        if (!/^slack_invalid_(?:arguments|blocks)$/.test(error.message)) break;
+      }
+    }
+    await this.call(`${API}files.delete`, { file }).catch(() => console.warn('Slack upload: unshown picture not deleted'));
     return { file: await this.uploadBytes(bytes, name, target, options.threadTs) };
+  }
+
+  private identity(persona?: PosterIdentity): { username?: string; icon_emoji?: string; icon_url?: string } {
+    const { name, icon } = { ...this.options.persona, ...persona };
+    return { ...(name ? { username: name } : {}), ...(icon ? icon.startsWith(':') ? { icon_emoji: icon } : { icon_url: icon } : {}) };
   }
 
   private async uploadBytes(bytes: Buffer, name: string, target?: string, threadTs?: string): Promise<string> {
