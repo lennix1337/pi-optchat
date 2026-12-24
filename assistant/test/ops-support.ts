@@ -94,9 +94,9 @@ export function api(endpoint: string, path: string, body?: unknown): Promise<{ s
     req.end(data);
   });
 }
-/** Runs `main.ts --config <config> --web` from this checkout; `stop` sends SIGTERM, which on Windows ends it without a drain. */
-export function launchWeb(config: string) {
-  const child = spawn(process.execPath, [assistantPath('src/main.ts'), '--config', config, '--web'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+/** Runs `main.ts --config <config>` from this checkout; `stop` sends SIGTERM, which on Windows ends it without a drain. */
+export function launchService(config: string) {
+  const child = spawn(process.execPath, [assistantPath('src/main.ts'), '--config', config], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let output = '';
   const exited = once(child, 'exit');
   const ready = new Promise<void>((resolve, reject) => {

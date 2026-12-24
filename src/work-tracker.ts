@@ -11,7 +11,7 @@ import { BUDGET_NOTE } from './slack-policy.ts';
 import { textContent } from './transcript.ts';
 
 /**
- * Mirrors the work this chat does into the assistant service, so the operator's panel shows it: each run (a message,
+ * Mirrors the work this chat does into the assistant service, so its inbox (`/assistant list`, the summaries) shows it: each run (a message,
  * a Slack DM, a wake), each background shell and each subagent becomes a task that moves to working and ends in
  * ready_for_review, needs_input (the run ended asking the operator something), succeeded or failed, with a short note.
  * Verification stays not_verified: the note is what was reported, not proof. Best effort: a stopped service costs
@@ -56,7 +56,7 @@ export class WorkTracker {
   /** The last operator run that ended with a question: the operator's next message continues that task. */
   private waiting: Open | undefined;
   private warned = false;
-  /** No assistant.json in the profile: the operator has no assistant, so there is no panel to mirror into. */
+  /** No assistant.json in the profile: the operator has no assistant, so there is no inbox to mirror into. */
   private off = false;
 
   constructor(private readonly owner: () => WorkOwner | undefined, private readonly request: Request = defaultRequest, private readonly warn: (text: string) => void = () => {}) {}
@@ -151,7 +151,7 @@ export class WorkTracker {
       if (error instanceof Error && error.message.startsWith('Assistant disabled.')) { this.off = true; return; }
       if (this.warned) return;
       this.warned = true;
-      this.warn(`Painel do assistente não atualizado (${error instanceof Error ? error.message : String(error)}); sigo sem ele até o próximo /reload.`);
+      this.warn(`Caixa do assistente não atualizada (${error instanceof Error ? error.message : String(error)}); sigo sem ela até o próximo /reload.`);
     });
   }
 

@@ -12,7 +12,7 @@ export type PendingReview = { reviewId: string; effectId: string; taskId: string
 /**
  * The local operator's side of the executor: reconcile task revisions a restore held, and decide the preview reviews the
  * executor opened. Only the `executor.mjs` script constructs this, after a typed confirmation in a real terminal; the
- * service never does, and neither does any model text, HTTP route or panel. The review authority lives only in this object.
+ * service never does, and neither does any model text or HTTP route. The review authority lives only in this object.
  */
 export class ExecutorDesk {
   private readonly store: TaskStore;

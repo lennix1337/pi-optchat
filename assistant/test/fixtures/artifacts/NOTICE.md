@@ -13,9 +13,6 @@ generator was run to make them, so skill generation itself is not evidenced here
 | design | `cartao-visual.svg` | SVG |
 | design_system | `tokens.json` | JSON design tokens |
 
-`pagina-hostil.html` is a negative control: script, refresh, base, CSS, image, form, link and
-frame requests that must all stay blocked inside the preview.
-
 - Fonts: only system font stacks (Georgia, Times New Roman, Segoe UI, system-ui, sans-serif). No
   font file is bundled, embedded or downloaded; rendering varies with the installed fonts.
 - Assets: inline CSS and inline SVG only. No raster image, external URL or third-party asset. The

@@ -13,11 +13,11 @@ import { queuedTask } from './task-fixtures.ts';
 const PROFILE = 'executor-test';
 const CHANNEL = 'Rascunhos';
 type Source = { actorId: string; sourceKind: SourceKind };
-const operator: Source = { actorId: 'web-operator', sourceKind: 'external' };
+const operator: Source = { actorId: 'operator', sourceKind: 'trusted-local-human' };
 
 function event(store: TaskStore, taskId: string, sourceEventId: string, channelId: string, source: Source): Event {
-  return { version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId: PROFILE, taskId, sessionId: 's', channelId, runId: 'web-panel',
-    source: { ...source, sourceEventId }, observedAt: new Date().toISOString(), sequence: store.nextSequence(), evidence: { kind: 'observed', reference: 'web-panel' } };
+  return { version: 1, eventId: randomUUID(), correlationId: randomUUID(), profileId: PROFILE, taskId, sessionId: 's', channelId, runId: 'operator-run',
+    source: { ...source, sourceEventId }, observedAt: new Date().toISOString(), sequence: store.nextSequence(), evidence: { kind: 'observed', reference: 'origin-note' } };
 }
 async function fixture(fn: (f: { store: TaskStore; dir: string; create(id: string, title: string, channel?: string, source?: Source): void;
   executor(run: DraftRunner, now?: () => number, store?: TaskStore, ready?: () => Promise<boolean>): Promise<TaskExecutor>; respond(id: string, text: string): void; notes(id: string): string[] }) => Promise<void>) {
@@ -47,21 +47,21 @@ async function fixture(fn: (f: { store: TaskStore; dir: string; create(id: strin
   }
 }
 
-test('a routine task hands the draft its origin note, which carries the event data; a panel task gets none', async () => fixture(async f => {
+test('a routine task hands the draft its origin note, which carries the event data; an operator task gets none', async () => fixture(async f => {
   const calls: DraftInput[] = [];
   const executor = new TaskExecutor({ store: f.store, profileId: PROFILE, databasePath: join(f.dir, 'routine-executor.sqlite'), channels: [CHANNEL],
     admit: origin => origin.source.actorId.startsWith('routine:'), run: async input => { calls.push(input); return { kind: 'draft', text: 'ok' }; } });
   assert.equal(await executor.acquire(), true);
   f.create('ev', 'Revisar evento', CHANNEL, { actorId: 'routine:pr-review', sourceKind: 'worker' });
-  f.create('panel', 'Escrever convite');
+  f.create('own', 'Escrever convite');
   for (let i = 0; i < 4; i++) await executor.tick();
   const byTitle = Object.fromEntries(calls.map(call => [call.title, call]));
-  assert.equal(byTitle['Revisar evento'].context, 'web-panel');
+  assert.equal(byTitle['Revisar evento'].context, 'origin-note');
   assert.equal('context' in byTitle['Escrever convite'], false);
   await executor.close();
 }));
 
-test('a panel task runs once, asks for input, consumes the persisted answer and ends ready for review', async () => fixture(async f => {
+test('an operator task runs once, asks for input, consumes the persisted answer and ends ready for review', async () => fixture(async f => {
   const calls: DraftInput[] = [];
   const executor = await f.executor(async input => {
     calls.push(input);
@@ -129,10 +129,8 @@ test('only human-created tasks in the configured channels are admitted', async (
   f.create('other-channel', 'Outro assunto', 'Geral');
   f.create('model-made', 'Criada por modelo', CHANNEL, { actorId: 'assistant-client', sourceKind: 'model' });
   f.create('slack-made', 'Slack', CHANNEL, { actorId: 'slack:U1', sourceKind: 'external' });
-  f.create('local-human', 'Terminal', CHANNEL, { actorId: 'operator', sourceKind: 'trusted-local-human' });
   await executor.tick(); await executor.tick();
-  assert.equal(calls, 2, 'one generation per pass');
-  assert.equal(f.store.get('local-human')!.status, 'ready_for_review');
+  assert.equal(calls, 1);
   assert.equal(f.store.get('voice')!.status, 'ready_for_review');
   for (const id of ['other-channel', 'model-made', 'slack-made']) assert.equal(f.store.get(id)!.status, 'queued', id);
 }));
@@ -197,22 +195,17 @@ test('invalid model output fails the task once, without retrying or forwarding t
   assert.doesNotMatch(f.notes('bad').join('\n'), /enviei/);
 }));
 
-test('a question\'s quick answers belong to its own revision; the next question replaces them', async () => fixture(async f => {
+test('a question\'s note lists its own quick answers', async () => fixture(async f => {
   const executor = await f.executor(async input => input.response === 'Segunda' ? { kind: 'input', text: 'Que horas?', options: ['9h', '14h'] }
     : input.response ? { kind: 'draft', text: `Convite ${input.response}` } : { kind: 'input', text: 'Qual dia?', options: ['Segunda', 'Ter\u00e7a'] });
   f.create('q', 'Marcar reuni\u00e3o');
   await executor.tick();
-  const first = f.store.get('q')!;
-  assert.deepEqual(executor.prompt(first), { question: 'Qual dia?', options: ['Segunda', 'Ter\u00e7a'] });
+  assert.equal(f.notes('q').at(-1), 'Pergunta do executor:\nQual dia?\nOpções: Segunda | Ter\u00e7a');
   f.respond('q', 'Segunda');
-  assert.equal(executor.prompt(f.store.get('q')!), null, 'an answered question offers nothing while the task works');
   await executor.tick();
-  const second = f.store.get('q')!;
-  assert.equal(second.inputRevision, first.inputRevision + 1);
-  assert.deepEqual(executor.prompt(second), { question: 'Que horas?', options: ['9h', '14h'] });
+  assert.equal(f.notes('q').at(-1), 'Pergunta do executor:\nQue horas?\nOpções: 9h | 14h');
   f.respond('q', '14h'); await executor.tick();
   assert.equal(f.store.get('q')!.status, 'ready_for_review');
-  assert.equal(executor.prompt(f.store.get('q')!), null);
 }));
 
 test('malformed quick answers fail the task like any invalid output', async () => fixture(async f => {

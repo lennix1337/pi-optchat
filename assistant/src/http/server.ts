@@ -11,12 +11,7 @@ import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
-import type { ArtifactRegistry } from '../artifacts/registry.ts';
-import type { VoiceProvider } from '../voice.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
-import { securityHeaders, WebChannel, type PromptSource } from '../channels/web.ts';
-import type { SetupComponent } from '../setup.ts';
-import type { InspectionSource } from '../channels/inspection.ts';
 import { authenticate } from './auth.ts';
 import { hookRoute, type EventIntake } from './hooks.ts';
 import { BadRequest, Conflict, mutation, numberParam, query, readBody, send, shape, taskIdParam } from './io.ts';
@@ -164,14 +159,10 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
 
 const fleetStatus = (profileId: string, slack: SlackBridge | undefined) => ({ coordinator: profileId, bots: slack?.bots?.status() ?? [] });
 type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined };
-async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, web: WebChannel | null, { briefings, slack, executor, journal, events }: OptionalRoutes): Promise<void> {
+async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, { briefings, slack, executor, journal, events }: OptionalRoutes): Promise<void> {
   try {
     if (!isAllowedRemote(req.socket.remoteAddress)) { send(res, 403, { error: 'Forbidden' }); return; }
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (web?.owns(url.pathname)) {
-      for (const [key, value] of Object.entries(securityHeaders)) res.setHeader(key, value);
-      await web.handle(req, res, url); return;
-    }
     if (req.headers.origin !== undefined) { send(res, 403, { error: 'Forbidden' }); return; }
     if (events && url.pathname.startsWith('/v1/hooks/')) { await hookRoute(req, res, url, events); return; }
     const bot = req.headers['x-optchat-bot'];
@@ -266,14 +257,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
 }
 /** Optional surfaces are fields here, so adding one does not change the server's signature. */
 export type AssistantServerOptions = OptionalRoutes & {
-  store: TaskStore; token: string; profileId: string; web?: boolean; webOrigins?: readonly string[];
-  setup?: () => SetupComponent[]; artifacts?: ArtifactRegistry; voice?: VoiceProvider; prompt?: PromptSource; inspection?: InspectionSource; journal?: JournalApi; onError?: ErrorObserver;
+  store: TaskStore; token: string; profileId: string; onError?: ErrorObserver;
 };
 
-export function createAssistantServer({ store, token, profileId, web = false, webOrigins, setup, artifacts, voice, prompt, inspection, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
-  if (!text(token) || !text(profileId) || !store.matchesProfile(profileId) || (artifacts && !artifacts.matchesProfile(profileId))) throw new TypeError('Invalid server binding');
-  const channel = web ? new WebChannel({ store, token, profileId, setup, origins: webOrigins, artifacts, voice, prompt, briefings, inspection, fleet: () => fleetStatus(profileId, slack) }) : null;
-  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, channel, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
+export function createAssistantServer({ store, token, profileId, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
+  if (!text(token) || !text(profileId) || !store.matchesProfile(profileId)) throw new TypeError('Invalid server binding');
+  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
   server.requestTimeout = 15_000;
   server.headersTimeout = 15_000;
   server.keepAliveTimeout = 10_000; // external: Node's default 5-second timeout can cause ECONNRESET for stalled clients.

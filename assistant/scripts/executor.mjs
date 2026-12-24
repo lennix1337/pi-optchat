@@ -8,7 +8,7 @@ const usage = `Usage: node assistant/scripts/executor.mjs <config> <restored|rec
   reconcile <taskId> <revision>    end one held revision as failed without running it; requeue it afterwards for a new one
   reviews                          list isolated-browser preview reviews awaiting you, with the exact text they would open
   approve <reviewId> | deny <reviewId>
-Reconcile, approve and deny show the item, then need a fresh typed confirmation in this local terminal. Model text, the panel and the
+Reconcile, approve and deny show the item, then need a fresh typed confirmation in this local terminal. Model text and the
 HTTP API cannot decide anything. Approving lets the service open that exact text once in a network-less, disposable browser.`;
 const [, , path, action, ...rest] = process.argv;
 if (!path || path === '--help' || !action) { console.log(usage); process.exit(path === '--help' ? 0 : 2); }

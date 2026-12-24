@@ -23,7 +23,7 @@ const activity = (over: Record<string, unknown> = {}) => ({
   conversation: { id: 'a:conv-1', tenantId: TENANT }, channelData: { tenant: { id: TENANT } }, ...over,
 });
 function teams(f: ReturnType<typeof channelFixture>) {
-  return new TeamsChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, appId: APP, tenantId: TENANT, keys: () => keys, now: () => NOW, reviewLink: id => `http://127.0.0.1:1/#tarefa=${id}` });
+  return new TeamsChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, appId: APP, tenantId: TENANT, keys: () => keys, now: () => NOW });
 }
 
 test('bot framework tokens are verified for signature, key, issuer, audience, lifetime and service URL', () => {

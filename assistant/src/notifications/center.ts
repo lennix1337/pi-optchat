@@ -43,7 +43,7 @@ const lockScreenText = {
   weekly_review_degraded: 'Your weekly review is ready, but some sources were unavailable.',
   approval_pending: 'An assistant action is waiting for your review.',
   effect_uncertain: 'An assistant action needs reconciliation.',
-  tasks_burst: 'Several assistant tasks changed; open the panel.',
+  tasks_burst: 'Several assistant tasks changed; check the inbox.',
   routine_paused: 'An assistant routine was paused.',
   signal_attention: 'A monitored signal needs your attention.',
   signal_cleared: 'A monitored signal recovered.',
@@ -218,7 +218,7 @@ export class NotificationCenter {
     return result;
   }
 
-  /** A human surface (terminal, authenticated web session) reports that the person opened it. Idempotent. */
+  /** A human surface reports that the person opened it. Idempotent. */
   markRead(id: string, channel: NotificationChannel): void {
     immediate(this.db, () => {
       const row = this.db.prepare('SELECT state FROM notifications WHERE id = ? AND channel = ?').get(id, channel) as { state: NotificationState } | undefined;

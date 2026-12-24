@@ -42,7 +42,7 @@
       "timeoutMs": 120000
     },
     "assistant-routine-service": {
-      "description": "Routines in the personal service: routine.mjs CLI, paused creates nothing, operator resume, one task per slot vouched to the draft executor, forged origin refused, pause/restart repeat nothing (main.ts --web with a loopback fake provider)",
+      "description": "Routines in the personal service: routine.mjs CLI, paused creates nothing, operator resume, one task per slot vouched to the draft executor, forged origin refused, pause/restart repeat nothing (main.ts with a loopback fake provider)",
       "argv": ["node", "--test", "--test-timeout=160000", "assistant/test/routine-service.test.ts", "assistant/test/routine-service-journey.test.ts"],
       "timeoutMs": 240000
     },
@@ -101,11 +101,6 @@
       "argv": ["node", "--experimental-transform-types", "--import", "./test/support.ts", "--test", "test/assistant-memory.test.ts"],
       "timeoutMs": 120000
     },
-    "assistant-voice": {
-      "description": "Authenticated local voice endpoint, bounded PCM/settings guards and browser review/cancel/confirmation; no model loading or actual microphone in this check",
-      "argv": ["node", "--test", "assistant/test/voice-provider.test.ts", "assistant/test/voice-flow.test.ts", "assistant/test/voice-lifecycle.test.mjs"],
-      "timeoutMs": 30000
-    },
     "assistant-display-learning": {
       "description": "SQLite-only reviewed display preferences, retained synthetic evaluation, version/profile/authority fences and CLI non-TTY refusal; no instruction/file mutation",
       "argv": ["node", "--test", "assistant/test/display-learning.test.ts", "assistant/test/display-learning-guards.test.ts", "assistant/test/learning-retained.test.ts", "assistant/test/display-learning-cli.test.ts"],
@@ -120,11 +115,6 @@
       "description": "Disposable CLI input privacy/bounds/TTY guard controls; no actual operator approval",
       "argv": ["node", "assistant/test/display-learning-cli-mutations.mjs"],
       "timeoutMs": 120000
-    },
-    "assistant-inspection-journey": {
-      "description": "Real disposable main.ts web service: approved display state, read-only panel, restart persistence and rollback; no real model/accounts",
-      "argv": ["node", "--test", "assistant/test/inspection-journey.test.ts"],
-      "timeoutMs": 90000
     },
     "assistant-notification-delivery": {
       "description": "Durable pre-transport notification claim, concurrent connections and crash/uncertain no replay; fake sink only",
@@ -192,13 +182,13 @@
       "timeoutMs": 300000
     },
     "assistant-executor-journey": {
-      "description": "Real main.ts --web process with a loopback fake OpenAI-compatible provider: panel task -> question -> answer -> draft, hard kill mid-generation, lease expiry recovery without resend (~55 s)",
+      "description": "Real main.ts process with a loopback fake OpenAI-compatible provider: operator task -> question -> answer -> draft, hard kill mid-generation, lease expiry recovery without resend (~55 s)",
       "argv": ["node", "--test", "assistant/test/executor-journey.test.ts"],
       "timeoutMs": 240000
     },
     "assistant-executor-tools": {
-      "description": "Executor tools and restore holds, offline: restored queued/working revisions held and reconciled, panel inspection of holds, review lifecycle (denied/revoked/expired end the task), executor.mjs desk with fake Docker, tools default off",
-      "argv": ["node", "--test", "--test-concurrency=1", "--test-timeout=60000", "assistant/test/executor-restore.test.ts", "assistant/test/executor-restore-panel.test.ts", "assistant/test/tool-review-lifecycle.test.ts", "assistant/test/executor-tools-service.test.ts", "assistant/test/executor-tools-default-off.test.ts"],
+      "description": "Executor tools and restore holds, offline: restored queued/working revisions held and reconciled, holds of a restored live service, review lifecycle (denied/revoked/expired end the task), executor.mjs desk with fake Docker, tools default off",
+      "argv": ["node", "--test", "--test-concurrency=1", "--test-timeout=60000", "assistant/test/executor-restore.test.ts", "assistant/test/executor-restore-service.test.ts", "assistant/test/tool-review-lifecycle.test.ts", "assistant/test/executor-tools-service.test.ts", "assistant/test/executor-tools-default-off.test.ts"],
       "timeoutMs": 240000
     },
     "assistant-executor-tools-mutations": {
@@ -207,7 +197,7 @@
       "timeoutMs": 600000
     },
     "assistant-executor-tools-journey": {
-      "description": "Real main.ts --web with executor.tools, loopback fake provider and the local Docker image optchat-computer-browser:1 (never pulled): preview proposal waits for the operator desk, approval opens it once in the isolated browser (~15 s)",
+      "description": "Real main.ts with executor.tools, loopback fake provider and the local Docker image optchat-computer-browser:1 (never pulled): preview proposal waits for the operator desk, approval opens it once in the isolated browser (~15 s)",
       "argv": ["node", "--test", "--test-timeout=150000", "assistant/test/executor-tools-journey.test.ts"],
       "timeoutMs": 200000
     },
@@ -232,33 +222,18 @@
       "timeoutMs": 600000
     },
     "assistant-artifact-service": {
-      "description": "Trusted artifact CLI and production web startup: private durable registry, preview/review/download, restart and profile isolation",
-      "argv": ["node", "--test", "assistant/test/artifact-service.test.ts", "assistant/test/artifact-entry.test.ts"],
+      "description": "Trusted artifact CLI: private durable registry, reopen and profile isolation",
+      "argv": ["node", "--test", "assistant/test/artifact-service.test.ts"],
       "timeoutMs": 90000
     },
     "assistant-artifacts": {
-      "description": "T12 disposable artifact registry (versions, review, restart), sandboxed preview/download over the loopback web client, and the fail-closed voice review contract; no provider or microphone",
-      "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/artifact-flow.test.ts", "assistant/test/preview-isolation.test.ts", "assistant/test/voice-flow.test.ts"],
+      "description": "T12 disposable artifact registry: versions, reopen, admission and integrity refusals",
+      "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/artifact-flow.test.ts"],
       "timeoutMs": 90000
     },
     "assistant-artifacts-mutations": {
-      "description": "Disposable-source negative controls for managed-root traversal, source roots, integrity, preview sandbox/CSP, download auth, capability binding/expiry and voice confirmation",
+      "description": "Disposable-source negative controls for managed-root traversal, source roots and integrity",
       "argv": ["node", "assistant/test/artifact-mutations.mjs"],
-      "timeoutMs": 300000
-    },
-    "assistant-web-mutations": {
-      "description": "Disposable-source negative controls for web host, origin, CSRF, authority, expiry, rotation and resource bounds",
-      "argv": ["node", "assistant/test/web-mutations.mjs"],
-      "timeoutMs": 120000
-    },
-    "assistant-setup": {
-      "description": "T11 honest setup: only exercised recent probes are ready, invalid URL/credential/identity never ready, no paid model call, local mode labels, onboarding provenance and corrections, read-only web status",
-      "argv": ["node", "--test", "assistant/test/setup.test.ts", "assistant/test/onboarding.test.ts", "assistant/test/web-setup.test.ts", "assistant/test/service-setup.test.ts"],
-      "timeoutMs": 60000
-    },
-    "assistant-setup-mutations": {
-      "description": "Disposable-source proof that each setup honesty guard (presence, evidence, age, timeout, identity, revocation, URL, consent, declined label, correction authority) is load-bearing",
-      "argv": ["node", "assistant/test/setup-mutations.mjs"],
       "timeoutMs": 300000
     },
     "assistant-channels": {
@@ -280,26 +255,6 @@
       "description": "Disposable-source proof that each outbox guard (staging transaction, conflict, recovery, uncertain, refusal, claim) is load-bearing",
       "argv": ["node", "assistant/test/outbox-mutations.mjs"],
       "timeoutMs": 600000
-    },
-    "assistant-briefing-panel-mutations": {
-      "description": "Disposable controls for stored-briefing profile binding, in-flight session revocation and no implicit Google refresh",
-      "argv": ["node", "assistant/test/web-briefing-mutations.mjs"],
-      "timeoutMs": 90000
-    },
-    "assistant-briefing-panel": {
-      "description": "Stored briefing panel: profile/session boundaries, no implicit Google refresh, sources/uncertainty and terminal consumer",
-      "argv": ["node", "--import", "tsx", "--test", "assistant/test/web-briefing.test.ts", "test/assistant-client.test.ts"],
-      "timeoutMs": 60000
-    },
-    "assistant-web": {
-      "description": "Disposable loopback web channel: cookie, origin/CSRF, stale decisions, events, assets and browser state; no personal service",
-      "argv": ["node", "--test", "assistant/test/web.test.ts", "assistant/test/web-state.test.mjs", "assistant/test/web-render.test.mjs", "assistant/test/web-format.test.mjs", "assistant/test/web-briefing-time.test.mjs", "assistant/test/web-session.test.ts", "assistant/test/web-remote.test.ts", "assistant/test/web-lifecycle.test.mjs", "assistant/test/web-views.test.mjs", "assistant/test/web-live-region.test.mjs", "assistant/test/web-triage.test.mjs"],
-      "timeoutMs": 60000
-    },
-    "assistant-web-browser": {
-      "description": "The web panel in a real headless Chromium, one browser at a time: inside the parallel suite Chromium could take over 15 s to open",
-      "argv": ["node", "--experimental-transform-types", "--no-warnings", "--test", "--test-concurrency=1", "assistant/test/web-discard-e2e.test.ts", "assistant/test/web-recovery.test.mjs"],
-      "timeoutMs": 120000
     },
     "assistant-http": {
       "description": "Native authenticated loopback API, private response separation and disposable boundary mutations",

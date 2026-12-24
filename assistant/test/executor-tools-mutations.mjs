@@ -20,7 +20,6 @@ const mutations = [
 try {
   cpSync(join(repo, 'assistant/src'), join(home, 'assistant/src'), { recursive: true });
   cpSync(join(repo, 'assistant/scripts'), join(home, 'assistant/scripts'), { recursive: true });
-  cpSync(join(repo, 'assistant/web'), join(home, 'assistant/web'), { recursive: true });
   mkdirSync(join(home, 'assistant/test'), { recursive: true });
   cpSync(join(repo, 'assistant/test'), join(home, 'assistant/test'), { recursive: true });
   cpSync(join(repo, 'test'), join(home, 'test'), { recursive: true });

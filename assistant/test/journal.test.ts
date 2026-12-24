@@ -222,7 +222,7 @@ test('the notification center carries the fixed signal text, never the summary',
   center.setConsent('local', true, authority);
   try {
     const service = new SignalService({
-      store, channels: ['local'], clock: () => BASE,
+      store, clock: () => BASE,
       notify: input => center.notify({ id: input.id, channel: input.channel, category: input.category, ref: input.ref }),
     });
     const attention = signal({ signalId: 'notice-1', dedupeKey: 'notice-d1', summary: 'SECRET-REPO-DETAIL' });

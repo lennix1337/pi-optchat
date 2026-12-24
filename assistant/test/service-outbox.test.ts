@@ -231,7 +231,7 @@ function relayFixture(dir: string, now: () => number, outbox?: ConstructorParame
   const f = channelFixture();
   f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
   const relay = new SlackRelay({ databasePath: join(dir, 'relay.sqlite'), profileId: PROFILE, now, ...(outbox ? { outbox } : {}), ...(receipts === undefined ? {} : { receipts }) });
-  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(Object.values(CHANNELS)), reviewLink: id => id });
+  const channel = new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, relayChannels: new Set(Object.values(CHANNELS)) });
   return { f, relay, channel, close() { relay.close(); f.close(); } };
 }
 

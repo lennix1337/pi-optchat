@@ -10,8 +10,6 @@ import type { EffectRequest } from '../policy/gateway.ts';
 export type DraftInput = { title: string; response: string | null; context?: string };
 /** `options`: up to four short answers the operator may pick for this one question, instead of typing. */
 export type DraftResult = { kind: 'input' | 'draft'; text: string; options?: string[] };
-/** The question a waiting task asks now; its options answer only this task revision and input request. */
-export type TaskPrompt = { question: string; options: string[] };
 /** No account could serve this generation now; the executor tries again on the next usable account. */
 export const WAIT = { kind: 'wait' } as const;
 export type PreviewPlan = { kind: 'browser_text'; text: string };
@@ -91,8 +89,7 @@ export class TaskExecutor {
   private admitted(task: Task): boolean {
     const origin = this.options.store.creation(task.taskId)?.event;
     if (!origin || !this.options.channels.includes(origin.channelId)) return false;
-    return (origin.source.sourceKind === 'trusted-local-human' ||
-      origin.source.sourceKind === 'external' && origin.source.actorId === 'web-operator') || this.options.admit?.(origin) === true;
+    return origin.source.sourceKind === 'trusted-local-human' || this.options.admit?.(origin) === true;
   }
   private event(task: Task, text: string): Event {
     const id = randomUUID();
@@ -172,14 +169,6 @@ export class TaskExecutor {
     if (!working) return;
     this.stale(() => this.transition(working, 'failed', 'O executor não conseguiu preparar esta tarefa (erro interno). Nada foi gerado nem enviado; confira o serviço antes de tentar de novo.'));
   }
-  /** The question this waiting task asks at its current revision; null once it was answered, cancelled or never asked here. */
-  prompt(task: Task): TaskPrompt | null {
-    if (task.status !== 'needs_input' || task.revision < 2) return null;
-    const { job } = this.current({ ...task, revision: task.revision - 1 });
-    if (job?.state !== 'done') return null;
-    const output = parseDraftResult(job.result);
-    return output.kind === 'input' ? { question: output.text, options: output.options ?? [] } : null;
-  }
   /** Read-only unresolved dispatches; a live original dispatcher may still record its receipt. */
   unresolvedDispatches(): { taskId: string; revision: number; effectId: string }[] {
     return this.options.tools?.task.effects.pending().filter(item => item.state === 'dispatching')
@@ -209,7 +198,7 @@ export class TaskExecutor {
     const output = job.state === 'done' ? parseDraftResult(job.result) : null;
     const next = !output ? 'failed' : output.kind === 'input' ? 'needs_input' : 'ready_for_review';
     const note = !output ? 'Geração interrompida ou falhou. Pode ter havido consumo do provedor; não houve repetição automática. Confira antes de tentar novamente.'
-      : `${output.kind === 'draft' ? 'Rascunho gerado, não verificado e não enviado' : 'Pergunta do executor'}:\n${output.text}`;
+      : `${output.kind === 'draft' ? 'Rascunho gerado, não verificado e não enviado' : 'Pergunta do executor'}:\n${output.text}${output.options ? `\nOpções: ${output.options.join(' | ')}` : ''}`;
     this.stale(() => this.transition(task, next, note));
   }
   /** A failing pass never stops the executor: it is reported once per run of failures and retried next second. */

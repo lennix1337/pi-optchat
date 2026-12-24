@@ -2,8 +2,6 @@ import type { Briefing, BriefingStep } from './compose.ts';
 import { MAX_LEARNED_RULES } from './triage.ts';
 import { record } from '../../../src/record.ts';
 
-/** The panel consumes stored data only, never a source refresh or instruction from mail. */
-export type StoredBriefings = { latest(): Promise<unknown | null> };
 const string = (v: unknown): v is string => typeof v === 'string' && v.length <= 4000;
 const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 function stepView(step: unknown): BriefingStep {

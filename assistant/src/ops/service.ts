@@ -158,7 +158,7 @@ export function logTail(log: string, token: string, lines = 20): string {
   return readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).slice(-lines).join('\n').replaceAll(token, '[redacted]');
 }
 
-export async function startService(options: { configPath: string; web?: boolean; readyTimeoutMs?: number }): Promise<StartResult> {
+export async function startService(options: { configPath: string; readyTimeoutMs?: number }): Promise<StartResult> {
   const paths = servicePaths(options.configPath);
   const config = loadConfig(paths.config);
   return withLock(paths, async () => {
@@ -176,7 +176,7 @@ export async function startService(options: { configPath: string; web?: boolean;
     const log = openSync(paths.log, 'a', 0o600);
     let child;
     try {
-      child = spawn(process.execPath, [main, '--config', paths.config, ...(options.web ? ['--web'] : [])], {
+      child = spawn(process.execPath, [main, '--config', paths.config], {
         detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, OPTCHAT_ASSISTANT_STOP_FILE: paths.stopFile },
       });
     } finally { closeSync(log); }

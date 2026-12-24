@@ -14,7 +14,7 @@ function signed(body: unknown, at = NOW, secret = SECRET) {
 const message = (over: Record<string, unknown> = {}, eventId = `Ev${Math.random().toString(36).slice(2)}`) =>
   slackEnvelope(eventId, 'Revisar contrato do aluguel', over);
 function slack(f: ReturnType<typeof channelFixture>) {
-  return new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, signingSecret: SECRET, now: () => NOW, reviewLink: taskId => `http://127.0.0.1:1/#tarefa=${encodeURIComponent(taskId)}` });
+  return new SlackChannel({ store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, signingSecret: SECRET, now: () => NOW });
 }
 
 test('signature, timestamp window and body integrity are checked before anything is parsed', () => {

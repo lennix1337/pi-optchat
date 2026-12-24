@@ -30,7 +30,7 @@ export function verifyTeams(authorization: string, options: { appId: string; key
 
 export type TeamsOptions = {
   store: TaskStore; ledger: ChannelLedger; profileId: string; appId: string; tenantId: string; keys: () => readonly Jwk[];
-  now?: () => number; reviewLink: (taskId: string) => string;
+  now?: () => number;
 };
 
 export class TeamsChannel {
@@ -42,11 +42,7 @@ export class TeamsChannel {
     try { activity = JSON.parse(rawBody); } catch { return { outcome: 'unauthenticated' }; }
     if (typeof activity?.serviceUrl !== 'string' || !verifyTeams(authorization, { appId: o.appId, keys: o.keys(), now: o.now(), serviceUrl: activity.serviceUrl })) return { outcome: 'unauthenticated' };
     if (activity.channelData?.tenant?.id !== o.tenantId || (activity.conversation?.tenantId !== undefined && activity.conversation.tenantId !== o.tenantId)) return { outcome: 'foreign_workspace' };
-    if (activity.type === 'invoke') {
-
-      const taskId = typeof activity.value?.taskId === 'string' ? activity.value.taskId : '';
-      return { outcome: 'review_required', reply: `Revise no painel autenticado: ${o.reviewLink(taskId)}` };
-    }
+    if (activity.type === 'invoke') return { outcome: 'review_required' };
     if (activity.type !== 'message' || typeof activity.id !== 'string' || typeof activity.conversation?.id !== 'string') return { outcome: 'ignored' };
     const sender = typeof activity.from?.aadObjectId === 'string' ? activity.from.aadObjectId : '';
     return admit({

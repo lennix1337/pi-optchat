@@ -3,17 +3,12 @@ import type { Server } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './store/privacy.ts';
-import { remoteOrigins } from './channels/origins.ts';
 import { validPersona } from './channels/persona.ts';
-import { piVoiceProvider, validVoiceConfig, type VoiceConfig } from './voice.ts';
-import { openArtifactService } from './artifacts/service.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
-import { DisplayLearning } from './memory/display-learning.ts';
-import type { NotificationChannel } from './notifications/center.ts';
 import { validWeekly, weeklyNotice, weeklySchedule, type WeeklyConfig } from './briefing/weekly.ts';
 
 const help = `Manual optional assistant server (Node.js >=24)
-Usage: node assistant/src/main.ts --config <absolute-path> [--web]
+Usage: node assistant/src/main.ts --config <absolute-path>
        node assistant/src/main.ts --help
 
 Supply a user-controlled secret JSON file outside Git, maximum 8192 bytes:
@@ -34,10 +29,6 @@ and ask for a fresh one with POST /v1/briefing. Naming an account here is the op
 "bills":true inside "google" (off by default) lists bills with a due date found in that mail, by due date, flagging
 those due within 3 days.
 "trustedSenders":["<address>"] inside "google" (none by default) names senders whose bills can be started as tasks once Gmail has verified the sender domain.
-Optional voice uses the existing Pi Voice/F5 local settings and model (no download or cloud call):
-"voice":{"piVoicePath":"<absolute installed @earendil-works/pi-voice directory>","settingsPath":"<absolute pi-voice.json>"}
-Portuguese must already be selected in /voice-settings. The panel records at most 30 seconds, then shows
-an editable transcript for confirmation; audio is never saved. This does not change terminal F5.
 Optional tool-free Pi draft executor (off when omitted; authorizes model usage for these channels only):
 "executor":{"agentDir":"<absolute Pi config/credential root>","channels":["Pessoal","Voz"]}
 Only human-created tasks (and tasks of routines the operator activated) in those exact channels run.
@@ -49,11 +40,11 @@ generation is never replayed automatically.
 Optional isolated previews (default off): "executor":{...,"tools":true} lets the model propose showing short text in a
 disposable, network-less browser container (Docker and the local image optchat-computer-browser:1 must exist; never pulled).
 Every preview needs the local operator's review: node assistant/scripts/executor.mjs <config> reviews | approve <id> | deny <id>,
-confirmed by typing in a real terminal. Model text, the panel and the HTTP API cannot decide a review; unanswered ones expire
+confirmed by typing in a real terminal. Model text and the HTTP API cannot decide a review; unanswered ones expire
 after an hour and fail the task. No other tool exists.
-After restoring a backup, queued/working task revisions are held (the original may have acted after the snapshot): the panel's
-inspection lists them, the executor starts nothing for them, and executor.mjs <config> restored | reconcile <taskId> <revision>
-ends one as failed so it can be requeued.
+After restoring a backup, queued/working task revisions are held (the original may have acted after the snapshot): the
+executor starts nothing for them, executor.mjs <config> restored lists them and executor.mjs <config> reconcile <taskId>
+<revision> ends one as failed so it can be requeued.
 Optional routines (off when omitted): "routines":true
 Runs the routines managed with assistant/scripts/routine.mjs. A routine starts paused; only an operator's
 resume activates it. Each due slot becomes one queued task in the routine's channel (missed slots are
@@ -65,23 +56,15 @@ with X-GitHub-Delivery and X-GitHub-Event; "shared" compares the X-Webhook-Secre
 optional X-Event-Type. The delivery id makes a retry harmless. Each event queues one task per active routine created
 with --schedule '{"kind":"event","source":"<name>"}'; the body is kept as quoted data on the task's origin event
 and never as instructions. Only the operator's own proxy can expose the port; the service never does.
-Optional reviewed display learning: "learning":true opens only a local read-only panel view.
-Propose/measure/review/apply/revert use assistant/scripts/display-learning.mjs and explicit terminal confirmation.
-The retained dataset is synthetic; its score is not personal-learning efficacy. It never changes instructions or permissions.
 Optional deterministic signal journal (off when omitted): "signals":true
 Reads the profile's spool (<OPTCHAT_HOME>/profiles/<id>/signals/inbox.jsonl), stores each signal once, applies fixed
 rules and enqueues fixed-text notices on channels that already have consent. It also keeps an outcome journal and a
 weekly review of unverified work. No model call, task dispatch or tool use. Publish with
 node assistant/scripts/signal.mjs --profile <id> --source <s> --kind <k> --subject <s> --summary <s>.
-No other fields are accepted. Keep the token out of arguments and logs.
+No other fields are accepted; webOrigins, voice and learning, left by the removed web panel, are ignored. Keep the token out of arguments and logs.
 Config and database must be in private, owner-controlled directories; existing
 files and SQLite sidecars must be private. No permissions are changed.
 Activation is manual and requires operator permission; this installs no service.
---web explicitly enables the browser panel on the same loopback endpoint; off by default.
-Optional "webOrigins":["https://<host>"] enables the panel (as --web does) and also accepts those exact HTTPS
-origins, for a proxy the operator runs (e.g. tailscale serve, to reach the panel from the phone); the listener
-stays on loopback. Listing an origin is the operator's consent.
-Web authentication is not native-terminal approval authority.
 The client uses its owner-profile assistant.json with version, profileId, endpoint and token.
 Operation (start/stop/health/backup/restore, opt-in autostart): node assistant/scripts/<name>.mjs --help.
 `;
@@ -91,14 +74,11 @@ export type SlackConfig = { appToken: string; team: string; appId: string; opera
 export type NotificationsConfig = { local: boolean };
 export type EventsConfig = { sources: Record<string, import('./http/hooks.ts').HookSource> };
 export type GoogleConfig = { connections: string[]; timeZone: string; dailyAt: string; meetingPrep?: boolean; weekly?: WeeklyConfig; bills?: boolean; trustedSenders?: string[] };
-export type Config = { version: 1; profileId: string; databasePath: string; endpoint: string; token: string; slack?: SlackConfig; notifications?: NotificationsConfig; google?: GoogleConfig; webOrigins?: string[]; voice?: VoiceConfig; executor?: ExecutorConfig; routines?: true; events?: EventsConfig; learning?: true; signals?: true };
+export type Config = { version: 1; profileId: string; databasePath: string; endpoint: string; token: string; slack?: SlackConfig; notifications?: NotificationsConfig; google?: GoogleConfig; executor?: ExecutorConfig; routines?: true; events?: EventsConfig; signals?: true };
 const BASE_KEYS = 'databasePath,endpoint,profileId,token,version';
-const OPTIONAL_KEYS = ['slack', 'notifications', 'google', 'webOrigins', 'voice', 'executor', 'routines', 'events', 'learning', 'signals'];
-
-function validWebOrigins(value: unknown): value is string[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 4 || !value.every(origin => typeof origin === 'string')) return false;
-  try { return remoteOrigins(value).size === value.length; } catch { return false; }
-}
+const OPTIONAL_KEYS = ['slack', 'notifications', 'google', 'executor', 'routines', 'events', 'signals'];
+// external: installed server.json files still carry the removed web panel's keys, and refusing one would keep Slack offline.
+const IGNORED_KEYS = ['webOrigins', 'voice', 'learning'];
 
 function validSenders(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 50 && value.every(sender => typeof sender === 'string' && sender.length <= 254 && /^[^\s<>@,;"]+@[^\s<>@,;"]+$/.test(sender));
@@ -132,7 +112,7 @@ function validNotifications(value: unknown): value is NotificationsConfig {
     typeof (value as Record<string, unknown>).local === 'boolean';
 }
 
-const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, webOrigins: validWebOrigins, voice: validVoiceConfig, executor: validExecutorConfig, routines: value => value === true, events: validEvents, learning: value => value === true, signals: value => value === true };
+const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, executor: validExecutorConfig, routines: value => value === true, events: validEvents, signals: value => value === true };
 
 function validSlack(value: unknown): value is SlackConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -178,7 +158,7 @@ export function readConfig(path: string): Config {
   const value: unknown = JSON.parse(data.toString('utf8'));
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid configuration');
   const v = value as Record<string, unknown>;
-  const keys = Object.keys(v).filter(key => !OPTIONAL_KEYS.includes(key)).sort().join(',');
+  const keys = Object.keys(v).filter(key => !OPTIONAL_KEYS.includes(key) && !IGNORED_KEYS.includes(key)).sort().join(',');
   if (keys !== BASE_KEYS || OPTIONAL_KEYS.some(key => key in v && !OPTIONAL_CHECKS[key](v[key])) || v.version !== 1 || ('events' in v && v.routines !== true) ||
       typeof v.profileId !== 'string' || !v.profileId.trim() || typeof v.databasePath !== 'string' ||
       !isAbsolute(v.databasePath) || v.databasePath.includes('\0') || v.databasePath === ':memory:' ||
@@ -197,7 +177,7 @@ function privacyFailure(subject: string, error: unknown, files: string): string 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--help') { process.stdout.write(help); return; }
-  if (!(args.length === 2 || (args.length === 3 && args[2] === '--web')) || args[0] !== '--config' || !isAbsolute(args[1])) { console.error('Usage: node assistant/src/main.ts --config <absolute-path> [--web] (or --help)'); process.exitCode = 1; return; }
+  if (args.length !== 2 || args[0] !== '--config' || !isAbsolute(args[1])) { console.error('Usage: node assistant/src/main.ts --config <absolute-path> (or --help)'); process.exitCode = 1; return; }
   if (Number(process.versions.node.split('.')[0]) < 24) { console.error('Assistant server requires Node.js >=24.'); process.exitCode = 1; return; }
   try { checkConfigPrivacy(args[1]); }
   catch (error) { console.error(privacyFailure('Configuration', error, 'file')); process.exitCode = 1; return; }
@@ -212,34 +192,20 @@ async function main(): Promise<void> {
   try { store = new TaskStore(config.databasePath, config.profileId); }
   catch { console.error('Database could not be opened.'); process.exitCode = 1; return; }
   let server: ReturnType<typeof createAssistantServer>;
-  const web = args[2] === '--web' || config.webOrigins !== undefined;
-  const { serviceSetup } = await import('./service-setup.ts');
-  const { osKeyProtector } = await import('./secrets/protector.ts');
-  const extras = await startExtras(config, store, web);
+  const extras = await startExtras(config, store);
   if (!extras) { store.close(); process.exitCode = 1; return; }
-  const briefings = extras.server.briefings;
-  const setup = () => serviceSetup(config, osKeyProtector(), { executor: () => store.latestResult('draft-executor'), ...(briefings ? { briefing: () => briefings.latest() } : {}) });
-  let artifacts: ReturnType<typeof openArtifactService> | undefined;
   let workers: Workers | undefined;
-  let learning: DisplayLearning | undefined;
   try {
-    if (config.learning) {
-      const path = join(dirname(config.databasePath), 'learning-display.sqlite');
-      prepareDatabase(path);
-
-      learning = new DisplayLearning({ databasePath: path, profileId: config.profileId, operatorAuthority: {} });
-    }
     workers = await openWorkers(config, store);
-    if (web) artifacts = openArtifactService({ databasePath: config.databasePath, profileId: config.profileId });
-    server = createAssistantServer({ store, token: config.token, profileId: config.profileId, web, inspection: () => ({ learning: learning ? { current: learning.current(), proposals: learning.list() } : null, notices: extras.notices?.() ?? null, restored: store.restoreHolds() }), ...(web ? { setup, artifacts, ...(config.webOrigins ? { webOrigins: config.webOrigins } : {}) } : {}), ...(config.voice ? { voice: piVoiceProvider(config.voice) } : {}), ...workers.server, ...extras.server });
+    server = createAssistantServer({ store, token: config.token, profileId: config.profileId, ...workers.server, ...extras.server });
   }
-  catch (error) { await workers?.close(); artifacts?.close(); learning?.close(); extras.stop(); store.close(); console.error(`Server could not be initialized: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; return; }
+  catch (error) { await workers?.close(); extras.stop(); store.close(); console.error(`Server could not be initialized: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; return; }
   const running = workers;
   server.once('listening', () => running.start());
-  serve(server, { async close() { await running.close(); artifacts?.close(); learning?.close(); extras.stop(); store.close(); } }, config);
+  serve(server, { async close() { await running.close(); extras.stop(); store.close(); } }, config);
 }
 
-type Workers = { server: { executor?: () => import('./runtime/task-executor.ts').ExecutorStatus; prompt?: import('./channels/web.ts').PromptSource; events?: import('./http/hooks.ts').EventIntake }; start(): void; close(): Promise<void> };
+type Workers = { server: { executor?: () => import('./runtime/task-executor.ts').ExecutorStatus; events?: import('./http/hooks.ts').EventIntake }; start(): void; close(): Promise<void> };
 
 
 async function openWorkers(config: Config, store: import('./store/db.ts').TaskStore): Promise<Workers> {
@@ -265,7 +231,7 @@ async function openWorkers(config: Config, store: import('./store/db.ts').TaskSt
   const drafts = executor;
   return {
     server: {
-      ...(drafts ? { executor: () => drafts.status(), prompt: (task: import('./contracts/tasks.ts').Task) => drafts.prompt(task) } : {}),
+      ...(drafts ? { executor: () => drafts.status() } : {}),
       ...(routines && config.events ? { events: { sources: config.events.sources, accept: (event: import('./routines/manager.ts').RoutineEvent) => routines!.acceptEvent(event) } } : {}),
     },
 
@@ -280,13 +246,12 @@ async function openWorkers(config: Config, store: import('./store/db.ts').TaskSt
 type Notices = {
   stop(): void; announce(id: string, ref: string, category?: import('./notifications/center.ts').NotificationCategory): void;
   notify(input: import('./notifications/center.ts').NotificationInput): void;
-  list(): import('./notifications/center.ts').NotificationRecord[];
 };
 type Journal = { stop(): void; api: import('./http/server.ts').JournalApi };
 type Briefings = { stop(): void; provider: import('./http/server.ts').BriefingProvider };
 
 
-async function startExtras(config: Config, store: import('./store/db.ts').TaskStore, web = false): Promise<{ stop(): void; notices?: () => import('./notifications/center.ts').NotificationRecord[]; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; journal?: import('./http/server.ts').JournalApi } } | null> {
+async function startExtras(config: Config, store: import('./store/db.ts').TaskStore): Promise<{ stop(): void; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; journal?: import('./http/server.ts').JournalApi } } | null> {
   let slack: Awaited<ReturnType<typeof startSlack>> | undefined;
   if (config.slack) {
     try { slack = await startSlack(config, config.slack, store); }
@@ -312,25 +277,24 @@ async function startExtras(config: Config, store: import('./store/db.ts').TaskSt
   }
   let journal: Journal | undefined;
   if (config.signals) {
-    try { journal = await startJournal(config, notices, web ? ['local', 'web'] : ['local']); }
+    try { journal = await startJournal(config, notices); }
     catch { google?.stop(); notices?.stop(); slack?.stop(); console.error('Signal journal could not be initialized.'); return null; }
   }
   return {
     stop() { piWatch?.stop(); journal?.stop(); google?.stop(); notices?.stop(); slack?.stop(); },
-    ...(notices ? { notices: () => notices!.list() } : {}),
     server: { ...(google ? { briefings: google.provider } : {}), ...(slack?.bridge ? { slack: slack.bridge } : {}), ...(journal ? { journal: journal.api } : {}) },
   };
 }
 
 
-async function startJournal(config: Config, notices: Notices | undefined, channels: readonly NotificationChannel[]): Promise<Journal> {
+async function startJournal(config: Config, notices: Notices | undefined): Promise<Journal> {
   const { SignalStore } = await import('./journal/store.ts');
   const { SignalService } = await import('./journal/service.ts');
   const { SpoolPoller, spoolPath, outcomeSpoolPath } = await import('./journal/spool.ts');
   const path = join(dirname(config.databasePath), 'journal.sqlite');
   prepareDatabase(path);
   const store = new SignalStore(path, config.profileId);
-  const service = new SignalService({ store, channels, ...(notices ? { notify: input => notices.notify(input) } : {}) });
+  const service = new SignalService({ store, ...(notices ? { notify: input => notices.notify(input) } : {}) });
   const poller = new SpoolPoller({ path: spoolPath(config.profileId), service });
   const outcomes = new SpoolPoller({ path: outcomeSpoolPath(config.profileId), service: { ingest: value => { service.recordOutcome(value); return {}; } } });
   poller.start(5000, () => console.error('Signal spool pass failed; it keeps retrying.'));
@@ -381,7 +345,6 @@ async function startNotifications(config: Config, settings: NotificationsConfig,
   notifier.start(2000, () => console.error('Notification delivery failed.'));
   return {
     stop() { notifier.stop(); center.close(); },
-    list() { return center.list(50); },
     notify(input) { center.notify(input); },
 
     announce(id, ref, category = 'briefing_ready') { try { center.notify({ id, channel: 'local', category, ref }); } catch { console.error('Notification could not be recorded.'); } },
@@ -425,7 +388,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
     }
     const relayChannels = new Set(Object.values(settings.channels ?? {}));
-    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}), reviewLink: id => `${config.endpoint}/#tarefa=${encodeURIComponent(id)}` });
+    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
     const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
     socket.start();
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];

@@ -1,13 +1,11 @@
-import type { NotificationChannel } from '../notifications/center.ts';
 import { parseOutcomeInput, parseSignal } from '../contracts/signals.ts';
 import { decideReflex } from './rules.ts';
 import { SignalStore, type JournalDigest, type JournalMetrics, type OutcomePage, type Review, type SignalPage, type StoredSignal } from './store.ts';
 
-export type SignalNotification = { id: string; channel: NotificationChannel; category: 'signal_attention' | 'signal_cleared'; ref: string };
+export type SignalNotification = { id: string; channel: 'local'; category: 'signal_attention' | 'signal_cleared'; ref: string };
 export type SignalServiceOptions = {
   store: SignalStore;
   notify?: (notification: SignalNotification) => void;
-  channels?: readonly NotificationChannel[];
   clock?: () => number;
 };
 export type IngestResult = {
@@ -25,12 +23,10 @@ export type IngestResult = {
 export class SignalService {
   private readonly store: SignalStore;
   private readonly notify: SignalServiceOptions['notify'];
-  private readonly channels: readonly NotificationChannel[];
   private readonly clock: () => number;
   constructor(options: SignalServiceOptions) {
     this.store = options.store;
     this.notify = options.notify;
-    this.channels = options.channels ?? ['web', 'local'];
     this.clock = options.clock ?? Date.now;
   }
 
@@ -49,10 +45,8 @@ export class SignalService {
     let notifications = 0;
     if (this.notify && (decision.action === 'notify' || decision.action === 'resolve')) {
       const category = decision.action === 'notify' ? 'signal_attention' : 'signal_cleared';
-      for (const channel of this.channels) {
-        try { this.notify({ id: `signal-${signal.sequence}`, channel, category, ref: signal.signalId }); notifications++; }
-        catch {   }
-      }
+      try { this.notify({ id: `signal-${signal.sequence}`, channel: 'local', category, ref: signal.signalId }); notifications++; }
+      catch {   }
     }
     return { signal, duplicate, decision, notifications };
   }

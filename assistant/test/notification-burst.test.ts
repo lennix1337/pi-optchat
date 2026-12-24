@@ -26,7 +26,7 @@ test('a burst of pending notices reaches the transport three times plus one summ
     const result = await c.deliver('local', transport);
     assert.equal(sent.length, 4);
     assert.deepEqual(sent.slice(0, 3).map(n => n.text), Array(3).fill('An assistant task is ready for review.'));
-    assert.equal(sent[3].text, 'Several assistant tasks changed; open the panel.');
+    assert.equal(sent[3].text, 'Several assistant tasks changed; check the inbox.');
     assert.deepEqual(result, { accepted: 4, deferred: 0, suppressed: 27, failed: 0 });
     const rows = c.list(500);
     const tasks = rows.filter(n => n.category === 'task_ready_for_review');
@@ -79,7 +79,7 @@ test('the window survives a restart and each channel has its own budget', () => 
     clock.now = START + 5_000;
     add(c, 10, 2);
     assert.deepEqual(await c.deliver('local', transport), { accepted: 1, deferred: 0, suppressed: 2, failed: 0 });
-    assert.equal(sent.at(-1)!.text, 'Several assistant tasks changed; open the panel.');
+    assert.equal(sent.at(-1)!.text, 'Several assistant tasks changed; check the inbox.');
     add(c, 20, 3, 'web');
     assert.deepEqual(await c.deliver('web', transport), { accepted: 3, deferred: 0, suppressed: 0, failed: 0 });
   } finally { c.close(); }

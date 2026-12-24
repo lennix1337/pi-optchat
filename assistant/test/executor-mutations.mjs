@@ -22,7 +22,7 @@ const mutations = [
   ['context-error-not-account', 'account-routes.ts', "if (matches('ignore')) return null;", ''],
   ['pinned-route-only', 'account-routes.ts', 'if (this.fixed) return', 'if (false) return'],
   ['saved-default-only', 'account-routes.ts', 'if (model && has({ provider, model })) routes.push', 'if (model) routes.push'],
-  ['admitted-source', 'task-executor.ts', "(origin.source.sourceKind === 'trusted-local-human' ||\n      origin.source.sourceKind === 'external' && origin.source.actorId === 'web-operator')", 'true'],
+  ['admitted-source', 'task-executor.ts', "origin.source.sourceKind === 'trusted-local-human'", 'true'],
   ['single-attempt', 'task-executor.ts', 'maxAttempts: 1,', 'maxAttempts: 3,'],
   ['clean-stop-not-resent', 'task-executor.ts', "if (job.state === 'queued' && job.attempts > 0) this.runtime.cancel(job.id);", ''],
   ['stale-revision-skipped', 'task-executor.ts', 'return null;\n      throw error;', 'throw error;'],
@@ -30,7 +30,6 @@ const mutations = [
   ['draft-kind', 'task-executor.ts', "!['input', 'draft'].includes(String(v.kind))", 'false'],
   ['options-only-on-questions', 'task-executor.ts', "keys === 'kind,options,text' && v.kind === 'input' && validOptions(v.options)", "keys === 'kind,options,text'"],
   ['options-bounded', 'task-executor.ts', 'value.length >= 2 && value.length <= 4 && new Set(value).size === value.length', 'true'],
-  ['prompt-of-current-revision', 'task-executor.ts', 'this.current({ ...task, revision: task.revision - 1 })', 'this.current({ ...task, revision: 2 })'],
   ['tool-free-session', 'pi-draft.ts', "tools: [], noTools: 'all', ", ''],
   ['output-parsed', 'pi-draft.ts', "return config.tools && (reply as { kind?: unknown } | null)?.kind === 'browser_text' ? parsePreview(reply) : parseDraftResult(reply);", "return { kind: 'draft', text: session.getLastAssistantText() || 'x' };"],
 ];
