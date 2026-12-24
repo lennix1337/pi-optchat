@@ -330,10 +330,17 @@
       "onEdit": true,
       "watch": ["src", "test"]
     },
+    "lint-comments": {
+      "description": "Comment lint check for tracked source files",
+      "onEdit": true,
+      "watch": ["src", "test", "scripts", "assistant", ".lint-comments-ignore"],
+      "argv": ["node", "scripts/lint-comments.mjs"],
+      "timeoutMs": 30000
+    },
     "typecheck": {
       "description": "TypeScript no-emit check",
       "onEdit": true,
-      "watch": ["src", "test", "tsconfig.json"],
+      "watch": ["src", "test", "scripts", "tsconfig.json"],
       "argv": ["node", "node_modules/typescript/bin/tsc", "--noEmit"],
       "timeoutMs": 120000
     },
