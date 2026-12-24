@@ -6,6 +6,7 @@ import { createServer, Server } from 'node:net';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { commands, TEST_CONCURRENCY, verify, withSuiteLock } from '../scripts/verify.mjs';
 
 const moduleUrl = new URL('../scripts/verify.mjs', import.meta.url).href;
@@ -88,13 +89,14 @@ test('an unrelated port owner fails clearly instead of waiting forever', async (
 
 test('test commands keep the complete original glob and loader flags with a bounded concurrency', () => {
   const all = commands(false);
-  assert.equal(all.length, 2);
-  assert.deepEqual(all[0].slice(1), ['--noEmit']);
+  assert.equal(all.length, 3);
+  assert.deepEqual(all[0], [fileURLToPath(new URL('../scripts/lint-comments.mjs', import.meta.url))]);
+  assert.deepEqual(all[1].slice(1), ['--noEmit']);
   assert.equal(TEST_CONCURRENCY, Math.min(4, Math.max(1, availableParallelism() - 1)));
   assert.deepEqual(commands(true, ['--test-shard=1/2']), [[
     '--experimental-transform-types', '--import', './test/support.ts', '--test', `--test-concurrency=${TEST_CONCURRENCY}`, '--test-shard=1/2', 'test/*.test.ts',
   ]]);
-  assert.deepEqual(all[1], commands(true)[0]);
+  assert.deepEqual(all[2], commands(true)[0]);
   const recipes = JSON.parse(readFileSync(new URL('../.pi/checks.json', import.meta.url), 'utf8'));
   assert.deepEqual(recipes.checks.unit.argv, ['node', 'scripts/verify.mjs', '--test-only'], 'the official full-suite recipe must join the same lock');
 });
