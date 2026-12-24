@@ -61,8 +61,8 @@ export function latestPerLink(day: DayEntry[]): DayEntry[] {
 type Gh = (args: string[]) => Promise<string>;
 const DROPPED = /dial tcp|TLS handshake timeout|connectex|connection (?:reset|refused)|i\/o timeout|EOF/i;
 const defaultGh: Gh = args => new Promise((resolve, reject) => execFile('gh', args, { timeout: 30_000, windowsHide: true, maxBuffer: 4 << 20 }, (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(stdout)));
-const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url state isDraft createdAt updatedAt mergedAt repository{name nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
-type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; mergedAt?: string | null; repository: { name: string; nameWithOwner: string }; commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] } };
+const PR_QUERY = `query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url state isDraft createdAt updatedAt mergedAt baseRefName repository{name nameWithOwner defaultBranchRef{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
+type PrNode = { number: number; title: string; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; createdAt: string; updatedAt?: string; mergedAt?: string | null; baseRefName?: string; repository: { name: string; nameWithOwner: string; defaultBranchRef?: { name: string } | null }; commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] } };
 /** `since`: when `sig` was first seen; `flips`: how often CI went from green to red or back; `verdict`: the last green/red seen. */
 export type PrSeen = { sig: string; seen: number; title: string; url: string; channel: string; since?: number; flips?: number; verdict?: 'green' | 'red'; updated?: number };
 
@@ -197,7 +197,7 @@ export class PrWatch {
       catch {   }
     }
     atomicWrite(join(owner.dir, PRS), JSON.stringify(next));
-    await this.merged?.(nodes.flatMap(pr => pr.state === 'MERGED' && pr.mergedAt ? [{ key: `${pr.repository.nameWithOwner}#${pr.number}`, url: pr.url, title: pr.title, at: Date.parse(pr.mergedAt) }] : []));
+    await this.merged?.(nodes.flatMap(pr => pr.state === 'MERGED' && pr.mergedAt && pr.baseRefName === pr.repository.defaultBranchRef?.name ? [{ key: `${pr.repository.nameWithOwner}#${pr.number}`, url: pr.url, title: pr.title, at: Date.parse(pr.mergedAt) }] : []));
     return posted;
   }
 
