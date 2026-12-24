@@ -115,16 +115,19 @@ function waitingItem({ text, ask = '', choices, since }: WaitingItem): HomeItem 
   return { title: clipWords(bare(text) || 'Ver o link', 140), ...words ? { text: words } : {}, ...url && URL.canParse(url) ? { url } : {}, ...choices?.length ? { choices: choices.slice(0, 4) } : {} };
 }
 
-const block = (title: string, lines: readonly string[], max = 10) => lines.length ? [[`*${title}*`, ...lines.slice(0, max), ...lines.length > max ? [`e mais ${lines.length - max}`] : []].join('\n')] : [];
+function block<T>(title: string, items: readonly T[], format: (item: T) => string, max = 10): string[] {
+  return items.length ? [[`*${title}*`, ...items.slice(0, max).map(format), ...items.length > max ? [`e mais ${items.length - max}`] : []].join('\n')] : [];
+}
 
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
 export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
   const production = homeProduction(dir, now), accounts = quotaLines(quota, now, pace), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
+  const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires }) => ({ title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts }));
   const items: HomeItem[] = [
-    ...approvals.map(({ ts, summary, expires }) => ({ title: `Aprovar: ${clipWords(summary, 140)}`, text: `Vale até ${brasiliaDayTime(expires).slice(6)}.`, approval: ts })),
-    ...waiting.map(waitingItem),
-  ].slice(0, 10);
+    ...approvalItems,
+    ...waiting.slice(0, 10 - approvalItems.length).map(waitingItem),
+  ];
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { card: read.card, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
@@ -133,9 +136,9 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
     status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], accounts.summary, slackAgo(now, 'Conferido')].join('\n'),
     details: [
-      ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs.map(pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`)),
-      ...block('Marcado para depois', work.commitments.map(c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`)),
-      ...block('Cota da semana', accounts.lines),
+      ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs, pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`),
+      ...block('Marcado para depois', work.commitments, c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`),
+      ...block('Cota da semana', accounts.lines, line => line),
     ],
     ...settings ? { settings } : {},
   };
