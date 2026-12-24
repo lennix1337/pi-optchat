@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { commandWords, parseGhCommand, segments } from './effect-classifier.ts';
 import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
 
