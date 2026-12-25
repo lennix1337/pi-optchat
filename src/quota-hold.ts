@@ -1,3 +1,5 @@
+import { asRecord } from './record.ts';
+
 /** `dd/mm HH:MM` in Brasília (UTC-3). */
 export function brasiliaDayTime(at: number): string {
   const iso = new Date(at - 3 * 3_600_000).toISOString();
@@ -44,6 +46,22 @@ export function untilText(at: number, now: number) {
   return stamp.slice(0, 5) === brasiliaDayTime(now).slice(0, 5) ? stamp.slice(6) : `${stamp.slice(0, 5)} ${stamp.slice(6)}`;
 }
 
+// external: the reasons pi-multi-account records when it waits because no account has quota left.
+const WAITS_FOR_QUOTA = /^(?:assistant error|all accounts exhausted):/;
+
+/**
+ * What the operator reads when quota stopped a run; undefined when something else did. The proof is the resume pi-multi-account keeps armed for the process
+ * `pid` in its shared state (`pendingOwner` is `<pid>:<start>:<random>`): it arms one before the run ends and drops it when the run is stopped by hand.
+ * `until`: when the manager's models come back, if known.
+ */
+export function quotaStopText(state: unknown, pid: number, until: number | undefined, now: number): string | undefined {
+  const { pendingOwner, pendingReason } = asRecord(state);
+  if (typeof pendingOwner !== 'string' || !pendingOwner.startsWith(`${pid}:`) || typeof pendingReason !== 'string' || !WAITS_FOR_QUOTA.test(pendingReason)) return undefined;
+  const [time, day] = until === undefined ? [] : untilText(until, now).split(' ').reverse();
+  const when = time ? `por volta das ${time.replace(':', 'h')}${day ? ` de ${day}` : ''}` : 'quando uma delas liberar';
+  return `⏳ As contas de IA bateram no limite. Volto sozinho ${when} e continuo daqui.`;
+}
+
 /**
  * Holds what would start a manager turn while every model the manager could run on is out of quota. One notice per outage;
  * when the cached quota (or a retry hint learned from a failed turn) says the models are back, everything held is released at once.
@@ -70,7 +88,7 @@ export class QuotaOutage<T> {
   private timer: unknown;
   private open = false;
   constructor(private readonly host: OutageHost<T>) {}
-  private blockedUntil() {
+  blockedUntil() {
     const now = this.host.now();
     this.learned = Object.fromEntries(Object.entries(this.learned).filter(([, at]) => at > now));
     const until = this.host.until(this.learned);
