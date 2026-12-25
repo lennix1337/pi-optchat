@@ -27,7 +27,7 @@ import { missionBrief, missionHome } from './mission-brief.ts';
 import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
-import { quotaStopText } from './quota-hold.ts';
+import { quotaResumeArmed, quotaStopText } from './quota-hold.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, textContent } from './transcript.ts';
@@ -241,6 +241,13 @@ export class SlackBridge {
   private lastAnswerAt = 0;
   /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat. */
   private owed = false;
+  /**
+   * The answer he is owed is on its way: its resume is armed, or the run it opened goes on (or is starting). A report that came first would cancel the resume,
+   * and one that joined the run would end it with words about the report.
+   */
+  get answerComing(): boolean {
+    return this.owed && (quotaResumeArmed(this.options.failover(), process.pid) || !this.options.idle() && this.continuationOnly !== false && this.machineOnly !== true);
+  }
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
@@ -1493,7 +1500,7 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      if (text) this.owed = text !== last;
+      if (text && !machineOnly) this.owed = text !== last;
       if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
       catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';

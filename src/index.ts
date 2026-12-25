@@ -863,6 +863,7 @@ export default function optchat(host: ExtensionAPI) {
           const decision = pickWakeRoute(routes, state, learned, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
           return decision?.choice ? undefined : decision?.until;
         },
+        answerFirst: () => slack.answerComing,
         notice: text => ctx.ui.notify(text, 'warning'),
         send: items => { if (active?.memory === memory && !stopping) dispatchReports(items.filter(item => reports.includes(item))); },
         setTimer: (run, ms) => setTimeout(run, Math.min(ms, 2 ** 31 - 1)).unref(),
