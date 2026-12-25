@@ -8,6 +8,7 @@ import type { HomeBody } from '../assistant/src/channels/home-view.ts';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
+import { QuotaOutage } from '../src/quota-hold.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
@@ -645,6 +646,37 @@ test('with every answer on, an answer owed since a failure notice goes out once 
       await run(resume, replies('O #57 entrou, conferi de novo.'));
       assert.deepEqual(texts(), ['O #56 entrou.', notice, 'O #57 entrou.'], ask);
     }
+  } finally { f.close(); }
+});
+
+test('a held worker report waits for the answer he is owed, and never takes its place', async () => {
+  let state = {}, idle = true, timer: (() => void) | undefined;
+  const f = fixture([], { everyAnswer: () => true, failover: () => state, idle: () => idle }), sent: string[] = [], report = '[3b809131] Message from subagent: pronto.';
+  const hold = new QuotaOutage<string>({ now: () => 0, until: () => undefined, answerFirst: () => f.bridge.answerComing, notice: () => {}, send: items => { sent.push(...items); }, setTimer: run => { timer = run; }, clearTimer: () => {} });
+  const texts = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
+  const armed = { pendingOwner: `${process.pid}:1:x`, pendingReason: 'assistant error: 429 rate_limit_error' };
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  try {
+    state = armed;
+    f.bridge.sawReportNotice(report);
+    await f.bridge.runEnded(failed);
+    assert.equal(hold.offer(report), false, 'the failed turn was about a report: he is owed nothing');
+
+    f.bridge.sawUserMessage(`${SLACK_PREFIX}e o #57?`);
+    await f.bridge.runEnded(failed);
+    assert.equal(hold.offer(report), true);
+    timer!();
+    assert.deepEqual(sent, [], 'the resume that brings his answer is armed');
+    state = {}; idle = false; timer!();
+    assert.deepEqual(sent, [], 'its run is starting');
+    f.bridge.sawUserMessage('Provider quota recovery activated: a/b is usable again. Continue the interrupted task.'); timer!();
+    assert.deepEqual(sent, [], 'its run goes on');
+    await f.bridge.runEnded(replies('O #57 entrou.'));
+    timer!();
+    assert.deepEqual(sent, [report]);
+    f.bridge.sawReportNotice(report);
+    await f.bridge.runEnded(replies('Relatório tratado.'));
+    assert.equal(texts().filter(text => !text.startsWith('⏳')).join(), 'O #57 entrou.');
   } finally { f.close(); }
 });
 

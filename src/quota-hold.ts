@@ -50,13 +50,17 @@ export function untilText(at: number, now: number) {
 const WAITS_FOR_QUOTA = /^(?:assistant error|all accounts exhausted):/;
 
 /**
- * What the operator reads when quota stopped a run; undefined when something else did. The proof is the resume pi-multi-account keeps armed for the process
- * `pid` in its shared state (`pendingOwner` is `<pid>:<start>:<random>`): it arms one before the run ends and drops it when the run is stopped by hand.
- * `until`: when the manager's models come back, if known.
+ * Whether pi-multi-account keeps a resume armed for the process `pid` in its shared state (`pendingOwner` is `<pid>:<start>:<random>`), to go on when quota
+ * returns. It arms one before the run ends, and drops it when the resume starts, when another turn starts first and when the run is stopped by hand.
  */
-export function quotaStopText(state: unknown, pid: number, until: number | undefined, now: number): string | undefined {
+export function quotaResumeArmed(state: unknown, pid: number): boolean {
   const { pendingOwner, pendingReason } = asRecord(state);
-  if (typeof pendingOwner !== 'string' || !pendingOwner.startsWith(`${pid}:`) || typeof pendingReason !== 'string' || !WAITS_FOR_QUOTA.test(pendingReason)) return undefined;
+  return typeof pendingOwner === 'string' && pendingOwner.startsWith(`${pid}:`) && typeof pendingReason === 'string' && WAITS_FOR_QUOTA.test(pendingReason);
+}
+
+/** What the operator reads when quota stopped a run; undefined when something else did. `until`: when the manager's models come back, if known. */
+export function quotaStopText(state: unknown, pid: number, until: number | undefined, now: number): string | undefined {
+  if (!quotaResumeArmed(state, pid)) return undefined;
   const [time, day] = until === undefined ? [] : untilText(until, now).split(' ').reverse();
   const when = time ? `por volta das ${time.replace(':', 'h')}${day ? ` de ${day}` : ''}` : 'quando uma delas liberar';
   return `⏳ As contas de IA bateram no limite. Volto sozinho ${when} e continuo daqui.`;
@@ -64,7 +68,8 @@ export function quotaStopText(state: unknown, pid: number, until: number | undef
 
 /**
  * Holds what would start a manager turn while every model the manager could run on is out of quota. One notice per outage;
- * when the cached quota (or a retry hint learned from a failed turn) says the models are back, everything held is released at once.
+ * when the cached quota (or a retry hint learned from a failed turn) says the models are back, everything held is released at once,
+ * after the answer the operator is owed: a report's turn would cancel the resume that brings it.
  * A retry hint belongs to the provider whose turn failed: the host applies it to that provider's routes only, so a limit met
  * on an account the failover tried never keeps the manager's own account out after its quota returns.
  */
@@ -75,6 +80,8 @@ export interface OutageHost<T> {
    * undefined when one of them is usable (or nothing is known).
    */
   until(learned: Readonly<Record<string, number>>): number | undefined;
+  /** An answer the operator is owed is on its way: what is held goes after it. */
+  answerFirst?(): boolean;
   notice(text: string): void;
   send(items: T[]): void;
   setTimer(run: () => void, ms: number): unknown;
@@ -97,9 +104,9 @@ export class QuotaOutage<T> {
   /** True while the item is held: the caller must not start a turn for it. */
   offer(item: T) {
     const until = this.blockedUntil();
-    if (until === undefined) return false;
+    if (until === undefined && !this.host.answerFirst?.()) return false;
     this.held.push(item);
-    if (!this.open) {
+    if (!this.open && until !== undefined) {
       this.open = true;
       this.host.notice(`cota esgotada em todas as contas; volto às ${untilText(until, this.host.now())} (Brasília)`);
     }
@@ -122,14 +129,14 @@ export class QuotaOutage<T> {
   }
   get holding() { return this.held.length; }
   holds(item: T) { return this.held.includes(item); }
-  private arm(until: number) {
+  private arm(until = this.host.now()) {
     if (this.timer !== undefined) this.host.clearTimer(this.timer);
     this.timer = this.host.setTimer(() => this.release(), Math.max(0, until - this.host.now()) + OUTAGE_MARGIN_MS);
   }
   private release() {
     this.timer = undefined;
     const until = this.blockedUntil();
-    if (until !== undefined) { this.arm(until); return; }
+    if (until !== undefined || this.host.answerFirst?.()) { this.arm(until); return; }
     this.open = false; this.lastError = undefined;
     const items = this.held.splice(0);
     if (items.length) this.host.send(items);
