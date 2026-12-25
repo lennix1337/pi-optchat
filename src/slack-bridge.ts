@@ -239,6 +239,8 @@ export class SlackBridge {
   private machineOnly: boolean | undefined;
   private continuationOnly: boolean | undefined;
   private lastAnswerAt = 0;
+  /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat. */
+  private owed = false;
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
   private answering: Origin | undefined;
@@ -1381,6 +1383,7 @@ export class SlackBridge {
     if (answering) this.awaitPrs(answering, [delivered, said].join('\n'));
     let how: Outcome | undefined;
     if (said) {
+      this.owed = false;
       const has = said === delivered || sameAnswer(sentToOrigin, said);
       if (has) this.markDone(answering);
       how = await this.settle(ends, has || this.answer(answering, said, true, posted)) ? 'done' : 'failed';
@@ -1475,11 +1478,11 @@ export class SlackBridge {
         }
       }
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
-      if (notice) { await this.answer(answering, whole(notice), true, posted); return 'failed'; }
+      if (notice) { this.owed = true; await this.answer(answering, whole(notice), true, posted); return 'failed'; }
       return how ?? 'done';
     }
     if (!waking) {
-      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1490,6 +1493,7 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
+      if (text) this.owed = text !== last;
       if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
       catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';

@@ -629,6 +629,25 @@ test('with every answer on, a failover or compaction continuation right after an
   } finally { f.close(); }
 });
 
+test('with every answer on, an answer owed since a failure notice goes out once when the run continues, and a failed retry says nothing new', async () => {
+  const f = fixture([], { everyAnswer: () => true }), resume = 'Provider quota recovery activated: a/b is usable again. Continue the interrupted task.';
+  const texts = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => (r.body as { text: string }).text);
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage], notice = '⚠️ A execução parou sem resposta (error): 429';
+  const run = async (opening: string, end: AgentMessage[]) => { f.advance(60_000); f.bridge.sawUserMessage(opening); await f.bridge.runEnded(end); };
+  try {
+    for (const ask of [`${SLACK_PREFIX}e o #57?`, 'e o #57?']) {
+      f.requests.length = 0;
+      await run(`${SLACK_PREFIX}confere o #56`, replies('O #56 entrou.'));
+      await run(ask, failed);
+      await run(resume, failed);
+      f.bridge.answered(null);
+      await run(resume, replies('O #57 entrou.'));
+      await run(resume, replies('O #57 entrou, conferi de novo.'));
+      assert.deepEqual(texts(), ['O #56 entrou.', notice, 'O #57 entrou.'], ask);
+    }
+  } finally { f.close(); }
+});
+
 test('with every answer on, a run woken only by machine notices (gitwatch, shell, workers, OptChat checks) posts nothing to the DM', async () => {
   const f = fixture([], { everyAnswer: () => true });
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
