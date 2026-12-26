@@ -25,7 +25,7 @@ import { ACCEPT_CALL, acceptResult, FAILED, SHIPPED, UNCERTAIN } from './accept-
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
+function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
@@ -140,8 +140,8 @@ function taskThreadFixture(taskThreadAfterMs?: number, cardPost?: () => Promise<
   let send!: (text: string, topic?: string) => Promise<unknown>;
   Object.assign(pi as object, {
     sendUserMessage: (text: string) => received.push(text),
-    registerTool: (tool: { execute(id: string, params: { text: string; topic?: string }): Promise<unknown> }) => {
-      send = (text, topic) => tool.execute('fixture', { text, ...(topic ? { topic } : {}) });
+    registerTool: (tool: { name?: string; execute(id: string, params: { text: string; topic?: string }): Promise<unknown> }) => {
+      if (tool.name === 'slack_send') send = (text, topic) => tool.execute('fixture', { text, ...(topic ? { topic } : {}) });
     },
   });
   const owner = { dir, name: 'fixture' };
@@ -678,6 +678,190 @@ test('a held worker report waits for the answer he is owed, and never takes its 
     await f.bridge.runEnded(replies('Relatório tratado.'));
     assert.equal(texts().filter(text => !text.startsWith('⏳')).join(), 'O #57 entrou.');
   } finally { f.close(); }
+});
+
+test('with default everyAnswer off, DM and threaded DM requests deliver quota-resumed answers to their exact origin even hours later, suppress duplicate failure notices, and never repeat', async t => {
+  const armed = { pendingOwner: `${process.pid}:1:x`, pendingReason: 'assistant error: 429 rate_limit_error' };
+  let state: unknown = armed;
+  const f = fixture([], { failover: () => state });
+  t.after(() => f.close());
+  const resume = 'Provider quota recovery activated: a/b is usable again. Continue the interrupted task.';
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: string | null; channel?: string; broadcast?: boolean });
+  const doneReacts = () => f.requests.filter(r => r.path === '/v1/slack/react' && (r.body as { name?: string }).name === 'white_check_mark').map(r => r.body as { channel: string; ts: string; name: string });
+
+  f.inbox.push({ seq: 1, ts: '10.1', thread: null, channel: 'D0TEST', text: 'e o #57?' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[0]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+  assert.match(sends()[0]!.text, /^⏳/);
+  assert.equal(sends()[0]!.threadTs, null);
+
+  f.advance(4 * 60 * 60_000);
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1, 'a failed retry after hours posts no duplicate failure notice');
+
+  state = {};
+  f.advance(10 * 60_000);
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('O #57 entrou.'));
+  assert.deepEqual(sends().at(-1), { text: 'O #57 entrou.', threadTs: null });
+  assert.ok(doneReacts().some(r => r.channel === 'D0TEST' && r.ts === '10.1'));
+
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('O #57 entrou, conferi de novo.'));
+  assert.equal(sends().length, 2, 'a subsequent continuation does not repeat the delivered answer');
+
+  f.requests.length = 0;
+  state = armed;
+  f.inbox.push({ seq: 2, ts: '11.2', thread: '11.1', channel: 'D0TEST', text: 'confere a thread' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[1]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+  assert.equal(sends()[0]!.threadTs, '11.1');
+
+  f.advance(3 * 60 * 60_000);
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1, 'failed retry in threaded DM posts no duplicate notice');
+
+  state = {};
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('Thread respondida.'));
+  assert.deepEqual(sends().at(-1), { text: 'Thread respondida.', threadTs: '11.1', broadcast: true });
+  assert.ok(doneReacts().some(r => r.channel === 'D0TEST' && r.ts === '11.2'));
+});
+
+test('a project bot delivers quota-resumed answers to the originating channel or channel thread, and never leaks terminal turns', async t => {
+  const armed = { pendingOwner: `${process.pid}:1:x`, pendingReason: 'assistant error: 429 rate_limit_error' };
+  const f = fixture([], { failover: () => armed });
+  t.after(() => f.close());
+  f.owner.bot = true;
+  const resume = 'Provider quota recovery activated: a/b is usable again. Continue the interrupted task.';
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: string | null; channel?: string });
+  const doneReacts = () => f.requests.filter(r => r.path === '/v1/slack/react' && (r.body as { name?: string }).name === 'white_check_mark').map(r => r.body as { channel: string; ts: string; name: string });
+
+  f.inbox.push({ seq: 1, ts: '20.1', thread: null, channel: 'C0TEST', channelName: 'genexus18mcp', text: 'como ta a release?' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[0]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+  assert.equal(sends()[0]!.channel, 'genexus18mcp');
+  assert.equal(sends()[0]!.threadTs, null);
+
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1, 'failed retry on project bot posts no duplicate notice');
+
+  f.advance(2 * 60 * 60_000);
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('Release pronta.'));
+  assert.deepEqual(sends().at(-1), { text: 'Release pronta.', threadTs: null, channel: 'genexus18mcp' });
+  assert.ok(doneReacts().some(r => r.channel === 'C0TEST' && r.ts === '20.1'));
+
+  f.requests.length = 0;
+  f.inbox.push({ seq: 2, ts: '21.2', thread: '21.1', channel: 'C0TEST', channelName: 'genexus18mcp', text: 'detalhes da thread' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[1]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+  assert.equal(sends()[0]!.channel, 'genexus18mcp');
+  assert.equal(sends()[0]!.threadTs, '21.1');
+
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('Thread do bot respondida.'));
+  assert.deepEqual(sends().at(-1), { text: 'Thread do bot respondida.', threadTs: '21.1', channel: 'genexus18mcp' });
+  assert.ok(doneReacts().some(r => r.channel === 'C0TEST' && r.ts === '21.2'));
+
+  f.requests.length = 0;
+  f.bridge.sawUserMessage('comando local no terminal');
+  await f.bridge.runEnded(failed);
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('Saida local.'));
+  assert.deepEqual(sends(), [], 'terminal turns on a project bot never leak to Slack');
+});
+
+test('mid-run slack_send and background jobs started during a resumed Slack run inherit the restored origin', async t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const resume = 'Provider quota recovery activated: a/b is usable again. Continue the interrupted task.';
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: string | null; channel?: string; broadcast?: boolean });
+
+  f.inbox.push({ seq: 1, ts: '30.2', thread: '30.1', channel: 'D1', text: 'roda o build' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[0]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.report('Andamento da retomada.');
+  assert.deepEqual(sends().at(-1), { text: 'Andamento da retomada.', threadTs: '30.1', broadcast: true });
+
+  f.bridge.toolStarted('shell_start', { label: 'build' }, 'c1');
+  f.bridge.toolEnded('shell_start', 'started', { id: 'sh-resume-1' }, 'c1');
+  await f.bridge.runEnded(replies('Iniciei o build.'));
+  assert.deepEqual(sends().at(-1), { text: 'Iniciei o build.', threadTs: '30.1', broadcast: true });
+
+  f.bridge.sawUserMessage('[shell sh-resume-1] finished · exit 0 · ran 2s');
+  await f.bridge.runEnded(replies('Build verde.'));
+  assert.deepEqual(sends().at(-1), { text: 'Build verde.', threadTs: '30.1', broadcast: true });
+});
+
+test('a new non-continuation operator message clears a stale owed Slack origin and terminal turns never leak when everyAnswer is off', async t => {
+  const f = fixture();
+  t.after(() => f.close());
+  const resume = 'Provider quota recovery activated: a/b is usable again. Continue the interrupted task.';
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: string | null });
+
+  f.inbox.push({ seq: 1, ts: '40.2', thread: '40.1', channel: 'D1', text: 'pergunta antiga' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[0]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(sends().length, 1);
+
+  f.bridge.sawUserMessage('esquece aquilo, roda outra coisa');
+  await f.bridge.runEnded(replies('Feito no terminal.'));
+  assert.equal(sends().length, 1, 'terminal turn does not leak when everyAnswer is off');
+
+  f.bridge.sawUserMessage(resume);
+  await f.bridge.runEnded(replies('Continuacao do terminal.'));
+  assert.equal(sends().length, 1, 'stale owed Slack origin was cleared by the new operator message');
+});
+
+test('QuotaOutage holds worker reports via answerComing for an owed Slack origin even when everyAnswer is off', async t => {
+  let state: unknown = {}, idle = true, timer: (() => void) | undefined;
+  const f = fixture([], { failover: () => state, idle: () => idle }), sent: string[] = [], report = '[3b809131] Message from subagent: pronto.';
+  t.after(() => f.close());
+  const hold = new QuotaOutage<string>({ now: () => 0, until: () => undefined, answerFirst: () => f.bridge.answerComing, notice: () => {}, send: items => { sent.push(...items); }, setTimer: run => { timer = run; }, clearTimer: () => {} });
+  const armed = { pendingOwner: `${process.pid}:1:x`, pendingReason: 'assistant error: 429 rate_limit_error' };
+  const failed = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429' } as unknown as AgentMessage];
+  const sends = () => f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; threadTs: string | null; broadcast?: boolean });
+
+  state = armed;
+  f.inbox.push({ seq: 1, ts: '50.2', thread: '50.1', channel: 'D1', text: 'e o #58?' });
+  await f.bridge.poll();
+  f.bridge.sawUserMessage(f.sent[0]!.text);
+  await f.bridge.runEnded(failed);
+  assert.equal(hold.offer(report), true);
+  timer!();
+  assert.deepEqual(sent, [], 'worker report waits while quota resume is armed');
+
+  state = {}; idle = false;
+  f.bridge.sawUserMessage('Provider quota recovery activated: a/b is usable again. Continue the interrupted task.');
+  timer!();
+  assert.deepEqual(sent, [], 'worker report waits while the resumed Slack run is active');
+
+  await f.bridge.runEnded(replies('O #58 entrou.'));
+  assert.deepEqual(sends().at(-1), { text: 'O #58 entrou.', threadTs: '50.1', broadcast: true });
+  idle = true;
+  timer!();
+  assert.deepEqual(sent, [report], 'worker report releases once the owed Slack answer lands');
 });
 
 test('with every answer on, a run woken only by machine notices (gitwatch, shell, workers, OptChat checks) posts nothing to the DM', async () => {
@@ -2327,3 +2511,153 @@ test('the words of the Revisor go out once, in the thread of the job, and its PR
     ]);
   } finally { f.close(); }
 });
+
+test('stale DM and App Home approval button taps post an expired notice, refresh App Home, and never call sendUserMessage', async () => {
+  const f = fixture();
+  try {
+    const decisions: boolean[] = [];
+    await f.bridge.askApproval({ token: '9'.repeat(24), summary: 'git push origin main', label: 'push', expires: 1_000_000 + 60_000, decide: approve => (decisions.push(approve), true) });
+    f.advance(60_000);
+    f.timers[0]!.run();
+    await f.bridge.idle();
+    await settle();
+
+    const homesBefore = f.homes.length;
+    f.inbox.push(
+      { seq: 1, ts: '2.0', thread: '1.1', channel: 'D1', text: 'aprovar', approvalAction: 'aprovar' },
+      { seq: 2, ts: '2.1', thread: '1.1', channel: 'home', text: 'negar', approvalAction: 'negar' },
+      { seq: 3, ts: '2.2', thread: '9.9', channel: 'home', text: 'aprovar sessão', approvalAction: 'aprovar sessão' },
+    );
+    assert.equal(await f.bridge.poll(), 0);
+    await settle();
+    assert.deepEqual(decisions, []);
+    assert.equal(f.sent.length, 0, 'stale approval button taps never steer the agent');
+    assert.equal(readSlackCursor(f.dir), 3, 'cursor advances past all stale approval taps');
+    assert.ok(f.homes.length > homesBefore, 'App Home refreshes after stale approval taps');
+    const notices = f.requests.filter(r => r.path === '/v1/slack/send' && typeof (r.body as { text?: string }).text === 'string' && /expirou ou foi decidida/.test((r.body as { text: string }).text));
+    assert.deepEqual(notices.map(n => (n.body as { threadTs: string | null }).threadTs), ['1.1', '1.1', '9.9']);
+  } finally { f.close(); }
+});
+
+test('a second rapid App Home approval tap after the first decided it posts an expired notice and never steers the agent', async () => {
+  const f = fixture();
+  try {
+    const decisions: boolean[] = [];
+    await f.bridge.askApproval({ token: '8'.repeat(24), summary: 'deploy', label: 'deploy', expires: 1_000_000 + 600_000, decide: approve => (decisions.push(approve), true) });
+    f.inbox.push(
+      { seq: 1, ts: '2.0', thread: '1.1', channel: 'home', text: 'aprovar', approvalAction: 'aprovar' },
+      { seq: 2, ts: '2.1', thread: '1.1', channel: 'home', text: 'aprovar', approvalAction: 'aprovar' },
+    );
+    assert.equal(await f.bridge.poll(), 0);
+    await settle();
+    assert.deepEqual(decisions, [true], 'only the first tap decides the approval');
+    assert.equal(f.sent.length, 1, 'only the approval decision note reaches sendUserMessage, never the second tap');
+    assert.match(f.sent[0]!.text, /^\[Slack\] \(aprovação\) O operador aprovou no celular: deploy/);
+    assert.equal(readSlackCursor(f.dir), 2);
+    const expired = f.requests.filter(r => r.path === '/v1/slack/send' && /expirou ou foi decidida/.test(String((r.body as { text?: string }).text)));
+    assert.deepEqual(expired.map(n => (n.body as { threadTs: string | null }).threadTs), ['1.1']);
+  } finally { f.close(); }
+});
+
+test('threaded reply hydrates up to 20 recent replies with resolved authors and downloads root attachments once per thread', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-thread-'));
+  const sent: string[] = [];
+  const downloads: { url: string; name: string; channel?: string }[] = [];
+  const rootFiles = [
+    { id: 'F1', name: 'spec.png', mimetype: 'image/png', url: 'https://files.slack.com/files-pri/T1-F1/spec.png' },
+    { id: 'F2', name: 'notes.pdf', mimetype: 'application/pdf', url: 'https://files.slack.com/files-pri/T1-F2/notes.pdf' },
+  ];
+  const threadMessages = [
+    { ts: '1793000000.000100', user: 'U0ALICE', author: 'Alice Silva', text: 'Plano inicial do deploy', files: rootFiles },
+    ...Array.from({ length: 24 }, (_, idx) => ({
+      ts: `1793000000.${String(101 + idx).padStart(6, '0')}`,
+      user: idx % 2 === 0 ? 'U0BOB' : 'U0ALICE',
+      author: idx % 2 === 0 ? 'Bob' : 'Alice Silva',
+      text: `reply-${idx + 1}`,
+      files: [],
+    })),
+    { ts: '1793000000.000200', user: 'U0OWNER', author: 'Lucas', text: 'pode seguir com o plano?', files: [] },
+  ];
+  let inbox = [
+    { seq: 1, ts: '1793000000.000200', thread: '1793000000.000100', channel: 'C0PROJ', channelName: 'proj', text: 'pode seguir com o plano?' },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
+    request: async (_o, path, body: any) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/thread') return { messages: threadMessages, hasMore: false };
+      if (path === '/v1/slack/download') { downloads.push(body); return { path: `/tmp/slack-files/${body.name}` }; }
+      return { ok: true };
+    },
+  });
+  try {
+    await bridge.poll();
+    const first = sent[0]!;
+    assert.match(first, /Em resposta à thread que começa com \(Alice Silva\); o assunto dele é este:\n> Plano inicial do deploy/);
+    assert.match(first, /Anexos da mensagem inicial:\n- spec\.png \[image\/png\]: \/tmp\/slack-files\/spec\.png \(veja com read\)\n- notes\.pdf \[application\/pdf\]: \/tmp\/slack-files\/notes\.pdf/);
+    assert.match(first, /Mensagens recentes da thread \(20\):/);
+    assert.match(first, /- Bob: reply-5/);
+    assert.match(first, /- Alice Silva: reply-24/);
+    assert.doesNotMatch(first, /reply-4\b/, 'older replies beyond 20 are omitted');
+    assert.doesNotMatch(first, /- Lucas: pode seguir com o plano\?/, 'triggering message is excluded from hydrated replies');
+    assert.deepEqual(downloads.map(d => [d.name, d.channel]), [['spec.png', 'C0PROJ'], ['notes.pdf', 'C0PROJ']]);
+
+    inbox = [
+      { seq: 2, ts: '1793000000.000201', thread: '1793000000.000100', channel: 'C0PROJ', channelName: 'proj', text: 'e os testes?' },
+    ];
+    await bridge.poll();
+    assert.equal(downloads.length, 2, 'root attachments are not re-downloaded on subsequent turns in the same thread');
+    assert.doesNotMatch(sent[1]!, /Anexos da mensagem inicial:/);
+    assert.match(sent[1]!, /Mensagens recentes da thread \(20\):/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('registerSlackBridge exposes deferred read-only tools slack_read and slack_channels', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-tools-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    request: async (_o, path, body) => {
+      requests.push({ path, body });
+      if (path === '/v1/slack/channels') {
+        return { channels: [{ id: 'C0PROJ', name: 'proj', isPrivate: false, isIm: false, isMember: true, topic: 'Project updates' }] };
+      }
+      if (path === '/v1/slack/history') {
+        return { messages: [{ ts: '1793000001.000000', user: 'U0ALICE', author: 'Alice', text: 'deploy ok', replyCount: 2, files: [] }], hasMore: true };
+      }
+      if (path === '/v1/slack/thread') {
+        return { messages: [{ ts: '1793000001.000000', user: 'U0ALICE', author: 'Alice', text: 'root', files: [{ id: 'F1', name: 'log.txt', mimetype: 'text/plain', url: 'https://files.slack.com/a' }] }], hasMore: false };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const readTool = registered.get('slack_read');
+    const channelsTool = registered.get('slack_channels');
+    assert.equal(readTool?.exposure, 'deferred');
+    assert.equal(readTool?.defaultActive, false);
+    assert.equal(channelsTool?.exposure, 'deferred');
+    assert.equal(channelsTool?.defaultActive, false);
+
+    const chOut = await channelsTool.execute('1', { limit: 10 });
+    assert.match(chOut.content[0].text, /- #proj \(C0PROJ\) \[public, member\] — Project updates/);
+
+    const histOut = await readTool.execute('2', { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' });
+    assert.match(histOut.content[0].text, /\[1793000001\.000000\] Alice: deploy ok \[2 replies\]/);
+    assert.match(histOut.content[0].text, /hasMore=true; oldest=1793000001\.000000/);
+
+    const threadOut = await readTool.execute('3', { channel: 'C0PROJ', thread_ts: '1793000001.000000', limit: 50 });
+    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt\]/);
+
+    assert.deepEqual(requests, [
+      { path: '/v1/slack/channels', body: { limit: 10 } },
+      { path: '/v1/slack/history', body: { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' } },
+      { path: '/v1/slack/thread', body: { channel: 'C0PROJ', thread: '1793000001.000000', limit: 50 } },
+    ]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

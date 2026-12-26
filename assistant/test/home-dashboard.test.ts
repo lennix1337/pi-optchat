@@ -174,3 +174,37 @@ test('homeShape validates sessionAllow and homeBlocks renders Aprovar, optional 
   const ids = actions.flatMap((a: any) => a.elements.map((e: any) => e.action_id));
   assert.equal(new Set(ids).size, ids.length, 'every action_id in the Home view is unique');
 });
+
+test('offline homeBlocks omits approval, choice, stop, and setting controls while keeping read-only context and Abrir links', () => {
+  const body: HomeBody = {
+    ...HOME,
+    items: [
+      { title: 'Aprovar: git push', text: 'origin main', approval: '1700000000.1', sessionAllow: 'git push origin main', url: 'https://example.com/pr/1' },
+      { title: 'Pergunta pendente', text: 'Qual caminho?', choices: ['Caminho A', 'Caminho B'] },
+    ],
+    details: ['*PRs abertas (1)*'],
+    settings: {
+      model: 'openai/gpt-5',
+      models: [{ value: 'openai/gpt-5', label: 'GPT-5' }],
+      level: 'high',
+      levels: ['low', 'medium', 'high'],
+    },
+    working: true,
+  };
+  const blocks = homeBlocks(body, { silentSince: Date.parse('2026-12-22T22:00:00Z') }) as any[];
+  const allBlocks = blocks.flatMap(b => b.type === 'container' ? [b, ...(b.child_blocks ?? [])] : [b]);
+  const elements = allBlocks.filter(b => b.type === 'actions').flatMap(b => b.elements ?? []);
+  const ids = elements.map((e: any) => e.action_id);
+
+  assert.ok(!ids.some((id: string) => /^optchat_home_(?:approve|deny|approve_session)/.test(id)), 'no approval buttons when offline');
+  assert.ok(!ids.some((id: string) => id.startsWith('optchat_home_choice')), 'no choice buttons when offline');
+  assert.ok(!ids.includes('optchat_home_model') && !ids.includes('optchat_home_thinking'), 'no model or thinking selects when offline');
+  assert.ok(!ids.includes('optchat_home_stop'), 'no stop button when offline');
+  assert.deepEqual(ids, ['optchat_home_open_0', 'optchat_home_refresh']);
+
+  const serialized = JSON.stringify(allBlocks);
+  assert.match(serialized, /Aprovar: git push/);
+  assert.match(serialized, /Pergunta pendente/);
+  assert.match(serialized, /PRs abertas \(1\)/);
+  assert.match(serialized, /https:\/\/example\.com\/pr\/1/);
+});

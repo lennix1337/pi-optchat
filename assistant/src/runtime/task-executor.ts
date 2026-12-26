@@ -5,7 +5,7 @@ import { TaskStore } from '../store/db.ts';
 import { WorkerRuntime, type Job } from './worker.ts';
 import { ToolTask } from './tool-task.ts';
 import type { EffectRequest } from '../policy/gateway.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /** `context` is the origin note of a task a routine created (an event's quoted data); the draft treats it as untrusted data. */
 export type DraftInput = { title: string; response: string | null; context?: string };

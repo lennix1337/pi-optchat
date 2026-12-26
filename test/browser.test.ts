@@ -408,7 +408,7 @@ test('memory browser shows a tagged background message as a report, not as the u
   } finally { await memory.close(); removeDir(dir); }
 });
 
-test('memory browser embeds persistent live regions and debounces polite search announcements by 400ms', async () => {
+test('memory browser embeds persistent live regions and debounces polite search announcements by 400ms', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-browser-'));
   const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
   try {
@@ -445,21 +445,25 @@ test('memory browser embeds persistent live regions and debounces polite search 
     const counter = document.getElementById('count');
     const polite = document.getElementById('live-polite');
 
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     q.value = 'alpha';
     q.oninput?.();
-    await new Promise(resolve => setTimeout(resolve, 180));
+    t.mock.timers.tick(120);
     assert.equal(counter.textContent, '1 message, newest first');
+    t.mock.timers.tick(399);
     assert.equal(polite.textContent, '', 'polite live region waits for 400ms pause');
-
-    await new Promise(resolve => setTimeout(resolve, 460));
+    t.mock.timers.tick(1);
+    t.mock.timers.tick(50);
     assert.equal(polite.textContent, '1 message, newest first');
 
     q.value = 'nonexistent-query';
     q.oninput?.();
-    await new Promise(resolve => setTimeout(resolve, 640));
+    t.mock.timers.tick(120);
+    t.mock.timers.tick(400);
+    t.mock.timers.tick(50);
     assert.equal(counter.textContent, 'No messages match.');
     assert.equal(polite.textContent, 'No messages match.');
-  } finally { await memory.close(); removeDir(dir); }
+  } finally { t.mock.timers.reset(); await memory.close(); removeDir(dir); }
 });
 
 test('memory browser reveal sets tabIndex = -1 and focuses target message after scrollIntoView', async () => {

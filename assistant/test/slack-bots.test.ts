@@ -2013,3 +2013,67 @@ test('GET /v1/fleet answers an empty fleet when no bots are configured', async t
   const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/fleet`, { headers: { authorization: `Bearer ${token}` } });
   assert.deepEqual(await response.json(), { coordinator: PROFILE, bots: [] });
 });
+
+test('x-optchat-bot read and download routes enforce strict channel ownership in slack.bots.owners', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://files.slack.com/')) {
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    if (url.endsWith('conversations.info')) return Response.json({ ok: true, channel: { is_channel: true, is_private: false } });
+    if (url.endsWith('conversations.replies')) {
+      return Response.json({ ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', user_profile: { display_name: 'Alice' }, text: 'root' }] });
+    }
+    if (url.endsWith('conversations.history')) {
+      return Response.json({ ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', user_profile: { display_name: 'Alice' }, text: 'msg' }] });
+    }
+    if (url.endsWith('conversations.list')) {
+      return Response.json({
+        ok: true,
+        channels: [
+          { id: 'CATLAS', name: 'atlas', is_private: false, is_im: false, is_member: true },
+          { id: 'CBERYL', name: 'beryl', is_private: false, is_im: false, is_member: true },
+          { id: 'CMAIN', name: 'main', is_private: false, is_im: false, is_member: true },
+          { id: 'D0OWNER', is_private: false, is_im: true, is_member: true },
+        ],
+      });
+    }
+    return Response.json({ ok: true });
+  };
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fakeFetch });
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fakeFetch }, launch: () => {} });
+  t.after(() => fleet.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster, filesDir: f.dir, bots: fleet } });
+  server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const atlasToken = fleet.byId.get('atlas')!.token;
+  const botPost = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${atlasToken}`, 'x-optchat-bot': 'atlas', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  assert.equal((await botPost('/v1/slack/fetch', { channel: 'CATLAS', ts: '1793000000.000100', thread: '1793000000.000100' })).status, 200);
+  assert.equal((await botPost('/v1/slack/thread', { channel: 'CATLAS', thread: '1793000000.000100', limit: 20 })).status, 200);
+  assert.equal((await botPost('/v1/slack/history', { channel: 'CATLAS', limit: 50 })).status, 200);
+  assert.equal((await botPost('/v1/slack/download', { channel: 'CATLAS', url: 'https://files.slack.com/files-pri/T1-F1/a.png', name: 'a.png' })).status, 200);
+
+  const channelsRes = await botPost('/v1/slack/channels', { types: 'public_channel,private_channel,im' });
+  assert.equal(channelsRes.status, 200);
+  assert.deepEqual((await channelsRes.json()).channels.map((c: any) => c.id), ['CATLAS'], 'bot sees only its owned channel, never DMs or other channels');
+
+  for (const forbidden of ['CBERYL', 'CMAIN', 'D0OWNER']) {
+    assert.equal((await botPost('/v1/slack/fetch', { channel: forbidden, ts: '1793000000.000100', thread: '1793000000.000100' })).status, 403, `fetch ${forbidden}`);
+    assert.equal((await botPost('/v1/slack/thread', { channel: forbidden, thread: '1793000000.000100' })).status, 403, `thread ${forbidden}`);
+    assert.equal((await botPost('/v1/slack/history', { channel: forbidden })).status, 403, `history ${forbidden}`);
+    assert.equal((await botPost('/v1/slack/download', { channel: forbidden, url: 'https://files.slack.com/files-pri/T1-F1/a.png', name: 'a.png' })).status, 403, `download ${forbidden}`);
+  }
+  assert.equal((await botPost('/v1/slack/download', { url: 'https://files.slack.com/files-pri/T1-F1/a.png', name: 'a.png' })).status, 400, 'bot download without channel is refused');
+  assert.equal((await botPost('/v1/slack/home', {})).status, 404, 'unlisted routes stay blocked for project bots');
+});
+

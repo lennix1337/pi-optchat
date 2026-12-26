@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { Gateway, EffectRequest } from '../policy/gateway.ts';
+import { fail } from '../fail.ts';
 import { boundedInteger } from '../limits.ts';
 import { immediate } from '../store/transaction.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 export type ToolEffect = 'read' | 'write' | 'unknown';
 export type McpTool = { name: string; description?: string; inputSchema?: unknown; annotations?: Record<string, unknown> };
@@ -28,7 +29,6 @@ export type ConnectorOptions = { databasePath: string; profileId: string; operat
 type ToolRow = { tool_id: string; server_id: string; name: string; description: string; schema_hash: string; effect: ToolEffect; identity: string };
 type GrantRow = { id: string; schema_hash: string; identity: string; resources: string | null };
 
-const fail = (code: string): never => { throw new Error(code); };
 const isText = (value: unknown, max = 256): value is string => typeof value === 'string' && value.isWellFormed() && value.length > 0 && value.length <= max && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);

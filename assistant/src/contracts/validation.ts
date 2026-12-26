@@ -1,4 +1,4 @@
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 export type Rule = (value: unknown) => boolean;
 type Schema = { [key: string]: Rule | Schema };

@@ -6,7 +6,7 @@ import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './sto
 import { validPersona } from './channels/persona.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
 import { validWeekly, weeklyNotice, weeklySchedule, type WeeklyConfig } from './briefing/weekly.ts';
-import { record } from '../../src/record.ts';
+import { record } from './record.ts';
 
 const help = `Manual optional assistant server (Node.js >=24)
 Usage: node assistant/src/main.ts --config <absolute-path>
@@ -70,8 +70,10 @@ The client uses its owner-profile assistant.json with version, profileId, endpoi
 Operation (start/stop/health/backup/restore, opt-in autostart): node assistant/scripts/<name>.mjs --help.
 `;
 
-/** `channels` maps project names to channel ids; the bot reads the operator's messages there and posts reports by name. */
-export type SlackConfig = { appToken: string; team: string; appId: string; operators: string[]; botToken?: string; channels?: Record<string, string>; persona?: { name?: string; icon?: string } };
+/** A configured project channel: either a bare Slack channel id or an object with `requireMention` gating. */
+export type SlackChannelConfig = string | { id: string; requireMention?: boolean };
+/** `channels` maps project names to channel ids (or `{ id, requireMention }`); the bot reads the operator's messages there and posts reports by name. */
+export type SlackConfig = { appToken: string; team: string; appId: string; operators: string[]; botToken?: string; channels?: Record<string, SlackChannelConfig>; persona?: { name?: string; icon?: string } };
 export type NotificationsConfig = { local: boolean };
 export type EventsConfig = { sources: Record<string, import('./http/hooks.ts').HookSource> };
 export type GoogleConfig = { connections: string[]; timeZone: string; dailyAt: string; meetingPrep?: boolean; weekly?: WeeklyConfig; bills?: boolean; trustedSenders?: string[] };
@@ -131,11 +133,45 @@ function validSlack(value: unknown): value is SlackConfig {
     s.operators.every(user => typeof user === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(user));
 }
 
-function validSlackChannels(value: unknown): value is Record<string, string> {
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{2,20}$/;
+
+function slackChannelId(entry: unknown): string | null {
+  if (typeof entry === 'string') return SLACK_CHANNEL_ID.test(entry) ? entry : null;
+  if (!record(entry)) return null;
+  const e = entry;
+  const keys = Object.keys(e);
+  if (!keys.every(key => key === 'id' || key === 'requireMention') || !keys.includes('id')) return null;
+  if ('requireMention' in e && typeof e.requireMention !== 'boolean') return null;
+  return typeof e.id === 'string' && SLACK_CHANNEL_ID.test(e.id) ? e.id : null;
+}
+
+function validSlackChannels(value: unknown): value is Record<string, SlackChannelConfig> {
   if (!record(value)) return false;
   const entries = Object.entries(value);
-  return entries.length >= 1 && entries.length <= 20 && new Set(entries.map(([, id]) => id)).size === entries.length &&
-    entries.every(([name, id]) => /^[a-z0-9][a-z0-9_-]{0,79}$/.test(name) && typeof id === 'string' && /^[CG][A-Z0-9]{2,20}$/.test(id));
+  if (entries.length < 1 || entries.length > 20) return false;
+  const ids: string[] = [];
+  for (const [name, entry] of entries) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(name)) return false;
+    const id = slackChannelId(entry);
+    if (!id) return false;
+    ids.push(id);
+  }
+  return new Set(ids).size === ids.length;
+}
+
+/** Normalizes `slack.channels` entries (bare ids or `{ id, requireMention }`) to a `name -> id` map. */
+export function slackChannelIds(channels?: Record<string, SlackChannelConfig>): Record<string, string> | undefined {
+  if (!channels) return undefined;
+  return Object.fromEntries(Object.entries(channels).map(([name, entry]) => [name, typeof entry === 'string' ? entry : entry.id]));
+}
+
+/** Returns channel ids configured with `requireMention: true`. */
+export function slackMentionChannels(channels?: Record<string, SlackChannelConfig>): Set<string> {
+  const gated = new Set<string>();
+  for (const entry of Object.values(channels ?? {})) {
+    if (typeof entry === 'object' && entry.requireMention === true) gated.add(entry.id);
+  }
+  return gated;
 }
 
 export function readConfig(path: string): Config {
@@ -377,20 +413,23 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
       prepareDatabase(relayPath);
       const relay = new SlackRelay({ databasePath: relayPath, profileId: config.profileId });
       openRelay = relay;
-      const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(settings.channels ? { channels: settings.channels } : {}), ...(settings.persona ? { persona: settings.persona } : {}) };
+      const channelIds = slackChannelIds(settings.channels);
+      const posterOptions = { botToken: settings.botToken, operator: settings.operators[0], ...(channelIds ? { channels: channelIds } : {}), ...(settings.persona ? { persona: settings.persona } : {}) };
       const { startSlackFleet, heldByFleet } = await import('./channels/slack-bots.ts');
       const fleet = startSlackFleet({ service: config, databasePath: relayPath, poster: posterOptions, warn: message => console.warn(message) });
       const bots = fleet?.bots;
       botProcesses = fleet;
-      const channels = settings.channels, poster = new SlackPoster(posterOptions);
+      const poster = new SlackPoster(posterOptions);
       held = heldByFleet(relay, fleet, message => console.warn(message));
       poster.adopt(held);
       relay.attach(poster);
-      bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channels ? { channels } : {}), ...(bots ? { bots } : {}) };
+      bridge = { relay, poster, filesDir: dirname(config.databasePath), ...(channelIds ? { channels: channelIds } : {}), ...(bots ? { bots } : {}) };
     }
-    const relayChannels = new Set(Object.values(settings.channels ?? {}));
-    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
-    const socket = new SlackSocket({ appToken: settings.appToken, accept: payload => channel.accept(payload), log: line => console.log(line) });
+    const channelIds = slackChannelIds(settings.channels);
+    const relayChannels = new Set(Object.values(channelIds ?? {}));
+    const mentionChannels = slackMentionChannels(settings.channels);
+    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, ...(mentionChannels.size ? { mentionChannels } : {}), heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
+    const socket = new SlackSocket({ appToken: settings.appToken, accept: (payload, type) => channel.accept(payload, type), log: line => console.log(line) });
     socket.start();
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];
     return { stop() { for (const c of closers) if (c) 'stop' in c ? c.stop() : c.close(); }, ...(bridge ? { bridge } : {}) };

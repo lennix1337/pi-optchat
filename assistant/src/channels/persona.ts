@@ -1,4 +1,4 @@
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /** The name and the icon (an HTTPS URL or an `:emoji:`) a post carries. */
 export type PosterIdentity = { name?: string | undefined; icon?: string | undefined };

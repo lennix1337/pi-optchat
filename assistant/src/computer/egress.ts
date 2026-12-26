@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
 import { isIP } from 'node:net';
 import { checkNavigation } from './network.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export type BrowserRead = { id: number; url: string; method: string; headers: Record<string, string> };

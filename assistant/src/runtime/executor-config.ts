@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { boundedText, strings } from '../contracts/validation.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /**
  * `provider`+`model` pin one route; without them the executor rotates over every logged-in account's saved default.

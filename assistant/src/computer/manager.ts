@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { fail } from '../fail.ts';
 import { boundedInteger } from '../limits.ts';
 import { allRows } from '../store/rows.ts';
+import { immediate } from '../store/transaction.ts';
 import { dockerCli, type DockerRunner } from './docker.ts';
 import { cleanupComputers, removeComputer } from './removal.ts';
 import { STOP_SESSION } from './takeover-session.ts';
@@ -20,7 +22,6 @@ const NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_OUTPUT = 64 * 1024;
 type Row = { id: string; profile: string; agent: string; container: string; state: ComputerState; expires: number };
 
-function fail(code: string): never { throw new Error(code); }
 function clip(text: string): { text: string; truncated: boolean } {
   return text.length > MAX_OUTPUT ? { text: text.slice(0, MAX_OUTPUT), truncated: true } : { text, truncated: false };
 }
@@ -108,16 +109,14 @@ export class ComputerManager {
    * follows removes every container labelled with this owner, so a container the dead create may have started goes too.
    */
   private adoptOrphanedCreates(): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const rows = this.db.prepare("SELECT c.id, l.token FROM computers c JOIN computer_lifecycle l ON l.id = c.id WHERE c.owner = ? AND c.state = 'transition' AND l.target IS NULL").all(this.options.owner) as { id: string; token: string }[];
       for (const { id, token } of rows) {
         if (liveLifecycleTokens.has(token)) continue;
         this.db.prepare("UPDATE computer_lifecycle SET phase = 'failed' WHERE id = ? AND token = ?").run(id, token);
         this.db.prepare("UPDATE computers SET state = 'removing' WHERE id = ? AND owner = ? AND state = 'transition'").run(id, this.options.owner);
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /**
    * An owner cleanup whose process died (crash, restart) between reserving and issuing any `docker rm` leaves an
@@ -126,8 +125,7 @@ export class ComputerManager {
    * target no removal was ever issued, so the owner cleanup that follows can safely take them over.
    */
   private adoptOrphanedCleanup(): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const fence = this.db.prepare("SELECT token FROM computer_owner_cleanup WHERE owner = ? AND phase = 'active'").get(this.options.owner) as { token: string } | undefined;
       if (fence && !liveLifecycleTokens.has(fence.token)) {
         this.db.prepare("UPDATE computer_owner_cleanup SET phase = 'failed' WHERE owner = ? AND token = ?").run(this.options.owner, fence.token);
@@ -136,8 +134,7 @@ export class ComputerManager {
           if (!liveLifecycleTokens.has(token)) this.db.prepare("UPDATE computer_lifecycle SET phase = 'failed' WHERE id = ? AND token = ?").run(id, token);
         }
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Records the immutable container ID a removal is about to act on, so a later retry can inspect exactly that ID. */
   private recordTarget(id: string, token: string, target: string): void {
@@ -176,9 +173,8 @@ export class ComputerManager {
   private async resumeRemovals(ids: readonly string[]): Promise<Map<string, string>> {
     const found = ids.map(id => ({ id, reservation: this.db.prepare('SELECT token, target, phase FROM computer_lifecycle WHERE id = ?').get(id) as { token: string; target: string | null; phase: string } | undefined }));
     for (const { reservation } of found) if (!reservation || !(await this.removalSettled(reservation))) fail('computer_transition');
-    const tokens = new Map<string, string>();
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return immediate(this.db, () => {
+      const tokens = new Map<string, string>();
       for (const { id, reservation } of found) {
         const token = randomUUID();
         const swapped = this.db.prepare("UPDATE computer_lifecycle SET token = ?, phase = 'active' WHERE id = ? AND token = ? AND EXISTS (SELECT 1 FROM computers WHERE id = ? AND owner = ? AND state = 'removing')").run(token, id, reservation!.token, id, this.options.owner);
@@ -187,9 +183,8 @@ export class ComputerManager {
         this.hold(token);
         tokens.set(id, token);
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-    return tokens;
+      return tokens;
+    });
   }
   private save(row: Row, state: ComputerState, expires = row.expires): void { this.update.run(state, expires, row.id, this.options.owner); }
   /** Pauses (`paused`) or unpauses (`ready`) the container; a no-op when it is already on that side. */
@@ -198,23 +193,19 @@ export class ComputerManager {
     if (row.state === 'human' || row.state === 'graphical') fail('computer_human_control');
     if (row.state === 'transition' || row.state === 'removing') fail('computer_transition');
     if (row.state === want) return;
-    this.db.exec('BEGIN IMMEDIATE');
-    let token: string;
-    try {
-      token = this.reserveLifecycle(id);
+    const token = immediate(this.db, () => {
+      const reserved = this.reserveLifecycle(id);
       const changed = this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ?').run('transition', id, this.options.owner, row.state);
       if (Number(changed.changes) !== 1) fail('computer_transition');
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return reserved;
+    });
     const freeze = want === 'paused';
     if ((await this.docker([freeze ? 'pause' : 'unpause', row.container])).code !== 0) fail(freeze ? 'computer_pause_failed' : 'computer_resume_failed');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const committed = this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ? AND EXISTS (SELECT 1 FROM computer_lifecycle WHERE id = ? AND token = ?)').run(want, id, this.options.owner, 'transition', id, token);
       if (Number(committed.changes) !== 1) fail('computer_transition');
       this.releaseLifecycle(id, token);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Label owner and status of a container by name, or undefined when it does not exist. */
@@ -240,20 +231,18 @@ export class ComputerManager {
     if (!NAME.test(profileId) || !NAME.test(agentId)) fail('invalid_request');
     const hash = createHash('sha256').update(JSON.stringify([this.options.owner, profileId, agentId])).digest('hex').slice(0, 20);
     const row: Row = { id: `cmp_${hash}`, profile: profileId, agent: agentId, container: `optchat-computer-${hash}`, state: 'transition', expires: this.now() + this.options.ttlMs };
-    this.db.exec('BEGIN IMMEDIATE');
-    let token: string, existing: { state: ComputerState } | undefined;
-    try {
+    const { token, existing } = immediate(this.db, () => {
       if (this.db.prepare('SELECT token FROM computer_owner_cleanup WHERE owner = ?').get(this.options.owner)) fail('computer_cleanup_active');
-      token = this.reserveLifecycle(row.id);
-      existing = this.db.prepare('SELECT state FROM computers WHERE id = ? AND owner = ?').get(row.id, this.options.owner) as { state: ComputerState } | undefined;
+      const token = this.reserveLifecycle(row.id);
+      const existing = this.db.prepare('SELECT state FROM computers WHERE id = ? AND owner = ?').get(row.id, this.options.owner) as { state: ComputerState } | undefined;
       if (existing && existing.state !== 'ready') fail('computer_transition');
       if (existing) {
         this.db.prepare('UPDATE computers SET state = ?, expires = ? WHERE id = ? AND owner = ?').run('transition', row.expires, row.id, this.options.owner);
       } else {
         this.db.prepare('INSERT INTO computers (id, owner, profile, agent, container, state, expires) VALUES (?, ?, ?, ?, ?, ?, ?)').run(row.id, this.options.owner, row.profile, row.agent, row.container, row.state, row.expires);
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return { token, existing };
+    });
     try { await this.ensureContainer(row); }
     catch (error) {
 
@@ -261,26 +250,22 @@ export class ComputerManager {
       if (error instanceof Error && ['computer_image_missing', 'computer_conflict'].includes(error.message)) this.abandonCreate(row.id, token, !existing);
       throw error;
     }
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const completed = this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ? AND EXISTS (SELECT 1 FROM computer_lifecycle WHERE id = ? AND token = ?)').run('ready', row.id, this.options.owner, 'transition', row.id, token);
       if (Number(completed.changes) !== 1) fail('computer_transition');
       this.releaseLifecycle(row.id, token);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
     return this.view(this.row(row.id));
   }
 
   /** Undoes a create that provably started nothing: removes the row it inserted, or restores the one it found. */
   private abandonCreate(id: string, token: string, inserted: boolean): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const guard = 'EXISTS (SELECT 1 FROM computer_lifecycle WHERE id = ? AND token = ?)';
       if (inserted) this.db.prepare(`DELETE FROM computers WHERE id = ? AND owner = ? AND state = 'transition' AND ${guard}`).run(id, this.options.owner, id, token);
       else this.db.prepare(`UPDATE computers SET state = 'ready' WHERE id = ? AND owner = ? AND state = 'transition' AND ${guard}`).run(id, this.options.owner, id, token);
       this.releaseLifecycle(id, token);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Starts the row's container, or reuses and restarts one this owner already has under that name. */
@@ -306,17 +291,12 @@ export class ComputerManager {
 
   /** Trusted transports hold a lease until their container process has definitely exited. */
   beginOperation(id: string, destination?: string): { computer: Computer; finish: () => void } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return immediate(this.db, () => {
       const row = this.usable(id, destination);
       const token = randomUUID();
       this.db.prepare('INSERT INTO computer_operations (token, id) VALUES (?, ?)').run(token, id);
-      this.db.exec('COMMIT');
       return { computer: this.view(row), finish: () => { this.db.prepare('DELETE FROM computer_operations WHERE token = ?').run(token); } };
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   private usable(id: string, destination?: string): Row {
@@ -387,21 +367,16 @@ export class ComputerManager {
    */
   async takeover(id: string, authority: object): Promise<{ argv: string[] }> {
     this.authorize(authority);
-    this.db.exec('BEGIN IMMEDIATE');
-    let row: Row, token: string;
-    try {
-      row = this.row(id);
+    const { row, token } = immediate(this.db, () => {
+      const row = this.row(id);
       if (row.state === 'human' || row.state === 'graphical') fail('computer_human_control');
       if (row.state === 'transition' || row.state === 'removing') fail('computer_transition');
       const active = this.db.prepare('SELECT token FROM computer_operations WHERE id = ? LIMIT 1').get(id);
       if (active) fail('computer_operations_active');
-      token = this.reserveLifecycle(id);
+      const token = this.reserveLifecycle(id);
       this.save(row, 'human');
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+      return { row, token };
+    });
     if (row.state === 'paused' && (await this.docker(['unpause', row.container])).code !== 0) fail('computer_resume_failed');
     this.releaseLifecycle(id, token);
     return { argv: ['docker', 'exec', '--interactive', '--tty', '--user', '1000:1000', '--workdir', '/work', '--env', 'HISTFILE=/dev/null', row.container, 'sh'] };
@@ -422,26 +397,22 @@ export class ComputerManager {
   async beginGraphical(id: string, authority: object): Promise<{ generation: string; target: string }> {
     this.authorize(authority);
     const generation = randomUUID();
-    this.db.exec('BEGIN IMMEDIATE');
-    let row: Row;
-    try {
-      row = this.row(id);
-      if (row.state !== 'ready') fail('computer_not_ready');
+    const row = immediate(this.db, () => {
+      const current = this.row(id);
+      if (current.state !== 'ready') fail('computer_not_ready');
       if (this.db.prepare('SELECT token FROM computer_operations WHERE id = ? LIMIT 1').get(id)) fail('computer_operations_active');
-      this.db.prepare('INSERT INTO computer_graphical (id, generation, container, phase) VALUES (?, ?, ?, ?)').run(id, generation, row.container, 'uncertain');
-      this.save(row, 'graphical');
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.db.prepare('INSERT INTO computer_graphical (id, generation, container, phase) VALUES (?, ?, ?, ?)').run(id, generation, current.container, 'uncertain');
+      this.save(current, 'graphical');
+      return current;
+    });
     const inspected = await this.docker(['inspect', '--type', 'container', '--format', OWNER_ID_FORMAT, row.container]);
     const [target, owner] = inspected.stdout.trim().split('|');
     if (inspected.code !== 0 || inspected.uncertain || !/^[a-f0-9]{64}$/.test(target ?? '') || owner !== this.options.owner) {
 
-      this.db.exec('BEGIN IMMEDIATE');
-      try {
+      immediate(this.db, () => {
         this.db.prepare('DELETE FROM computer_graphical WHERE id = ? AND generation = ?').run(id, generation);
         this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ?').run('ready', id, this.options.owner, 'graphical');
-        this.db.exec('COMMIT');
-      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      });
       fail('computer_graphical_start_failed');
     }
     this.db.prepare('UPDATE computer_graphical SET phase = ?, target = ? WHERE id = ? AND generation = ?').run('settled', target!, id, generation);
@@ -462,28 +433,23 @@ export class ComputerManager {
   /** Stops the viewer and hands the same, still-running computer back to the agent. Safe to retry after a failure. */
   async endGraphical(id: string, generation: string, authority: object): Promise<void> {
     this.authorize(authority);
-    this.db.exec('BEGIN IMMEDIATE');
-    let entry: { generation: string; container: string; phase: string; target: string | null }, token: string;
-    try {
-      const found = this.db.prepare('SELECT generation, container, phase, target FROM computer_graphical WHERE id = ?').get(id) as typeof entry | undefined;
+    const { entry, token } = immediate(this.db, () => {
+      const found = this.db.prepare('SELECT generation, container, phase, target FROM computer_graphical WHERE id = ?').get(id) as { generation: string; container: string; phase: string; target: string | null } | undefined;
       if (!found || found.generation !== generation || this.row(id).state !== 'graphical') fail('computer_graphical_stale');
-      entry = found;
-      token = this.reserveLifecycle(id);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      const token = this.reserveLifecycle(id);
+      return { entry: found, token };
+    });
 
     if (entry.target && !(await this.stopViewer(entry.target))) {
       this.releaseLifecycle(id, token);
       fail('computer_graphical_cleanup_uncertain');
     }
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const removed = this.db.prepare('DELETE FROM computer_graphical WHERE id = ? AND generation = ? AND EXISTS (SELECT 1 FROM computer_lifecycle WHERE id = ? AND token = ?)').run(id, generation, id, token);
       if (Number(removed.changes) !== 1 || this.row(id).state !== 'graphical') fail('computer_graphical_stale');
       this.save(this.row(id), 'ready', this.now() + this.options.ttlMs);
       this.releaseLifecycle(id, token);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Read-only recovery inventory; an absent container never proves an uncertain Docker request has settled. */
@@ -521,33 +487,26 @@ export class ComputerManager {
    */
   async destroy(id: string): Promise<void> {
     const observed = this.row(id);
-    let row: Row, token: string;
-    if (observed.state === 'removing') {
-      row = observed;
-      token = (await this.resumeRemovals([id])).get(id)!;
-    } else {
-      this.db.exec('BEGIN IMMEDIATE');
-      try {
-        row = this.row(id);
-        if (row.state === 'graphical' || row.state === 'transition' || row.state === 'removing') fail('computer_transition');
-        token = this.reserveLifecycle(id);
-        const reserved = this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ?').run('removing', id, this.options.owner, row.state);
-        if (Number(reserved.changes) !== 1) fail('computer_transition');
-        this.db.exec('COMMIT');
-      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-    }
+    const { row, token } = observed.state === 'removing'
+      ? { row: observed, token: (await this.resumeRemovals([id])).get(id)! }
+      : immediate(this.db, () => {
+          const row = this.row(id);
+          if (row.state === 'graphical' || row.state === 'transition' || row.state === 'removing') fail('computer_transition');
+          const token = this.reserveLifecycle(id);
+          const reserved = this.db.prepare('UPDATE computers SET state = ? WHERE id = ? AND owner = ? AND state = ?').run('removing', id, this.options.owner, row.state);
+          if (Number(reserved.changes) !== 1) fail('computer_transition');
+          return { row, token };
+        });
     const result = await removeComputer(this.docker, this.options.owner, row.container, true, undefined, undefined, target => this.recordTarget(id, token, target));
     if (result === 'foreign' || result === 'failed') this.markFailed([{ id, token }]);
     if (result === 'foreign') fail('computer_conflict');
     if (result === 'failed') fail('computer_remove_failed');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const deleted = this.db.prepare('DELETE FROM computers WHERE id = ? AND owner = ? AND state = ? AND EXISTS (SELECT 1 FROM computer_lifecycle WHERE id = ? AND token = ?)').run(id, this.options.owner, 'removing', id, token);
       if (Number(deleted.changes) !== 1) fail('computer_transition');
       this.db.prepare('DELETE FROM computer_operations WHERE id = ?').run(id);
       this.releaseLifecycle(id, token);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Destroys expired computers. One held by a human is kept until handed back. */
@@ -572,28 +531,25 @@ export class ComputerManager {
       if (!earlier.length || targets.some(entry => !entry?.target)) fail('computer_cleanup_active');
     }
     const resumed = earlier.length ? await this.resumeRemovals(earlier.map(row => row.id)) : new Map<string, string>();
-    this.db.exec('BEGIN IMMEDIATE');
-    let containers: string[], ownerToken: string;
-    const reservations = new Map<string, { id: string; token: string }>();
-    try {
+    const { containers, ownerToken, reservations } = immediate(this.db, () => {
       const current = this.db.prepare('SELECT token FROM computer_owner_cleanup WHERE owner = ?').get(this.options.owner) as { token: string } | undefined;
       if (current?.token !== observedOwner?.token) fail('computer_cleanup_active');
       const rows = this.list();
       if (rows.some(row => row.state === 'graphical' || row.state === 'transition' || (row.state === 'removing' && !resumed.has(row.id)))) fail('computer_transition');
       if (current) { this.db.prepare('DELETE FROM computer_owner_cleanup WHERE owner = ? AND token = ?').run(this.options.owner, current.token); this.unhold(current.token); }
-      ownerToken = randomUUID();
+      const ownerToken = randomUUID();
       this.db.prepare('INSERT INTO computer_owner_cleanup (owner, token) VALUES (?, ?)').run(this.options.owner, ownerToken);
       this.hold(ownerToken);
+      const reservations = new Map<string, { id: string; token: string }>();
       for (const row of rows) reservations.set(row.container, { id: row.id, token: resumed.get(row.id) ?? this.reserveLifecycle(row.id) });
-      containers = rows.map(row => row.container);
+      const containers = rows.map(row => row.container);
       this.db.prepare("UPDATE computers SET state = 'removing' WHERE owner = ?").run(this.options.owner);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return { containers, ownerToken, reservations };
+    });
     const result = await cleanupComputers(this.docker, this.options.owner, containers, (name, target) => { const reservation = reservations.get(name); if (reservation) this.recordTarget(reservation.id, reservation.token, target); });
     if (!result || result.failures) this.markFailed([...reservations.values()], ownerToken);
     if (!result) fail('computer_cleanup_failed: listing');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       for (const name of result.cleared) {
         const reservation = reservations.get(name);
         if (!reservation) continue;
@@ -607,8 +563,7 @@ export class ComputerManager {
         if (Number(released.changes) !== 1) fail('computer_cleanup_active');
         this.unhold(ownerToken);
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
     if (result.failures) fail(`computer_cleanup_failed: ${result.failures} container(s) require retry or inspection`);
     return result.removed;
   }

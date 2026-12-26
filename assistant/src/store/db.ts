@@ -35,8 +35,7 @@ export class TaskStore {
     this.profileId = profileId;
     this.db = new DatabaseSync(path);
     try {
-      this.db.exec('BEGIN IMMEDIATE');
-      try {
+      this.transaction(() => {
         const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
         if (version > 1) throw new Error('Unsupported database version');
         if (version === 0) {
@@ -52,8 +51,7 @@ export class TaskStore {
         this.db.exec(TASK_CREATION_INDEX);
         this.db.exec(TASK_ACTIVE_INDEX);
         this.db.exec(TASK_OPEN_INDEX);
-        this.db.exec('COMMIT');
-      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      });
     } catch (error) { this.db.close(); throw error; }
   }
   matchesProfile(profileId: string): boolean { return this.profileId === profileId; }

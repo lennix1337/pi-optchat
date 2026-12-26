@@ -1,5 +1,5 @@
 import type { Briefing } from './compose.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /** The weekly review's configuration: opt-in, Sunday 18:00 unless the operator names another weekday or hour. */
 export type WeeklySchedule = { day: number; at: string };

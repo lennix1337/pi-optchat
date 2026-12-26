@@ -6,7 +6,7 @@ import { WorkerRuntime } from '../runtime/worker.ts';
 import type { TaskStore } from '../store/db.ts';
 import { prepareDatabase } from '../store/privacy.ts';
 import { createRoutines, type RoutineEvent, type RoutineManager } from './manager.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /** The only routine kind the service runs: each due slot becomes one queued task in a channel. */
 export const TASK_KIND = 'task';

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import { immediate } from '../store/transaction.ts';
 import { retainedResults, RETAINED_DATASET, RETAINED_DATASET_HASH } from './retained-evaluator.ts';
@@ -10,7 +11,6 @@ export type DisplayMeasurement = { datasetId: string; datasetHash: string; prove
 export type DisplayPreference = { text: string; revision: number; hash: string };
 
 const initial = 'dashboard';
-const fail = (message: string): never => { throw new Error(message); };
 function validText(value: unknown): value is string {
   return typeof value === 'string' && value.isWellFormed() && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
 }

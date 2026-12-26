@@ -26,7 +26,7 @@ const mutations = [
 ];
 try {
   mkdirSync(join(root, 'src', 'memory'), { recursive: true }); mkdirSync(join(root, 'src', 'store'), { recursive: true }); mkdirSync(join(root, 'test'), { recursive: true });
-  for (const file of ['hash.ts', 'memory/retained-evaluator.ts', 'store/transaction.ts']) copyFileSync(join('assistant', 'src', file), join(root, 'src', file));
+  for (const file of ['fail.ts', 'hash.ts', 'memory/retained-evaluator.ts', 'store/transaction.ts']) copyFileSync(join('assistant', 'src', file), join(root, 'src', file));
   copyFileSync('assistant/test/display-learning.test.ts', join(root, 'test/display-learning.test.ts'));
   copyFileSync('assistant/test/display-learning-guards.test.ts', join(root, 'test/display-learning-guards.test.ts'));
   for (const [name, before, after] of mutations) {

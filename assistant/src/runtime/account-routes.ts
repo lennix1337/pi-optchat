@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { strings as stringList } from '../contracts/validation.ts';
-import { asRecord } from '../../../src/record.ts';
+import { asRecord } from '../record.ts';
 
 /**
  * Picks the account the draft executor tries next, following pi-multi-account's own files under the
