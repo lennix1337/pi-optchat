@@ -174,6 +174,9 @@ function commandsOf(line: string): string[][] | string {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (quote === "'") { if (ch === "'") quote = ''; else word += ch; continue; }
+    // external: bash removes a backslash-newline outside single quotes before it reads the word.
+    if (ch === '\\' && line[i + 1] === '\n') { i++; continue; }
+    if (ch === '$' && line.startsWith('\\\n', i + 1)) return 'a line continuation after $';
     if (ch === '`' || ch === '$' && line[i + 1] === '(') return 'command substitution';
     if (quote === '"') { if (ch === '"') quote = ''; else word += ch === '\\' && i + 1 < line.length ? line[++i] : ch; continue; }
     if (ch === '$' && line[i + 1] === "'") return 'ANSI-C quoting';
