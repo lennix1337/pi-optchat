@@ -1112,7 +1112,7 @@ test('a refused channel post says the channel may belong to another bot, not onl
 test('slack_send to a channel the service refuses lands in the DM with the channel named, so the message is not lost', async () => {
   const f = fixture();
   try {
-    assert.deepEqual(await f.bridge.report('**Feito**: correção na main.', 'ghost'), { channel: null });
+    assert.equal((await f.bridge.report('**Feito**: correção na main.', 'ghost')).channel, null);
     const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(r => r.body as { text: string; channel?: string });
     assert.equal(sends.length, 1, 'only the DM is recorded');
     assert.equal(sends[0]!.channel, undefined);
@@ -1334,14 +1334,14 @@ test('slack_send without a channel goes to the channel of the work: its topic, e
   const f = fixture();
   try {
     f.bridge.runStarted();
-    assert.deepEqual(await f.bridge.report('Link da Alex: https://x', undefined, 'dentai-tunnel-alex'), { channel: 'dentai' });
+    assert.equal((await f.bridge.report('Link da Alex: https://x', undefined, 'dentai-tunnel-alex')).channel, 'dentai');
     f.bridge.toolStarted('bash', { command: 'cd C:/projetos/pi-optchat && git status' });
     f.bridge.toolStarted('edit', { path: 'C:/projetos/pi-optchat/src/a.ts' });
-    assert.deepEqual(await f.bridge.report('PR aberto'), { channel: 'harness' });
-    assert.deepEqual(await f.bridge.report('Preciso da sua decisão', 'dm'), { channel: null });
-    assert.deepEqual(await f.bridge.report('Em #dentai', 'dentai'), { channel: 'dentai' });
+    assert.equal((await f.bridge.report('PR aberto')).channel, 'harness');
+    assert.equal((await f.bridge.report('Preciso da sua decisão', 'dm')).channel, null);
+    assert.equal((await f.bridge.report('Em #dentai', 'dentai')).channel, 'dentai');
     f.bridge.runStarted();
-    assert.deepEqual(await f.bridge.report('Sem projeto'), { channel: null }, 'a new run forgets the repos of the last one');
+    assert.equal((await f.bridge.report('Sem projeto')).channel, null, 'a new run forgets the repos of the last one');
   } finally { f.close(); }
 });
 
@@ -1352,7 +1352,7 @@ test('slack_send without a channel during a run started by his DM answers in tha
     f.bridge.runStarted();
     f.bridge.sawUserMessage(f.sent[0]!.text);
     f.bridge.toolStarted('bash', { command: 'cd C:/projetos/dentai-mono && git status' });
-    assert.deepEqual(await f.bridge.report('Etapa 1 feita.'), { channel: null });
+    assert.equal((await f.bridge.report('Etapa 1 feita.')).channel, null);
   } finally { f.close(); }
 });
 
@@ -2658,6 +2658,151 @@ test('registerSlackBridge exposes deferred read-only tools slack_read and slack_
       { path: '/v1/slack/history', body: { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' } },
       { path: '/v1/slack/thread', body: { channel: 'C0PROJ', thread: '1793000001.000000', limit: 50 } },
     ]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('slack_send returns channelId, ts, thread, and timestamps (including split posts) in text and details', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-send-meta-'));
+  const registered = new Map<string, any>();
+  let call = 0;
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  const bridge = registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    request: async (_o, path) => {
+      if (path === '/v1/slack/send') {
+        call++;
+        if (call === 1) return { parts: 1, ts: '1793000001.000100', channel: 'C0DENTAI' };
+        return { parts: 2, ts: '1793000002.000200', channel: 'D0OWNER', timestamps: ['1793000002.000100', '1793000002.000200'] };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const sendTool = registered.get('slack_send');
+    const first = await sendTool.execute('1', { text: 'Deploy ok', channel: 'dentai' });
+    assert.match(first.content[0].text, /Sent to Slack #dentai \(channelId=C0DENTAI, ts=1793000001\.000100\)\./);
+    assert.deepEqual(first.details, {
+      channel: 'dentai',
+      channelId: 'C0DENTAI',
+      ts: '1793000001.000100',
+      thread: '1793000001.000100',
+      timestamps: ['1793000001.000100'],
+    });
+
+    const second = await sendTool.execute('2', { text: 'Long update', channel: 'dm' });
+    assert.match(second.content[0].text, /channelId=D0OWNER, ts=1793000002\.000200, timestamps=1793000002\.000100,1793000002\.000200/);
+    assert.deepEqual(second.details, {
+      channel: null,
+      channelId: 'D0OWNER',
+      ts: '1793000002.000200',
+      thread: '1793000002.000200',
+      timestamps: ['1793000002.000100', '1793000002.000200'],
+    });
+
+    const posted = await bridge.post('Direct post', 'dentai');
+    assert.equal(posted.channelId, 'D0OWNER');
+    assert.deepEqual(posted.timestamps, ['1793000002.000100', '1793000002.000200']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('slack_action supports all eight operations, translates missing_scope on pins, and enforces slack.actions policy gates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-action-tool-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  let failPinScope = false;
+  let policy: Record<string, boolean> | undefined;
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    actionsPolicy: () => policy,
+    request: async (_o, path, body) => {
+      requests.push({ path, body });
+      if (failPinScope && (path === '/v1/slack/pin' || path === '/v1/slack/unpin' || path === '/v1/slack/pins')) {
+        throw new HttpError(502, 'slack_missing_pin_scope');
+      }
+      if (path === '/v1/slack/reactions') {
+        return { reactions: [{ name: 'white_check_mark', count: 2, users: ['U0OWNER', 'U0BOT'] }] };
+      }
+      if (path === '/v1/slack/pins') {
+        return { pins: [{ ts: '1793000001.000100', channel: 'C0DENTAI', text: 'Release notes v1.2', user: 'U0BOT' }] };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const actionTool = registered.get('slack_action');
+    assert.equal(actionTool?.exposure, 'deferred');
+    assert.equal(actionTool?.defaultActive, false);
+
+    const edited = await actionTool.execute('1', { action: 'edit', channel: 'C0DENTAI', ts: '1793000001.000100', text: 'Updated' });
+    assert.match(edited.content[0].text, /Edited message 1793000001\.000100 in C0DENTAI/);
+    assert.deepEqual(edited.details, { ok: true, action: 'edit', channel: 'C0DENTAI', ts: '1793000001.000100' });
+
+    const deleted = await actionTool.execute('2', { action: 'delete', channel: 'C0DENTAI', ts: '1793000001.000100' });
+    assert.match(deleted.content[0].text, /Deleted message 1793000001\.000100 in C0DENTAI/);
+
+    const reacted = await actionTool.execute('3', { action: 'react', channel: 'C0DENTAI', ts: '1793000001.000100', emoji: ':White_Check_Mark:' });
+    assert.match(reacted.content[0].text, /Added :white_check_mark: reaction/);
+
+    const unreacted = await actionTool.execute('4', { action: 'unreact', channel: 'C0DENTAI', ts: '1793000001.000100', emoji: 'white_check_mark' });
+    assert.match(unreacted.content[0].text, /Removed :white_check_mark: reaction/);
+
+    const reactions = await actionTool.execute('5', { action: 'reactions', channel: 'C0DENTAI', ts: '1793000001.000100' });
+    assert.match(reactions.content[0].text, /:white_check_mark: \(2\): U0OWNER, U0BOT/);
+    assert.equal(reactions.details.reactions.length, 1);
+
+    const pinned = await actionTool.execute('6', { action: 'pin', channel: 'C0DENTAI', ts: '1793000001.000100' });
+    assert.match(pinned.content[0].text, /Pinned message 1793000001\.000100 in C0DENTAI/);
+
+    const unpinned = await actionTool.execute('7', { action: 'unpin', channel: 'C0DENTAI', ts: '1793000001.000100' });
+    assert.match(unpinned.content[0].text, /Unpinned message 1793000001\.000100 in C0DENTAI/);
+
+    const pins = await actionTool.execute('8', { action: 'list_pins', channel: 'C0DENTAI' });
+    assert.match(pins.content[0].text, /\[1793000001\.000100\] <@U0BOT>: Release notes v1\.2/);
+    assert.equal(pins.details.pins.length, 1);
+
+    assert.deepEqual(requests, [
+      { path: '/v1/slack/update', body: { channel: 'C0DENTAI', ts: '1793000001.000100', text: 'Updated' } },
+      { path: '/v1/slack/delete', body: { channel: 'C0DENTAI', ts: '1793000001.000100' } },
+      { path: '/v1/slack/react', body: { channel: 'C0DENTAI', ts: '1793000001.000100', name: 'white_check_mark', remove: false } },
+      { path: '/v1/slack/react', body: { channel: 'C0DENTAI', ts: '1793000001.000100', name: 'white_check_mark', remove: true } },
+      { path: '/v1/slack/reactions', body: { channel: 'C0DENTAI', ts: '1793000001.000100' } },
+      { path: '/v1/slack/pin', body: { channel: 'C0DENTAI', ts: '1793000001.000100' } },
+      { path: '/v1/slack/unpin', body: { channel: 'C0DENTAI', ts: '1793000001.000100' } },
+      { path: '/v1/slack/pins', body: { channel: 'C0DENTAI' } },
+    ]);
+
+    failPinScope = true;
+    for (const req of [
+      { action: 'pin', channel: 'C0DENTAI', ts: '1793000001.000100' },
+      { action: 'unpin', channel: 'C0DENTAI', ts: '1793000001.000100' },
+      { action: 'list_pins', channel: 'C0DENTAI' },
+    ]) {
+      await assert.rejects(actionTool.execute('9', req), /pins:read.*pins:write/);
+    }
+    await actionTool.execute('10', { action: 'edit', channel: 'C0DENTAI', ts: '1793000001.000100', text: 'Still works' });
+    failPinScope = false;
+
+    policy = { pins: false, delete: false };
+    await assert.rejects(actionTool.execute('11', { action: 'pin', channel: 'C0DENTAI', ts: '1793000001.000100' }), /disabled by configuration/);
+    await assert.rejects(actionTool.execute('12', { action: 'list_pins', channel: 'C0DENTAI' }), /disabled by configuration/);
+    await assert.rejects(actionTool.execute('13', { action: 'delete', channel: 'C0DENTAI', ts: '1793000001.000100' }), /disabled by configuration/);
+    await actionTool.execute('14', { action: 'edit', channel: 'C0DENTAI', ts: '1793000001.000100', text: 'Allowed edit' });
+
+    policy = { messages: false, edit: true };
+    await assert.rejects(actionTool.execute('15', { action: 'delete', channel: 'C0DENTAI', ts: '1793000001.000100' }), /disabled by configuration/);
+    await actionTool.execute('16', { action: 'edit', channel: 'C0DENTAI', ts: '1793000001.000100', text: 'Explicitly enabled' });
+
+    saveConfig(dir, { ...defaults, slack: { actions: { pins: false, delete: false } } });
+    assert.deepEqual(loadConfig(dir).slack?.actions, { pins: false, delete: false });
+    saveConfig(dir, { ...defaults, slack: { actions: { nope: false } as never } });
+    assert.throws(() => loadConfig(dir), /slack\.actions\.nope/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

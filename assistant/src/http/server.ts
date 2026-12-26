@@ -114,7 +114,14 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const destination = input.channel ?? 'dm', as = input.persona?.name ?? slack.poster.name;
     try {
       const sent = await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs, ...(as ? { as } : {}) }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}), ...(input.commands ? { commands: input.commands } : {}), ...(input.persona ? { persona: input.persona } : {}) }));
-      const owned = slack.bots && bot === undefined && input.channel ? slack.poster.channelId(input.channel) : undefined;
+      const targetChannel = input.channel ? (slack.poster.channelId?.(input.channel) ?? (Object.hasOwn(slack.channels ?? {}, input.channel) ? slack.channels![input.channel] : undefined)) : undefined;
+      if (targetChannel && typeof slack.relay.rememberThread === 'function') {
+        const roots = input.threadTs ? [input.threadTs] : [sent.ts, ...sent.timestamps ?? []];
+        for (const root of new Set(roots)) {
+          if (root) slack.relay.rememberThread(targetChannel, root);
+        }
+      }
+      const owned = slack.bots && bot === undefined && targetChannel ? targetChannel : undefined;
       if (owned && slack.bots?.owners.has(owned)) slack.relay.opened(owned, [...input.threadTs ? [input.threadTs] : [], sent.ts, ...sent.timestamps ?? []]);
       send(res, 200, sent);
     } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
@@ -153,10 +160,12 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, []);
     const body = await readBody(req);
     // external: Slack refuses edits to another sender's message.
-    shape(body, { channel: (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v), ts: (v: unknown) => typeof v === 'string' && threadTs(v), text: boundedText(4_000) });
-    if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
+    shape(body, { channel: channelId, ts: messageTs, text: boundedText(4_000) });
     const input = body as { channel: string; ts: string; text: string };
-    try { await slack.relay.record('update', { channel: input.channel, ts: input.ts, text: input.text }, () => slack.poster!.update(input.channel, input.ts, input.text)); send(res, 200, { ok: true }); }
+    if (bot !== undefined && slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+    if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
+    const scrubbed = scrubSecrets(input.text);
+    try { await slack.relay.record('update', { channel: input.channel, ts: input.ts, text: scrubbed }, () => slack.poster!.update(input.channel, input.ts, scrubbed)); send(res, 200, { ok: true }); }
     catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
     return;
   }
@@ -173,28 +182,51 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
       if (url.pathname === '/v1/slack/download') {
         if (typeof input.channel !== 'string') throw new BadRequest();
         if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
-      } else if (url.pathname === '/v1/slack/fetch' || url.pathname === '/v1/slack/thread' || url.pathname === '/v1/slack/history') {
+      } else if (BOT_OWNED_CHANNEL_ROUTES.has(url.pathname)) {
         if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
       }
     }
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
     try { send(res, 200, (await (extra.write ? slack.relay.record(extra.write, body, () => extra.run(slack.poster!, input, slack, bot)) : extra.run(slack.poster, input, slack, bot))) ?? { ok: true }); }
-    catch (error) { send(res, error instanceof Error && error.message === 'channel_not_visible' ? 403 : 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
+    catch (error) {
+      const code = error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed';
+      if (code === 'slack_missing_pin_scope') {
+        send(res, 502, { error: code, message: MISSING_PIN_SCOPE_MESSAGE });
+        return;
+      }
+      send(res, code === 'channel_not_visible' ? 403 : 502, { error: code });
+    }
     return;
   }
   send(res, 404, { error: 'Not found' });
 }
 
+const MISSING_PIN_SCOPE_MESSAGE = 'Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions.';
 const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
 const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
 const historyLimit = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 200;
 const slackBound = (v: unknown) => typeof v === 'string' && parseSlackTimestamp(v) !== undefined;
 const channelTypes = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 80 && v.split(',').every(t => ['public_channel', 'private_channel', 'im', 'mpim'].includes(t));
-const BOT_SLACK_ROUTES = new Set(['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/ephemeral', '/v1/slack/handoff', '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history', '/v1/slack/channels', '/v1/slack/download']);
+const BOT_SLACK_ROUTES = new Set([
+  '/v1/slack/inbox', '/v1/slack/send', '/v1/slack/ephemeral', '/v1/slack/handoff',
+  '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history', '/v1/slack/channels', '/v1/slack/download',
+  '/v1/slack/update', '/v1/slack/react', '/v1/slack/delete', '/v1/slack/reactions',
+  '/v1/slack/pin', '/v1/slack/unpin', '/v1/slack/pins',
+]);
+const BOT_OWNED_CHANNEL_ROUTES = new Set([
+  '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history',
+  '/v1/slack/react', '/v1/slack/delete', '/v1/slack/reactions',
+  '/v1/slack/pin', '/v1/slack/unpin', '/v1/slack/pins',
+]);
 
 const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge, bot?: string) => Promise<unknown> }> = {
   '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
+  '/v1/slack/delete': { shape: { channel: channelId, ts: messageTs }, write: 'delete', run: (p, b) => p.deleteMessage(b.channel, b.ts) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
+  '/v1/slack/reactions': { shape: { channel: channelId, ts: messageTs }, run: (p, b) => p.getReactions(b.channel, b.ts) },
+  '/v1/slack/pin': { shape: { channel: channelId, ts: messageTs }, write: 'pin', run: (p, b) => p.pin(b.channel, b.ts) },
+  '/v1/slack/unpin': { shape: { channel: channelId, ts: messageTs }, write: 'unpin', run: (p, b) => p.unpin(b.channel, b.ts) },
+  '/v1/slack/pins': { shape: { channel: channelId }, run: (p, b) => p.listPins(b.channel) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
   '/v1/slack/thread': {
     shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound }) }),

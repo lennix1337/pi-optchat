@@ -20,6 +20,8 @@ export function homeAction(actionId: unknown): HomeAction | undefined {
 export const HOME_CHOICE = 'optchat_home_choice';
 /** A button that only opens a link; Slack still reports the tap. */
 export const HOME_OPEN = 'optchat_home_open';
+/** A button that opens a modal to submit a free-text instruction from App Home. */
+export const HOME_INSTRUCTION = 'optchat_home_instruction';
 /** The Home's menus, each pick queued as the DM command that changes it (`modelo <provider/id>`, `thinking <level>`). */
 export const HOME_SETTINGS: Readonly<Record<string, 'modelo' | 'thinking'>> = { optchat_home_model: 'modelo', optchat_home_thinking: 'thinking' };
 export const SETTING_VALUE = /^[\w./:-]{1,80}$/;
@@ -100,6 +102,6 @@ export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image
     header('Jarvis'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
     context(body.status),
     ...!details.length ? [] : flat ? [header(DETAILS), ...details] : [{ type: 'container', title: plain(DETAILS), is_collapsible: true, default_collapsed: true, width: 'full', child_blocks: details }],
-    { type: 'actions', elements: [button('optchat_home_refresh', 'Atualizar'), ...body.working && !silentSince ? [STOP] : []] },
+    { type: 'actions', elements: [button('optchat_home_refresh', 'Atualizar'), ...!silentSince ? [button(HOME_INSTRUCTION, 'Nova instrução')] : [], ...body.working && !silentSince ? [STOP] : []] },
   ];
 }

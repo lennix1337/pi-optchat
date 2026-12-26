@@ -38,3 +38,45 @@ export const READ_MESSAGE_MAX_CHARS = 1_000;
 export const beforeQuotes = (text: string): string => text.split(/\n\n(?:Mensagem linkada |Em resposta (?:à|a uma) thread|Histórico da thread|Contexto da thread)/)[0]!;
 
 export const words = (text: string): number => text.match(/\S+/g)?.length ?? 0;
+
+/** All actions supported by the unified `slack_action` tool. */
+export const SLACK_ACTION_NAMES = ['edit', 'delete', 'react', 'unreact', 'reactions', 'pin', 'unpin', 'list_pins'] as const;
+export type SlackActionName = typeof SLACK_ACTION_NAMES[number];
+/** Action groups that can be toggled in `slack.actions` configuration (all enabled by default). */
+export const SLACK_ACTION_GROUPS = ['messages', 'reactions', 'pins'] as const;
+export type SlackActionGroup = typeof SLACK_ACTION_GROUPS[number];
+/** Optional per-group or per-action policy gates (all enabled by default when omitted). */
+export type SlackActionsPolicy = Partial<Record<SlackActionGroup | SlackActionName, boolean>>;
+
+const ACTION_GROUP: Record<SlackActionName, SlackActionGroup> = {
+  edit: 'messages',
+  delete: 'messages',
+  react: 'reactions',
+  unreact: 'reactions',
+  reactions: 'reactions',
+  pin: 'pins',
+  unpin: 'pins',
+  list_pins: 'pins',
+};
+const VALID_ACTION_POLICY_KEYS = new Set<string>([...SLACK_ACTION_GROUPS, ...SLACK_ACTION_NAMES]);
+
+/** Returns an error string if `value` is not a valid `slack.actions` policy object, or undefined if valid. */
+export function invalidSlackActionsPolicy(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'slack.actions must be an object mapping action or group names to booleans';
+  for (const [key, entry] of Object.entries(value)) {
+    if (!VALID_ACTION_POLICY_KEYS.has(key)) return `slack.actions.${key} is not a supported Slack action or group`;
+    if (typeof entry !== 'boolean') return `slack.actions.${key} must be a boolean`;
+  }
+  return undefined;
+}
+
+/** Whether `action` is enabled under `policy` (all actions are enabled by default; explicit action keys override group keys). */
+export function isSlackActionAllowed(action: SlackActionName, policy?: SlackActionsPolicy): boolean {
+  if (!policy) return true;
+  if (typeof policy[action] === 'boolean') return policy[action];
+  const group = ACTION_GROUP[action];
+  if (typeof policy[group] === 'boolean') return policy[group];
+  return true;
+}
+

@@ -4,6 +4,7 @@ import type { DraftSink, GoogleConnections, MessageDraft } from '../connectors/g
 import type { WriteContext } from '../connectors/mcp.ts';
 import { isReviewedDispatchRefusal, type Gateway } from '../policy/gateway.ts';
 import type { Outcome } from './inbound.ts';
+import { buildDraftDiscardModal, buildDraftEditModal, MODAL_INPUT_MAX } from './slack-modals.ts';
 import type { DraftAction, SlackPoster } from './slack-relay.ts';
 
 export type DraftReviewOptions = {
@@ -92,7 +93,7 @@ export class SlackDraftReviews {
     }
   }
 
-  tap(user: string, post: Post, id: string, action: DraftAction): Outcome {
+  tap(user: string, post: Post, id: string, action: DraftAction, triggerId?: string): Outcome {
     if (user !== this.options.poster.operator) return 'unauthorized_sender';
     const entry = this.entries.get(id);
     if (!entry || entry.post?.channel !== post.channel || entry.post.ts !== post.ts) return 'stale';
@@ -103,15 +104,68 @@ export class SlackDraftReviews {
       entry.state = 'sending';
       void this.send(id, entry, post);
     } else if (action === 'edit') {
-      entry.state = 'edit';
-      this.update(post, 'Rascunho em edição. Responda nesta thread com o novo corpo do e-mail para gerar outro cartão.', true);
+      if (triggerId && entry.draft && entry.draft.body.length <= MODAL_INPUT_MAX) {
+        const view = buildDraftEditModal({ channel: post.channel, ts: post.ts, id, body: entry.draft.body });
+        void this.options.poster.openModal(triggerId, view).catch(() => {
+          if (this.entries.get(id) !== entry || entry.state !== 'pending' || entry.write.expiresAt <= this.now()) return;
+          this.options.log('Draft edit modal could not be opened; falling back to thread reply.');
+          this.beginThreadEdit(entry, post);
+        });
+      } else {
+        this.beginThreadEdit(entry, post);
+      }
     } else {
-      entry.state = 'reason';
-      delete entry.draft;
-      this.revoke(entry.reviewId);
-      this.update(post, 'Rascunho descartado. Responda nesta thread com o motivo.');
+      if (triggerId) {
+        const view = buildDraftDiscardModal({ channel: post.channel, ts: post.ts, id });
+        void this.options.poster.openModal(triggerId, view).catch(() => {
+          if (this.entries.get(id) !== entry || entry.state !== 'pending' || entry.write.expiresAt <= this.now()) return;
+          this.options.log('Draft discard modal could not be opened; falling back to thread reply.');
+          this.beginThreadDiscard(entry, post);
+        });
+      } else {
+        this.beginThreadDiscard(entry, post);
+      }
     }
     return 'responded';
+  }
+
+  /** Applies an edited email body submitted from the draft edit modal, staging a replacement card. */
+  submitEdit(user: string, post: Post, id: string, body: string): Outcome {
+    if (user !== this.options.poster.operator) return 'unauthorized_sender';
+    const entry = this.entries.get(id);
+    if (!entry || entry.post?.channel !== post.channel || entry.post.ts !== post.ts) return 'stale';
+    if (entry.write.expiresAt <= this.now()) { this.expire(id); return 'stale'; }
+    if (entry.state !== 'pending' && entry.state !== 'edit') return 'stale';
+    if (!entry.draft || !body.trim() || !body.isWellFormed() || body.length > MODAL_INPUT_MAX) return 'ignored';
+    entry.state = 'edit';
+    return this.replace(entry, post, body);
+  }
+
+  /** Confirms a draft discard submitted from the discard modal, revoking the draft and recording feedback. */
+  submitDiscard(user: string, post: Post, id: string, reason: string): Outcome {
+    if (user !== this.options.poster.operator) return 'unauthorized_sender';
+    const entry = this.entries.get(id);
+    if (!entry || entry.post?.channel !== post.channel || entry.post.ts !== post.ts) return 'stale';
+    if (entry.write.expiresAt <= this.now()) { this.expire(id); return 'stale'; }
+    if (entry.state !== 'pending' && entry.state !== 'reason') return 'stale';
+    if (!reason.trim() || !reason.isWellFormed() || reason.length > 2_000) return 'ignored';
+    entry.state = 'reason';
+    delete entry.draft;
+    this.revoke(entry.reviewId);
+    this.recordFeedback(id, entry, post, reason.trim());
+    return 'responded';
+  }
+
+  private beginThreadEdit(entry: Entry, post: Post): void {
+    entry.state = 'edit';
+    this.update(post, 'Rascunho em edição. Responda nesta thread com o novo corpo do e-mail para gerar outro cartão.', true);
+  }
+
+  private beginThreadDiscard(entry: Entry, post: Post): void {
+    entry.state = 'reason';
+    delete entry.draft;
+    this.revoke(entry.reviewId);
+    this.update(post, 'Rascunho descartado. Responda nesta thread com o motivo.');
   }
 
   reply(user: string, post: Post, text: string): Outcome | undefined {

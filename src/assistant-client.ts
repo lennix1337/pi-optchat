@@ -53,8 +53,32 @@ function config(owner: Pick<AssistantOwner, 'dir'> & { name?: string }): Connect
 }
 
 export { config as assistantConfig, request as assistantRequest };
-export class HttpError extends Error { constructor(readonly status: number) { super('Assistant request failed.'); } }
+export class HttpError extends Error {
+  constructor(readonly status: number, readonly code?: string, readonly detail?: string) { super('Assistant request failed.'); }
+}
 class ResponseTooLarge extends Error {}
+async function readErrorPayload(response: Response): Promise<{ code?: string; detail?: string }> {
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  let size = 0;
+  const chunks: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 4096) { await reader.cancel().catch(() => {}); return {}; }
+      chunks.push(value);
+    }
+  } catch { return {}; }
+  finally { reader.releaseLock(); }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown; message?: unknown };
+    const code = typeof parsed?.error === 'string' && /^[a-z][\w.-]{0,80}$/.test(parsed.error) ? parsed.error : undefined;
+    const detail = typeof parsed?.message === 'string' && parsed.message.trim() ? safe(parsed.message.trim()).slice(0, 300) : undefined;
+    return { ...(code ? { code } : {}), ...(detail ? { detail } : {}) };
+  } catch { return {}; }
+}
 // external: A closed idle keep-alive socket can reset the next request before it returns bytes.
 const staleSocket = (error: unknown) => error instanceof TypeError && error.message === 'fetch failed'
   && ['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(String((error.cause as { code?: unknown } | undefined)?.code));
@@ -66,7 +90,10 @@ async function request(c: ReturnType<typeof config>, path: string, body?: unknow
   const began = Date.now(); let attempts = 1;
   const response = await send().catch(error => { if (body === undefined && staleSocket(error)) { attempts = 2; return send(); } throw error; })
     .catch(error => { if (error instanceof Error) Object.assign(error, { elapsedMs: Date.now() - began, attempts }); throw error; });
-  if (!response.ok) { await response.body?.cancel(); throw new HttpError(response.status); }
+  if (!response.ok) {
+    const { code, detail } = await readErrorPayload(response);
+    throw new HttpError(response.status, code, detail);
+  }
   if (!response.body) throw new Error('Invalid response');
   const reader = response.body.getReader(); let size = 0; const chunks: Uint8Array[] = [];
   try {

@@ -32,7 +32,7 @@ import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
-import { budgetNote, CHANNEL_HISTORY_DEFAULT, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type WordBudgets } from './slack-policy.ts';
+import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type WordBudgets } from './slack-policy.ts';
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
@@ -126,6 +126,17 @@ type Post = { request: ApprovalRequest; channel: string | null };
 const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISOR_NAME = 'Revisor';
 type SlackHistoryItem = { ts?: unknown; user?: unknown; author?: unknown; username?: unknown; text?: unknown; replyCount?: unknown; files?: SlackFile[] };
 type SlackChannelEntry = { id: string; name: string; isPrivate: boolean; isIm: boolean; isMember: boolean; topic?: string; purpose?: string };
+type SlackReactionEntry = { name: string; count: number; users: string[] };
+type SlackPinEntry = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
+/** Parameters accepted by `SlackBridge.slackAction` and the `slack_action` tool. */
+export type SlackActionParams = { action: SlackActionName; channel: string; ts?: string; text?: string; emoji?: string };
+/** Structured result returned by `SlackBridge.slackAction`. */
+export type SlackActionResult =
+  | { ok: true; action: 'edit' | 'delete' | 'pin' | 'unpin'; channel: string; ts: string }
+  | { ok: true; action: 'react' | 'unreact'; channel: string; ts: string; emoji: string }
+  | { ok: true; action: 'reactions'; channel: string; ts: string; reactions: SlackReactionEntry[] }
+  | { ok: true; action: 'list_pins'; channel: string; pins: SlackPinEntry[] };
+const PIN_SCOPE_ERROR = 'Slack pin action failed because the Slack app is missing the required pins:read and pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pins.';
 const author = ({ author: resolved, user, username }: { author?: unknown; user?: unknown; username?: unknown }) =>
   typeof resolved === 'string' && resolved.trim() ? resolved.trim()
     : typeof user === 'string' && user ? `<@${user}>`
@@ -356,6 +367,7 @@ export class SlackBridge {
     /** Hands his reply in a job's thread to the worker of that job; false when it cannot take it now. */
     toWorker?: (id: string, text: string) => Promise<boolean>;
     taskThreadAfterMs?: () => number | undefined;
+    actionsPolicy?: () => SlackActionsPolicy | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
     /** Reports the model has not seen yet: a shell that ended before a restart can wait there for quota. */
@@ -1765,20 +1777,28 @@ export class SlackBridge {
    * Posts under a topic: the first post of a `topic` opens a message in the channel, later ones reply in its thread,
    * so one subject (a PR, a long task) keeps its history together. Topics last two weeks.
    */
-  async post(text: string, channel: string | null, topic?: string, options: { broadcast?: true; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; thread: string }> {
+  async post(text: string, channel: string | null, topic?: string, options: { broadcast?: true; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; thread: string; channelId?: string; timestamps: string[] }> {
     const owner = this.owner();
     const sameChannel = this.answering?.channel === channel;
     const choices = options.choices ? { choices: options.choices } : {};
+    const format = (sent: { parts: number; ts: string; channel?: string; timestamps?: string[] }, thread: string) => ({
+      parts: sent.parts,
+      ts: sent.ts,
+      thread,
+      ...(sent.channel ? { channelId: sent.channel } : {}),
+      timestamps: Array.isArray(sent.timestamps) && sent.timestamps.length ? sent.timestamps : sent.ts ? [sent.ts] : [],
+    });
     if (!topic || !owner) {
       const thread = this.progressThread(channel);
       const broadcast = options.broadcast && (thread ? channel === null : sameChannel) ? true : undefined;
       const sent = await this.publish(text, thread, channel, broadcast ? { ...choices, broadcast } : choices);
-      return { ...sent, thread: thread ?? sent.ts };
+      return format(sent, thread ?? sent.ts);
     }
-    return this.inTopic(owner.dir, topic, channel, open => {
+    const sent = await this.inTopic(owner.dir, topic, channel, open => {
       const broadcast = (open || sameChannel) && options.broadcast;
       return this.publish(text, open, channel, broadcast ? { ...choices, broadcast } : choices);
     });
+    return format(sent, sent.thread);
   }
 
   /** Posts in the thread of a topic, or opens it. The file is read again once Slack answered: another topic may have opened meanwhile. */
@@ -1794,21 +1814,21 @@ export class SlackBridge {
    * touched), unless the run answers his DM; `dm` forces the DM. A reply in a thread also shows in the conversation,
    * so he sees every report without opening threads.
    */
-  async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null }> {
+  async report(text: string, channel?: string, topic?: string, files: readonly string[] = [], choices?: readonly string[]): Promise<{ channel: string | null; channelId?: string; ts: string; thread: string; timestamps: string[] }> {
     const named = channel ?? this.workChannel(topic), to = named === 'dm' ? null : named;
     const opts = { broadcast: true as const, ...(choices ? { choices } : {}) }, aside = this.aside?.channel === to ? this.aside : undefined;
     let posted = to;
-    let thread: string;
-    try { ({ thread } = await this.post(text, to, aside ? undefined : topic, opts)); }
+    let sent: { parts: number; ts: string; thread: string; channelId?: string; timestamps: string[] };
+    try { sent = await this.post(text, to, aside ? undefined : topic, opts); }
     catch (error) {
       if (to === null || !(error instanceof Error && error.message.startsWith('Unknown Slack channel'))) throw error;
       posted = null;
-      ({ thread } = await this.post(`*#${to}* (esse canal não está configurado, então veio para cá)\n${text}`, null, topic, opts));
+      sent = await this.post(`*#${to}* (esse canal não está configurado, então veio para cá)\n${text}`, null, topic, opts);
     }
     if (aside) { if (this.aside === aside) this.aside = undefined; }
     else if (this.answering && posted === this.answering.channel) { this.sentToOrigin = text; this.awaitPrs(this.answering, text); await this.settle(this.takeEnds(), true); }
-    for (const path of files) await this.attach(path, thread, posted);
-    return { channel: posted };
+    for (const path of files) await this.attach(path, sent.thread, posted);
+    return { channel: posted, ...(sent.channelId ? { channelId: sent.channelId } : {}), ts: sent.ts, thread: sent.thread, timestamps: sent.timestamps };
   }
 
   /** A generated file under the post that explains it, in the same thread. */
@@ -1913,6 +1933,83 @@ export class SlackBridge {
     }
   }
 
+  /** Executes a Slack message, reaction, or pin action via the assistant service, enforcing `slack.actions` policy gates. */
+  async slackAction(params: SlackActionParams): Promise<SlackActionResult> {
+    if (!isSlackActionAllowed(params.action, this.options.actionsPolicy?.())) {
+      throw new Error(`Slack action "${params.action}" is disabled by configuration (slack.actions).`);
+    }
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    const { action, channel } = params;
+    const isPinAction = action === 'pin' || action === 'unpin' || action === 'list_pins';
+    const requireTs = (): string => {
+      if (!params.ts || !/^\d{1,12}\.\d{1,8}$/.test(params.ts)) throw new Error(`Slack action "${action}" requires a valid message ts.`);
+      return params.ts;
+    };
+    const requireEmoji = (): string => {
+      const normalized = (params.emoji ?? '').trim().replace(/^:+|:+$/g, '').toLowerCase();
+      if (!/^[a-z0-9_+-]{1,40}$/.test(normalized)) throw new Error(`Slack action "${action}" requires a valid emoji name (e.g. white_check_mark).`);
+      return normalized;
+    };
+    try {
+      switch (action) {
+        case 'edit': {
+          const ts = requireTs();
+          if (!params.text || !params.text.trim()) throw new Error('Slack action "edit" requires non-empty text.');
+          await this.options.request(owner, '/v1/slack/update', { channel, ts, text: params.text });
+          return { ok: true, action, channel, ts };
+        }
+        case 'delete': {
+          const ts = requireTs();
+          await this.options.request(owner, '/v1/slack/delete', { channel, ts });
+          return { ok: true, action, channel, ts };
+        }
+        case 'react':
+        case 'unreact': {
+          const ts = requireTs();
+          const emoji = requireEmoji();
+          await this.options.request(owner, '/v1/slack/react', { channel, ts, name: emoji, remove: action === 'unreact' });
+          return { ok: true, action, channel, ts, emoji };
+        }
+        case 'reactions': {
+          const ts = requireTs();
+          const res = await this.options.request(owner, '/v1/slack/reactions', { channel, ts }) as { reactions?: SlackReactionEntry[] };
+          return { ok: true, action, channel, ts, reactions: Array.isArray(res?.reactions) ? res.reactions : [] };
+        }
+        case 'pin': {
+          const ts = requireTs();
+          await this.options.request(owner, '/v1/slack/pin', { channel, ts });
+          return { ok: true, action, channel, ts };
+        }
+        case 'unpin': {
+          const ts = requireTs();
+          await this.options.request(owner, '/v1/slack/unpin', { channel, ts });
+          return { ok: true, action, channel, ts };
+        }
+        case 'list_pins': {
+          const res = await this.options.request(owner, '/v1/slack/pins', { channel }) as { pins?: SlackPinEntry[] };
+          return { ok: true, action, channel, pins: Array.isArray(res?.pins) ? res.pins : [] };
+        }
+      }
+    } catch (error) {
+      if (error instanceof HttpError) {
+        if (isPinAction && (error.code === 'slack_missing_pin_scope' || error.code === 'slack_missing_scope')) {
+          throw new Error(PIN_SCOPE_ERROR);
+        }
+        if (error.status === 403) throw new Error('Access denied: this bot does not own the channel or the operator cannot see it.');
+        if (error.status === 404) throw new Error('The assistant service does not support this Slack action or has no Slack chat configured.');
+        if (error.status === 503) throw new Error('Slack bot token not configured.');
+        if (error.status === 400) throw new Error(`Invalid parameters for Slack action "${action}".`);
+        const reason = error.code ? `: ${error.code}` : '';
+        throw new Error(`Slack action "${action}" failed (HTTP ${error.status}${reason}).`);
+      }
+      if (isPinAction && error instanceof Error && /missing_scope|slack_missing_pin_scope/.test(error.message)) {
+        throw new Error(PIN_SCOPE_ERROR);
+      }
+      throw error;
+    }
+  }
+
   /** An answer the operator received in `channel` (a run's final answer, or a slack_send), for the scoreboard. */
   answered(channel: string | null): void { this.lastAnswerAt = this.options.now(); this.measure(dir => recordAnswer(dir, channel, this.options.now())); }
 
@@ -1925,7 +2022,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
@@ -1989,9 +2086,52 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
       topic: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: 'Short key of the task this post belongs to (e.g. denta-106, gx-issue-701). The first post with a topic opens it; later posts with the same topic reply in its thread.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {
-      const { channel } = await bridge.report(params.text, params.channel, params.topic, params.files, params.choices);
+      const { channel, channelId, ts, thread, timestamps } = await bridge.report(params.text, params.channel, params.topic, params.files, params.choices);
       bridge.answered(channel);
-      return { content: [{ type: 'text', text: `Sent to ${channel ? `Slack #${channel}` : "the operator's Slack DM"}.` }], details: undefined };
+      const meta = [channelId ? `channelId=${channelId}` : '', ts ? `ts=${ts}` : '', timestamps.length > 1 ? `timestamps=${timestamps.join(',')}` : ''].filter(Boolean);
+      const suffix = meta.length ? ` (${meta.join(', ')})` : '';
+      return {
+        content: [{ type: 'text', text: `Sent to ${channel ? `Slack #${channel}` : "the operator's Slack DM"}${suffix}.` }],
+        details: { channel, ...(channelId ? { channelId } : {}), ts, thread, timestamps },
+      };
+    },
+  });
+  pi.registerTool({
+    name: 'slack_action', label: 'Manage Slack messages, reactions, and pins', exposure: 'deferred', defaultActive: false,
+    description: 'Edit or delete a bot message, add/remove/list emoji reactions, or pin/unpin/list pinned messages in a Slack DM or configured channel. Pass action (edit, delete, react, unreact, reactions, pin, unpin, list_pins), channel (Slack channel ID such as C0123..., G0123..., or D0123... returned by slack_send or slack_channels), and ts (message timestamp, required for all actions except list_pins). Pass text for edit, and emoji (e.g. white_check_mark) for react/unreact.',
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal('edit'), Type.Literal('delete'),
+        Type.Literal('react'), Type.Literal('unreact'), Type.Literal('reactions'),
+        Type.Literal('pin'), Type.Literal('unpin'), Type.Literal('list_pins'),
+      ], { description: 'Slack action to perform.' }),
+      channel: Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
+      ts: Type.Optional(Type.String({ pattern: '^\\d{1,12}\\.\\d{1,8}$', description: 'Target Slack message timestamp (required for all actions except list_pins).' })),
+      text: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: 'Replacement message text (required for edit).' })),
+      emoji: Type.Optional(Type.String({ pattern: '^:?[a-zA-Z0-9_+-]{1,40}:?$', description: 'Emoji name (required for react and unreact).' })),
+    }, { additionalProperties: false }),
+    async execute(_id, params) {
+      const result = await bridge.slackAction(params);
+      let text: string;
+      switch (result.action) {
+        case 'edit': text = `Edited message ${result.ts} in ${result.channel}.`; break;
+        case 'delete': text = `Deleted message ${result.ts} in ${result.channel}.`; break;
+        case 'react': text = `Added :${result.emoji}: reaction to ${result.ts} in ${result.channel}.`; break;
+        case 'unreact': text = `Removed :${result.emoji}: reaction from ${result.ts} in ${result.channel}.`; break;
+        case 'reactions':
+          text = result.reactions.length
+            ? result.reactions.map(r => `- :${r.name}: (${r.count})${r.users.length ? `: ${r.users.join(', ')}` : ''}`).join('\n')
+            : `No reactions on ${result.ts} in ${result.channel}.`;
+          break;
+        case 'pin': text = `Pinned message ${result.ts} in ${result.channel}.`; break;
+        case 'unpin': text = `Unpinned message ${result.ts} in ${result.channel}.`; break;
+        case 'list_pins':
+          text = result.pins.length
+            ? result.pins.map(p => `- [${p.ts}] ${p.user ? `<@${p.user}>: ` : ''}${clipText(p.text || '(no text)', 200)}`).join('\n')
+            : `No pinned messages in ${result.channel}.`;
+          break;
+      }
+      return { content: [{ type: 'text', text }], details: result };
     },
   });
   pi.registerTool({

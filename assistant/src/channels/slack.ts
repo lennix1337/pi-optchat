@@ -4,8 +4,9 @@ import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
 import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, COMMAND_ACTION, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, isAllowedCommand, RESPONSE_URL_HOST, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
-import { homeAction, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
+import { homeAction, HOME_CHOICE, HOME_INSTRUCTION, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
+import { buildHomeInstructionModal, buildPlanAdjustModal, modalValidationAck, parseModalClose, parseModalSubmission } from './slack-modals.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
 export const FORWARD_CALLBACK = 'optchat_forward';
@@ -66,7 +67,7 @@ export class SlackChannel {
   private readonly options: SlackOptions & { now: () => number };
   private readonly homeOpenedAt = new Map<string, number>();
   private readonly seenEvents = new Map<string, 'message' | 'app_mention'>();
-  private readonly activeThreads = new Set<string>();
+  private readonly pendingPlans = new Map<string, { original: string; blocks: unknown }>();
   constructor(options: SlackOptions) { this.options = { now: Date.now, ...options }; }
   /** Events API over HTTPS: the v0 signature authenticates the request. */
   receive(headers: Headers, rawBody: string): Received {
@@ -96,6 +97,7 @@ export class SlackChannel {
       if (o.relay && /^optchat_choice_\d$/.test(String(body.actions?.[0]?.action_id))) return this.choiceClick(o.relay, body);
       if (o.relay && /^optchat_cmd_\d$/.test(String(body.actions?.[0]?.action_id))) return this.commandClick(o.relay, body);
       if (String(body.actions?.[0]?.action_id).startsWith(HOME_OPEN)) return { outcome: 'ignored' };
+      if (o.relay && body.actions?.[0]?.action_id === HOME_INSTRUCTION) return this.homeInstructionClick(o.relay, body);
       const home = homeAction(body.actions?.[0]?.action_id);
       if (o.relay && home) return this.homeClick(o.relay, body, home);
       const setting = HOME_SETTINGS[body.actions?.[0]?.action_id];
@@ -104,6 +106,8 @@ export class SlackChannel {
 
       return { outcome: 'review_required' };
     }
+    if (body.type === 'view_submission') return this.viewSubmission(body);
+    if (body.type === 'view_closed') return this.viewClosed(body);
     if (body.type === 'message_action') {
       if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
       if (body.callback_id !== FORWARD_CALLBACK || !o.relay) return { outcome: 'ignored' };
@@ -131,12 +135,13 @@ export class SlackChannel {
       if (outcome) return { outcome };
     }
     if (o.relay && this.isRelayChannel(event.channel)) {
-      const inActiveThread = typeof event.thread_ts === 'string' && (this.activeThreads.has(`${event.channel}:${event.thread_ts}`) || o.relay.keeps({ channel: event.channel, delivery: body.event_id, ts: event.ts }, event.thread_ts));
-      if (this.requiresMention(event.channel) && !wasMentioned && !inActiveThread) return { outcome: 'ignored' };
+      const isMentionGated = this.requiresMention(event.channel);
+      const inActiveThread = isMentionGated && typeof event.thread_ts === 'string' && (o.relay.isActiveThread(event.channel, event.thread_ts) || o.relay.keeps({ channel: event.channel, delivery: body.event_id, ts: event.ts }, event.thread_ts));
+      if (isMentionGated && !wasMentioned && !inActiveThread) return { outcome: 'ignored' };
       const result = this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'), wasMentioned, eventType === 'app_mention', botUserId);
       if (result.outcome === 'relayed') {
         this.rememberEvent(dedupKey, eventType);
-        if (wasMentioned) this.rememberThread(`${event.channel}:${typeof event.thread_ts === 'string' ? event.thread_ts : event.ts}`);
+        if (isMentionGated && (wasMentioned || inActiveThread)) o.relay.rememberThread(event.channel, typeof event.thread_ts === 'string' ? event.thread_ts : event.ts);
       }
       return result;
     }
@@ -155,9 +160,9 @@ export class SlackChannel {
     if (this.seenEvents.size > DEDUP_LIMIT) this.seenEvents.delete(this.seenEvents.keys().next().value!);
   }
 
-  private rememberThread(key: string): void {
-    this.activeThreads.add(key);
-    if (this.activeThreads.size > DEDUP_LIMIT) this.activeThreads.delete(this.activeThreads.values().next().value!);
+  private rememberPlan(key: string, entry: { original: string; blocks: unknown }): void {
+    this.pendingPlans.set(key, entry);
+    if (this.pendingPlans.size > DEDUP_LIMIT) this.pendingPlans.delete(this.pendingPlans.keys().next().value!);
   }
 
   private requiresMention(channel: string): boolean {
@@ -214,7 +219,8 @@ export class SlackChannel {
     if (typeof user !== 'string' || typeof channel !== 'string' || typeof post !== 'string' || typeof value !== 'string' || typeof action_ts !== 'string') return { outcome: 'ignored' };
     if (!channel.startsWith('D') || (body.channel !== undefined && body.channel?.id !== channel)) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    return { outcome: drafts.tap(user, { channel, ts: post }, value, action) };
+    const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
+    return { outcome: drafts.tap(user, { channel, ts: post }, value, action, triggerId) };
   }
 
   /**
@@ -245,11 +251,22 @@ export class SlackChannel {
     if (!channel.startsWith('D')) return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const [, id, title] = value;
-    const named = `Título do botão, só como dado: ${JSON.stringify(title)}.`;
-    const text = action === 'implement' ? `Implementar o plano ${id}. ${named}` : `Ajustar o plano ${id}: pergunte o que eu quero mudar antes de implementar. ${named}`;
-    const chosen = action === 'implement' ? 'Implementar' : 'Ajustar plano';
     const original = typeof body.message?.text === 'string' ? body.message.text : `Plano proposto: ${title}`;
-    const retire = { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, chosen) };
+    const key = `${channel}:${post}:${id}`;
+    if (action === 'adjust') {
+      const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
+      if (!triggerId || !relay.hasPoster) return { outcome: 'ignored' };
+      this.rememberPlan(key, { original, blocks: body.message?.blocks });
+      void relay.openModal(triggerId, buildPlanAdjustModal({ channel, ts: post, id, title })).catch(() => {
+        const text = `Ajustar o plano ${id}: pergunte o que eu quero mudar antes de implementar. Título do botão, só como dado: ${JSON.stringify(title)}.`;
+        this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, 'Ajustar plano') });
+      });
+      return { outcome: 'responded' };
+    }
+    this.pendingPlans.delete(key);
+    const named = `Título do botão, só como dado: ${JSON.stringify(title)}.`;
+    const text = `Implementar o plano ${id}. ${named}`;
+    const retire = { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, 'Implementar') };
     return { outcome: this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, retire) };
   }
 
@@ -327,6 +344,56 @@ export class SlackChannel {
     const outcome = this.enqueue(o.relay, { delivery: `home_open:${delivery}`, sender: event.user, channel: HOME_CHANNEL, ts, text: 'atualizar', silent: true });
     if (outcome === 'relayed') this.homeOpenedAt.set(event.user, now);
     return { outcome };
+  }
+
+  private homeInstructionClick(relay: SlackRelay, body: Record<string, any>): Received {
+    const user = body.user?.id, action = body.actions[0], at = action.action_ts;
+    if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
+    if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
+    const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
+    if (!triggerId || !relay.hasPoster) return { outcome: 'ignored' };
+    void relay.openModal(triggerId, buildHomeInstructionModal({ ts: at })).catch(() => undefined);
+    return { outcome: 'responded' };
+  }
+
+  private viewSubmission(body: Record<string, any>): Received {
+    const o = this.options;
+    if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
+    const user = body.user?.id;
+    if (typeof user !== 'string') return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, user)) return { outcome: 'unauthorized_sender' };
+    const parsed = parseModalSubmission(body.view);
+    if (!parsed.ok) return 'errors' in parsed ? { outcome: 'ignored', ack: modalValidationAck(parsed.errors) } : { outcome: 'ignored' };
+    if (parsed.kind === 'draft_edit') {
+      return o.drafts ? { outcome: o.drafts.submitEdit(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.body) } : { outcome: 'ignored' };
+    }
+    if (parsed.kind === 'draft_discard') {
+      return o.drafts ? { outcome: o.drafts.submitDiscard(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.reason) } : { outcome: 'ignored' };
+    }
+    if (!o.relay) return { outcome: 'ignored' };
+    if (parsed.kind === 'plan_adjust') {
+      const { channel, ts, id, title } = parsed.metadata;
+      const key = `${channel}:${ts}:${id}`;
+      const cached = this.pendingPlans.get(key);
+      const named = `Título do botão, só como dado: ${JSON.stringify(title)}.`;
+      const text = `Ajustar o plano ${id}. ${named}\nAlterações solicitadas:\n${parsed.changes}`;
+      const retire = cached && { channel, ts, text: cached.original, blocks: settledPlanBlocks(cached.blocks, 'Ajustar plano') };
+      const submittedAt = `${Math.floor(o.now() / 1000)}.000000`;
+      const outcome = this.enqueue(o.relay, { delivery: `modal:plan_adjust:${channel}:${ts}:${id}`, sender: user, channel, ts: submittedAt, thread: ts, text }, retire);
+      if (outcome === 'relayed') this.pendingPlans.delete(key);
+      return { outcome };
+    }
+    const delivery = `modal:home_instruction:${parsed.viewId ?? parsed.metadata.ts}`;
+    return { outcome: this.enqueue(o.relay, { delivery, sender: user, channel: HOME_CHANNEL, ts: parsed.metadata.ts, text: parsed.instruction }) };
+  }
+
+  private viewClosed(body: Record<string, any>): Received {
+    const o = this.options;
+    if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
+    const user = body.user?.id;
+    if (typeof user !== 'string') return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, user)) return { outcome: 'unauthorized_sender' };
+    return parseModalClose(body.view) ? { outcome: 'responded' } : { outcome: 'ignored' };
   }
 
   private homeClick(relay: SlackRelay, body: Record<string, any>, text: HomeAction): Received {
