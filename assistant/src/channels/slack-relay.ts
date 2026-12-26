@@ -417,6 +417,19 @@ export const APPROVAL_ACTIONS: Readonly<Record<string, ApprovalAnswer>> = { optc
 /** The answer buttons of a question post: `optchat_choice_<n>`, each carrying its own label as value. */
 export const CHOICE_ACTION = 'optchat_choice';
 export const CHOICE_MIN = 2, CHOICE_MAX = 5, CHOICE_LABEL_MAX = 75, SESSION_ALLOW_MAX = 150;
+/** The command buttons of a DM recovery post: `optchat_cmd_<n>`, each carrying an allowlisted raw command as value. */
+export const COMMAND_ACTION = 'optchat_cmd';
+export const COMMAND_MIN = 1, COMMAND_MAX = 5, COMMAND_LABEL_MAX = 75;
+const ALLOWED_COMMAND = /^(?:status|login [a-z0-9][a-z0-9_-]{0,63})$/;
+
+/** Strict allowlist for one-tap DM command buttons: safe recovery and status commands only. */
+export const isAllowedCommand = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= COMMAND_LABEL_MAX && ALLOWED_COMMAND.test(value);
+
+/** Validates a list of 1..5 unique allowlisted DM command button payloads. */
+export const validCommands = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.length >= COMMAND_MIN && value.length <= COMMAND_MAX
+  && value.every(isAllowedCommand) && new Set(value).size === value.length;
 /** The longest text of a plan card. */
 export const PLAN_MAX = 12_000;
 
@@ -468,6 +481,14 @@ export function choiceBlocks(text: string, choices: readonly string[]): unknown[
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
     { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plain(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
+  ];
+}
+
+/** A DM post with 1..5 one-tap allowlisted command buttons under it, the first highlighted as primary. */
+export function commandBlocks(text: string, commands: readonly string[]): unknown[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text } },
+    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plain(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
   ];
 }
 
@@ -575,11 +596,11 @@ export class SlackPoster {
    * `persona` is the name and icon of this post; what it leaves out stays the poster's own.
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
-  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; commands?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
     const identity = this.identity(options.persona);
     const destination = channel !== undefined ? this.destination(channel) : Object.keys(identity).length ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
-    const plan = options.approval || options.choices ? undefined : extractPlan(text);
+    const plan = options.approval || options.choices || options.commands ? undefined : extractPlan(text);
     if (plan && canCard(plan)) {
       const body = await this.call(POST_URL, { ...identity, channel: destination, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: channel === undefined }), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }) as { ts?: unknown; channel?: unknown };
       const ts = typeof body.ts === 'string' ? body.ts : '';
@@ -587,15 +608,18 @@ export class SlackPoster {
     }
     const chunks = parts(slackText(withoutPlanTags(text)));
     if (!chunks.length) throw new OutboxRefused('empty_message');
+    const commands = options.commands;
+    if (commands && (channel !== undefined || options.approval || options.choices || !validCommands(commands))) throw new OutboxRefused('invalid_commands');
     const choices = options.choices;
     if (choices && (options.approval || !validChoices(choices))) throw new OutboxRefused('invalid_choices');
     if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    if (commands && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha um comando:');
     const buttons = options.approval && chunks.length === 1 && chunks[0]!.length <= SECTION_MAX;
     let ts = '', posted: string | undefined;
     const timestamps: string[] = [];
     for (const [index, chunk] of chunks.entries()) {
       let body: { ts?: unknown; channel?: unknown };
-      try { body = await this.call(POST_URL, { ...identity, channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
+      try { body = await this.call(POST_URL, { ...identity, channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : commands && index === chunks.length - 1 ? { blocks: commandBlocks(chunk, commands) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
 
       catch (error) { throw index === 0 ? error : new Error('slack_partial_post'); }
       ts = typeof body.ts === 'string' ? body.ts : ts;

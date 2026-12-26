@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
-import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
+import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, COMMAND_ACTION, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, isAllowedCommand, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
 import { homeAction, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 
@@ -71,6 +71,7 @@ export class SlackChannel {
       const plan = PLAN_ACTIONS[body.actions?.[0]?.action_id];
       if (o.relay && plan) return this.planClick(o.relay, body, plan);
       if (o.relay && /^optchat_choice_\d$/.test(String(body.actions?.[0]?.action_id))) return this.choiceClick(o.relay, body);
+      if (o.relay && /^optchat_cmd_\d$/.test(String(body.actions?.[0]?.action_id))) return this.commandClick(o.relay, body);
       if (String(body.actions?.[0]?.action_id).startsWith(HOME_OPEN)) return { outcome: 'ignored' };
       const home = homeAction(body.actions?.[0]?.action_id);
       if (o.relay && home) return this.homeClick(o.relay, body, home);
@@ -193,6 +194,19 @@ export class SlackChannel {
       (relay.keeps(declined[0], thread ?? post) ? undefined : this.options.bots?.declineSecondAnswer(...declined)) ?? relay.declineSecondAnswer(...declined);
     }
     return { outcome };
+  }
+
+  private commandClick(relay: SlackRelay, body: Record<string, any>): Received {
+    const action = body.actions[0], user = body.user?.id, channel = body.channel?.id ?? body.container?.channel_id, post = body.container?.message_ts, at = action.action_ts, command = action.value;
+    if (typeof user !== 'string' || typeof channel !== 'string' || typeof post !== 'string' || typeof at !== 'string') return { outcome: 'ignored' };
+    if (!channel.startsWith('D') || (body.channel !== undefined && body.container?.channel_id !== undefined && body.channel?.id !== body.container?.channel_id)) return { outcome: 'ignored' };
+    if (!isAllowedCommand(command)) return { outcome: 'ignored' };
+    if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
+    const original = typeof body.message?.text === 'string' ? body.message.text : '';
+    const thread = typeof body.container?.thread_ts === 'string' ? body.container.thread_ts : undefined;
+    const retire = { channel, ts: post, text: `${original}\n→ Executado: *${command}*` };
+    const delivery = `${COMMAND_ACTION}:${channel}:${post}`;
+    return { outcome: this.enqueue(relay, { delivery, sender: user, channel, ts: at, ...(thread ? { thread } : {}), text: command }, retire) };
   }
 
   /**

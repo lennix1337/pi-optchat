@@ -615,7 +615,10 @@ export class SlackBridge {
             const replyText = activeModel
               ? `${loginStep.text.replace(/ Conta pronta para uso\.$/, '')} Cérebro ativo em *${activeModel}*.`
               : loginStep.text;
-            await this.send(replyText, null, null, loginStep.choices ? { choices: loginStep.choices } : {}).catch(error => {
+            await this.send(replyText, null, null, {
+              ...(loginStep.choices ? { choices: loginStep.choices } : {}),
+              ...(loginStep.commands ? { commands: loginStep.commands } : {}),
+            }).catch(error => {
               this.options.warn(`Slack login reply not sent: ${error instanceof Error ? error.message : String(error)}`);
             });
             this.answered(null);
@@ -820,16 +823,16 @@ export class SlackBridge {
       (at, lead) => { const m = Math.max(0, Math.round((now - at) / 60_000)); return `${lead} ${m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`}`; });
   }
 
-  private async runLoginCommand(arg: string): Promise<{ text: string; choices?: readonly string[] }> {
+  private async runLoginCommand(arg: string): Promise<{ text: string; commands?: readonly string[] }> {
     const login = this.options.remoteLogin!;
     const failover = this.options.failover() as { invalidatedByProvider?: Record<string, unknown> } | undefined;
     const invalidated = failover?.invalidatedByProvider && typeof failover.invalidatedByProvider === 'object'
       ? Object.keys(failover.invalidatedByProvider) : [];
     const resolved = login.resolveAccount(arg, this.options.models().map(m => m.provider), invalidated);
     if ('provider' in resolved) return login.start(resolved.provider, { reason: 'manual' });
-    const choices = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
+    const commands = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
       ? resolved.candidates.map(id => `login ${id}`) : undefined;
-    return { text: resolved.message, ...(choices ? { choices } : {}) };
+    return { text: resolved.message, ...(commands ? { commands } : {}) };
   }
 
   private resumeAfterLogin(prompt: ResumePrompt): void {
@@ -887,7 +890,7 @@ export class SlackBridge {
     if (login?.canRemoteLogin(provider)) {
       await this.send(
         `🔐 *${label}* (\`${provider}\`) perdeu o login e saiu da rotação. Toque abaixo ou mande *login ${provider}* para reconectar.`,
-        null, null, { choices: [`login ${provider}`, 'status'] },
+        null, null, { commands: [`login ${provider}`, 'status'] },
       ).catch(error => {
         this.options.warn(`Slack auth invalidation notice not sent: ${error instanceof Error ? error.message : String(error)}`);
       });
@@ -904,7 +907,10 @@ export class SlackBridge {
   private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>): Promise<void> {
     const result = await command.run(this.commandState(), arg);
     if (!result.confirm) {
-      await this.send(result.text, null, null, result.choices ? { choices: result.choices } : {});
+      await this.send(result.text, null, null, {
+        ...(result.choices ? { choices: result.choices } : {}),
+        ...(result.commands ? { commands: result.commands } : {}),
+      });
       this.answered(null);
       this.refreshHome();
       return;
@@ -1688,11 +1694,11 @@ export class SlackBridge {
   private planCard: { shape: string; ts: string; channel: string } | undefined;
 
   /** To the operator's DM, or with `channel` to that configured project channel. */
-  async send(text: string, threadTs: string | null = null, channel: string | null = null, options: { approval?: true; broadcast?: true; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+  async send(text: string, threadTs: string | null = null, channel: string | null = null, options: { approval?: true; broadcast?: true; sessionAllow?: string; choices?: readonly string[]; commands?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
     const owner = this.owner();
     if (!owner) throw new Error('No active profile.');
     try {
-      const plan = channel === null && !threadTs ? extractPlan(text) : undefined;
+      const plan = channel === null && !threadTs && !options.approval && !options.choices && !options.commands ? extractPlan(text) : undefined;
       const card = plan && this.planCard?.shape === planShape(plan.plan) ? this.planCard : undefined;
       if (card && plan && canCard(plan)) {
         const moved = await this.options.request(owner, '/v1/slack/plan', { channel: card.channel, ts: card.ts, text }).then(() => true, () => false);
@@ -1702,7 +1708,17 @@ export class SlackBridge {
         }
         this.planCard = undefined;
       }
-      const result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...options }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      let result: { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      try {
+        result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...options }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 400 && options.commands && channel === null) {
+          const { commands: _dropped, ...rest } = options;
+          result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...rest }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+        } else {
+          throw error;
+        }
+      }
       if (plan && canCard(plan) && result.ts && result.channel && /^D/.test(result.channel)) this.planCard = { shape: planShape(plan.plan), ts: result.ts, channel: result.channel };
       this.options.sent(channel, text);
       return result;

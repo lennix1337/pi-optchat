@@ -44,6 +44,7 @@ export interface LoginStepResult {
   provider?: string;
   resumePrompt?: ResumePrompt;
   choices?: readonly string[];
+  commands?: readonly string[];
 }
 
 export interface LoginCompletionEvent {

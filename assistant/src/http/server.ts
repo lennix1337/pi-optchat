@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
@@ -105,13 +105,14 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const body = await readBody(req);
 
     const known = (value: unknown) => typeof value === 'string' && (Object.hasOwn(slack.channels ?? {}, value) || slack.poster?.canSend(value) === true);
-    shape(body, { text: boundedText(40_000), threadTs, ...optionalFields(body, { channel: known, approval: (v: unknown) => typeof v === 'boolean', broadcast: (v: unknown) => typeof v === 'boolean', sessionAllow: boundedText(SESSION_ALLOW_MAX), choices: sendChoices, persona: validPersona }) });
+    shape(body, { text: boundedText(40_000), threadTs, ...optionalFields(body, { channel: known, approval: (v: unknown) => typeof v === 'boolean', broadcast: (v: unknown) => typeof v === 'boolean', sessionAllow: boundedText(SESSION_ALLOW_MAX), choices: sendChoices, commands: validCommands, persona: validPersona }) });
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
-    const input = body as { text: string; threadTs: string | null; channel?: string; approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: string[]; persona?: PosterIdentity };
+    const input = body as { text: string; threadTs: string | null; channel?: string; approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: string[]; commands?: string[]; persona?: PosterIdentity };
+    if (input.commands && (input.channel !== undefined || input.approval === true || input.choices !== undefined || bot !== undefined)) throw new BadRequest();
     if (bot !== undefined && (!input.channel || slack.bots?.owners.get(slack.poster.channelId(input.channel) ?? '') !== bot)) throw new BadRequest();
     const destination = input.channel ?? 'dm', as = input.persona?.name ?? slack.poster.name;
     try {
-      const sent = await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs, ...(as ? { as } : {}) }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}), ...(input.persona ? { persona: input.persona } : {}) }));
+      const sent = await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs, ...(as ? { as } : {}) }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}), ...(input.commands ? { commands: input.commands } : {}), ...(input.persona ? { persona: input.persona } : {}) }));
       const owned = slack.bots && bot === undefined && input.channel ? slack.poster.channelId(input.channel) : undefined;
       if (owned && slack.bots?.owners.has(owned)) slack.relay.opened(owned, [...input.threadTs ? [input.threadTs] : [], sent.ts, ...sent.timestamps ?? []]);
       send(res, 200, sent);
