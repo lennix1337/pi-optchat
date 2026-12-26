@@ -114,7 +114,14 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     const destination = input.channel ?? 'dm', as = input.persona?.name ?? slack.poster.name;
     try {
       const sent = await slack.relay.record('send', { destination, text: input.text, thread: input.threadTs, ...(as ? { as } : {}) }, () => slack.poster!.send(input.text, input.threadTs ?? undefined, input.channel, { approval: input.approval === true, ...(input.broadcast === true ? { broadcast: true } : {}), ...(input.sessionAllow ? { sessionAllow: input.sessionAllow } : {}), ...(input.choices ? { choices: input.choices } : {}), ...(input.commands ? { commands: input.commands } : {}), ...(input.persona ? { persona: input.persona } : {}) }));
-      const owned = slack.bots && bot === undefined && input.channel ? slack.poster.channelId(input.channel) : undefined;
+      const targetChannel = input.channel ? (slack.poster.channelId?.(input.channel) ?? (Object.hasOwn(slack.channels ?? {}, input.channel) ? slack.channels![input.channel] : undefined)) : undefined;
+      if (targetChannel && typeof slack.relay.rememberThread === 'function') {
+        const roots = input.threadTs ? [input.threadTs] : [sent.ts, ...sent.timestamps ?? []];
+        for (const root of new Set(roots)) {
+          if (root) slack.relay.rememberThread(targetChannel, root);
+        }
+      }
+      const owned = slack.bots && bot === undefined && targetChannel ? targetChannel : undefined;
       if (owned && slack.bots?.owners.has(owned)) slack.relay.opened(owned, [...input.threadTs ? [input.threadTs] : [], sent.ts, ...sent.timestamps ?? []]);
       send(res, 200, sent);
     } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }

@@ -785,3 +785,133 @@ test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and
     assert.ok(!JSON.stringify(outbox[0]!.payload).includes(secretToken), 'outbox log scrubs secrets');
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
+
+test('mention-gated active threads survive restart, refresh on unmentioned replies, enforce auth, and prune after 30 days', () => {
+  const f = channelFixture();
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.UTC(2026, 0, 1, 0, 0, 0);
+  const databasePath = join(f.dir, 'active-threads.sqlite');
+  const open = () => {
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0SHARED']),
+      mentionChannels: new Set(['C0SHARED']),
+      botUserId: 'U0BOT',
+      now: () => now,
+    });
+    return { relay, channel };
+  };
+  try {
+    f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+    const first = open();
+    try {
+      assert.equal(first.channel.accept(slackEnvelope('EvMent1', '<@U0BOT> thread ativa', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000010.000100' })).outcome, 'relayed');
+      assert.equal(first.channel.accept(slackEnvelope('EvMent2', '<@U0BOT> thread parada', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000020.000100' })).outcome, 'relayed');
+    } finally { first.relay.close(); }
+
+    now += 20 * day;
+    const second = open();
+    try {
+      assert.equal(second.channel.accept(slackEnvelope('EvReplyAfterRestart', 'continua sem mencao', { type: 'message', channel: 'C0SHARED', ts: '1793000010.000200', thread_ts: '1793000010.000100' })).outcome, 'relayed');
+      assert.equal(second.channel.accept(slackEnvelope('EvStrangerInThread', 'intruso', { type: 'message', channel: 'C0SHARED', user: 'U0STRANGER', ts: '1793000010.000300', thread_ts: '1793000010.000100' })).outcome, 'unauthorized_sender');
+      assert.equal(second.channel.accept(slackEnvelope('EvUnrelated', 'outra thread', { type: 'message', channel: 'C0SHARED', ts: '1793000099.000200', thread_ts: '1793000099.000100' })).outcome, 'ignored');
+      assert.equal(second.channel.accept(slackEnvelope('EvTopUnm', 'solto', { type: 'message', channel: 'C0SHARED', ts: '1793000099.000300' })).outcome, 'ignored');
+    } finally { second.relay.close(); }
+
+    now += 15 * day;
+    const third = open();
+    try {
+      assert.equal(third.channel.accept(slackEnvelope('EvRefreshedStillAlive', 'ainda ativa', { type: 'message', channel: 'C0SHARED', ts: '1793000010.000400', thread_ts: '1793000010.000100' })).outcome, 'relayed', 'refreshed thread survives past initial 30 days');
+      assert.equal(third.channel.accept(slackEnvelope('EvExpiredThread', 'tarde demais', { type: 'message', channel: 'C0SHARED', ts: '1793000020.000200', thread_ts: '1793000020.000100' })).outcome, 'ignored', 'inactive thread older than 30 days is pruned');
+      const db = new DatabaseSync(databasePath);
+      try {
+        const rows = db.prepare('SELECT channel, thread FROM slack_active_threads ORDER BY thread').all() as { channel: string; thread: string }[];
+        assert.deepEqual(rows.map(r => [r.channel, r.thread]), [['C0SHARED', '1793000010.000100']]);
+        const kept = db.prepare('SELECT COUNT(*) AS n FROM slack_kept').get() as { n: number };
+        assert.equal(kept.n, 0, 'mention-gated active threads never write into slack_kept');
+      } finally { db.close(); }
+    } finally { third.relay.close(); }
+  } finally { f.close(); }
+});
+
+test('upgrading a pre-existing database backfills recent slack_relay thread roots into slack_active_threads', () => {
+  const f = channelFixture();
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 2, 1, 0, 0, 0);
+  const databasePath = join(f.dir, 'upgrade-backfill.sqlite');
+  try {
+    f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+    const oldDb = new DatabaseSync(databasePath);
+    try {
+      oldDb.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, approval_action TEXT, slash INTEGER, response_url TEXT, UNIQUE(profile, channel, delivery));`);
+      const insert = oldDb.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, undo_ts, slash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      insert.run(PROFILE, 'EvRecentTop', 'U0OWNER', 'C0SHARED', '1793000100.000100', null, 'oi', new Date(now - 5 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvRecentReply', 'U0OWNER', 'G0PRIV', '1793000200.000200', '1793000200.000100', 'reply', new Date(now - 2 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvTooOld', 'U0OWNER', 'C0SHARED', '1793000300.000100', null, 'velho', new Date(now - 35 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvDm', 'U0OWNER', 'D0OWNER', '1793000400.000100', null, 'dm', new Date(now - day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvSlash', 'U0OWNER', 'C0SHARED', '1793000500.000100', null, 'status', new Date(now - day).toISOString(), null, 1);
+      insert.run(PROFILE, 'EvUndo', 'U0OWNER', 'C0SHARED', '1793000600.000100', null, '', new Date(now - day).toISOString(), '1793000600.000100', null);
+    } finally { oldDb.close(); }
+
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0SHARED', 'G0PRIV']),
+      mentionChannels: new Set(['C0SHARED', 'G0PRIV']),
+      botUserId: 'U0BOT',
+      now: () => now,
+    });
+    try {
+      assert.equal(channel.accept(slackEnvelope('EvAfterUp1', 'seguindo', { channel: 'C0SHARED', ts: '1793000100.000200', thread_ts: '1793000100.000100' })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUp2', 'seguindo priv', { channel: 'G0PRIV', ts: '1793000200.000300', thread_ts: '1793000200.000100' })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpOld', 'expirada', { channel: 'C0SHARED', ts: '1793000300.000200', thread_ts: '1793000300.000100' })).outcome, 'ignored');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpSlash', 'slash', { channel: 'C0SHARED', ts: '1793000500.000200', thread_ts: '1793000500.000100' })).outcome, 'ignored');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpUndo', 'undo', { channel: 'C0SHARED', ts: '1793000600.000200', thread_ts: '1793000600.000100' })).outcome, 'ignored');
+    } finally { relay.close(); }
+  } finally { f.close(); }
+});
+
+test('POST /v1/slack/send from main profile to its own mention-gated channel registers active thread roots across restarts', async () => {
+  const f = channelFixture();
+  const databasePath = join(f.dir, 'send-active.sqlite');
+  const channels = { shared: 'C0SHARED' };
+  const slack = fakeSlack();
+  const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', channels, fetch: slack.fetch });
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  const server = createAssistantServer({ store: f.store, token: TOKEN, profileId: PROFILE, slack: { relay, poster, channels } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  let postedTs = '';
+  try {
+    const res = await fetch(`${base}/v1/slack/send`, { method: 'POST', headers, body: JSON.stringify({ text: 'alerta no canal', channel: 'shared', threadTs: null }) });
+    assert.equal(res.status, 200);
+    postedTs = ((await res.json()) as { ts: string }).ts;
+    assert.ok(postedTs);
+  } finally {
+    await new Promise(done => server.close(done));
+    relay.close();
+  }
+
+  const reopened = new SlackRelay({ databasePath, profileId: PROFILE });
+  const channel = new SlackChannel({
+    store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: reopened,
+    relayChannels: new Set(['C0SHARED']),
+    mentionChannels: new Set(['C0SHARED']),
+    botUserId: 'U0BOT',
+  });
+  try {
+    assert.equal(channel.accept(slackEnvelope('EvReplyToBotPost', 'entendido', { channel: 'C0SHARED', ts: '1793000999.000100', thread_ts: postedTs })).outcome, 'relayed');
+    assert.deepEqual(reopened.after(0, 10).map(m => [m.channel, m.thread, m.text]), [['C0SHARED', postedTs, 'entendido']]);
+    const db = new DatabaseSync(databasePath);
+    try {
+      const kept = db.prepare('SELECT COUNT(*) AS n FROM slack_kept').get() as { n: number };
+      assert.equal(kept.n, 0, 'main profile posting to its own channel does not write slack_kept');
+    } finally { db.close(); }
+  } finally {
+    reopened.close();
+    f.close();
+  }
+});

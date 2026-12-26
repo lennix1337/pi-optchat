@@ -66,7 +66,6 @@ export class SlackChannel {
   private readonly options: SlackOptions & { now: () => number };
   private readonly homeOpenedAt = new Map<string, number>();
   private readonly seenEvents = new Map<string, 'message' | 'app_mention'>();
-  private readonly activeThreads = new Set<string>();
   constructor(options: SlackOptions) { this.options = { now: Date.now, ...options }; }
   /** Events API over HTTPS: the v0 signature authenticates the request. */
   receive(headers: Headers, rawBody: string): Received {
@@ -131,12 +130,13 @@ export class SlackChannel {
       if (outcome) return { outcome };
     }
     if (o.relay && this.isRelayChannel(event.channel)) {
-      const inActiveThread = typeof event.thread_ts === 'string' && (this.activeThreads.has(`${event.channel}:${event.thread_ts}`) || o.relay.keeps({ channel: event.channel, delivery: body.event_id, ts: event.ts }, event.thread_ts));
-      if (this.requiresMention(event.channel) && !wasMentioned && !inActiveThread) return { outcome: 'ignored' };
+      const isMentionGated = this.requiresMention(event.channel);
+      const inActiveThread = isMentionGated && typeof event.thread_ts === 'string' && (o.relay.isActiveThread(event.channel, event.thread_ts) || o.relay.keeps({ channel: event.channel, delivery: body.event_id, ts: event.ts }, event.thread_ts));
+      if (isMentionGated && !wasMentioned && !inActiveThread) return { outcome: 'ignored' };
       const result = this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'), wasMentioned, eventType === 'app_mention', botUserId);
       if (result.outcome === 'relayed') {
         this.rememberEvent(dedupKey, eventType);
-        if (wasMentioned) this.rememberThread(`${event.channel}:${typeof event.thread_ts === 'string' ? event.thread_ts : event.ts}`);
+        if (isMentionGated && (wasMentioned || inActiveThread)) o.relay.rememberThread(event.channel, typeof event.thread_ts === 'string' ? event.thread_ts : event.ts);
       }
       return result;
     }
@@ -153,11 +153,6 @@ export class SlackChannel {
   private rememberEvent(key: string, type: 'message' | 'app_mention'): void {
     this.seenEvents.set(key, type);
     if (this.seenEvents.size > DEDUP_LIMIT) this.seenEvents.delete(this.seenEvents.keys().next().value!);
-  }
-
-  private rememberThread(key: string): void {
-    this.activeThreads.add(key);
-    if (this.activeThreads.size > DEDUP_LIMIT) this.activeThreads.delete(this.activeThreads.values().next().value!);
   }
 
   private requiresMention(channel: string): boolean {
