@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { boundedText as bounded } from '../contracts/validation.ts';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 
 /**
@@ -24,7 +25,6 @@ export type MemoryOptions = { databasePath: string; profileId: string; operatorA
 
 const KINDS: readonly string[] = ['fact', 'summary', 'hypothesis'];
 const MAX_TEXT = 8192;
-const fail = (code: string): never => { throw new Error(code); };
 const boundedText = bounded(MAX_TEXT);
 
 function validOriginal(o: Original | undefined, ref: string): Original | undefined {

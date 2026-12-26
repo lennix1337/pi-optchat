@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { immediate } from '../store/transaction.ts';
 import type { EffectRequest } from '../policy/gateway.ts';
 
 /** Host-owned policy and adapter; dispatch must perform exactly one gateway dispatch. */
@@ -79,28 +80,27 @@ export class ToolEffects {
   }
   /** A crash at dispatch is uncertain, never automatically resent. */
   async resume(id: string, lease: { owner: string; token: number }): Promise<PendingToolEffect> {
-    this.db.exec('BEGIN IMMEDIATE');
-    let item: PendingToolEffect;
-    try {
-      item = this.get(id);
+    const claimed = immediate(this.db, (): { dispatch: true; item: PendingToolEffect; reviewId: string } | { dispatch: false; item: PendingToolEffect } => {
+      const item = this.get(id);
       const owner = this.db.prepare("SELECT owner, token FROM lease WHERE name = 'worker'").get() as { owner: string; token: number } | undefined;
       if (!lease.token || owner?.owner !== lease.owner || owner.token !== lease.token) throw new Error('lease_lost');
       const row = this.db.prepare('SELECT snapshot FROM tasks WHERE profile = ? AND id = ?').get(item.request.profileId, item.taskId) as { snapshot: string } | undefined;
       const task = row ? JSON.parse(row.snapshot) as { status?: unknown; revision?: unknown } : undefined;
       if (item.state !== 'waiting' || task?.status !== 'working' || task.revision !== item.revision || !this.current(item.taskId, item.revision) || this.port.status(item.request.operationId) !== 'absent') throw new Error('tool_stale');
-      if (!item.reviewId) { this.db.exec('COMMIT'); return item; }
+      if (!item.reviewId) return { dispatch: false, item };
 
       if (item.request.expiresAt <= Date.now() || !this.port.ready(item.request, item.reviewId) && this.port.open && !this.port.open(item.request, item.reviewId)) {
         this.db.prepare("UPDATE tool_effects SET state = 'cancelled' WHERE id = ? AND state = 'waiting'").run(id);
-        this.db.exec('COMMIT'); return this.get(id);
+        return { dispatch: false, item: this.get(id) };
       }
-      if (!this.port.ready(item.request, item.reviewId)) { this.db.exec('COMMIT'); return item; }
+      if (!this.port.ready(item.request, item.reviewId)) return { dispatch: false, item };
       const claim = this.db.prepare("UPDATE tool_effects SET state = 'dispatching' WHERE id = ? AND state = 'waiting'").run(id);
       if (claim.changes !== 1) throw new Error('tool_stale');
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return { dispatch: true, item, reviewId: item.reviewId };
+    });
+    if (!claimed.dispatch) return claimed.item;
     try {
-      const result = await this.port.dispatch(item.request, item.reviewId!);
+      const result = await this.port.dispatch(claimed.item.request, claimed.reviewId);
       const encoded = JSON.stringify(result ?? null);
       if (encoded.length > 65536) throw new Error('tool_result_too_large');
       this.db.prepare("UPDATE tool_effects SET state = 'done', result = ? WHERE id = ? AND state = 'dispatching'").run(encoded, id);

@@ -30,3 +30,21 @@ test('the budget note teaches the scannable contract and still comes off a messa
   assert.equal(policy.withoutBridgeNotes('oi\n\n(Responda em até 100 palavras, numa mensagem só.)'), 'oi', 'older notes still match');
   assert.equal(policy.withoutBridgeNotes('oi\n\n(Responda em até 60 palavras; o que passar disso vai para a thread.)'), 'oi');
 });
+
+test('inbound history limits and beforeQuotes strip hydrated thread context cleanly', () => {
+  assert.equal(policy.THREAD_HISTORY_LIMIT, 20);
+  assert.equal(policy.CHANNEL_HISTORY_DEFAULT, 50);
+  assert.equal(policy.READ_HISTORY_MAX, 200);
+  assert.ok(policy.THREAD_ROOT_MAX_CHARS > 0);
+  assert.ok(policy.THREAD_REPLY_MAX_CHARS > 0);
+  assert.ok(policy.THREAD_CONTEXT_MAX_CHARS >= policy.THREAD_ROOT_MAX_CHARS);
+  assert.ok(policy.READ_MESSAGE_MAX_CHARS > 0);
+  const enriched = [
+    '[Slack #dentai] aprova esse PR',
+    'Em resposta à thread que começa com (Alice); o assunto dele é este:\n> Deploy do serviço\nAnexos da mensagem inicial:\n- spec.pdf [application/pdf]: /tmp/spec.pdf\nMensagens recentes da thread (2):\n- Bob: já corrigi o bug\n- Alice: conferido',
+  ].join('\n\n');
+  assert.equal(policy.beforeQuotes(enriched), '[Slack #dentai] aprova esse PR');
+  assert.equal(policy.beforeQuotes('oi\n\nHistórico da thread:\n- Alice: oi'), 'oi');
+  assert.equal(policy.beforeQuotes('oi\n\nContexto da thread:\n- Alice: oi'), 'oi');
+});
+

@@ -28,6 +28,7 @@ import { atomicWrite } from './store.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
 import { inputTokenBudget, priceTierBudget } from './run-context.ts';
 import { registerShellTools, workingShells, type ShellJobs } from './shells.ts';
+import { record } from './record.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
@@ -79,6 +80,8 @@ const STOPPED: Record<StopCause, string> = {
 };
 const ASKS = /\?["'”»)\]*_]*(?:\s|$)/;
 const stoppedReport = (cause: StopCause, text = '') => `${STOPPED[cause]}${text ? `\n\n${LAST_WORDS}\n${text}` : ''}`;
+/** Maximum number of child sessions opened concurrently within a single batch. */
+export const BATCH_OPEN_CONCURRENCY = 4;
 export interface AgentTiming {
   phase: 'settle' | 'view' | 'open' | 'prompt' | 'first_activity' | 'tool' | 'finished' | 'delivered';
   atMs: number; runId?: string; durationMs?: number; promptChars?: number;
@@ -124,7 +127,7 @@ export const PARK_NOTE_MS = 2000;
 /** Asks a Codex request for the priority tier while `untilYear` (0: off) has not ended. */
 export function codexFastPayload(payload: unknown, api: string | undefined, untilYear: number, now: number): unknown {
   if (api !== 'openai-codex-responses' || new Date(now).getFullYear() > untilYear) return payload;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  if (!record(payload)) return payload;
   return { ...payload, service_tier: 'priority' };
 }
 
@@ -737,40 +740,67 @@ export class Children {
   }
   private async launchBatch({ tasks, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot, accept }: { slot?: Reservation; tasks: SpawnTask[]; cwd: string; depth: number; parentId?: string; connected: boolean;
     models: { selected: ModelChoice; model: Model<Api> }[]; signal?: AbortSignal; cancelled: () => boolean; ids?: string[]; accept?: () => void }) {
-    const launched: LiveRun[] = [];
+    const opened: (LiveRun | undefined)[] = Array.from({ length: tasks.length });
     let reserved = tasks.length;
     this.launching += reserved;
     slot?.release();
+    const checkActive = () => {
+      signal?.throwIfAborted();
+      if (cancelled()) throw new Error('Parent or profile is stopping.');
+    };
     try {
-      for (const [index, task] of tasks.entries()) {
+      checkActive();
+      const prepared = tasks.map((task, index) => {
         const { selected, model } = models[index];
-        signal?.throwIfAborted();
-        if (cancelled()) throw new Error('Parent or profile is stopping.');
+        checkActive();
         const id = ids?.[index] ?? randomUUID().slice(0, 8), directory = taskDirectory(cwd, task.cwd), project = this.specialistOf(task, cwd);
-        const openingAt = performance.now();
         const unattendedWake = !!(this.options.unattendedWake?.() || (parentId && this.history.records.get(parentId)?.unattendedWake));
         if (unattendedWake && task.model !== undefined && !planModel(`${selected.provider}/${selected.model}`) && !this.options.orderGrant?.({ action: 'paid', targets: ['subagent'] })) throw new Error('Unattended wake: a model outside the plan needs an operator grant.');
-        this.contextFor(id, this.starterContext(parentId), task.patrol === true, unattendedWake);
-        const session = await this.open({ id, directory, depth, parentId, connected, unattendedWake, provider: selected.provider, model, thinking: selected.thinking, project, kind: task.kind, contract: task.kind !== undefined, patrol: task.patrol, mcp: task.mcp,
-          sessionManager: SessionManager.create(directory, join(this.profileDirectory, 'runs')) });
-        this.timed('open', id, openingAt);
-        const info: RunInfo = { id, task: task.task, cwd: directory, model: `${selected.provider}/${selected.model}`, thinking: session.thinkingLevel,
-          parentSession: this.options.parentSession ?? '', parentId, depth, sessionFile: session.sessionFile, started: Date.now(), state: 'running', guidance: [], ...(connected ? { connected: true } : {}),
-          ...(unattendedWake ? { unattendedWake: true } : {}), ...contextOf(this.contexts.get(id)), ...(task.kind ? { kind: task.kind, project } : {}), ...(task.patrol ? { patrol: true } : {}), ...(task.mcp !== undefined ? { mcp: task.mcp } : {}) };
-        const live: LiveRun = { session, info, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
-        launched.push(live); this.save(info); this.running.set(id, live);
+        return { index, task, selected, model, id, directory, project, unattendedWake };
+      });
+      for (const item of prepared) this.contextFor(item.id, this.starterContext(parentId), item.task.patrol === true, item.unattendedWake);
+
+      let next = 0, failed = false, failure: unknown;
+      const fail = (error: unknown) => {
+        if (!failed) { failed = true; failure = error; }
+      };
+      const concurrency = Math.min(BATCH_OPEN_CONCURRENCY, prepared.length);
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (!failed && next < prepared.length) {
+          const item = prepared[next++];
+          try { checkActive(); } catch (error) { fail(error); break; }
+          const openingAt = performance.now();
+          try {
+            const session = await this.open({ id: item.id, directory: item.directory, depth, parentId, connected, unattendedWake: item.unattendedWake,
+              provider: item.selected.provider, model: item.model, thinking: item.selected.thinking, project: item.project,
+              kind: item.task.kind, contract: item.task.kind !== undefined, patrol: item.task.patrol, mcp: item.task.mcp,
+              sessionManager: SessionManager.create(item.directory, join(this.profileDirectory, 'runs')) });
+            this.timed('open', item.id, openingAt);
+            const info: RunInfo = { id: item.id, task: item.task.task, cwd: item.directory, model: `${item.selected.provider}/${item.selected.model}`, thinking: session.thinkingLevel,
+              parentSession: this.options.parentSession ?? '', parentId, depth, sessionFile: session.sessionFile, started: Date.now(), state: 'running', guidance: [], ...(connected ? { connected: true } : {}),
+              ...(item.unattendedWake ? { unattendedWake: true } : {}), ...contextOf(this.contexts.get(item.id)), ...(item.task.kind ? { kind: item.task.kind, project: item.project } : {}), ...(item.task.patrol ? { patrol: true } : {}), ...(item.task.mcp !== undefined ? { mcp: item.task.mcp } : {}) };
+            const live: LiveRun = { session, info, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
+            opened[item.index] = live;
+          } catch (error) { fail(error); break; }
+        }
+      }));
+      for (const live of opened) {
+        if (!live) continue;
+        live.info.started = Date.now();
+        this.running.set(live.info.id, live);
         this.launching--; reserved--;
-        session.subscribe(event => this.observe(live, event));
-        signal?.throwIfAborted();
-        if (cancelled()) throw new Error('Parent or profile is stopping.');
+        this.save(live.info);
+        if (!failed) live.session.subscribe(event => this.observe(live, event));
       }
+      if (failed) throw failure;
+      checkActive();
       if (accept) {
-        signal?.throwIfAborted();
-        if (cancelled()) throw new Error('Parent or profile is stopping.');
+        checkActive();
         accept();
       }
     } catch (error) {
-      for (const child of launched) {
+      for (const child of opened) {
+        if (!child) continue;
         await this.shutdown(child.session);
         this.dispose(child.session); this.running.delete(child.info.id);
         transition(child.info, 'failed'); child.info.ended = Date.now(); child.info.report = `Launch failed: ${String(error)}`;
@@ -780,7 +810,7 @@ export class Children {
       }
       throw error;
     } finally { this.launching -= reserved; }
-    return launched;
+    return opened as LiveRun[];
   }
   /** Builds a child session with the same prompt, tools and extensions whether it is new or resumed. */
   /** `project`: a contract worker's specialist, whose memory it keeps with specialist_memory. `contract`: the child has a worker kind. */

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { allRows } from '../store/rows.ts';
 import { parseArtifact, type Artifact } from '../contracts/artifacts.ts';
 import { boundedText, text } from '../contracts/validation.ts';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import { immediate } from '../store/transaction.ts';
 
@@ -30,7 +31,6 @@ const maxBytes = 16 * 1024 * 1024;
 const pageSize = 100;
 const field = boundedText(500);
 const fileNamePattern = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,119}$/u;
-const fail = (code: string): never => { throw new Error(code); };
 const folded = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
 function inside(root: string, path: string): boolean {
   const rel = relative(folded(root), folded(path));

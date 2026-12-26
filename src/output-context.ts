@@ -4,13 +4,14 @@ import { OutputStore } from './output-store.ts';
 import { previewOutput } from './output-preview.ts';
 import type { OutputQuery } from './output-query.ts';
 import { FULL_OUTPUT_PARAM } from './rtk.ts';
+import { record } from './record.ts';
 
 const SHELL_MIN_BYTES = 16_384, REPORT_MIN_BYTES = 8192;
 const REPORT_TOOLS = new Set(['mcp__google_analytics__run_report', 'mcp__google_analytics__run_realtime_report']);
 const ACTIONABLE = /error|fail|exception|warning|panic|fatal|status|exit.?code|truncat|limit reached/i;
 
 function reportValues(values: unknown): boolean {
-  return Array.isArray(values) && values.every(value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  return Array.isArray(values) && values.every(value => record(value)
     && Object.keys(value).length === 1 && typeof value.value === 'string');
 }
 
@@ -23,15 +24,14 @@ function safePreview(toolName: string, text: string): string | undefined {
   if (!REPORT_TOOLS.has(toolName) || ACTIONABLE.test(text)) return;
   try {
     const report: unknown = JSON.parse(text);
-    if (!report || typeof report !== 'object' || Array.isArray(report)) return;
-    const object = report as Record<string, unknown>;
-    if (!Array.isArray(object.rows) || !Array.isArray(object.dimensionHeaders) || !Array.isArray(object.metricHeaders)
-      || !Number.isInteger(object.rowCount) || object.rows.length <= 5) return;
-    if (!object.rows.every(row => row && typeof row === 'object' && !Array.isArray(row)
+    if (!record(report)) return;
+    if (!Array.isArray(report.rows) || !Array.isArray(report.dimensionHeaders) || !Array.isArray(report.metricHeaders)
+      || !Number.isInteger(report.rowCount) || report.rows.length <= 5) return;
+    if (!report.rows.every(row => record(row)
       && Object.keys(row).every(key => key === 'dimensionValues' || key === 'metricValues')
       && (row.dimensionValues === undefined || reportValues(row.dimensionValues))
       && reportValues(row.metricValues))) return;
-    return `[Report preview: ${object.rows.length - 5} of ${object.rows.length} returned rows omitted; other report fields retained.]\n${JSON.stringify({ ...object, rows: object.rows.slice(0, 5) })}`;
+    return `[Report preview: ${report.rows.length - 5} of ${report.rows.length} returned rows omitted; other report fields retained.]\n${JSON.stringify({ ...report, rows: report.rows.slice(0, 5) })}`;
   } catch { return; }
 }
 type ToolResult = Extract<AgentMessage, { role: 'toolResult' }>;

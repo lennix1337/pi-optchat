@@ -163,3 +163,133 @@ test('loopback API: react, fetch, home and download go through the poster; bad s
     assert.equal((await post('/v1/slack/download', { url: 'https://evil.example/a', name: 'a' })).status, 502);
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
+
+test('poster read methods: fetchThread, fetchHistory, listChannels and TTL-cached users.info resolution', async () => {
+  let clock = 1_000_000;
+  let userLookups = 0;
+  const slack = fakeSlack((url, body) => {
+    if (url.endsWith('users.info')) {
+      userLookups++;
+      if (body.user === 'U0ALICE') return { ok: true, user: { id: 'U0ALICE', profile: { display_name_normalized: 'Alice Silva' } } };
+      return { ok: false, error: 'user_not_found' };
+    }
+    if (url.endsWith('conversations.info')) {
+      // external: C0PUB is public, D0STRANGER is another person's DM with the bot, G0ALIEN is private without the operator.
+      if (body.channel === 'D0STRANGER') return { ok: true, channel: { is_im: true, user: 'U0BOB' } };
+      return { ok: true, channel: { is_channel: true, is_private: body.channel !== 'C0PUB' } };
+    }
+    if (url.endsWith('conversations.members')) return { ok: true, members: body.channel === 'G0PRIV' ? ['U0OWNER'] : ['U0BOB'] };
+    if (url.endsWith('conversations.replies')) {
+      return {
+        ok: true,
+        has_more: true,
+        messages: [
+          { ts: '1793000000.000100', user: 'U0ALICE', text: 'root post', files: [FILE] },
+          { ts: '1793000000.000200', user: 'U0BOB', user_profile: { display_name: 'Bob Inline' }, text: 'inline profile' },
+          { ts: '1793000000.000300', user: 'U0MISS', text: 'missing user fallback' },
+          { ts: '1793000000.000400', username: 'DeployBot', text: 'bot post' },
+        ],
+      };
+    }
+    if (url.endsWith('conversations.history')) {
+      return {
+        ok: true,
+        has_more: false,
+        messages: [
+          { ts: '1793000002.000000', user: 'U0ALICE', text: 'newer message' },
+          { ts: '1793000001.000000', user: 'U0ALICE', text: 'older message', reply_count: 3 },
+        ],
+      };
+    }
+    if (url.endsWith('conversations.list')) {
+      return {
+        ok: true,
+        channels: [
+          { id: 'C0PUB', name: 'general', is_private: false, is_im: false, is_member: true, topic: { value: 'Main room' } },
+          { id: 'G0PRIV', name: 'ops', is_private: true, is_im: false, is_member: true, purpose: { value: 'Ops only' } },
+          { id: 'D0OWNER', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+          { id: 'D0STRANGER', is_private: false, is_im: true, is_member: true, user: 'U0BOB' },
+          { id: 'G0ALIEN', name: 'alien', is_private: true, is_im: false, is_member: true },
+        ],
+      };
+    }
+    return { ok: true };
+  });
+  const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch, now: () => clock });
+  const thread = await poster.fetchThread('C0PUB', '1793000000.000100', { limit: 20, after: '2026-01-01T00:00:00Z', before: '1793000000.000500' });
+  assert.equal(thread.hasMore, true);
+  assert.deepEqual(thread.messages.map(m => [m.ts, m.author, m.text]), [
+    ['1793000000.000100', 'Alice Silva', 'root post'],
+    ['1793000000.000200', 'Bob Inline', 'inline profile'],
+    ['1793000000.000300', '<@U0MISS>', 'missing user fallback'],
+    ['1793000000.000400', 'DeployBot', 'bot post'],
+  ]);
+  assert.equal(thread.messages[0]!.files.length, 1);
+  assert.equal(userLookups, 2, 'U0ALICE and U0MISS looked up; U0BOB used user_profile');
+  const repliesCall = slack.calls.find(c => c.url.endsWith('conversations.replies'))!;
+  assert.equal(repliesCall.body.oldest, '1767225600.000000');
+  assert.equal(repliesCall.body.latest, '1793000000.000500');
+  assert.equal(repliesCall.body.inclusive, 'false');
+
+  const history = await poster.fetchHistory('C0PUB', { limit: 250 });
+  assert.deepEqual(history.messages.map(m => [m.ts, m.author, m.text, m.replyCount]), [
+    ['1793000001.000000', 'Alice Silva', 'older message', 3],
+    ['1793000002.000000', 'Alice Silva', 'newer message', undefined],
+  ]);
+  assert.equal(userLookups, 2, 'U0ALICE came from in-memory TTL cache');
+  assert.equal(slack.calls.find(c => c.url.endsWith('conversations.history'))!.body.limit, '200');
+
+  clock += 16 * 60_000;
+  await poster.fetchHistory('C0PUB', { limit: 5 });
+  assert.equal(userLookups, 3, 'expired cache entry refreshes via users.info');
+
+  await assert.rejects(poster.fetchHistory('C0PUB', { after: '1793000002.000000', before: '1793000001.000000' }), /invalid_time_range/);
+
+  for (const hidden of ['D0STRANGER', 'G0ALIEN']) {
+    await assert.rejects(poster.fetchHistory(hidden), /channel_not_visible/);
+    await assert.rejects(poster.fetchThread(hidden, '1793000000.000100'), /channel_not_visible/);
+  }
+
+  const all = await poster.listChannels();
+  assert.deepEqual(all.channels.map(c => [c.id, c.name, c.isPrivate, c.isIm]), [
+    ['C0PUB', 'general', false, false],
+    ['G0PRIV', 'ops', true, false],
+    ['D0OWNER', 'D0OWNER', false, true],
+  ]);
+  const scoped = await poster.listChannels({ onlyIds: new Set(['G0PRIV']) });
+  assert.deepEqual(scoped.channels.map(c => c.id), ['G0PRIV']);
+});
+
+test('loopback API: /v1/slack/thread, /v1/slack/history and /v1/slack/channels validate parameters and return results', async () => {
+  const { createAssistantServer } = await import('../src/http/server.ts');
+  const r = fixture();
+  const slack = fakeSlack(url => {
+    if (url.endsWith('users.info')) return { ok: true, user: { id: 'U0ALICE', profile: { display_name: 'Alice' } } };
+    if (url.endsWith('conversations.info')) return { ok: true, channel: { is_channel: true, is_private: false } };
+    if (url.endsWith('conversations.replies')) return { ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', text: 'root' }] };
+    if (url.endsWith('conversations.history')) return { ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', text: 'msg' }] };
+    if (url.endsWith('conversations.list')) return { ok: true, channels: [{ id: 'C0PUB', name: 'general', is_private: false, is_im: false, is_member: true }] };
+    return { ok: true };
+  });
+  const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch });
+  const server = createAssistantServer({ store: r.f.store, token: 'tok', profileId: PROFILE, slack: { relay: r.relay, poster, filesDir: r.f.dir } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const threadRes = await post('/v1/slack/thread', { channel: 'C0PUB', thread: '1793000000.000100', limit: 20 });
+    assert.equal(threadRes.status, 200);
+    assert.equal((await threadRes.json()).messages[0].author, 'Alice');
+    assert.equal((await post('/v1/slack/thread', { channel: 'C0PUB', thread: '1793000000.000100', limit: 201 })).status, 400);
+    assert.equal((await post('/v1/slack/history', { channel: 'C0PUB', after: '1793000002.000000', before: '1793000001.000000' })).status, 400);
+    assert.equal((await post('/v1/slack/history', { channel: 'C0PUB', before: 'not-a-timestamp' })).status, 400);
+    const histRes = await post('/v1/slack/history', { channel: 'C0PUB', limit: 50, after: '2026-01-01T00:00:00Z' });
+    assert.equal(histRes.status, 200);
+    assert.equal((await histRes.json()).messages[0].text, 'msg');
+    const chanRes = await post('/v1/slack/channels', { limit: 10, types: 'public_channel,private_channel' });
+    assert.equal(chanRes.status, 200);
+    assert.deepEqual((await chanRes.json()).channels.map((c: any) => c.id), ['C0PUB']);
+    assert.equal((await post('/v1/slack/channels', { types: 'invalid_type' })).status, 400);
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+

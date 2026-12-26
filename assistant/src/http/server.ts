@@ -1,4 +1,5 @@
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { COMMITMENT_ID, SCREEN_ACTIONS, screenLine, type ScreenTap } from '../../../src/pending-screen.ts';
 import { profileId as validProfileId } from '../../../src/bot-config.ts';
 import type { SlackBots } from '../channels/slack-bots.ts';
@@ -6,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, parseSlackTimestamp, PLAN_MAX, RESPONSE_URL_HOST, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
@@ -119,6 +120,35 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
     return;
   }
+  if (req.method === 'POST' && url.pathname === '/v1/slack/ephemeral') {
+    query(url, []);
+    const body = await readBody(req);
+    shape(body, {
+      text: boundedText(40_000),
+      ...optionalFields(body, {
+        channel: channelId,
+        user: (v: unknown) => typeof v === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(v),
+        responseUrl: (v: unknown) => typeof v === 'string' && v.length <= 2000 && RESPONSE_URL_HOST.test(v),
+        choices: sendChoices,
+      }),
+    });
+    if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
+    const input = body as { text: string; channel?: string; user?: string; responseUrl?: string; choices?: string[] };
+    if (!input.responseUrl && !input.channel) throw new BadRequest();
+    if (bot !== undefined && (!input.channel || slack.bots?.owners.get(input.channel) !== bot)) throw new BadRequest();
+    const scrubbed = scrubSecrets(input.text);
+    const destination = input.channel ?? 'response_url';
+    try {
+      const sent = await slack.relay.record('ephemeral', { destination, text: scrubbed }, () => slack.poster!.sendEphemeral(scrubbed, {
+        ...(input.channel ? { channel: input.channel } : {}),
+        ...(input.user ? { user: input.user } : {}),
+        ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
+        ...(input.choices ? { choices: input.choices } : {}),
+      }));
+      send(res, 200, sent);
+    } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
+    return;
+  }
   if (req.method === 'POST' && url.pathname === '/v1/slack/update') {
     query(url, []);
     const body = await readBody(req);
@@ -135,9 +165,21 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     query(url, []);
     const body = await readBody(req);
     shape(body, typeof extra.shape === 'function' ? extra.shape(body) : extra.shape);
+    const input = body as Record<string, any>;
+    if ((url.pathname === '/v1/slack/thread' || url.pathname === '/v1/slack/history') && typeof input.before === 'string' && typeof input.after === 'string') {
+      if (Number(parseSlackTimestamp(input.after)) > Number(parseSlackTimestamp(input.before))) throw new BadRequest();
+    }
+    if (bot !== undefined) {
+      if (url.pathname === '/v1/slack/download') {
+        if (typeof input.channel !== 'string') throw new BadRequest();
+        if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+      } else if (url.pathname === '/v1/slack/fetch' || url.pathname === '/v1/slack/thread' || url.pathname === '/v1/slack/history') {
+        if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+      }
+    }
     if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
-    try { send(res, 200, (await (extra.write ? slack.relay.record(extra.write, body, () => extra.run(slack.poster!, body as Record<string, any>, slack)) : extra.run(slack.poster, body as Record<string, any>, slack))) ?? { ok: true }); }
-    catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
+    try { send(res, 200, (await (extra.write ? slack.relay.record(extra.write, body, () => extra.run(slack.poster!, input, slack, bot)) : extra.run(slack.poster, input, slack, bot))) ?? { ok: true }); }
+    catch (error) { send(res, error instanceof Error && error.message === 'channel_not_visible' ? 403 : 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
     return;
   }
   send(res, 404, { error: 'Not found' });
@@ -145,15 +187,34 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 
 const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
 const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
+const historyLimit = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 200;
+const slackBound = (v: unknown) => typeof v === 'string' && parseSlackTimestamp(v) !== undefined;
+const channelTypes = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 80 && v.split(',').every(t => ['public_channel', 'private_channel', 'im', 'mpim'].includes(t));
+const BOT_SLACK_ROUTES = new Set(['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/ephemeral', '/v1/slack/handoff', '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history', '/v1/slack/channels', '/v1/slack/download']);
 
-const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge) => Promise<unknown> }> = {
+const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge, bot?: string) => Promise<unknown> }> = {
   '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
+  '/v1/slack/thread': {
+    shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound }) }),
+    run: (p, b) => p.fetchThread(b.channel, b.thread, { ...(b.limit !== undefined ? { limit: b.limit } : {}), ...(b.before !== undefined ? { before: b.before } : {}), ...(b.after !== undefined ? { after: b.after } : {}) }),
+  },
+  '/v1/slack/history': {
+    shape: body => ({ channel: channelId, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound }) }),
+    run: (p, b) => p.fetchHistory(b.channel, { ...(b.limit !== undefined ? { limit: b.limit } : {}), ...(b.before !== undefined ? { before: b.before } : {}), ...(b.after !== undefined ? { after: b.after } : {}) }),
+  },
+  '/v1/slack/channels': {
+    shape: body => ({ ...optionalFields(body, { limit: historyLimit, types: channelTypes }) }),
+    run: (p, b, slack, bot) => {
+      const onlyIds = bot !== undefined ? new Set([...(slack.bots?.owners ?? [])].filter(([, owner]) => owner === bot).map(([id]) => id)) : undefined;
+      return p.listChannels({ ...(b.limit !== undefined ? { limit: b.limit } : {}), ...(b.types !== undefined ? { types: b.types } : {}), ...(onlyIds ? { onlyIds } : {}) });
+    },
+  },
   '/v1/slack/home': { shape: homeShape, run: (p, b) => p.publishHome(b as HomeBody) },
   '/v1/slack/upload': { shape: body => ({ path: boundedText(500), ...optionalFields(body, { channel: (v: unknown) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(v), threadTs: messageTs }) }), write: 'upload', run: (p, b) => p.upload(b.path, { ...(b.channel ? { channel: b.channel } : {}), ...(b.threadTs ? { threadTs: b.threadTs } : {}) }) },
   '/v1/slack/download': {
-    shape: { url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200) },
+    shape: body => ({ url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200), ...optionalFields(body, { channel: channelId }) }),
     run: (p, b, slack) => { if (!slack.filesDir) throw new Error('no_files_dir'); return p.download(b.url, b.name, slack.filesDir); },
   },
 };
@@ -171,8 +232,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const fleet = slack?.bots;
       const route = typeof bot === 'string' ? fleet?.byId.get(bot) : undefined;
       if (!route || typeof bot !== 'string' || !authenticate(req.headers.authorization, route.token)) { send(res, 401, { error: 'Unauthorized' }); return; }
-      if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
-      await slackRoute(req, res, url, { ...route, bots: fleet }, profileId, bot, slack!.relay); return;
+      if (!BOT_SLACK_ROUTES.has(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
+      await slackRoute(req, res, url, { ...route, filesDir: slack?.filesDir, bots: fleet }, profileId, bot, slack!.relay); return;
     }
     if (!authenticate(req.headers.authorization, token)) { send(res, 401, { error: 'Unauthorized' }); return; }
     if (url.pathname === '/v1/briefing' && briefings && (req.method === 'GET' || req.method === 'POST')) {
