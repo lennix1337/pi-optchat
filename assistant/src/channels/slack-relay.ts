@@ -333,10 +333,15 @@ export class SlackRelay {
     this.pending = this.pending.then(() => poster.retireHomeApproval(thread)).catch(() => undefined);
   }
 
+  /** Whether a reader has polled within the grace window (or receipts are disabled for an on-demand bot relay). */
+  readerActive(): boolean {
+    return !this.receipts || this.now() - this.lastRead <= READER_GRACE_MS;
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (!this.receipts || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
+    if (this.readerActive() || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     const thread = message.thread ?? (/^[CDG][A-Z0-9]{2,20}$/.test(message.channel) ? message.ts : undefined);
