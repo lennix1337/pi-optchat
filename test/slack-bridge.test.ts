@@ -140,8 +140,8 @@ function taskThreadFixture(taskThreadAfterMs?: number, cardPost?: () => Promise<
   let send!: (text: string, topic?: string) => Promise<unknown>;
   Object.assign(pi as object, {
     sendUserMessage: (text: string) => received.push(text),
-    registerTool: (tool: { execute(id: string, params: { text: string; topic?: string }): Promise<unknown> }) => {
-      send = (text, topic) => tool.execute('fixture', { text, ...(topic ? { topic } : {}) });
+    registerTool: (tool: { name?: string; execute(id: string, params: { text: string; topic?: string }): Promise<unknown> }) => {
+      if (tool.name === 'slack_send') send = (text, topic) => tool.execute('fixture', { text, ...(topic ? { topic } : {}) });
     },
   });
   const owner = { dir, name: 'fixture' };
@@ -2327,3 +2327,106 @@ test('the words of the Revisor go out once, in the thread of the job, and its PR
     ]);
   } finally { f.close(); }
 });
+
+test('threaded reply hydrates up to 20 recent replies with resolved authors and downloads root attachments once per thread', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-thread-'));
+  const sent: string[] = [];
+  const downloads: { url: string; name: string; channel?: string }[] = [];
+  const rootFiles = [
+    { id: 'F1', name: 'spec.png', mimetype: 'image/png', url: 'https://files.slack.com/files-pri/T1-F1/spec.png' },
+    { id: 'F2', name: 'notes.pdf', mimetype: 'application/pdf', url: 'https://files.slack.com/files-pri/T1-F2/notes.pdf' },
+  ];
+  const threadMessages = [
+    { ts: '1793000000.000100', user: 'U0ALICE', author: 'Alice Silva', text: 'Plano inicial do deploy', files: rootFiles },
+    ...Array.from({ length: 24 }, (_, idx) => ({
+      ts: `1793000000.${String(101 + idx).padStart(6, '0')}`,
+      user: idx % 2 === 0 ? 'U0BOB' : 'U0ALICE',
+      author: idx % 2 === 0 ? 'Bob' : 'Alice Silva',
+      text: `reply-${idx + 1}`,
+      files: [],
+    })),
+    { ts: '1793000000.000200', user: 'U0OWNER', author: 'Lucas', text: 'pode seguir com o plano?', files: [] },
+  ];
+  let inbox = [
+    { seq: 1, ts: '1793000000.000200', thread: '1793000000.000100', channel: 'C0PROJ', channelName: 'proj', text: 'pode seguir com o plano?' },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
+    request: async (_o, path, body: any) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/thread') return { messages: threadMessages, hasMore: false };
+      if (path === '/v1/slack/download') { downloads.push(body); return { path: `/tmp/slack-files/${body.name}` }; }
+      return { ok: true };
+    },
+  });
+  try {
+    await bridge.poll();
+    const first = sent[0]!;
+    assert.match(first, /Em resposta à thread que começa com \(Alice Silva\); o assunto dele é este:\n> Plano inicial do deploy/);
+    assert.match(first, /Anexos da mensagem inicial:\n- spec\.png \[image\/png\]: \/tmp\/slack-files\/spec\.png \(veja com read\)\n- notes\.pdf \[application\/pdf\]: \/tmp\/slack-files\/notes\.pdf/);
+    assert.match(first, /Mensagens recentes da thread \(20\):/);
+    assert.match(first, /- Bob: reply-5/);
+    assert.match(first, /- Alice Silva: reply-24/);
+    assert.doesNotMatch(first, /reply-4\b/, 'older replies beyond 20 are omitted');
+    assert.doesNotMatch(first, /- Lucas: pode seguir com o plano\?/, 'triggering message is excluded from hydrated replies');
+    assert.deepEqual(downloads.map(d => [d.name, d.channel]), [['spec.png', 'C0PROJ'], ['notes.pdf', 'C0PROJ']]);
+
+    inbox = [
+      { seq: 2, ts: '1793000000.000201', thread: '1793000000.000100', channel: 'C0PROJ', channelName: 'proj', text: 'e os testes?' },
+    ];
+    await bridge.poll();
+    assert.equal(downloads.length, 2, 'root attachments are not re-downloaded on subsequent turns in the same thread');
+    assert.doesNotMatch(sent[1]!, /Anexos da mensagem inicial:/);
+    assert.match(sent[1]!, /Mensagens recentes da thread \(20\):/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('registerSlackBridge exposes deferred read-only tools slack_read and slack_channels', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-tools-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    request: async (_o, path, body) => {
+      requests.push({ path, body });
+      if (path === '/v1/slack/channels') {
+        return { channels: [{ id: 'C0PROJ', name: 'proj', isPrivate: false, isIm: false, isMember: true, topic: 'Project updates' }] };
+      }
+      if (path === '/v1/slack/history') {
+        return { messages: [{ ts: '1793000001.000000', user: 'U0ALICE', author: 'Alice', text: 'deploy ok', replyCount: 2, files: [] }], hasMore: true };
+      }
+      if (path === '/v1/slack/thread') {
+        return { messages: [{ ts: '1793000001.000000', user: 'U0ALICE', author: 'Alice', text: 'root', files: [{ id: 'F1', name: 'log.txt', mimetype: 'text/plain', url: 'https://files.slack.com/a' }] }], hasMore: false };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const readTool = registered.get('slack_read');
+    const channelsTool = registered.get('slack_channels');
+    assert.equal(readTool?.exposure, 'deferred');
+    assert.equal(readTool?.defaultActive, false);
+    assert.equal(channelsTool?.exposure, 'deferred');
+    assert.equal(channelsTool?.defaultActive, false);
+
+    const chOut = await channelsTool.execute('1', { limit: 10 });
+    assert.match(chOut.content[0].text, /- #proj \(C0PROJ\) \[public, member\] — Project updates/);
+
+    const histOut = await readTool.execute('2', { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' });
+    assert.match(histOut.content[0].text, /\[1793000001\.000000\] Alice: deploy ok \[2 replies\]/);
+    assert.match(histOut.content[0].text, /hasMore=true; oldest=1793000001\.000000/);
+
+    const threadOut = await readTool.execute('3', { channel: 'C0PROJ', thread_ts: '1793000001.000000', limit: 50 });
+    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt\]/);
+
+    assert.deepEqual(requests, [
+      { path: '/v1/slack/channels', body: { limit: 10 } },
+      { path: '/v1/slack/history', body: { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' } },
+      { path: '/v1/slack/thread', body: { channel: 'C0PROJ', thread: '1793000001.000000', limit: 50 } },
+    ]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

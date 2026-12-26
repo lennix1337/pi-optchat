@@ -20,6 +20,19 @@ import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from '
 
 /** A Slack file the operator sent: only Slack's own file host is a trusted download. */
 export type SlackFile = { id: string; name: string; mimetype: string; url: string };
+/** A normalized message returned by Slack thread or channel history reads. */
+export type SlackHistoryMessage = { ts: string; user: string; author: string; username?: string; text: string; threadTs?: string; replyCount?: number; files: SlackFile[] };
+/** A Slack channel or conversation returned by channel listing. */
+export type SlackChannelInfo = { id: string; name: string; isPrivate: boolean; isIm: boolean; isMember: boolean; topic?: string; purpose?: string };
+/** Parses a Slack timestamp (`1793000000.000100` or epoch seconds) or ISO-8601 timestamp into Slack epoch seconds. */
+export function parseSlackTimestamp(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 40) return undefined;
+  if (/^\d{1,12}(?:\.\d{1,8})?$/.test(trimmed)) return trimmed;
+  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(trimmed)) return undefined;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(6) : undefined;
+}
 export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
 export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; silent?: boolean };
 export type RelayChannelScope = { only: readonly string[] } | { except: readonly string[] };
@@ -525,19 +538,34 @@ function parts(text: string): string[] {
   return out;
 }
 
+const USER_CACHE_TTL_MS = 15 * 60_000;
+const USER_CACHE_MAX = 500;
+const SLACK_READ_MAX = 200;
+const ALLOWED_CHANNEL_TYPES = new Set(['public_channel', 'private_channel', 'im', 'mpim']);
+
+function profileDisplayName(profile: unknown): string | undefined {
+  if (!profile || typeof profile !== 'object') return undefined;
+  const p = profile as Record<string, unknown>;
+  for (const key of ['display_name_normalized', 'display_name', 'real_name_normalized', 'real_name', 'name']) {
+    if (typeof p[key] === 'string' && p[key].trim()) return p[key].trim();
+  }
+  return undefined;
+}
+
 /** Posts to the operator’s DM or a configured project channel. */
 export class SlackPoster {
-  private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity };
+  private options: { botToken: string; operator: string; channels: Record<string, string>; fetch: typeof fetch; now: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity };
   private cardCache: { key: string; file: string } | undefined;
   /** This workspace refused the Home's container block: its details go out laid open. */
   private flatHome = false;
   private home: HomeBody | undefined;
   private lastSeen = 0;
   private silence: NodeJS.Timeout | undefined;
-  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
+  private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
+  constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; now?: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
-    this.options = { fetch: globalThis.fetch, channels: {}, ...options };
+    this.options = { fetch: globalThis.fetch, now: Date.now, channels: {}, ...options };
   }
 
   get operator(): string { return this.options.operator; }
@@ -716,6 +744,117 @@ export class SlackPoster {
     const message = body.messages?.find(m => m.ts === ts);
     if (!message) throw new Error('message_not_found');
     return { user: typeof message.user === 'string' ? message.user : '', ...(!message.user && typeof message.username === 'string' ? { username: message.username } : {}), text: typeof message.text === 'string' ? message.text : '', files: slackFiles(message.files) };
+  }
+
+  /** Resolves a Slack user id to a display name with an in-memory TTL cache; returns undefined on lookup failure. */
+  async resolveUser(userId: string): Promise<string | undefined> {
+    if (!/^[UW][A-Z0-9]{2,20}$/.test(userId)) return undefined;
+    const now = this.options.now();
+    const cached = this.userCache.get(userId);
+    if (cached && cached.expiresAt > now) return cached.name;
+    if (cached) this.userCache.delete(userId);
+    try {
+      const body = await this.call(`${API}users.info`, { user: userId }, true) as { user?: Record<string, unknown> };
+      const user = body.user;
+      const name = profileDisplayName(user?.profile) ?? (typeof user?.real_name === 'string' && user.real_name.trim() ? user.real_name.trim() : typeof user?.name === 'string' && user.name.trim() ? user.name.trim() : undefined);
+      if (name) {
+        if (this.userCache.size >= USER_CACHE_MAX) {
+          const oldest = this.userCache.keys().next().value;
+          if (oldest !== undefined) this.userCache.delete(oldest);
+        }
+        this.userCache.set(userId, { name, expiresAt: now + USER_CACHE_TTL_MS });
+      }
+      return name;
+    } catch { return undefined; }
+  }
+
+  private async normalizeMessages(raw: readonly Record<string, unknown>[]): Promise<SlackHistoryMessage[]> {
+    const needed = new Set<string>();
+    for (const m of raw) {
+      if (typeof m.user === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(m.user) && !profileDisplayName(m.user_profile)) needed.add(m.user);
+    }
+    const resolved = new Map<string, string>();
+    await Promise.all([...needed].map(async id => {
+      const name = await this.resolveUser(id);
+      if (name) resolved.set(id, name);
+    }));
+    const out: SlackHistoryMessage[] = [];
+    for (const m of raw) {
+      if (typeof m.ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(m.ts)) continue;
+      const user = typeof m.user === 'string' ? m.user : '';
+      const username = typeof m.username === 'string' && m.username.trim() ? m.username.trim() : undefined;
+      const botName = typeof (m.bot_profile as Record<string, unknown> | undefined)?.name === 'string' ? String((m.bot_profile as Record<string, unknown>).name).trim() || undefined : undefined;
+      const author = profileDisplayName(m.user_profile) ?? (user ? resolved.get(user) : undefined) ?? username ?? botName ?? (user ? `<@${user}>` : 'unknown');
+      out.push({
+        ts: m.ts,
+        user,
+        author,
+        ...(username ? { username } : {}),
+        text: typeof m.text === 'string' ? m.text : '',
+        ...(typeof m.thread_ts === 'string' ? { threadTs: m.thread_ts } : {}),
+        ...(typeof m.reply_count === 'number' && Number.isFinite(m.reply_count) ? { replyCount: m.reply_count } : {}),
+        files: slackFiles(m.files),
+      });
+    }
+    return out;
+  }
+
+  private historyBounds(options: { limit?: number; before?: string; after?: string }, fallbackLimit: number): { limit: number; oldest?: string; latest?: string; inclusive?: boolean } {
+    const rawLimit = options.limit ?? fallbackLimit;
+    const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(rawLimit)));
+    const latest = options.before !== undefined ? parseSlackTimestamp(options.before) : undefined;
+    const oldest = options.after !== undefined ? parseSlackTimestamp(options.after) : undefined;
+    if (options.before !== undefined && latest === undefined) throw new Error('invalid_before');
+    if (options.after !== undefined && oldest === undefined) throw new Error('invalid_after');
+    if (oldest !== undefined && latest !== undefined && Number(oldest) > Number(latest)) throw new Error('invalid_time_range');
+    return { limit, ...(oldest !== undefined ? { oldest } : {}), ...(latest !== undefined ? { latest } : {}), ...(oldest !== undefined || latest !== undefined ? { inclusive: false } : {}) };
+  }
+
+  /** Reads replies in a Slack thread in chronological order with resolved author names. */
+  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
+    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(threadTs)) throw new Error('invalid_thread_ts');
+    const bounds = this.historyBounds(options, 20);
+    const body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
+    const messages = await this.normalizeMessages(Array.isArray(body.messages) ? body.messages : []);
+    return { messages, hasMore: body.has_more === true };
+  }
+
+  /** Reads messages in a Slack channel in chronological order with resolved author names. */
+  async fetchHistory(channel: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
+    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    const bounds = this.historyBounds(options, 50);
+    const body = await this.call(`${API}conversations.history`, { channel, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
+    const raw = Array.isArray(body.messages) ? [...body.messages].reverse() : [];
+    const messages = await this.normalizeMessages(raw);
+    return { messages, hasMore: body.has_more === true };
+  }
+
+  /** Lists readable Slack channels, optionally restricted to a specific set of channel IDs. */
+  async listChannels(options: { types?: string; limit?: number; onlyIds?: ReadonlySet<string> } = {}): Promise<{ channels: SlackChannelInfo[] }> {
+    const rawTypes = (options.types ?? (options.onlyIds ? 'public_channel,private_channel' : 'public_channel,private_channel,im')).split(',').map(t => t.trim()).filter(Boolean);
+    if (!rawTypes.length || !rawTypes.every(t => ALLOWED_CHANNEL_TYPES.has(t))) throw new Error('invalid_channel_types');
+    const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(options.limit ?? SLACK_READ_MAX)));
+    const body = await this.call(`${API}conversations.list`, { types: [...new Set(rawTypes)].join(','), exclude_archived: true, limit }, true) as { channels?: Record<string, unknown>[] };
+    const channels: SlackChannelInfo[] = [];
+    for (const c of Array.isArray(body.channels) ? body.channels : []) {
+      const id = typeof c.id === 'string' ? c.id : '';
+      if (!/^[CDG][A-Z0-9]{2,20}$/.test(id)) continue;
+      if (options.onlyIds && !options.onlyIds.has(id)) continue;
+      const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim() : this.nameOf(id) ?? id;
+      const topic = typeof (c.topic as Record<string, unknown> | undefined)?.value === 'string' ? String((c.topic as Record<string, unknown>).value).trim() : '';
+      const purpose = typeof (c.purpose as Record<string, unknown> | undefined)?.value === 'string' ? String((c.purpose as Record<string, unknown>).value).trim() : '';
+      channels.push({
+        id,
+        name,
+        isPrivate: c.is_private === true,
+        isIm: c.is_im === true,
+        isMember: c.is_member === true || c.is_im === true,
+        ...(topic ? { topic } : {}),
+        ...(purpose ? { purpose } : {}),
+      });
+    }
+    return { channels };
   }
 
   /**

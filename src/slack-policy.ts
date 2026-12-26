@@ -19,7 +19,22 @@ export const BUDGET_NOTE = /\n\n\(Responda em até \d+ palavras(?:, numa mensage
 export const MID_RUN = '\n\n(Arrived while you were working: answer it with slack_send, then continue the current work. Do not end the run just to reply.)';
 /** His message without the notes the bridge appended to it; the messages it quotes and the files it lists stay. */
 export const withoutBridgeNotes = (text: string): string => text.replace(MID_RUN, '').replace(BUDGET_NOTE, '');
-/** The part of a message that is his: without the linked messages and the thread opening the bridge quotes after it. */
-export const beforeQuotes = (text: string): string => text.split(/\n\n(?:Mensagem linkada |Em resposta (?:à|a uma) thread)/)[0]!;
+/** Default number of recent thread replies hydrated automatically into an inbound Slack turn. */
+export const THREAD_HISTORY_LIMIT = 20;
+/** Default number of room messages returned by an on-demand channel history read. */
+export const CHANNEL_HISTORY_DEFAULT = 50;
+/** Maximum number of messages returned by a single on-demand Slack read call. */
+export const READ_HISTORY_MAX = 200;
+/** Character cap for the opening message quoted when hydrating a Slack thread. */
+export const THREAD_ROOT_MAX_CHARS = 1_500;
+/** Character cap for each hydrated thread reply. */
+export const THREAD_REPLY_MAX_CHARS = 600;
+/** Total character cap for the hydrated thread context appended to an inbound turn. */
+export const THREAD_CONTEXT_MAX_CHARS = 8_000;
+/** Character cap for each message formatted by the on-demand slack_read tool. */
+export const READ_MESSAGE_MAX_CHARS = 1_000;
+
+/** The part of a message that is his: without the linked messages and the thread history the bridge quotes after it. */
+export const beforeQuotes = (text: string): string => text.split(/\n\n(?:Mensagem linkada |Em resposta (?:à|a uma) thread|Histórico da thread|Contexto da thread)/)[0]!;
 
 export const words = (text: string): number => text.match(/\S+/g)?.length ?? 0;

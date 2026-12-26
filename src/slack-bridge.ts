@@ -32,7 +32,7 @@ import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
-import { budgetNote, MID_RUN, wordBudget, type WordBudgets } from './slack-policy.ts';
+import { budgetNote, CHANNEL_HISTORY_DEFAULT, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type WordBudgets } from './slack-policy.ts';
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
@@ -123,7 +123,15 @@ const SETTLED_TEXT: Record<Settled | 'phone-approved' | 'phone-denied' | 'phone-
 };
 type Post = { request: ApprovalRequest; channel: string | null };
 const HELPER = 'ajudante', HELPER_NAME = 'Ajudante', REVISOR = 'revisor', REVISOR_NAME = 'Revisor';
-const author = ({ user, username }: { user?: unknown; username?: unknown }) => typeof user === 'string' && user ? `<@${user}>` : typeof username === 'string' ? username : 'autor desconhecido';
+type SlackHistoryItem = { ts?: unknown; user?: unknown; author?: unknown; username?: unknown; text?: unknown; replyCount?: unknown; files?: SlackFile[] };
+type SlackChannelEntry = { id: string; name: string; isPrivate: boolean; isIm: boolean; isMember: boolean; topic?: string; purpose?: string };
+const author = ({ author: resolved, user, username }: { author?: unknown; user?: unknown; username?: unknown }) =>
+  typeof resolved === 'string' && resolved.trim() ? resolved.trim()
+    : typeof user === 'string' && user ? `<@${user}>`
+    : typeof username === 'string' && username.trim() ? username.trim()
+    : 'autor desconhecido';
+const clipText = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}…` : text;
+const HYDRATED_ROOT_FILES_MAX = 500;
 
 const CARD_STEP_MS = 20_000;
 const PR_NEWS_MS = 14 * 86_400_000;
@@ -302,6 +310,7 @@ export class SlackBridge {
   /** The latest assistant message ended in an error. */
   private broke = false;
   private readonly threads = new Map<string, Origin>();
+  private readonly hydratedRootFiles = new Set<string>();
   private readonly loggedOrigins = new WeakMap<AgentMessage, string>();
   memoryKey(message: AgentMessage) { return this.loggedOrigins.get(message); }
   /**
@@ -684,29 +693,88 @@ export class SlackBridge {
   private async enrich(owner: SlackOwner, m: Inbound, channelId?: string): Promise<string> {
 
     const [lines, quotes, parent] = await Promise.all([
-      mapBounded(Array.isArray(m.files) ? m.files : [], FILE_READS, file => this.attachment(owner, file)),
+      mapBounded(Array.isArray(m.files) ? m.files : [], FILE_READS, file => this.attachment(owner, file, channelId)),
       Promise.all([...m.text.matchAll(SLACK_LINK)].slice(0, 3).map(([, channel, sec, frac, thread]) => this.quote(owner, channel!, `${sec}.${frac}`, thread))),
-      channelId && typeof m.thread === 'string' && m.thread !== m.ts ? this.threadParent(owner, channelId, m.thread) : Promise.resolve(''),
+      channelId && typeof m.thread === 'string' && m.thread !== m.ts ? this.threadParent(owner, channelId, m.thread, m.ts) : Promise.resolve(''),
     ]);
     const files = lines.length ? `\n\nAnexos:\n${lines.join('\n')}` : '';
     return files + (quotes.length ? `\n\n${quotes.join('\n\n')}` : '') + parent;
   }
 
-  /** A reply in a thread is about that thread: the message that opened it is quoted, so the answer keeps that subject. */
-  private async threadParent(owner: SlackOwner, channel: string, thread: string): Promise<string> {
+  private markRootFile(channel: string, thread: string, fileId: string): void {
+    const key = `${channel}:${thread}:${fileId}`;
+    if (this.hydratedRootFiles.size >= HYDRATED_ROOT_FILES_MAX) {
+      const oldest = this.hydratedRootFiles.values().next().value;
+      if (oldest !== undefined) this.hydratedRootFiles.delete(oldest);
+    }
+    this.hydratedRootFiles.add(key);
+  }
+
+  /** A reply in a thread is about that thread: hydrate the opening post, its attachments once, and up to 20 recent replies. */
+  private async threadParent(owner: SlackOwner, channel: string, thread: string, currentTs?: string): Promise<string> {
     const id = jobOfThread(owner.dir, thread), job = id ? `\n\nEsta thread é o trabalho [${id}]: o que for para quem trabalha nele, passe com tell.` : '';
     try {
-      const found = await this.options.request(owner, '/v1/slack/fetch', { channel, ts: thread, thread }) as { user?: unknown; username?: unknown; text?: unknown };
-      const raw = typeof found.text === 'string' && found.text.trim() ? found.text : '(sem texto: só anexo ou bloco)';
-      const text = raw.length > 1500 ? `${raw.slice(0, 1500)}…` : raw;
-      return `\n\nEm resposta à thread que começa com (${author(found)}); o assunto dele é este:\n${text.split('\n').map(line => `> ${line}`).join('\n')}${job}`;
+      let root: SlackHistoryItem | undefined;
+      let replies: SlackHistoryItem[] = [];
+      let usedThread = false;
+      try {
+        const res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as { messages?: unknown } | undefined;
+        if (res && Array.isArray(res.messages)) {
+          usedThread = true;
+          const items = res.messages as SlackHistoryItem[];
+          root = items.find(item => item.ts === thread) ?? items[0];
+          if (!root) throw new Error('message_not_found');
+          replies = items.filter(item => item.ts !== root!.ts && (!currentTs || item.ts !== currentTs)).slice(-THREAD_HISTORY_LIMIT);
+        }
+      } catch (error) {
+        if (!(error instanceof HttpError && error.status === 404)) throw error;
+      }
+      if (!usedThread) {
+        root = await this.options.request(owner, '/v1/slack/fetch', { channel, ts: thread, thread }) as SlackHistoryItem;
+      }
+      const raw = typeof root?.text === 'string' && root.text.trim() ? root.text : '(sem texto: só anexo ou bloco)';
+      const text = clipText(raw, THREAD_ROOT_MAX_CHARS);
+      let block = `\n\nEm resposta à thread que começa com (${author(root ?? {})}); o assunto dele é este:\n${text.split('\n').map(line => `> ${line}`).join('\n')}`;
+      const rootFiles = Array.isArray(root?.files) ? root.files.filter(f => f && typeof f.id === 'string' && !this.hydratedRootFiles.has(`${channel}:${thread}:${f.id}`)).slice(0, FILE_READS) : [];
+      if (rootFiles.length) {
+        const fileLines = await mapBounded(rootFiles, FILE_READS, file => this.attachment(owner, file, channel, () => this.markRootFile(channel, thread, file.id)));
+        if (fileLines.length) block += `\nAnexos da mensagem inicial:\n${fileLines.join('\n')}`;
+      }
+      if (replies.length) {
+        const formatted: string[] = [];
+        for (const reply of replies) {
+          const replyRaw = typeof reply.text === 'string' && reply.text.trim() ? reply.text.trim() : '(sem texto: só anexo ou bloco)';
+          const clipped = clipText(replyRaw, THREAD_REPLY_MAX_CHARS).replace(/\n+/g, '\n  ');
+          const fileNames = Array.isArray(reply.files) && reply.files.length ? ` [anexos: ${reply.files.map(f => f.name).join(', ')}]` : '';
+          formatted.push(`- ${author(reply)}: ${clipped}${fileNames}`);
+        }
+        const header = `\nMensagens recentes da thread (${formatted.length}):\n`;
+        const remaining = THREAD_CONTEXT_MAX_CHARS - block.length - header.length;
+        if (remaining > 0) {
+          const kept: string[] = [];
+          let used = 0;
+          for (let i = formatted.length - 1; i >= 0; i--) {
+            const line = formatted[i]!;
+            const next = used + line.length + (kept.length ? 1 : 0);
+            if (next > remaining) {
+              if (!kept.length) kept.push(clipText(line, remaining));
+              break;
+            }
+            kept.unshift(line);
+            used = next;
+          }
+          if (kept.length) block += `\nMensagens recentes da thread (${kept.length}):\n${kept.join('\n')}`;
+        }
+      }
+      return `${block}${job}`;
     } catch (error) { return `\n\nEm resposta a uma thread; não consegui ler a mensagem que a abriu (${error instanceof Error ? error.message : String(error)}).${job}`; }
   }
 
   /** One file he sent, saved locally: its line for the message, with what the agent should do with it. */
-  private async attachment(owner: SlackOwner, file: SlackFile): Promise<string> {
+  private async attachment(owner: SlackOwner, file: SlackFile, channel?: string, onDownloaded?: () => void): Promise<string> {
     try {
-      const { path } = await this.options.request(owner, '/v1/slack/download', { url: file.url, name: file.name }) as { path: string };
+      const { path } = await this.options.request(owner, '/v1/slack/download', { url: file.url, name: file.name, ...(channel ? { channel } : {}) }) as { path: string };
+      onDownloaded?.();
       const line = `- ${file.name} [${file.mimetype}]: ${path}`;
       if (file.mimetype.startsWith('audio/')) {
 
@@ -1713,6 +1781,45 @@ export class SlackBridge {
     }
   }
 
+  /** Reads Slack channel or thread history on demand via the assistant service. */
+  async readHistory(params: { channel: string; thread_ts?: string; limit?: number; before?: string; after?: string }): Promise<{ messages: SlackHistoryItem[]; hasMore: boolean }> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    const path = params.thread_ts ? '/v1/slack/thread' : '/v1/slack/history';
+    const limit = Math.max(1, Math.min(READ_HISTORY_MAX, Math.trunc(params.limit ?? (params.thread_ts ? THREAD_HISTORY_LIMIT : CHANNEL_HISTORY_DEFAULT))));
+    const body = {
+      channel: params.channel,
+      ...(params.thread_ts ? { thread: params.thread_ts } : {}),
+      limit,
+      ...(params.before ? { before: params.before } : {}),
+      ...(params.after ? { after: params.after } : {}),
+    };
+    try {
+      const res = await this.options.request(owner, path, body) as { messages?: SlackHistoryItem[]; hasMore?: boolean };
+      return { messages: Array.isArray(res?.messages) ? res.messages : [], hasMore: res?.hasMore === true };
+    } catch (error) {
+      if (error instanceof HttpError) throw new Error(error.status === 403 ? 'Access denied: this bot does not own that Slack channel.' : error.status === 404 ? 'The assistant service does not support Slack history reads or has no Slack chat configured.' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 ? 'Invalid Slack read parameters.' : `Slack read failed (HTTP ${error.status}).`);
+      throw error;
+    }
+  }
+
+  /** Lists readable Slack channels via the assistant service. */
+  async listChannels(params: { types?: string; limit?: number } = {}): Promise<{ channels: SlackChannelEntry[] }> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    const body = {
+      ...(params.types ? { types: params.types } : {}),
+      ...(params.limit !== undefined ? { limit: Math.max(1, Math.min(READ_HISTORY_MAX, Math.trunc(params.limit))) } : {}),
+    };
+    try {
+      const res = await this.options.request(owner, '/v1/slack/channels', body) as { channels?: SlackChannelEntry[] };
+      return { channels: Array.isArray(res?.channels) ? res.channels : [] };
+    } catch (error) {
+      if (error instanceof HttpError) throw new Error(error.status === 403 ? 'Access denied to list Slack channels.' : error.status === 404 ? 'The assistant service does not support Slack channel listing or has no Slack chat configured.' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 ? 'Invalid Slack channel list parameters.' : `Slack channel list failed (HTTP ${error.status}).`);
+      throw error;
+    }
+  }
+
   /** An answer the operator received in `channel` (a run's final answer, or a slack_send), for the scoreboard. */
   answered(channel: string | null): void { this.lastAnswerAt = this.options.now(); this.measure(dir => recordAnswer(dir, channel, this.options.now())); }
 
@@ -1792,6 +1899,54 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
       const { channel } = await bridge.report(params.text, params.channel, params.topic, params.files, params.choices);
       bridge.answered(channel);
       return { content: [{ type: 'text', text: `Sent to ${channel ? `Slack #${channel}` : "the operator's Slack DM"}.` }], details: undefined };
+    },
+  });
+  pi.registerTool({
+    name: 'slack_read', label: 'Read Slack channel or thread history', exposure: 'deferred', defaultActive: false,
+    description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (Slack channel ID such as C0123..., G0123..., or D0123...; use slack_channels to discover IDs). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
+    parameters: Type.Object({
+      channel: Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
+      thread_ts: Type.Optional(Type.String({ pattern: '^\\d{1,12}\\.\\d{1,8}$', description: 'Thread root timestamp to read replies in a thread; omit for channel history.' })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_HISTORY_MAX, description: 'Maximum messages to return (1-200; default 50 for channel, 20 for thread).' })),
+      before: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages before this Slack ts or ISO-8601 timestamp.' })),
+      after: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages after this Slack ts or ISO-8601 timestamp.' })),
+    }, { additionalProperties: false }),
+    async execute(_id, params) {
+      const { messages, hasMore } = await bridge.readHistory(params);
+      if (!messages.length) {
+        return { content: [{ type: 'text', text: `No messages found in ${params.thread_ts ? `thread ${params.thread_ts} of ` : ''}${params.channel}.` }], details: { channel: params.channel, ...(params.thread_ts ? { threadTs: params.thread_ts } : {}), count: 0, hasMore } };
+      }
+      const lines = messages.map(m => {
+        const ts = typeof m.ts === 'string' ? m.ts : '?';
+        const raw = typeof m.text === 'string' && m.text.trim() ? m.text.trim() : '(no text: attachment or blocks only)';
+        const clipped = clipText(raw, READ_MESSAGE_MAX_CHARS).replace(/\n+/g, '\n  ');
+        const files = Array.isArray(m.files) && m.files.length ? ` [files: ${m.files.map(f => f.name).join(', ')}]` : '';
+        const replies = typeof m.replyCount === 'number' && m.replyCount > 0 ? ` [${m.replyCount} replies]` : '';
+        return `[${ts}] ${author(m)}: ${clipped}${files}${replies}`;
+      });
+      const firstTs = typeof messages[0]?.ts === 'string' ? messages[0].ts : undefined;
+      const lastTs = typeof messages.at(-1)?.ts === 'string' ? messages.at(-1)!.ts : undefined;
+      const footer = `\n\n(${messages.length} message(s), chronological; hasMore=${hasMore}${firstTs ? `; oldest=${firstTs}` : ''}${lastTs ? `; newest=${lastTs}` : ''})`;
+      return { content: [{ type: 'text', text: lines.join('\n') + footer }], details: { channel: params.channel, ...(params.thread_ts ? { threadTs: params.thread_ts } : {}), count: messages.length, hasMore } };
+    },
+  });
+  pi.registerTool({
+    name: 'slack_channels', label: 'List readable Slack channels', exposure: 'deferred', defaultActive: false,
+    description: 'List Slack channels readable by this bot (public, private, and DMs when permitted). Use this to discover Slack channel IDs before calling slack_read.',
+    parameters: Type.Object({
+      types: Type.Optional(Type.String({ pattern: '^(?:public_channel|private_channel|im|mpim)(?:,(?:public_channel|private_channel|im|mpim))*$', description: 'Comma-separated Slack conversation types (default: public_channel,private_channel,im).' })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_HISTORY_MAX, description: 'Maximum channels to return (1-200, default 200).' })),
+    }, { additionalProperties: false }),
+    async execute(_id, params) {
+      const { channels } = await bridge.listChannels(params);
+      if (!channels.length) return { content: [{ type: 'text', text: 'No readable Slack channels found.' }], details: { channels } };
+      const lines = channels.map(c => {
+        const kind = c.isIm ? 'dm' : c.isPrivate ? 'private' : 'public';
+        const membership = c.isMember ? 'member' : 'not-member';
+        const note = c.topic || c.purpose;
+        return `- #${c.name} (${c.id}) [${kind}, ${membership}]${note ? ` — ${clipText(note, 120)}` : ''}`;
+      });
+      return { content: [{ type: 'text', text: lines.join('\n') }], details: { channels } };
     },
   });
   return bridge;
