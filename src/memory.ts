@@ -955,11 +955,12 @@ export class Memory {
     if (this.stopped) throw new Error('Memory is closed.');
     if (!Number.isSafeInteger(part.l) || !Number.isSafeInteger(part.i) || part.l < 0 || part.i < 0 || end(part) > this.root.length) return false;
     const id = key(part);
-    if (!this.terminal.has(id)) return false;
+    if (!this.terminal.has(id) && (part.l > 0 || this.hasNode(0, part.i) || this.unbuilt.has(part.i))) return false;
     if (this.failed) throw new Error(`Memory could not be saved: ${this.failed}`);
     await this.writeTerminal(part, 'retry');
     if (this.failed) return false;
     this.terminal.delete(id); this.reported.delete(id);
+    if (part.l) this.merges.set(id, part); else this.unbuilt.add(part.i);
     if (!this.terminal.size && !this.retryAt.size) this.lastError = undefined;
     this.schedule(); this.events.emit('change');
     return true;
