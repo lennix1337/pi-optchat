@@ -21,7 +21,7 @@ const validInputs: Record<string, Record<string, unknown>> = {
   shell_start: { command: 'not executed', timeout: 1, notify: 'none' }, shell_status: {}, shell_stop: { id: 'fixture' },
   operation_state: {}, operational_state: {}, context_metrics: {}, machine: { view: 'top', window: 60 }, heap_report: { gc: true, snapshot: false }, spawn: { tasks: [{ task: 'not launched', cwd: '.' }] },
   tell: { id: 'fixture', message: 'not sent' }, retarget: { id: 'fixture', message: 'not sent', model: 'provider/model' }, catchup_report: {}, self_reload: { checkpoint: 'Verified fixture; next inspect receipt.' },
-  slack_send: { text: 'not sent' }, tool_inventory: {}, skills_on_disk: { name: 'fixture' }, commitments: { action: 'list' },
+  slack_send: { text: 'not sent' }, slack_read: { channel: 'C01234567' }, slack_channels: {}, tool_inventory: {}, skills_on_disk: { name: 'fixture' }, commitments: { action: 'list' },
   crew: { action: 'read', project: 'harness', part: 'memory' },
   set_model: { model: 'provider/model', thinking: 'high' },
 };
