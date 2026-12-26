@@ -3,12 +3,14 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TaskStore } from '../store/db.ts';
 import { admit, type ChannelLedger, type Received } from './inbound.ts';
 import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
-import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
+import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, RESPONSE_URL_HOST, slackFiles, type ApprovalAnswer, type DraftAction, type SlackRelay } from './slack-relay.ts';
 import { homeAction, HOME_CHOICE, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
 export const FORWARD_CALLBACK = 'optchat_forward';
+/** The single slash command (`/optchat`) the app manifest declares. */
+export const SLASH_COMMAND = '/optchat';
 
 const WINDOW_SECONDS = 300;
 type Headers = Record<string, string | string[] | undefined>;
@@ -34,6 +36,10 @@ export type SlackOptions = {
   drafts?: SlackDraftReviews;
   /** Project channels (ids) whose operator messages join the same chat as the DM. */
   relayChannels?: ReadonlySet<string>;
+  /** Relay channels (ids) that require an explicit `@OptChat` mention or an active bot thread. */
+  mentionChannels?: ReadonlySet<string>;
+  /** Bot user id used to recognize explicit `<@BOT>` mentions on `message` events. */
+  botUserId?: string;
   /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
   heldChannels?: ReadonlySet<string>;
   now?: () => number;
@@ -41,10 +47,26 @@ export type SlackOptions = {
 
 const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
 const HOME_OPEN_COOLDOWN_MS = 10_000;
+const DEDUP_LIMIT = 2000;
+const LEADING_MENTION = /^\s*<@[UW][A-Z0-9]+(?:\|[^>]*)?>\s*[,:-]?\s*/;
+
+function hasBotMention(text: string, botUserId: string | undefined): boolean {
+  if (!botUserId) return false;
+  return new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`).test(text);
+}
+
+function stripBotMention(text: string, botUserId: string | undefined, isAppMention: boolean): string {
+  if (botUserId) {
+    return text.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, 'g'), '').replace(/^\s*[,:-]?\s*/, '').trim();
+  }
+  return isAppMention ? text.replace(LEADING_MENTION, '').trim() : text.trim();
+}
 
 export class SlackChannel {
   private readonly options: SlackOptions & { now: () => number };
   private readonly homeOpenedAt = new Map<string, number>();
+  private readonly seenEvents = new Map<string, 'message' | 'app_mention'>();
+  private readonly activeThreads = new Set<string>();
   constructor(options: SlackOptions) { this.options = { now: Date.now, ...options }; }
   /** Events API over HTTPS: the v0 signature authenticates the request. */
   receive(headers: Headers, rawBody: string): Received {
@@ -58,10 +80,11 @@ export class SlackChannel {
    * A payload whose origin the transport already authenticated: a signed HTTPS request, or a Socket Mode envelope
    * received on the connection opened with this app's token. Workspace and app are still checked.
    */
-  accept(payload: unknown): Received {
+  accept(payload: unknown, envelopeType?: string): Received {
     const o = this.options;
     if (!payload || typeof payload !== 'object') return { outcome: 'ignored' };
     const body = payload as Record<string, any>;
+    if (envelopeType === 'slash_commands') return this.slashCommand(body);
     if (body.type === 'block_actions') {
       if (body.team?.id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
       const draft = DRAFT_ACTIONS.get(body.actions?.[0]?.action_id);
@@ -90,20 +113,68 @@ export class SlackChannel {
     const event = body.event;
     if (event.type === 'reaction_added') return this.undoReaction(body.event_id, event);
     if (event.type === 'app_home_opened') return this.homeOpened(body.event_id, event);
-    if (event.type !== 'message') return { outcome: 'ignored' };
+    if (event.type !== 'message' && event.type !== 'app_mention') return { outcome: 'ignored' };
     if (typeof body.event_id !== 'string' || typeof event.channel !== 'string' || typeof event.ts !== 'string') return { outcome: 'ignored' };
+    const eventType: 'message' | 'app_mention' = event.type;
+    const dedupKey = `${event.channel}:${event.ts}`;
+    const priorType = this.seenEvents.get(dedupKey);
+    if (priorType !== undefined && priorType !== eventType) return { outcome: 'duplicate' };
     const human = !event.bot_id && !NON_HUMAN_SUBTYPES.has(event.subtype) && typeof event.user === 'string';
-    if (o.drafts && human && event.channel.startsWith('D') && typeof event.thread_ts === 'string' && typeof event.text === 'string' && o.ledger.authorized('slack', o.team, event.user)) {
+    const rawText = typeof event.text === 'string' ? event.text : '';
+    const wasMentioned = eventType === 'app_mention' || hasBotMention(rawText, o.botUserId);
+    if (o.drafts && human && eventType === 'message' && event.channel.startsWith('D') && typeof event.thread_ts === 'string' && typeof event.text === 'string' && o.ledger.authorized('slack', o.team, event.user)) {
       const outcome = o.drafts.reply(event.user, { channel: event.channel, ts: event.thread_ts }, event.text);
       if (outcome) return { outcome };
     }
-    if (o.relay && this.isRelayChannel(event.channel)) return this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'));
-    return admit({
+    if (o.relay && this.isRelayChannel(event.channel)) {
+      const inActiveThread = typeof event.thread_ts === 'string' && (this.activeThreads.has(`${event.channel}:${event.thread_ts}`) || o.relay.keeps({ channel: event.channel, delivery: body.event_id, ts: event.ts }, event.thread_ts));
+      if (this.requiresMention(event.channel) && !wasMentioned && !inActiveThread) return { outcome: 'ignored' };
+      const result = this.relay(o.relay, body.event_id, event, human || (event.subtype === 'file_share' && !event.bot_id && typeof event.user === 'string'), wasMentioned, eventType === 'app_mention');
+      if (result.outcome === 'relayed') {
+        this.rememberEvent(dedupKey, eventType);
+        if (wasMentioned) this.rememberThread(`${event.channel}:${typeof event.thread_ts === 'string' ? event.thread_ts : event.ts}`);
+      }
+      return result;
+    }
+    const admitted = admit({
       platform: 'slack', account: o.team, delivery: body.event_id, sender: typeof event.user === 'string' ? event.user : '',
       human,
       conversation: event.channel, messageId: event.ts, ...(typeof event.thread_ts === 'string' && event.thread_ts !== event.ts ? { thread: event.thread_ts } : {}),
-      text: typeof event.text === 'string' ? event.text : '',
+      text: wasMentioned ? stripBotMention(rawText, o.botUserId, eventType === 'app_mention') : rawText,
     }, o);
+    if (admitted.outcome === 'task_created' || admitted.outcome === 'responded') this.rememberEvent(dedupKey, eventType);
+    return admitted;
+  }
+
+  private rememberEvent(key: string, type: 'message' | 'app_mention'): void {
+    this.seenEvents.set(key, type);
+    if (this.seenEvents.size > DEDUP_LIMIT) this.seenEvents.delete(this.seenEvents.keys().next().value!);
+  }
+
+  private rememberThread(key: string): void {
+    this.activeThreads.add(key);
+    if (this.activeThreads.size > DEDUP_LIMIT) this.activeThreads.delete(this.activeThreads.values().next().value!);
+  }
+
+  private requiresMention(channel: string): boolean {
+    return !channel.startsWith('D') && this.options.mentionChannels?.has(channel) === true;
+  }
+
+  private slashCommand(body: Record<string, any>): Received {
+    const o = this.options;
+    if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
+    if (body.command !== SLASH_COMMAND || !o.relay || typeof body.user_id !== 'string' || typeof body.channel_id !== 'string' || !/^[CDG][A-Z0-9]{2,20}$/.test(body.channel_id)) return { outcome: 'ignored' };
+    if (!o.ledger.authorized('slack', o.team, body.user_id)) return { outcome: 'unauthorized_sender' };
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    const text = rawText || 'comandos';
+    const responseUrl = typeof body.response_url === 'string' && RESPONSE_URL_HOST.test(body.response_url) ? body.response_url : undefined;
+    const trigger = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : `${body.channel_id}:${body.user_id}:${o.now()}`;
+    const ts = `${Math.floor(o.now() / 1000)}.000000`;
+    const outcome = this.enqueue(o.relay, {
+      delivery: `slash:${trigger}`, sender: body.user_id, channel: body.channel_id, ts, text,
+      silent: true, slash: true, ...(responseUrl ? { responseUrl } : {}),
+    });
+    return { outcome };
   }
 
   private isRelayChannel(channel: string): boolean {
@@ -252,14 +323,15 @@ export class SlackChannel {
   }
 
   /** An operator DM for the chat session: same sender and human checks as a task, queued instead of created. */
-  private relay(relay: SlackRelay, delivery: string, event: Record<string, any>, human: boolean): Received {
+  private relay(relay: SlackRelay, delivery: string, event: Record<string, any>, human: boolean, wasMentioned = false, isAppMention = false): Received {
     if (!human) return { outcome: 'ignored_not_human' };
     if (!this.options.ledger.authorized('slack', this.options.team, event.user)) return { outcome: 'unauthorized_sender' };
-    const text = typeof event.text === 'string' ? event.text.trim() : '';
+    const raw = typeof event.text === 'string' ? event.text : '';
+    const text = wasMentioned ? stripBotMention(raw, this.options.botUserId, isAppMention) : raw.trim();
     const files = slackFiles(event.files);
     if (!text && !files.length) return { outcome: 'ignored' };
     const thread = typeof event.thread_ts === 'string' && event.thread_ts !== event.ts ? { thread: event.thread_ts } : {};
-    return { outcome: this.enqueue(relay, { delivery, sender: event.user, channel: event.channel, ts: event.ts, ...thread, text, operatorText: typeof event.text === 'string' ? event.text : '', ...(files.length ? { files } : {}) }) };
+    return { outcome: this.enqueue(relay, { delivery, sender: event.user, channel: event.channel, ts: event.ts, ...thread, text, operatorText: raw, ...(files.length ? { files } : {}) }) };
   }
 
   /**

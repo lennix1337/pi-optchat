@@ -20,8 +20,8 @@ import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from '
 
 /** A Slack file the operator sent: only Slack's own file host is a trusted download. */
 export type SlackFile = { id: string; name: string; mimetype: string; url: string };
-export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
-export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; silent?: boolean };
+export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: true; responseUrl?: string };
+export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; silent?: boolean; slash?: boolean; responseUrl?: string };
 export type RelayChannelScope = { only: readonly string[] } | { except: readonly string[] };
 /** The relay's channel for a message the operator forwarded with the shortcut: answered in the DM, never in the source channel. */
 export const FORWARD_CHANNEL = 'forward';
@@ -35,6 +35,8 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
+/** Trusted Slack webhook host for slash-command `response_url` ephemeral replies. */
+export const RESPONSE_URL_HOST = /^https:\/\/hooks\.slack\.com\//;
 
 /** Slack's file objects reduced to what the chat needs; anything not hosted by Slack is dropped. */
 export function slackFiles(value: unknown): SlackFile[] {
@@ -78,13 +80,13 @@ function pruneRelay(db: DatabaseSync, now: number): void {
   db.prepare('DELETE FROM slack_kept WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
-const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts';
+const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts, slash, response_url';
 
-const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts';
+const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, slash, response_url';
 
 function addRelayColumns(db: DatabaseSync): void {
   const columns = db.prepare('PRAGMA table_info(slack_relay)').all() as { name: string }[];
-  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT']]) {
+  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT'], ['slash', 'INTEGER'], ['response_url', 'TEXT']]) {
     if (!columns.some(c => c.name === name)) db.exec(`ALTER TABLE slack_relay ADD COLUMN ${name} ${type}`);
   }
 }
@@ -106,8 +108,8 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
     .filter(index => index.name !== 'slack_relay_delivery' && index.name !== 'slack_relay_profile_seq' && !dropped.has(index.name));
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
-    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
-    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts
+    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, slash INTEGER, response_url TEXT, UNIQUE(profile, channel, delivery));
+    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, slash, response_url
       FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY profile, channel, delivery ORDER BY seq) AS n FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY ${IDENTICAL_ROW})) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
@@ -167,8 +169,8 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
     const pending = `${moved} AND r.seq > (SELECT value FROM json_each(?) WHERE key = r.profile)`;
     const args = [...targetArgs, cursors];
-    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts)
-      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
+    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, slash, response_url)
+      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts, r.slash, r.response_url
       ${pending} AND NOT EXISTS (SELECT 1 FROM slack_seen AS s WHERE s.profile = ${target} AND s.delivery = r.delivery AND s.channel = r.channel) ORDER BY r.seq ON CONFLICT(profile, channel, delivery) DO NOTHING`).run(...targetArgs, ...args, ...targetArgs);
     copySeen();
     db.prepare(`DELETE FROM slack_seen WHERE (profile, delivery, channel) IN (SELECT r.profile, r.delivery, r.channel ${pending} AND EXISTS (SELECT 1 FROM slack_relay AS t WHERE t.profile = ${target} AND t.delivery = r.delivery AND t.channel = r.channel))`).run(...args, ...targetArgs);
@@ -277,8 +279,8 @@ export class SlackRelay {
     const relayed = immediate(this.db, () => {
       const handoff = message.channel === HANDOFF_CHANNEL;
       if (this.db.prepare('SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?').get(this.profileId, message.delivery, message.channel)) return false;
-      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
+      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, slash, response_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null, message.slash ? 1 : null, message.responseUrl ?? null);
       if (!result.changes) return false;
       this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)').run(this.profileId, message.delivery, message.channel, this.now());
       this.stageReceipt(message);
@@ -386,8 +388,8 @@ export class SlackRelay {
   after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
     this.lastRead = this.now();
     const [filter, args] = inboxFilter(scope);
-    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
-    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}) }));
+    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, slash, response_url FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
+    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}), ...(row.slash ? { slash: true as const } : {}), ...(row.response_url ? { responseUrl: String(row.response_url) } : {}) }));
   }
 
   /** Settles the running dispatch pass (tests, shutdown). */
@@ -396,6 +398,7 @@ export class SlackRelay {
 }
 
 const POST_URL = 'https://slack.com/api/chat.postMessage';
+const EPHEMERAL_URL = 'https://slack.com/api/chat.postEphemeral';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -603,6 +606,39 @@ export class SlackPoster {
       posted = typeof body.channel === 'string' ? body.channel : posted;
     }
     return { parts: chunks.length, ts, ...(posted ? { channel: posted } : {}), ...(chunks.length > 1 ? { timestamps } : {}) };
+  }
+
+  /**
+   * Sends an ephemeral reply visible only to the invoking operator, via Slack's `response_url` (strictly validated
+   * against `https://hooks.slack.com/`) or `chat.postEphemeral`. Secrets are scrubbed before delivery.
+   */
+  async sendEphemeral(text: string, options: { channel?: string; user?: string; responseUrl?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; via: 'response_url' | 'ephemeral' }> {
+    const clean = scrubSecrets(text);
+    const chunks = parts(slackText(withoutPlanTags(clean)));
+    if (!chunks.length) throw new OutboxRefused('empty_message');
+    const choices = options.choices;
+    if (choices && !validChoices(choices)) throw new OutboxRefused('invalid_choices');
+    if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    if (options.responseUrl !== undefined) {
+      if (!RESPONSE_URL_HOST.test(options.responseUrl)) throw new OutboxRefused('invalid_response_url');
+      for (const [index, chunk] of chunks.entries()) {
+        const response = await this.options.fetch(options.responseUrl, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
+        });
+        if (!response.ok) throw new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+      }
+      return { parts: chunks.length, via: 'response_url' };
+    }
+    const channel = options.channel;
+    const user = options.user ?? this.options.operator;
+    if (!channel || !/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new OutboxRefused('unknown_channel');
+    if (!/^[UW][A-Z0-9]{2,20}$/.test(user)) throw new OutboxRefused('invalid_user');
+    for (const [index, chunk] of chunks.entries()) {
+      await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
+    }
+    return { parts: chunks.length, via: 'ephemeral' };
   }
 
   async postDraftReview(id: string, preview: string, expiresAt: number): Promise<{ ts: string; channel: string }> {

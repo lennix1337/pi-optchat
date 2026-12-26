@@ -1,4 +1,5 @@
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { COMMITMENT_ID, SCREEN_ACTIONS, screenLine, type ScreenTap } from '../../../src/pending-screen.ts';
 import { profileId as validProfileId } from '../../../src/bot-config.ts';
 import type { SlackBots } from '../channels/slack-bots.ts';
@@ -6,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { parseTask, type TaskResponse, type TaskStatus } from '../contracts/tasks.ts';
 import { boundedText, oneOf, optionalFields, positive, text, version } from '../contracts/validation.ts';
-import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
+import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, PLAN_MAX, RESPONSE_URL_HOST, SESSION_ALLOW_MAX, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import type { Event } from '../contracts/events.ts';
@@ -118,6 +119,35 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
     return;
   }
+  if (req.method === 'POST' && url.pathname === '/v1/slack/ephemeral') {
+    query(url, []);
+    const body = await readBody(req);
+    shape(body, {
+      text: boundedText(40_000),
+      ...optionalFields(body, {
+        channel: channelId,
+        user: (v: unknown) => typeof v === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(v),
+        responseUrl: (v: unknown) => typeof v === 'string' && v.length <= 2000 && RESPONSE_URL_HOST.test(v),
+        choices: sendChoices,
+      }),
+    });
+    if (!slack.poster) { send(res, 503, { error: 'Slack bot token not configured' }); return; }
+    const input = body as { text: string; channel?: string; user?: string; responseUrl?: string; choices?: string[] };
+    if (!input.responseUrl && !input.channel) throw new BadRequest();
+    if (bot !== undefined && (!input.channel || slack.bots?.owners.get(input.channel) !== bot)) throw new BadRequest();
+    const scrubbed = scrubSecrets(input.text);
+    const destination = input.channel ?? 'response_url';
+    try {
+      const sent = await slack.relay.record('ephemeral', { destination, text: scrubbed }, () => slack.poster!.sendEphemeral(scrubbed, {
+        ...(input.channel ? { channel: input.channel } : {}),
+        ...(input.user ? { user: input.user } : {}),
+        ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
+        ...(input.choices ? { choices: input.choices } : {}),
+      }));
+      send(res, 200, sent);
+    } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
+    return;
+  }
   if (req.method === 'POST' && url.pathname === '/v1/slack/update') {
     query(url, []);
     const body = await readBody(req);
@@ -170,7 +200,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       const fleet = slack?.bots;
       const route = typeof bot === 'string' ? fleet?.byId.get(bot) : undefined;
       if (!route || typeof bot !== 'string' || !authenticate(req.headers.authorization, route.token)) { send(res, 401, { error: 'Unauthorized' }); return; }
-      if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
+      if (!['/v1/slack/inbox', '/v1/slack/send', '/v1/slack/ephemeral', '/v1/slack/handoff'].includes(url.pathname)) { send(res, 404, { error: 'Not found' }); return; }
       await slackRoute(req, res, url, { ...route, bots: fleet }, profileId, bot, slack!.relay); return;
     }
     if (!authenticate(req.headers.authorization, token)) { send(res, 401, { error: 'Unauthorized' }); return; }

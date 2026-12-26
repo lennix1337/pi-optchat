@@ -70,7 +70,8 @@ export type SlackOwner = { dir: string; name: string; bot?: boolean };
 export type RunAbortCause = 'context-over-budget-missing-summaries';
 const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
-type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
+type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string };
+type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string };
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
@@ -605,8 +606,9 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = channel ? undefined : remoteCommand(m.text, this.commandState());
-        if (!channel && this.options.remoteLogin && !command) {
+        const isSlash = m.slash === true;
+        const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
+        if (!channel && !isSlash && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
             atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
@@ -624,10 +626,21 @@ export class SlackBridge {
             continue;
           }
         }
-        if (command) {
-
-          try { await this.command(command); }
-          catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+        if (command || isSlash) {
+          const ephemeral: EphemeralTarget | undefined = isSlash ? {
+            ...(typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? { channel: m.channel } : {}),
+            ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
+            ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
+          } : undefined;
+          if (command) {
+            try { await this.command(command, ephemeral); }
+            catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+          } else if (ephemeral) {
+            const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
+            await this.sendEphemeral(unknown, ephemeral).catch(error => {
+              this.options.warn(`Slack slash command not answered: ${error instanceof Error ? error.message : String(error)}`);
+            });
+          }
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           continue;
         }
@@ -900,11 +913,12 @@ export class SlackBridge {
     });
   }
 
-  /** Answers a remote command in the DM; an effect it asks to confirm goes out as an approval post first. */
-  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>): Promise<void> {
+  /** Answers a remote command (ephemerally for `/optchat`, else in the DM); an effect it asks to confirm goes out as a DM approval post first. */
+  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget): Promise<void> {
     const result = await command.run(this.commandState(), arg);
     if (!result.confirm) {
-      await this.send(result.text, null, null, result.choices ? { choices: result.choices } : {});
+      if (ephemeral) await this.sendEphemeral(result.text, { ...ephemeral, ...(result.choices ? { choices: result.choices } : {}) });
+      else await this.send(result.text, null, null, result.choices ? { choices: result.choices } : {});
       this.answered(null);
       this.refreshHome();
       return;
@@ -917,8 +931,21 @@ export class SlackBridge {
       onPhone: async approve => approve ? apply() : `Negado: continuo em ${this.options.model() ?? 'nenhum modelo'}.`,
     });
 
-    if (!posted) await this.send(`Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`).catch(() => {});
+    if (ephemeral) {
+      const notice = posted
+        ? `${result.text} Enviei o pedido de aprovação na sua DM.`
+        : `Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`;
+      await this.sendEphemeral(notice, ephemeral).catch(() => {});
+    } else if (!posted) {
+      await this.send(`Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`).catch(() => {});
+    }
     this.answered(null);
+  }
+
+  private async sendEphemeral(text: string, target: EphemeralTarget & { choices?: readonly string[] }): Promise<void> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    await this.options.request(owner, '/v1/slack/ephemeral', { text: scrubSecrets(text), ...target });
   }
 
   /** A report delivered as a custom message (a shell end, a subagent's report): machine text, and the end of a job a Slack run started. */
