@@ -67,6 +67,10 @@ test('takeover.html provides viewport meta, landmarks, heading, accessible #scre
   assert.match(html, /min-height:\s*100dvh/);
   assert.match(html, /display:\s*flex/);
   assert.doesNotMatch(html, /#screen\s*\{\s*height:\s*95%/);
+  assert.doesNotMatch(html, /#screen:focus-visible/);
+  assert.match(html, /#screen:focus-within\s*\{[\s\S]*outline:\s*2px\s+solid\s+#7cc4ff;[\s\S]*outline-offset:\s*-2px;/);
+  assert.match(html, /#screen:focus-within::after\s*\{[\s\S]*pointer-events:\s*none;[\s\S]*border:\s*2px\s+solid\s+#7cc4ff;[\s\S]*box-shadow:\s*inset\s+0\s+0\s+0\s+2px\s+#1b1b1b;/);
+  assert.match(html, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*#screen:focus-within::after\s*\{[\s\S]*display:\s*none;/);
 });
 
 test('takeover viewer passes landmark/heading checks, reflows at 320px, and releases canvas focus on escape chords', async t => {
@@ -89,7 +93,8 @@ class RFB {
     this.canvasKeys = [];
     this.listeners = new Map();
     this.canvas = document.createElement('canvas');
-    this.canvas.tabIndex = 0;
+    this.canvas.tabIndex = -1;
+    this.canvas.style.outline = 'none';
     this.canvas.width = 800;
     this.canvas.height = 600;
     this.canvas.addEventListener('keydown', (event) => {
@@ -203,8 +208,28 @@ class RFB {
         const buttonRect = button.getBoundingClientRect();
         const screenRect = screen.getBoundingClientRect();
 
+        const readScreenFocus = () => {
+          const style = getComputedStyle(screen);
+          const after = getComputedStyle(screen, '::after');
+          return {
+            matchesFocusWithin: screen.matches(':focus-within'),
+            outlineStyle: style.outlineStyle,
+            outlineWidth: style.outlineWidth,
+            outlineColor: style.outlineColor,
+            outlineOffset: style.outlineOffset,
+            afterContent: after.content,
+            afterBorderWidth: after.borderTopWidth,
+            afterBorderColor: after.borderTopColor,
+            afterBoxShadow: after.boxShadow,
+            afterPointerEvents: after.pointerEvents,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        };
+
         window.__mockRfb.focus();
         const focusedCanvasBefore = document.activeElement === window.__mockRfb.canvas;
+        const focusIndicatorWhenCanvasFocused = readScreenFocus();
 
         window.__mockRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         const plainEscapeReachedCanvas = window.__mockRfb.canvasKeys.some(k => k.key === 'Escape' && !k.ctrlKey && !k.altKey && !k.shiftKey);
@@ -216,6 +241,7 @@ class RFB {
           statusText: status.textContent,
           buttonText: button.textContent,
           leakedChord: window.__mockRfb.canvasKeys.some(k => k.ctrlKey && k.altKey && k.key === 'Escape'),
+          screenFocus: readScreenFocus(),
         };
 
         button.click();
@@ -224,6 +250,7 @@ class RFB {
           focusCalls: window.__mockRfb.focusCalls,
           statusText: status.textContent,
           buttonText: button.textContent,
+          screenFocus: readScreenFocus(),
         };
 
         window.__mockRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, bubbles: true, cancelable: true }));
@@ -231,6 +258,7 @@ class RFB {
           activeId: document.activeElement?.id ?? null,
           blurCalls: window.__mockRfb.blurCalls,
           leakedChord: window.__mockRfb.canvasKeys.some(k => k.shiftKey && k.key === 'Escape'),
+          screenFocus: readScreenFocus(),
         };
 
         button.click();
@@ -262,6 +290,7 @@ class RFB {
           buttonDisabled: button.disabled,
           reconnectHidden: reconnect.hidden,
           focusCalls: secondRfb.focusCalls,
+          screenFocus: readScreenFocus(),
         };
 
         secondRfb.canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, bubbles: true, cancelable: true }));
@@ -300,6 +329,7 @@ class RFB {
             screen: { right: screenRect.right, height: screenRect.height },
           },
           focusedCanvasBefore,
+          focusIndicatorWhenCanvasFocused,
           plainEscapeReachedCanvas,
           afterCtrlAltEscape,
           afterRestoreClick,
@@ -314,6 +344,20 @@ class RFB {
     }) as { result: { value: Record<string, unknown> }; exceptionDetails?: { text?: string } };
 
     assert.equal(evaluation.exceptionDetails, undefined, JSON.stringify(evaluation.exceptionDetails));
+    type ScreenFocusState = {
+      matchesFocusWithin: boolean;
+      outlineStyle: string;
+      outlineWidth: string;
+      outlineColor: string;
+      outlineOffset: string;
+      afterContent: string;
+      afterBorderWidth: string;
+      afterBorderColor: string;
+      afterBoxShadow: string;
+      afterPointerEvents: string;
+      scrollWidth: number;
+      innerWidth: number;
+    };
     const report = evaluation.result.value as {
       mainCount: number;
       h1Count: number;
@@ -332,13 +376,14 @@ class RFB {
       mainTop: number;
       rects: Record<string, { right: number; height: number }>;
       focusedCanvasBefore: boolean;
+      focusIndicatorWhenCanvasFocused: ScreenFocusState;
       plainEscapeReachedCanvas: boolean;
-      afterCtrlAltEscape: { activeId: string | null; blurCalls: number; statusText: string; buttonText: string; leakedChord: boolean };
-      afterRestoreClick: { activeTag: string | null; focusCalls: number; statusText: string; buttonText: string };
-      afterShiftEscape: { activeId: string | null; blurCalls: number; leakedChord: boolean };
+      afterCtrlAltEscape: { activeId: string | null; blurCalls: number; statusText: string; buttonText: string; leakedChord: boolean; screenFocus: ScreenFocusState };
+      afterRestoreClick: { activeTag: string | null; focusCalls: number; statusText: string; buttonText: string; screenFocus: ScreenFocusState };
+      afterShiftEscape: { activeId: string | null; blurCalls: number; leakedChord: boolean; screenFocus: ScreenFocusState };
       afterUnexpectedDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; reconnectDisabled: boolean; scrollWidth: number };
       whileReconnecting: { rfbCount: number; reconnectUrl: string; buttonDisabled: boolean; reconnectDisabled: boolean; oldListenersRemaining: number; statusText: string };
-      afterReconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; focusCalls: number };
+      afterReconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; focusCalls: number; screenFocus: ScreenFocusState };
       escapeAfterReconnect: { activeId: string | null; blurCalls: number };
       afterCleanDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean };
     };
@@ -360,20 +405,42 @@ class RFB {
       assert.ok(rect.height > 0, `Expected ${name} to have positive height`);
       assert.ok(rect.right <= report.innerWidth + 1, `Expected ${name} not to clip horizontally: right=${rect.right}, innerWidth=${report.innerWidth}`);
     }
+    const assertScreenFocusActive = (state: ScreenFocusState, label: string) => {
+      assert.equal(state.matchesFocusWithin, true, `${label}: expected #screen to match :focus-within`);
+      assert.equal(state.outlineStyle, 'solid', `${label}: expected solid outline on #screen`);
+      assert.equal(state.outlineWidth, '2px', `${label}: expected 2px outline width on #screen`);
+      assert.equal(state.outlineColor, 'rgb(124, 196, 255)', `${label}: expected #7cc4ff outline color on #screen`);
+      assert.equal(state.outlineOffset, '-2px', `${label}: expected inset -2px outline-offset on #screen`);
+      assert.equal(state.afterBorderWidth, '2px', `${label}: expected 2px border on #screen::after`);
+      assert.equal(state.afterBorderColor, 'rgb(124, 196, 255)', `${label}: expected #7cc4ff border color on #screen::after`);
+      assert.match(state.afterBoxShadow, /rgb\(27,\s*27,\s*27\)/, `${label}: expected #1b1b1b inner ring on #screen::after`);
+      assert.equal(state.afterPointerEvents, 'none', `${label}: expected pointer-events: none on #screen::after`);
+      assert.ok(state.scrollWidth <= state.innerWidth, `${label}: expected no horizontal overflow at 320px (scrollWidth=${state.scrollWidth}, innerWidth=${state.innerWidth})`);
+    };
+    const assertScreenFocusCleared = (state: ScreenFocusState, label: string) => {
+      assert.equal(state.matchesFocusWithin, false, `${label}: expected #screen not to match :focus-within`);
+      assert.equal(state.outlineStyle, 'none', `${label}: expected no outline on #screen`);
+      assert.equal(state.afterContent, 'none', `${label}: expected #screen::after overlay to be cleared`);
+    };
+
     assert.equal(report.focusedCanvasBefore, true);
+    assertScreenFocusActive(report.focusIndicatorWhenCanvasFocused, 'initial canvas focus');
     assert.equal(report.plainEscapeReachedCanvas, true);
     assert.equal(report.afterCtrlAltEscape.activeId, 'release-focus');
     assert.equal(report.afterCtrlAltEscape.blurCalls, 1);
     assert.match(report.afterCtrlAltEscape.statusText, /released/i);
     assert.equal(report.afterCtrlAltEscape.buttonText, 'Focus remote display');
     assert.equal(report.afterCtrlAltEscape.leakedChord, false);
+    assertScreenFocusCleared(report.afterCtrlAltEscape.screenFocus, 'after Ctrl+Alt+Escape');
     assert.equal(report.afterRestoreClick.activeTag, 'CANVAS');
     assert.equal(report.afterRestoreClick.focusCalls, 2);
     assert.match(report.afterRestoreClick.statusText, /Isolated computer/);
     assert.equal(report.afterRestoreClick.buttonText, 'Release keyboard focus');
+    assertScreenFocusActive(report.afterRestoreClick.screenFocus, 'after restore focus click');
     assert.equal(report.afterShiftEscape.activeId, 'release-focus');
     assert.equal(report.afterShiftEscape.blurCalls, 2);
     assert.equal(report.afterShiftEscape.leakedChord, false);
+    assertScreenFocusCleared(report.afterShiftEscape.screenFocus, 'after Shift+Escape');
     assert.match(report.afterUnexpectedDisconnect.statusText, /unexpectedly/i);
     assert.equal(report.afterUnexpectedDisconnect.buttonDisabled, true);
     assert.equal(report.afterUnexpectedDisconnect.reconnectHidden, false);
@@ -389,6 +456,7 @@ class RFB {
     assert.equal(report.afterReconnect.buttonDisabled, false);
     assert.equal(report.afterReconnect.reconnectHidden, true);
     assert.equal(report.afterReconnect.focusCalls, 1);
+    assertScreenFocusActive(report.afterReconnect.screenFocus, 'after reconnect');
     assert.equal(report.escapeAfterReconnect.activeId, 'release-focus');
     assert.equal(report.escapeAfterReconnect.blurCalls, 1);
     assert.match(report.afterCleanDisconnect.statusText, /cleanly/i);
