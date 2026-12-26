@@ -150,6 +150,8 @@ function retryable(error: unknown, trace: CompactorTrace, failures: number, retr
   return !signal.aborted && failures < retries.length && trace.diagnostic.httpStatus !== 200
     && (category === 'connection_failure' || category === 'unavailable' || category === 'timeout' || interruptedBeforeResponse);
 }
+// external: Anthropic's permitted targets, in order, when a safety classifier declines a request (docs: refusals-and-fallback).
+const REFUSAL_FALLBACKS = new Map([['anthropic/claude-sonnet-5-6', ['claude-sonnet-5-5', 'claude-sonnet-5']]]);
 /** The model is asked for 512-byte lines; shared keeps turn prompts/tools aligned and each attempt records metadata only. */
 export function createCompressor(registry: ModelRegistry, choice: () => ModelChoice,
   onUsage: (message: AssistantMessage, attribution: UsageAttribution) => void = () => {}, accepted = () => DEFAULT_SETTINGS.summaryAcceptBytes,
@@ -169,14 +171,16 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
       selected = choice(); resolved = resolveModel(registry, selected);
     }
     if (!resolved) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /optchat model.`);
-    const model = resolved.model, thinking = reasoningFor(model, selected.thinking);
+    let model = resolved.model, thinking = reasoningFor(model, selected.thinking);
+    const fallbacks = [...REFUSAL_FALLBACKS.get(`${model.provider}/${model.id}`) ?? []];
     const sourceBytes = bytes(input.source), limit = Math.min(accepted(), sourceBytes - 1);
     const target = Math.floor(Math.min(NODE, limit) * 7 / 8);
     const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${task(input, target, lean)}`;
     const messages: Message[] = [{ role: 'user', content: lean ? [{ type: 'text', text: step }] : [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
     const view = lean ? [] : splitView(input.context);
-    const prefix = model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${thinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
-    const base = turns ? forModel(turns, model) : { systemPrompt: PROMPT };
+    const prefixFor = () => model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${thinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
+    const baseFor = () => turns ? forModel(turns, model) : { systemPrompt: PROMPT };
+    let prefix = prefixFor(), base = baseFor();
 
     const own = [input.source, input.call?.text ?? '', input.result ?? '', String(input.part.i), String(input.call?.i ?? '')];
     const carriedIn = (line: string) => input.part.l === 0 && input.revise === undefined ? foreignIds(line, own) : [];
@@ -230,7 +234,14 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
         }
         const retryError = failure ?? (reply?.stopReason === 'error' ? reply : undefined);
         if (retryError !== undefined) {
-          if (isPolicyRefusal(retryError)) throw policyRefusalError();
+          if (isPolicyRefusal(retryError)) {
+            let fallback: ReturnType<typeof resolveModel>;
+            while (!fallback && fallbacks.length) fallback = resolveModel(registry, { ...selected, model: fallbacks.shift()! });
+            if (!fallback) throw policyRefusalError();
+            model = fallback.model; thinking = reasoningFor(model, selected.thinking);
+            prefix = prefixFor(); base = baseFor();
+            continue;
+          }
           signal.throwIfAborted();
           if (retryable(retryError, trace, failures, retries, signal)) {
             await sleep(retries[failures++], undefined, { signal });
