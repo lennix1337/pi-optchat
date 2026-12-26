@@ -1,4 +1,5 @@
 import type { Briefing } from './compose.ts';
+import { record } from '../record.ts';
 
 /** The weekly review's configuration: opt-in, Sunday 18:00 unless the operator names another weekday or hour. */
 export type WeeklySchedule = { day: number; at: string };
@@ -23,7 +24,7 @@ export function weeklyNotice(briefing: Pick<Briefing, 'sources'>): 'weekly_revie
 
 export function validWeekly(value: unknown): value is WeeklyConfig {
   if (value === true) return true;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { day, at, ...rest } = value as Record<string, unknown>;
+  if (!record(value)) return false;
+  const { day, at, ...rest } = value;
   return Object.keys(rest).length === 0 && (day === undefined || (typeof day === 'string' && WEEKDAYS.includes(day))) && (at === undefined || (typeof at === 'string' && CLOCK.test(at)));
 }

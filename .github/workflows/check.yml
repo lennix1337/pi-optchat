@@ -27,7 +27,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
-          READERS: test src scripts package.json
+          READERS: test src scripts package.json assistant/src assistant/test
         run: |
           files=""
           if [ "$EVENT" = pull_request ]; then
@@ -40,7 +40,7 @@ jobs:
           [ -z "$files" ] && code=true
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            case "$f" in *.md|LICENSE) ;; *) code=true; break ;; esac
+            case "$f" in assistant/test/*) code=true; break ;; *.md|LICENSE) ;; *) code=true; break ;; esac
             if git grep -q -F "$(basename "$f")" -- $READERS; then code=true; break; fi
           done <<<"$files"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"

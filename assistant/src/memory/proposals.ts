@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { boundedText } from '../contracts/validation.ts';
+import { fail } from '../fail.ts';
 import { sha256 as sha } from '../hash.ts';
 import { immediate } from '../store/transaction.ts';
 import { allRows } from '../store/rows.ts';
@@ -28,7 +29,6 @@ export type ProposalOptions = { databasePath: string; profileId: string; operato
 const MAX_CONTENT = 256 * 1024;
 const MAX_FIELD = 4096;
 const RISKS: readonly string[] = ['low', 'medium', 'high'];
-const fail = (code: string): never => { throw new Error(code); };
 const field = boundedText(MAX_FIELD);
 const key = (path: string) => { const full = resolve(path); return process.platform === 'win32' ? full.toLowerCase() : full; };
 

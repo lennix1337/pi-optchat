@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { record } from './record.ts';
 
 
 // external: Git may execute configured helpers; Ripwire may write caches or baselines.
@@ -313,8 +314,8 @@ const OBSERVING: Record<string, { field: string; fallback?: string; actions: Set
 
 function observingCall(tool: string, input: unknown): boolean {
   const spec = OBSERVING[tool];
-  if (!spec || !input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const action = (input as Record<string, unknown>)[spec.field] ?? spec.fallback;
+  if (!spec || !record(input)) return false;
+  const action = input[spec.field] ?? spec.fallback;
   return typeof action === 'string' && spec.actions.has(action);
 }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { immediate } from '../store/transaction.ts';
 import { snapshot, type EffectRequest, type EffectMetadata } from './grants.ts';
 export type { EffectRequest, EffectMetadata } from './grants.ts';
 type Decision = 'allow' | 'review' | 'deny';
@@ -69,16 +70,14 @@ export class Gateway {
   decide(reviewId: string, decision: 'approve' | 'deny', authority: object, rule?: BoundedRule): void {
     if (authority !== this.options.operatorAuthority) throw new Error('unauthorized');
     if (decision !== 'approve' && decision !== 'deny') throw new Error('invalid_decision');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const review = this.db.prepare('SELECT * FROM reviews WHERE id = ?').get(reviewId) as { binding: string; operation: string; expires: number; state: string } | undefined;
       const now = this.now();
       if (!review || review.state !== 'pending' || review.expires <= now) throw new Error('invalid_review');
       if (rule && (decision !== 'approve' || rule.scope !== 'rule' || !Number.isSafeInteger(rule.uses) || rule.uses < 1 || rule.uses > 100 || !Number.isSafeInteger(rule.expiresAt) || rule.expiresAt <= now || rule.expiresAt > review.expires)) throw new Error('invalid_rule');
       this.db.prepare('UPDATE reviews SET state = ? WHERE id = ?').run(decision === 'approve' ? 'approved' : 'denied', reviewId);
       if (decision === 'approve') this.db.prepare('INSERT INTO grants (id,binding,operation,expires,remaining) VALUES (?,?,?,?,?)').run(reviewId, review.binding, rule ? null : review.operation, rule?.expiresAt ?? review.expires, rule?.uses ?? 1);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Checks the exact one-use review without consuming it; dispatch revalidates atomically. */
   reviewReady(request: EffectRequest, reviewId: string): boolean {
@@ -109,8 +108,7 @@ export class Gateway {
 
   private recordIntent(item: ReturnType<typeof snapshot>, reviewId?: string): void {
     this.evaluateSnapshot(item);
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       const admission = this.evaluateSnapshot(item);
       if (this.db.prepare('SELECT 1 FROM intents WHERE operation = ?').get(item.operation)) throw new Error('operation_already_dispatched');
       if (admission.review || reviewId !== undefined) {
@@ -123,8 +121,7 @@ export class Gateway {
       }
       if (item.metadata.expiresAt <= this.now()) throw new Error('invalid_request');
       this.db.prepare('INSERT INTO intents VALUES (?, ?)').run(item.operation, 'uncertain');
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   status(operationId: string): 'uncertain' | 'response_recorded' | 'absent' {
 
@@ -134,12 +131,10 @@ export class Gateway {
   }
   revoke(reviewId: string, authority: object): void {
     if (authority !== this.options.operatorAuthority) throw new Error('unauthorized');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       this.db.prepare('UPDATE reviews SET state = ? WHERE id = ? AND state = ?').run('revoked', reviewId, 'pending');
       this.db.prepare('UPDATE grants SET revoked = 1 WHERE id = ?').run(reviewId);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   close(): void { this.db.close(); }
 }

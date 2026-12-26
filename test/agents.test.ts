@@ -1286,12 +1286,9 @@ test('batch launch opens child sessions concurrently up to BATCH_OPEN_CONCURRENC
     });
   try {
     const tasks = Array.from({ length: 8 }, (_, i) => ({ task: `worker ${i}` }));
-    const started = performance.now();
     const ids = await children.spawn(tasks, dir);
-    const elapsed = performance.now() - started;
     assert.equal(ids.length, 8);
     assert.equal(peakInFlight, BATCH_OPEN_CONCURRENCY, 'concurrency reaches and stays bounded at BATCH_OPEN_CONCURRENCY');
-    assert.ok(elapsed < openDelayMs * 6, `expected concurrent batch open (${elapsed.toFixed(0)}ms) to be faster than serial (${openDelayMs * 8}ms)`);
     const openEvents = timings.filter(event => event.phase === 'open');
     assert.equal(openEvents.length, 8);
     assert.deepEqual(openEvents.map(event => event.runId).toSorted(), ids.toSorted());

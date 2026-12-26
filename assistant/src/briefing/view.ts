@@ -1,6 +1,6 @@
 import type { Briefing, BriefingStep } from './compose.ts';
 import { MAX_LEARNED_RULES } from './triage.ts';
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 const string = (v: unknown): v is string => typeof v === 'string' && v.length <= 4000;
 const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;

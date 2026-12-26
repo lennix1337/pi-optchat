@@ -28,6 +28,7 @@ import { atomicWrite } from './store.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
 import { inputTokenBudget, priceTierBudget } from './run-context.ts';
 import { registerShellTools, workingShells, type ShellJobs } from './shells.ts';
+import { record } from './record.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
@@ -126,7 +127,7 @@ export const PARK_NOTE_MS = 2000;
 /** Asks a Codex request for the priority tier while `untilYear` (0: off) has not ended. */
 export function codexFastPayload(payload: unknown, api: string | undefined, untilYear: number, now: number): unknown {
   if (api !== 'openai-codex-responses' || new Date(now).getFullYear() > untilYear) return payload;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  if (!record(payload)) return payload;
   return { ...payload, service_tier: 'priority' };
 }
 
@@ -780,17 +781,19 @@ export class Children {
               ...(item.unattendedWake ? { unattendedWake: true } : {}), ...contextOf(this.contexts.get(item.id)), ...(item.task.kind ? { kind: item.task.kind, project: item.project } : {}), ...(item.task.patrol ? { patrol: true } : {}), ...(item.task.mcp !== undefined ? { mcp: item.task.mcp } : {}) };
             const live: LiveRun = { session, info, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
             opened[item.index] = live;
-            this.running.set(item.id, live);
-            this.launching--; reserved--;
-            this.save(info);
-            if (!failed) {
-              session.subscribe(event => this.observe(live, event));
-              checkActive();
-            }
           } catch (error) { fail(error); break; }
         }
       }));
+      for (const live of opened) {
+        if (!live) continue;
+        live.info.started = Date.now();
+        this.running.set(live.info.id, live);
+        this.launching--; reserved--;
+        this.save(live.info);
+        if (!failed) live.session.subscribe(event => this.observe(live, event));
+      }
       if (failed) throw failure;
+      checkActive();
       if (accept) {
         checkActive();
         accept();

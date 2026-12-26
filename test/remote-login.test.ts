@@ -17,9 +17,15 @@ import {
   type StoredCredential,
 } from '../src/remote-login.ts';
 import { homeBody } from '../src/home-dashboard.ts';
+import { HttpError } from '../src/assistant-client.ts';
 import { remoteCommand } from '../src/remote-commands.ts';
 import { accountLines } from '../src/quota-format.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
+import { SlackChannel } from '../assistant/src/channels/slack.ts';
+import { SlackPoster, SlackRelay } from '../assistant/src/channels/slack-relay.ts';
+import { ChannelLedger } from '../assistant/src/channels/inbound.ts';
+import { TaskStore } from '../assistant/src/store/db.ts';
+import { removeDir } from './support.ts';
 
 const NOW = Date.UTC(2026, 10, 27, 1, 45);
 const ANTHROPIC_PLACEHOLDER = 'sk-ant-oat01-pi-multi-account-proxy';
@@ -312,7 +318,8 @@ test('proactive invalidation notice sends one-tap login buttons once and cota/Ho
   await bridge.notifyAuthInvalidated({ provider: 'anthropic-account-2', at: NOW, reason: 'invalid_grant' });
   assert.equal(sends.length, 1, 'duplicate invalidation must notify only once');
   assert.match(sends[0].text, /Claude conta 2/);
-  assert.deepEqual(sends[0].choices, ['login anthropic-account-2', 'status']);
+  assert.deepEqual(sends[0].commands, ['login anthropic-account-2', 'status']);
+  assert.equal(sends[0].choices, undefined);
 
   const quota = accountLines(failover, NOW).join('\n');
   assert.match(quota, /anthropic-account-2 \[OAuth\]: 🔐 \*login OAuth expirado\* — mande \*login anthropic-account-2\*/);
@@ -391,4 +398,158 @@ test('completing Slack login automatically switches the main thread onto the new
   assert.deepEqual(selected, ['anthropic/claude-opus-5-5']);
   assert.equal(currentModel, 'anthropic/claude-opus-5-5');
   assert.match(sends.at(-1)!, /Cérebro ativo em \*anthropic\/claude-opus-5-5\*/);
+});
+
+test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pickers runs login and status with zero LLM turns', async t => {
+  const agentDir = tempDir('remote-login-cmd-agent-');
+  const profileDir = tempDir('remote-login-cmd-profile-');
+  const relayDir = tempDir('remote-login-cmd-relay-');
+  let manager: RemoteLoginManager | undefined;
+  let store: TaskStore | undefined;
+  let ledger: ChannelLedger | undefined;
+  let relay: SlackRelay | undefined;
+  t.after(() => {
+    relay?.close();
+    ledger?.close();
+    store?.close();
+    manager?.stop();
+    removeDir(agentDir);
+    removeDir(profileDir);
+    removeDir(relayDir);
+  });
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
+    'openai-codex-account-2': { type: 'api_key', key: CODEX_PLACEHOLDER_JWT },
+  }));
+  const fakeAnthropic: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'auth_url', url: 'https://claude.ai/oauth/authorize?code=true&state=cmd-e2e' });
+      await interaction.prompt({ type: 'manual_code', message: 'paste' });
+      return { type: 'oauth', access: 'fresh-acc', refresh: 'fresh-ref', expires: NOW + 28_800_000 };
+    },
+  };
+  manager = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'anthropic' ? fakeAnthropic : undefined,
+  });
+
+  const authority = {};
+  store = new TaskStore(join(relayDir, 'tasks.sqlite'), 'swlucas05');
+  ledger = new ChannelLedger({ databasePath: join(relayDir, 'ledger.sqlite'), profileId: 'swlucas05', operatorAuthority: authority });
+  ledger.authorize('slack', 'T0TEST', 'U0OWNER', 'operador', authority);
+  relay = new SlackRelay({ databasePath: join(relayDir, 'relay.sqlite'), profileId: 'swlucas05', now: () => NOW });
+  const slackCalls: { url: string; body: Record<string, any> }[] = [];
+  const poster = new SlackPoster({
+    botToken: ['xoxb', 'disposable', 'fixture'].join('-'),
+    operator: 'U0OWNER',
+    fetch: (async (url: string, init: RequestInit) => {
+      slackCalls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ ok: true, ts: `1793000000.00${slackCalls.length}`, channel: 'D0OWNER' }), { status: 200 });
+    }) as typeof globalThis.fetch,
+  });
+  relay.attach(poster);
+  const channel = new SlackChannel({ store, ledger, profileId: 'swlucas05', team: 'T0TEST', appId: 'A0TEST', relay });
+
+  const sentToPi: string[] = [];
+  const sends: any[] = [];
+  const bridge = new SlackBridge(
+    { sendUserMessage: ((text: string) => { sentToPi.push(text); }) as never },
+    () => ({ dir: profileDir, name: 'swlucas05' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => ({}),
+      models: () => [
+        { provider: 'anthropic-account-2', id: 'claude-sonnet-5-5' },
+        { provider: 'openai-codex-account-2', id: 'gpt-6.2-sol' },
+      ],
+      remoteLogin: manager,
+      schedule: () => {},
+      request: async (_owner, path, body) => {
+        if (path.startsWith('/v1/slack/inbox')) {
+          const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
+          return { messages: relay.after(after, 20) };
+        }
+        if (path === '/v1/slack/send') {
+          sends.push(body);
+          const b = body as { text: string; threadTs: string | null; commands?: string[]; choices?: string[] };
+          return poster.send(b.text, b.threadTs ?? undefined, undefined, { ...(b.commands ? { commands: b.commands } : {}), ...(b.choices ? { choices: b.choices } : {}) });
+        }
+        return { ok: true };
+      },
+    },
+  );
+
+  relay.enqueue({ delivery: 'dm:login:1', sender: 'U0OWNER', channel: 'D0OWNER', ts: '1793000000.000100', text: 'login' });
+  await bridge.poll();
+  assert.equal(sentToPi.length, 0);
+  assert.deepEqual(sends.at(-1).commands, ['login anthropic-account-2', 'login openai-codex-account-2']);
+  assert.equal(sends.at(-1).choices, undefined);
+
+  const pickerPostTs = '1793000000.001';
+  const tapPicker = channel.accept({
+    type: 'block_actions', team: { id: 'T0TEST' }, api_app_id: 'A0TEST', user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
+    container: { type: 'message', message_ts: pickerPostTs, channel_id: 'D0OWNER' },
+    message: { ts: pickerPostTs, text: sends.at(-1).text },
+    actions: [{ action_id: 'optchat_cmd_0', value: 'login anthropic-account-2', action_ts: '1793000001.000200' }],
+  });
+  assert.equal(tapPicker.outcome, 'relayed');
+  await bridge.poll();
+  assert.equal(sentToPi.length, 0, 'command button tap must never wake the LLM');
+  assert.match(sends.at(-1).text, /https:\/\/claude\.ai\/oauth\/authorize\?code=true&state=cmd-e2e/);
+
+  const tapStatus = channel.accept({
+    type: 'block_actions', team: { id: 'T0TEST' }, api_app_id: 'A0TEST', user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
+    container: { type: 'message', message_ts: '1793000000.002', channel_id: 'D0OWNER' },
+    message: { ts: '1793000000.002', text: '🔐 Alerta' },
+    actions: [{ action_id: 'optchat_cmd_1', value: 'status', action_ts: '1793000002.000300' }],
+  });
+  assert.equal(tapStatus.outcome, 'relayed');
+  await bridge.poll();
+  assert.equal(sentToPi.length, 0, 'status command tap must never wake the LLM');
+  assert.match(sends.at(-1).text, /\*Modelo:\*/);
+  await relay.idle();
+});
+
+test('SlackBridge.send falls back cleanly to plain text without commands when an older assistant rejects commands with HTTP 400', async t => {
+  const agentDir = tempDir('remote-login-fallback-agent-');
+  const profileDir = tempDir('remote-login-fallback-profile-');
+  let manager: RemoteLoginManager | undefined;
+  t.after(() => {
+    manager?.stop();
+    removeDir(agentDir);
+    removeDir(profileDir);
+  });
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
+  }));
+  manager = new RemoteLoginManager({ agentDir, now: () => NOW });
+
+  const attempts: any[] = [];
+  const bridge = new SlackBridge(
+    { sendUserMessage: (() => {}) as never },
+    () => ({ dir: profileDir, name: 'swlucas05' }),
+    {
+      now: () => NOW,
+      failover: () => ({}),
+      remoteLogin: manager,
+      schedule: () => {},
+      request: async (_owner, path, body) => {
+        if (path === '/v1/slack/send') {
+          attempts.push(body);
+          if ((body as { commands?: unknown }).commands !== undefined) throw new HttpError(400);
+          return { parts: 1, ts: '1.1', channel: 'D1' };
+        }
+        return { ok: true };
+      },
+    },
+  );
+
+  await bridge.notifyAuthInvalidated({ provider: 'anthropic-account-2', at: NOW, reason: 'invalid_grant' });
+  assert.equal(attempts.length, 2, 'retries once without commands after HTTP 400');
+  assert.deepEqual(attempts[0].commands, ['login anthropic-account-2', 'status']);
+  assert.equal(attempts[1].commands, undefined);
+  assert.equal(attempts[1].text, attempts[0].text);
 });

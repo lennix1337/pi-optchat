@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRoutines } from '../src/routines/manager.ts';
@@ -196,4 +197,83 @@ test('RoutineManager creates routine_runs_status_at on new and existing database
       }
     } finally { db.close(); }
   }
+}));
+
+test('RoutineManager creates routines_state_next_run on new and existing databases, and indexes due-routine queries', () => withDir('routines-due-index-', dir => {
+  const runtime = { enqueue() { return {}; }, job() { return undefined; } } as unknown as WorkerRuntime;
+  const freshPath = join(dir, 'fresh.db');
+  const existingPath = join(dir, 'existing.db');
+
+  const legacy = new DatabaseSync(existingPath);
+  legacy.exec(`CREATE TABLE routines (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, schedule TEXT NOT NULL,
+      capabilities TEXT NOT NULL, authorization TEXT, missed TEXT NOT NULL, grace_ms INTEGER NOT NULL, max_failures INTEGER NOT NULL, source TEXT NOT NULL,
+      state TEXT NOT NULL, paused_reason TEXT, activated_by TEXT, next_run INTEGER, failures INTEGER NOT NULL DEFAULT 0, last_tick INTEGER NOT NULL DEFAULT 0, current_job TEXT);
+    CREATE TABLE routine_runs (routine_id TEXT NOT NULL, slot TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
+      job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));`);
+  legacy.close();
+
+  for (const databasePath of [freshPath, existingPath]) {
+    const routines = createRoutines({ databasePath, runtime });
+    routines.close();
+
+    const db = new DatabaseSync(databasePath);
+    try {
+      const indexes = (db.prepare("PRAGMA index_list('routines')").all() as { name: string }[]).map(row => row.name);
+      assert.ok(indexes.includes('routines_state_next_run'), `missing routines_state_next_run in ${databasePath}`);
+      const cols = (db.prepare("PRAGMA index_info('routines_state_next_run')").all() as { name: string }[]).map(row => row.name);
+      assert.deepEqual(cols, ['state', 'next_run']);
+
+      for (const sql of [
+        "SELECT id FROM routines WHERE state = 'active' AND next_run IS NOT NULL AND next_run <= ? ORDER BY next_run",
+        "SELECT COALESCE(MAX(last_tick), 0) AS last_tick FROM routines WHERE state = 'active' AND next_run IS NOT NULL",
+      ]) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(row => row.detail);
+        assert.ok(plan.some(line => /SEARCH routines USING INDEX routines_state_next_run/u.test(line)), `${sql} plan: ${plan.join('; ')}`);
+        assert.ok(!plan.some(line => /\bSCAN\b/u.test(line)), `${sql} must not SCAN: ${plan.join('; ')}`);
+        assert.ok(!plan.some(line => /USE TEMP B-TREE FOR ORDER BY/u.test(line)), `${sql} must not sort via temp B-tree: ${plan.join('; ')}`);
+      }
+    } finally { db.close(); }
+  }
+}));
+
+test('idle ticks with 100 active routines commit zero SQLite writes and add zero WAL bytes', () => withDir('routines-idle-writes-', async dir => {
+  const r = await rig(dir, '2026-10-28T08:00:00Z', { brief: () => 'ok' });
+  const dbPath = join(dir, 'assistant.db');
+  const walPath = `${dbPath}-wal`;
+  const observer = new DatabaseSync(dbPath);
+  const walSize = () => (existsSync(walPath) ? statSync(walPath).size : 0);
+  const dataVersion = () => (observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+  try {
+    for (let i = 0; i < 100; i++) {
+      const id = `r-${String(i).padStart(3, '0')}`;
+      r.routines.create(daily(id, '09:00'));
+      r.routines.resume(id, 'operator');
+    }
+
+    const versionBefore = dataVersion();
+    const walBefore = walSize();
+    for (let i = 0; i < 10; i++) {
+      r.clock.now += 1000;
+      assert.deepEqual(r.routines.tick(), { claimed: [], enqueued: [] });
+    }
+    assert.equal(dataVersion(), versionBefore, 'idle ticks must not commit SQLite write transactions');
+    assert.equal(walSize() - walBefore, 0, 'idle ticks must not grow the WAL');
+    const touched = (observer.prepare('SELECT COUNT(*) AS count FROM routines WHERE last_tick != 0').get() as { count: number }).count;
+    assert.equal(touched, 0, 'idle ticks must not update routines.last_tick');
+
+    r.clock.now = utc('2026-10-28T09:00:00Z');
+    const dueTick = r.routines.tick();
+    assert.equal(dueTick.claimed.length, 100, 'due routines are claimed when next_run <= now');
+    await drain(r.runtime);
+    r.routines.tick();
+
+    const versionAfterDue = dataVersion();
+    const walAfterDue = walSize();
+    for (let i = 0; i < 10; i++) {
+      r.clock.now += 1000;
+      assert.deepEqual(r.routines.tick(), { claimed: [], enqueued: [] });
+    }
+    assert.equal(dataVersion(), versionAfterDue, 'post-run idle ticks must not commit SQLite write transactions');
+    assert.equal(walSize() - walAfterDue, 0, 'post-run idle ticks must not grow the WAL');
+  } finally { observer.close(); await r.close(); }
 }));

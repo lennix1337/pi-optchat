@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { scrubSecrets } from './secret-scrub.ts';
+import { record } from './record.ts';
 
 export type OAuthFamily = 'anthropic' | 'openai-codex';
 
@@ -44,6 +45,7 @@ export interface LoginStepResult {
   provider?: string;
   resumePrompt?: ResumePrompt;
   choices?: readonly string[];
+  commands?: readonly string[];
 }
 
 export interface LoginCompletionEvent {
@@ -116,8 +118,8 @@ export function looksLikeOAuthCode(text: string): boolean {
 
 function readJsonRecord(file: string): Record<string, StoredCredential> {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, StoredCredential> : {};
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return record(parsed) ? parsed as Record<string, StoredCredential> : {};
   } catch {
     return {};
   }

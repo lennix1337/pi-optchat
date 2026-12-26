@@ -86,7 +86,7 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
 type ToolClass = 'read' | 'pass' | 'bash' | 'delegate' | 'external' | 'internal-write' | 'path-write';
 const CLASSES: Record<ToolClass, readonly string[]> = {
   read: ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'search', 'specialist_memory', 'project_evidence', 'context_metrics', 'heap_report', 'catchup_report', 'shell_status', 'tool_inventory', 'ripwire', 'date', 'skills_on_disk', 'lsp',
-    'web_search', 'source_check', 'fetch_content', 'get_search_content'],
+    'web_search', 'source_check', 'fetch_content', 'get_search_content', 'slack_read', 'slack_channels'],
   pass: ['tell_parent', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
   bash: ['bash'],
   delegate: ['spawn', 'tell', 'crew', 'retarget'],
