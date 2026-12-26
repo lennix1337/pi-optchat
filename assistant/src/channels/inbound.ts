@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../hash.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { immediate } from '../store/transaction.ts';
 import type { Event } from '../contracts/events.ts';
 import type { Task } from '../contracts/tasks.ts';
 import type { TaskStore } from '../store/db.ts';
@@ -47,12 +48,10 @@ export class ChannelLedger {
   /** Makes `senders` the exact authorized set for one account: anyone dropped from the operator's list is revoked. */
   replaceSenders(platform: Platform, account: string, senders: readonly string[], label: string, authority: object): void {
     if (authority !== this.authority) fail('unauthorized');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       this.revokeAll(platform, account);
       for (const sender of senders) this.authorize(platform, account, sender, label, authority);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   authorized(platform: Platform, account: string, sender: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM channel_senders WHERE profile = ? AND platform = ? AND account = ? AND sender = ? AND revoked = 0').get(this.profileId, platform, account, sender));
