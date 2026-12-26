@@ -1465,7 +1465,10 @@ export default function optchat(host: ExtensionAPI) {
     catch (error) { ctx.ui.notify(`Could not save usage: ${errorText(error)}`, 'error'); }
     finally { active?.metrics.record('usage', performance.now() - started); }
   };
-  pi.on('turn_end', (_event, ctx) => collectUsage(ctx));
+  pi.on('turn_end', (event, ctx) => {
+    if (event.toolResults.length) reportDispatch?.toolsEnded();
+    collectUsage(ctx);
+  });
 
   pi.on('agent_before_settle', (event, ctx) => {
     if (!active || stopping) return;
