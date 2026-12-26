@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { Children, taskDirectory, type AgentTiming } from '../src/agents.ts';
+import { BATCH_OPEN_CONCURRENCY, Children, taskDirectory, type AgentTiming } from '../src/agents.ts';
 import { HANDOFF_MAX_BYTES, HandoffTooLarge } from '../src/handoff-envelope.ts';
 import { addCommitment, readCommitments, registerCommitments, updateCommitment } from '../src/commitments.ts';
 import type { Settings } from '../src/settings.ts';
@@ -675,9 +675,10 @@ test('a batch that fails mid-launch rolls back every launched child even when th
 
   let created = 0;
   const createSession: typeof createAgentSession = async options => {
-    if (++created % 3 === 0) throw new Error('session store unavailable');
+    const index = ++created;
+    if (index % 3 === 0) throw new Error('session store unavailable');
     const made = await createAgentSession({ ...options, modelRuntime: runtime });
-    const label = `session ${created}`, dispose = made.session.dispose.bind(made.session);
+    const label = `session ${index}`, dispose = made.session.dispose.bind(made.session);
     made.session.dispose = () => { dispose(); disposed.push(label); throw new Error(`${label} dispose failed`); };
     return made;
   };
@@ -685,16 +686,17 @@ test('a batch that fails mid-launch rolls back every launched child even when th
     async () => {}, text => warnings.push(text), dir, { settings: nested, createSession });
   try {
     await assert.rejects(children.spawn([{ task: 'one' }, { task: 'two' }, { task: 'three' }], dir), /session store unavailable/);
-    assert.deepEqual(disposed, ['session 1', 'session 2'], 'a throwing dispose does not skip the remaining children');
+    assert.deepEqual(disposed.toSorted(), ['session 1', 'session 2'], 'a throwing dispose does not skip the remaining children');
     const records = [...children.history.records.values()];
-    assert.deepEqual(records.map(r => r.task).toSorted(), ['one', 'two']);
+    assert.equal(records.length, 2);
+    assert.ok(records.every(r => ['one', 'two', 'three'].includes(r.task)));
     for (const record of records) {
       assert.equal(record.state, 'failed');
       assert.match(record.report ?? '', /^Launch failed: Error: session store unavailable/);
       assert.equal(children.live(record.id), undefined, 'a rolled-back child is no longer running');
     }
     assert.equal(children.active, false);
-    assert.deepEqual(warnings, ['Subagent cleanup failed: Error: session 1 dispose failed', 'Subagent cleanup failed: Error: session 2 dispose failed']);
+    assert.deepEqual(warnings.toSorted(), ['Subagent cleanup failed: Error: session 1 dispose failed', 'Subagent cleanup failed: Error: session 2 dispose failed']);
 
     created = 2;
     await assert.rejects(children.spawn(Array.from({ length: 8 }, (_, i) => ({ task: `again ${i}` })), dir), /session store unavailable/);
@@ -718,20 +720,22 @@ test('a child stopped before its first request ends stopped without running its 
   });
   const memory = new Memory(join(dir, 'profile'), async input => input.source.slice(0, 100), () => {});
 
-  let children: Children | undefined, created = 0;
-  children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
-    async () => {}, () => {}, join(dir, 'profile'), { createSession: async options => {
-      if (++created === 2) await children!.stop([...children!.history.records.values()].find(r => r.task === 'first')!.id);
-      return createAgentSession({ ...options, modelRuntime: runtime });
-    } });
+  let stopped: Promise<void> | undefined;
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
+    async () => {}, () => {}, join(dir, 'profile'), { createSession: async options => createAgentSession({ ...options, modelRuntime: runtime }) });
+  const unsubscribe = children.subscribe(() => {
+    const first = [...children.history.records.values()].find(r => r.task === 'first');
+    if (first && first.state === 'running') { unsubscribe(); stopped = children.stop(first.id); }
+  });
   try {
     await children.spawn([{ task: 'first' }, { task: 'second' }], dir);
-    await until(() => !children!.active);
+    await stopped;
+    await until(() => !children.active);
     const records = [...children.history.records.values()];
     assert.equal(records.find(r => r.task === 'first')?.state, 'stopped');
     assert.equal(records.find(r => r.task === 'second')?.state, 'completed');
     assert.deepEqual(asked, ['second'], 'the stopped child never sent its task to the model');
-  } finally { await children.close(); await memory.close(); removeDir(dir); }
+  } finally { unsubscribe(); await children.close(); await memory.close(); removeDir(dir); }
 });
 
 
@@ -1248,4 +1252,163 @@ test('a ~\\ task cwd is the home directory on Windows only', () => {
   assert.equal(taskDirectory('/base', '~\\project', true), resolve('/base', `${homedir()}\\project`));
   assert.equal(taskDirectory('/base', '~\\project', false), resolve('/base', '~\\project'), 'a POSIX backslash is a literal character');
   assert.equal(taskDirectory('/base', '~/project', false), join(homedir(), 'project'));
+});
+
+test('batch launch opens child sessions concurrently up to BATCH_OPEN_CONCURRENCY and records per-child open timings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-concurrent-open-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+  runtime.registerProvider('optchat-test', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [{ id: 'child', name: 'Synthetic child', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple: (model) => {
+      const stream = createAssistantMessageEventStream();
+      const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: 'done' }], api: model.api, model: model.id, provider: model.provider, stopReason: 'stop', timestamp: Date.now(), usage: emptyUsage() };
+      queueMicrotask(() => { stream.push({ type: 'done', reason: 'stop', message }); stream.end(); });
+      return stream;
+    },
+  });
+  let inFlight = 0, peakInFlight = 0;
+  const openDelayMs = 80;
+  const timings: AgentTiming[] = [];
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
+    async () => {}, () => {}, dir, {
+      settings: nested,
+      onTiming: event => timings.push(event),
+      createSession: async options => {
+        inFlight++;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        try {
+          await new Promise(resolve => setTimeout(resolve, openDelayMs));
+          return await createAgentSession({ ...options, modelRuntime: runtime });
+        } finally { inFlight--; }
+      },
+    });
+  try {
+    const tasks = Array.from({ length: 8 }, (_, i) => ({ task: `worker ${i}` }));
+    const started = performance.now();
+    const ids = await children.spawn(tasks, dir);
+    const elapsed = performance.now() - started;
+    assert.equal(ids.length, 8);
+    assert.equal(peakInFlight, BATCH_OPEN_CONCURRENCY, 'concurrency reaches and stays bounded at BATCH_OPEN_CONCURRENCY');
+    assert.ok(elapsed < openDelayMs * 6, `expected concurrent batch open (${elapsed.toFixed(0)}ms) to be faster than serial (${openDelayMs * 8}ms)`);
+    const openEvents = timings.filter(event => event.phase === 'open');
+    assert.equal(openEvents.length, 8);
+    assert.deepEqual(openEvents.map(event => event.runId).toSorted(), ids.toSorted());
+    for (const event of openEvents) assert.ok((event.durationMs ?? 0) >= openDelayMs * 0.8, 'each child records its own open duration');
+    await until(() => !children.active);
+  } finally { await children.close(); await memory.close(); removeDir(dir); }
+});
+
+test('batch launch preserves input task order even when later children finish opening first', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-concurrent-order-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+  const asked: string[] = [];
+  runtime.registerProvider('optchat-test', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [
+      { id: 'm0', name: 'Model 0', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 },
+      { id: 'm1', name: 'Model 1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 },
+      { id: 'm2', name: 'Model 2', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 },
+      { id: 'm3', name: 'Model 3', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 },
+    ],
+    streamSimple: (model, context) => {
+      asked.push(`${model.id}:${textContent(context.messages.at(-1)?.content ?? '').split('Your task:\n').at(-1) ?? ''}`);
+      const stream = createAssistantMessageEventStream();
+      const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: 'done' }], api: model.api, model: model.id, provider: model.provider, stopReason: 'stop', timestamp: Date.now(), usage: emptyUsage() };
+      queueMicrotask(() => { stream.push({ type: 'done', reason: 'stop', message }); stream.end(); });
+      return stream;
+    },
+  });
+  const delays: Record<string, number> = { m0: 120, m1: 80, m2: 40, m3: 0 };
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'm0', thinking: 'minimal' }), () => '',
+    async () => {}, () => {}, dir, {
+      settings: nested,
+      createSession: async options => {
+        const delay = delays[options?.model?.id ?? 'm0'] ?? 0;
+        if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+        return createAgentSession({ ...options, modelRuntime: runtime });
+      },
+    });
+  try {
+    let launchedIds: string[] = [];
+    const answer = await children.start([
+      { task: 'first', model: 'optchat-test/m0' },
+      { task: 'second', model: 'optchat-test/m1' },
+      { task: 'third', model: 'optchat-test/m2' },
+      { task: 'fourth', model: 'optchat-test/m3' },
+    ], dir, undefined, undefined, ids => { launchedIds = ids; });
+    await until(() => !children.active);
+    assert.equal(launchedIds.length, 4);
+    assert.deepEqual(launchedIds.map(id => children.history.records.get(id)?.task), ['first', 'second', 'third', 'fourth']);
+    assert.match(answer, new RegExp(`Models: ${launchedIds[0]} on optchat-test/m0, ${launchedIds[1]} on optchat-test/m1, ${launchedIds[2]} on optchat-test/m2, ${launchedIds[3]} on optchat-test/m3\\.`));
+    assert.deepEqual(asked, ['m0:first', 'm1:second', 'm2:third', 'm3:fourth']);
+  } finally { await children.close(); await memory.close(); removeDir(dir); }
+});
+
+test('batch launch validates unattended paid-model grants before opening any child session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-prevalidate-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+  runtime.registerProvider('openrouter', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [{ id: 'paid-model', name: 'Paid model', reasoning: false, input: ['text'], cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple() { throw new Error('must never run'); },
+  });
+  runtime.registerProvider('optchat-test', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [{ id: 'child', name: 'Synthetic child', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple() { throw new Error('must never run'); },
+  });
+  let opened = 0;
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
+    async () => {}, () => {}, dir, {
+      settings: nested,
+      unattendedWake: () => true,
+      createSession: async options => { opened++; return createAgentSession({ ...options, modelRuntime: runtime }); },
+    });
+  try {
+    await assert.rejects(
+      children.spawn([{ task: 'allowed' }, { task: 'blocked', model: 'openrouter/paid-model' }], dir),
+      /Unattended wake: a model outside the plan needs an operator grant/,
+    );
+    assert.equal(opened, 0, 'no sibling session opens when validation fails');
+    assert.equal(children.active, false);
+    assert.equal(children.history.records.size, 0);
+  } finally { await children.close(); await memory.close(); removeDir(dir); }
+});
+
+test('batch launch stops dispatching queued opens on failure or abort and rolls back in-flight sessions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-concurrent-abort-'));
+  const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
+  const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
+  runtime.registerProvider('optchat-test', {
+    baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions',
+    models: [{ id: 'child', name: 'Synthetic child', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }],
+    streamSimple() { throw new Error('aborted batch never executes'); },
+  });
+  let calls = 0, disposed = 0;
+  const controller = new AbortController();
+  const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
+    async () => {}, () => {}, dir, {
+      settings: nested,
+      createSession: async options => {
+        const current = ++calls;
+        await new Promise(resolve => setTimeout(resolve, current === 1 ? 20 : 80));
+        if (current === 1) controller.abort(new Error('caller cancelled'));
+        const made = await createAgentSession({ ...options, modelRuntime: runtime });
+        const origDispose = made.session.dispose.bind(made.session);
+        made.session.dispose = () => { disposed++; origDispose(); };
+        return made;
+      },
+    });
+  try {
+    const tasks = Array.from({ length: 8 }, (_, i) => ({ task: `queued-${i}` }));
+    await assert.rejects(children.spawn(tasks, dir, controller.signal), /caller cancelled/);
+    assert.ok(calls <= BATCH_OPEN_CONCURRENCY, `queued opens beyond the initial pool were not dispatched (got ${calls})`);
+    assert.equal(disposed, calls, 'every in-flight session settled and was disposed during rollback');
+    assert.equal(children.active, false);
+    for (const record of children.history.records.values()) assert.equal(record.state, 'failed');
+  } finally { await children.close(); await memory.close(); removeDir(dir); }
 });
