@@ -2130,3 +2130,75 @@ test('fleet bots can execute Slack actions on owned channels and receive 403 on 
   assert.deepEqual(outboxKinds.sort(), ['delete', 'pin', 'react', 'unpin', 'update']);
 });
 
+test('mention-gated fleet bot channel routes bot-initiated thread replies to the bot and main-initiated replies to main via slack_kept', async () => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture();
+  const databasePath = join(f.dir, 'relay.sqlite');
+  let seq = 0;
+  const fetchSlack: typeof fetch = async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    seq += 1;
+    return Response.json({ ok: true, ts: `1793000100.000${seq}`, channel: body.channel });
+  };
+  let botPostTs = '';
+  let mainPostTs = '';
+  try {
+    f.ledger.authorize('slack', team, operator, 'operador', f.authority);
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+    const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: () => {} });
+    const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, channels: { atlas: 'CATLAS' } });
+    const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster, channels: { atlas: 'CATLAS' }, bots: fleet } });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack`;
+    const atlasToken = fleet.byId.get('atlas')!.token;
+    try {
+      const botRes = await fetch(`${base}/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${atlasToken}`, 'x-optchat-bot': 'atlas', 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'alerta do atlas', channel: 'CATLAS', threadTs: null }),
+      });
+      assert.equal(botRes.status, 200);
+      botPostTs = ((await botRes.json()) as { ts: string }).ts;
+
+      const mainRes = await fetch(`${base}/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'aviso do coordenador', channel: 'atlas', threadTs: null }),
+      });
+      assert.equal(mainRes.status, 200);
+      mainPostTs = ((await mainRes.json()) as { ts: string }).ts;
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      fleet.close();
+      relay.close();
+    }
+
+    const db = new DatabaseSync(databasePath);
+    try {
+      const keptIds = (db.prepare('SELECT id FROM slack_kept WHERE channel = ? ORDER BY id').all('CATLAS') as { id: string }[]).map(r => r.id);
+      assert.deepEqual(keptIds, [mainPostTs], 'only main-profile cross-owner post is recorded in slack_kept');
+    } finally { db.close(); }
+
+    const restartedRelay = new SlackRelay({ databasePath, profileId: PROFILE });
+    const restartedFleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fetchSlack }, launch: () => {} });
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team, appId, relay: restartedRelay,
+      bots: restartedFleet,
+      mentionChannels: new Set(['CATLAS']),
+      botUserId: 'U0BOT',
+    });
+    try {
+      assert.equal(channel.accept(slackEnvelope('EvBotThreadReply', 'ok atlas', { channel: 'CATLAS', user: operator, ts: '1793000200.0001', thread_ts: botPostTs })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvMainThreadReply', 'ok coordenador', { channel: 'CATLAS', user: operator, ts: '1793000200.0002', thread_ts: mainPostTs })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvUnrelatedBotChannel', 'sem mencao', { channel: 'CATLAS', user: operator, ts: '1793000200.0003', thread_ts: '1793000999.0001' })).outcome, 'ignored');
+      assert.deepEqual(restartedFleet.byId.get('atlas')!.relay.after(0, 10, restartedFleet.inboxScope('atlas')).map(m => [m.thread, m.text]), [[botPostTs, 'ok atlas']]);
+      assert.deepEqual(restartedRelay.after(0, 10, restartedFleet.inboxScope()).map(m => [m.thread, m.text]), [[mainPostTs, 'ok coordenador']]);
+    } finally {
+      restartedFleet.close();
+      restartedRelay.close();
+    }
+  } finally {
+    f.close();
+  }
+});
+

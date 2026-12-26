@@ -76,6 +76,8 @@ const RETRYABLE_SLACK_ERRORS = new Set(['ratelimited', 'internal_error', 'servic
 export type RetireRequest = { channel: string; ts: string; text: string; blocks?: unknown[] };
 
 const SLACK_KEPT = 'CREATE TABLE IF NOT EXISTS slack_kept (channel TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, id))';
+const SLACK_ACTIVE_THREADS = 'CREATE TABLE IF NOT EXISTS slack_active_threads (channel TEXT NOT NULL, thread TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, thread))';
+const SLACK_ACTIVE_THREADS_AT = 'CREATE INDEX IF NOT EXISTS slack_active_threads_at ON slack_active_threads(at)';
 const SLACK_ACKED = 'CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL)';
 const SLACK_RELAY_PROFILE_SEQ = 'CREATE INDEX IF NOT EXISTS slack_relay_profile_seq ON slack_relay(profile, seq)';
 
@@ -87,6 +89,20 @@ function ensureSeen(db: DatabaseSync, now: number, rebuilt: boolean): void {
   db.prepare('DELETE FROM slack_seen WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
+function ensureActiveThreads(db: DatabaseSync, now: number): void {
+  const fresh = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_active_threads'").get();
+  db.exec(SLACK_ACTIVE_THREADS);
+  db.exec(SLACK_ACTIVE_THREADS_AT);
+  if (fresh) {
+    const cutoff = new Date(now - SEEN_RETENTION_MS).toISOString();
+    db.prepare(`INSERT OR IGNORE INTO slack_active_threads (channel, thread, at)
+      SELECT channel, COALESCE(thread, ts), MAX(CAST(ROUND((julianday(received_at) - 2440587.5) * 86400000) AS INTEGER))
+      FROM slack_relay
+      WHERE (channel LIKE 'C%' OR channel LIKE 'G%') AND COALESCE(thread, ts) <> '' AND slash IS NULL AND undo_ts IS NULL AND julianday(received_at) >= julianday(?)
+      GROUP BY channel, COALESCE(thread, ts)`).run(cutoff);
+  }
+}
+
 const SEEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function pruneRelay(db: DatabaseSync, now: number): void {
@@ -95,6 +111,7 @@ function pruneRelay(db: DatabaseSync, now: number): void {
   const remove = db.prepare('DELETE FROM slack_relay WHERE profile = ? AND seq <= ? AND julianday(received_at) < julianday(?)');
   for (const row of acked) remove.run(row.profile, row.seq, cutoff);
   db.prepare('DELETE FROM slack_kept WHERE at < ?').run(now - SEEN_RETENTION_MS);
+  db.prepare('DELETE FROM slack_active_threads WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
 const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts, approval_action, slash, response_url';
@@ -255,6 +272,7 @@ export class SlackRelay {
         this.db.exec(SLACK_ACKED);
         this.db.exec(SLACK_KEPT);
         this.db.exec(SLACK_RELAY_PROFILE_SEQ);
+        ensureActiveThreads(this.db, now);
         pruneRelay(this.db, now);
         return result;
       });
@@ -272,6 +290,15 @@ export class SlackRelay {
   /** The poster that delivers the outbox; optional, so intake works before a bot token is configured. Pending rows go out now. */
   attach(poster: SlackPoster): void { this.poster = poster; this.schedule(); }
 
+  /** Whether a Slack poster is attached for direct interactive API calls such as `views.open`. */
+  get hasPoster(): boolean { return this.poster !== undefined; }
+
+  /** Opens a Slack modal directly using the interactive `trigger_id` without waiting on the outbox queue. */
+  openModal(triggerId: string, view: Record<string, unknown>): Promise<void> {
+    if (!this.poster) return Promise.reject(new OutboxRefused('poster_unavailable'));
+    return this.poster.openModal(triggerId, view);
+  }
+
   private keep(channel: string, id: string): void { this.db.prepare('INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)').run(channel, id, this.now()); }
 
   /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */
@@ -282,6 +309,18 @@ export class SlackRelay {
     if (!post || !this.db.prepare('SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?').get(message.channel, post)) return false;
     for (const id of [message.delivery, message.ts]) this.keep(message.channel, id);
     return true;
+  }
+
+  /** Remembers a thread root in a mention-gated channel (or refreshes its timestamp) across restarts. */
+  rememberThread(channel: string, thread: string): void {
+    if (!channel || !thread) return;
+    this.db.prepare('INSERT INTO slack_active_threads (channel, thread, at) VALUES (?, ?, ?) ON CONFLICT(channel, thread) DO UPDATE SET at = MAX(at, excluded.at)').run(channel, thread, this.now());
+  }
+
+  /** Whether a thread root in a channel is active within the retention window. */
+  isActiveThread(channel: string, thread: string): boolean {
+    if (!channel || !thread) return false;
+    return !!this.db.prepare('SELECT 1 FROM slack_active_threads WHERE channel = ? AND thread = ? AND at >= ?').get(channel, thread, this.now() - SEEN_RETENTION_MS);
   }
 
   /**
@@ -337,10 +376,15 @@ export class SlackRelay {
     this.pending = this.pending.then(() => poster.retireHomeApproval(thread)).catch(() => undefined);
   }
 
+  /** Whether a reader has polled within the grace window (or receipts are disabled for an on-demand bot relay). */
+  readerActive(): boolean {
+    return !this.receipts || this.now() - this.lastRead <= READER_GRACE_MS;
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (!this.receipts || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
+    if (this.readerActive() || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     const thread = message.thread ?? (/^[CDG][A-Z0-9]{2,20}$/.test(message.channel) ? message.ts : undefined);
@@ -726,6 +770,12 @@ export class SlackPoster {
 
   async replyToDraftReview(post: { channel: string; ts: string }, text: string): Promise<void> {
     await this.call(POST_URL, { channel: post.channel, thread_ts: post.ts, text, unfurl_links: false, unfurl_media: false });
+  }
+
+  /** Opens a Block Kit modal view directly via `views.open` using an interactive `trigger_id`. */
+  async openModal(triggerId: string, view: Record<string, unknown>): Promise<void> {
+    if (typeof triggerId !== 'string' || !triggerId.trim()) throw new OutboxRefused('invalid_trigger_id');
+    await this.call(`${API}views.open`, { trigger_id: triggerId.trim(), view });
   }
 
   /** Attaches any local generated file (PDF, Markdown, CSV, ZIP, pictures...) up to 50 MB to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */
