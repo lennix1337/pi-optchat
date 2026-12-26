@@ -799,7 +799,7 @@ test('SlackPoster message delete, reactions, and pins enforce channel boundaries
       const ch = new URLSearchParams(raw).get('channel');
       return new Response(JSON.stringify({ ok: true, channel: ch === 'D0OWNER' ? { is_im: true, user: 'U0OWNER' } : { is_channel: false, is_private: true } }));
     }
-    if (method === 'conversations.members') return new Response(JSON.stringify({ ok: true, members: [] }));
+    if (method === 'conversations.members') return new Response(JSON.stringify({ ok: true, members: new URLSearchParams(raw).get('channel') === 'C0DENTAI' ? ['U0OWNER'] : [] }));
     if (mode === 'missing_scope' && method.startsWith('pins.')) {
       return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
     }
@@ -872,6 +872,7 @@ test('HTTP Slack action routes scrub secrets on update, record mutating calls in
     if (missingPinScope && url.includes('/pins.')) {
       return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
     }
+    if (url.endsWith('conversations.info')) return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: false } }));
     if (url.endsWith('reactions.get')) {
       return new Response(JSON.stringify({ ok: true, message: { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] } }));
     }

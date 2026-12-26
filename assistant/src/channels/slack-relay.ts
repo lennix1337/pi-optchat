@@ -824,7 +824,7 @@ export class SlackPoster {
   async getReactions(channel: string, ts: string): Promise<{ reactions: SlackReaction[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
     if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
-    if (!this.nameOf(channel) && !await this.operatorSees(channel)) throw new Error('channel_not_visible');
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}reactions.get`, { channel, timestamp: ts, full: true }, true) as { message?: { reactions?: unknown[] } };
     const raw = Array.isArray(body.message?.reactions) ? body.message.reactions : [];
     const reactions: SlackReaction[] = [];
@@ -864,7 +864,7 @@ export class SlackPoster {
   /** Lists pinned messages in a channel visible to the operator. */
   async listPins(channel: string): Promise<{ pins: SlackPin[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
-    if (!this.nameOf(channel) && !await this.operatorSees(channel)) throw new Error('channel_not_visible');
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     let body: { items?: unknown[] };
     try { body = await this.call(`${API}pins.list`, { channel }, true) as { items?: unknown[] }; }
     catch (error) {

@@ -2086,6 +2086,7 @@ test('fleet bots can execute Slack actions on owned channels and receive 403 on 
   const fakeFetch: typeof fetch = async (input) => {
     const url = String(input);
     calls.push(url.split('/').pop() ?? url);
+    if (url.endsWith('conversations.info')) return Response.json({ ok: true, channel: { is_channel: true, is_private: false } });
     if (url.endsWith('reactions.get')) {
       return Response.json({ ok: true, message: { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] } });
     }
