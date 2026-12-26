@@ -176,6 +176,9 @@ function commandsOf(line: string): string[][] | string {
     if (quote === "'") { if (ch === "'") quote = ''; else word += ch; continue; }
     if (ch === '`' || ch === '$' && line[i + 1] === '(') return 'command substitution';
     if (quote === '"') { if (ch === '"') quote = ''; else word += ch === '\\' && i + 1 < line.length ? line[++i] : ch; continue; }
+    if (ch === '$' && line[i + 1] === "'") return 'ANSI-C quoting';
+    if (ch === '$' && line[i + 1] === '"') return 'locale quoting';
+    if (ch === '#' && !open) { while (i + 1 < line.length && line[i + 1] !== '\n') i++; continue; }
     if (ch === "'" || ch === '"') { quote = ch; open = true; continue; }
     if (ch === '>' || ch === '<') return 'a redirection';
     if (ch === '\\' && i + 1 < line.length) { word += line[++i]; open = true; continue; }
