@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { Event } from '../contracts/events.ts';
@@ -16,8 +17,6 @@ export type Outcome = 'unauthenticated' | 'foreign_workspace' | 'duplicate' | 'i
   | 'task_created' | 'responded' | 'stale' | 'review_required' | 'ignored' | 'relayed';
 export type Received = { outcome: Outcome; taskId?: string };
 export type ThreadBinding = { platform: Platform; account: string; conversation: string; thread: string; taskId: string; revision: number; inputRevision: number };
-
-const fail = (code: string): never => { throw new Error(code); };
 
 export class ChannelLedger {
   private readonly db: DatabaseSync;

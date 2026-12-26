@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { fail } from '../fail.ts';
 import { boundedInteger } from '../limits.ts';
 import { allRows } from '../store/rows.ts';
 import { dockerCli, type DockerRunner } from './docker.ts';
@@ -20,7 +21,6 @@ const NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_OUTPUT = 64 * 1024;
 type Row = { id: string; profile: string; agent: string; container: string; state: ComputerState; expires: number };
 
-function fail(code: string): never { throw new Error(code); }
 function clip(text: string): { text: string; truncated: boolean } {
   return text.length > MAX_OUTPUT ? { text: text.slice(0, MAX_OUTPUT), truncated: true } : { text, truncated: false };
 }
