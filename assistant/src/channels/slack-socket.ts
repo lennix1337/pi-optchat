@@ -12,7 +12,7 @@ export type SocketLike = {
 };
 export type SlackSocketOptions = {
   appToken: string;
-  accept: (payload: unknown) => Received;
+  accept: (payload: unknown, envelopeType?: string) => Received;
   log?: (line: string) => void;
   fetch?: typeof fetch;
   connect?: (url: string) => SocketLike;
@@ -91,14 +91,15 @@ export class SlackSocket {
       return;
     }
     if (typeof message?.envelope_id !== 'string') return;
+    const envelopeType = typeof message.type === 'string' ? message.type : undefined;
     let result: Received;
-    try { result = this.options.accept(message.payload); }
+    try { result = this.options.accept(message.payload, envelopeType); }
     catch {
       // external: Slack redelivers unacknowledged Socket Mode events.
       this.options.log('Slack event not admitted: internal error; left for redelivery.');
       return;
     }
-    socket.send(JSON.stringify({ envelope_id: message.envelope_id }));
+    socket.send(JSON.stringify({ envelope_id: message.envelope_id, ...(result.ack ? { payload: result.ack } : {}) }));
     this.options.log(`Slack event: ${result.outcome}.`);
   }
 }

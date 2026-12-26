@@ -18,6 +18,7 @@ import type { Signal } from './wake-signals.ts';
 import { withoutFullChat } from './transcript.ts';
 import { clip } from './wake-log.ts';
 import { RUN_LABEL } from './worker-prefix.ts';
+import { record } from './record.ts';
 
 /** What a worker is for, and so which model runs it (see `routeFor`). `plan` is a read-only scout that returns contracts. */
 export const WORKER_KINDS = ['code', 'mechanical', 'hard', 'plan'] as const;
@@ -76,7 +77,7 @@ export function checkContract(task: string) {
 }
 
 /** Whether a config value is a valid `workerModels`: known kinds, each with a non-empty list of model choices. */
-export const validRoutes = (value: unknown, choice: (item: unknown) => boolean) => typeof value === 'object' && value !== null && !Array.isArray(value)
+export const validRoutes = (value: unknown, choice: (item: unknown) => boolean) => record(value)
   && Object.entries(value).every(([kind, list]) => (WORKER_KINDS as readonly string[]).includes(kind) && Array.isArray(list) && list.length > 0 && list.every(choice));
 
 const LONGEST_LINES = 3;

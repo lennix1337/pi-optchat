@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -620,5 +620,168 @@ test('HTTP: coordinator /v1/slack/inbox poll records its confirmed after cursor 
       const clamped = db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(PROFILE) as { seq: number } | undefined;
       assert.equal(clamped?.seq, 2, 'coordinator ack is clamped to its newest row');
     } finally { db.close(); }
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('offline receipts omit thread_ts for FORWARD_CHANNEL and non-approval HOME_CHANNEL taps, and keep real thread_ts for approvals and channels', async () => {
+  let now = 1_793_000_000_000;
+  const slack = fakeSlack();
+  const r = relayFixture(() => now);
+  try {
+    r.relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    now += 10 * 60_000;
+
+    assert.equal(r.channel.accept({
+      type: 'message_action', callback_id: 'optchat_forward', team: { id: TEAM, domain: 'acme' }, api_app_id: APP,
+      user: { id: 'U0OWNER' }, channel: { id: 'C0RANDOM' }, action_ts: '1793000600.000100',
+      message: { ts: '1793000000.000010', user: 'U0OTHER', text: 'olha isso' },
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept({
+      type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+      container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_refresh', value: 'optchat_home_refresh', action_ts: '1793000600.000200' }],
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept({
+      type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+      container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_approve_0', value: '1793000000.000999', action_ts: '1793000600.000300' }],
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept(slackEnvelope('EvOffDm', 'oi', { channel: 'D0OWNER', ts: '1793000600.000400' })).outcome, 'relayed');
+
+    await r.relay.idle();
+    const posts = slack.calls.filter(c => c.url === 'https://slack.com/api/chat.postMessage');
+    assert.equal(posts.length, 4);
+    assert.equal(posts[0]!.body.thread_ts, undefined, 'FORWARD_CHANNEL shortcut receipt omits bogus action_ts thread_ts');
+    assert.equal(posts[1]!.body.thread_ts, undefined, 'non-approval HOME_CHANNEL tap receipt omits bogus action_ts thread_ts');
+    assert.equal(posts[2]!.body.thread_ts, '1793000000.000999', 'approval HOME_CHANNEL tap receipt keeps the approval post thread_ts');
+    assert.equal(posts[3]!.body.thread_ts, '1793000600.000400', 'real DM message receipt threads under message ts');
+  } finally { r.close(); }
+});
+
+test('legacy slack_relay table without approval_action migrates cleanly in SlackRelay and reconcileSlackInbox', () => {
+  const f = channelFixture();
+  try {
+    const dbPath = join(f.dir, 'pre-approval-action.sqlite');
+    const oldDb = new DatabaseSync(dbPath);
+    oldDb.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
+      INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at) VALUES ('old-bot', 'EvOld', 'U0OWNER', 'C0DENTAI', '1.1', NULL, 'oi', '2026-01-01T00:00:00.000Z');`);
+    oldDb.close();
+    reconcileSlackInbox(dbPath, PROFILE, new Map(), new Set(), () => 0);
+    const relay = new SlackRelay({ databasePath: dbPath, profileId: PROFILE });
+    try {
+      assert.equal(relay.enqueue({ delivery: 'click:D0OWNER:1.2:2.0', sender: 'U0OWNER', channel: 'D0OWNER', ts: '2.0', thread: '1.2', text: 'aprovar', approvalAction: 'aprovar' }), 'relayed');
+      const rows = relay.after(0, 10);
+      assert.deepEqual(rows.map(m => [m.text, m.approvalAction]), [['oi', undefined], ['aprovar', 'aprovar']]);
+    } finally { relay.close(); }
+  } finally { f.close(); }
+});
+
+test('slack-manifest.json declares /optchat slash command, app_mentions:read scope, and app_mention event', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../slack-manifest.json', import.meta.url), 'utf8')) as {
+    features: { slash_commands?: { command: string }[] };
+    oauth_config: { scopes: { bot: string[] } };
+    settings: { event_subscriptions: { bot_events: string[] } };
+  };
+  assert.ok(manifest.features.slash_commands?.some(cmd => cmd.command === '/optchat'));
+  assert.ok(manifest.oauth_config.scopes.bot.includes('app_mentions:read'));
+  assert.ok(manifest.settings.event_subscriptions.bot_events.includes('app_mention'));
+});
+
+test('slash_commands /optchat authenticates, authorizes, validates response_url, and enqueues without offline receipt', async () => {
+  let now = 1_793_000_000_000;
+  const slack = fakeSlack();
+  const r = relayFixture(() => now);
+  try {
+    r.relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    now += 10 * 60_000;
+    const base = {
+      team_id: TEAM, api_app_id: APP, command: '/optchat', text: 'status',
+      user_id: 'U0OWNER', channel_id: 'C0DENTAI', trigger_id: 'trig-1',
+      response_url: 'https://hooks.slack.com/commands/T0TEST/1/secret',
+    };
+    assert.equal(r.channel.accept({ ...base, team_id: 'T0OTHER' }, 'slash_commands').outcome, 'foreign_workspace');
+    assert.equal(r.channel.accept({ ...base, api_app_id: 'A0OTHER' }, 'slash_commands').outcome, 'foreign_workspace');
+    assert.equal(r.channel.accept({ ...base, command: '/other' }, 'slash_commands').outcome, 'ignored');
+    assert.equal(r.channel.accept({ ...base, user_id: 'U0STRANGER' }, 'slash_commands').outcome, 'unauthorized_sender');
+    assert.equal(r.channel.accept(base, 'slash_commands').outcome, 'relayed');
+    assert.equal(r.channel.accept(base, 'slash_commands').outcome, 'duplicate');
+    assert.equal(r.channel.accept({ ...base, text: '   ', trigger_id: 'trig-2', response_url: 'https://evil.example/hook' }, 'slash_commands').outcome, 'relayed');
+    await r.relay.idle();
+    assert.equal(slack.calls.length, 0, 'slash commands never post a public offline receipt');
+    const page = r.relay.after(0, 10);
+    assert.equal(page.length, 2);
+    assert.equal(page[0]!.slash, true);
+    assert.equal(page[0]!.sender, 'U0OWNER');
+    assert.equal(page[0]!.channel, 'C0DENTAI');
+    assert.equal(page[0]!.text, 'status');
+    assert.equal(page[0]!.responseUrl, 'https://hooks.slack.com/commands/T0TEST/1/secret');
+    assert.equal(page[1]!.text, 'comandos');
+    assert.equal(page[1]!.responseUrl, undefined, 'untrusted response_url is dropped');
+  } finally { r.close(); }
+});
+
+test('mention-gated channels ignore unmentioned messages, strip bot mentions, deduplicate message+app_mention, and allow active bot-thread replies', () => {
+  const f = channelFixture();
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE });
+  const channel = new SlackChannel({
+    store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+    relayChannels: new Set(['C0DENTAI', 'C0SHARED']),
+    mentionChannels: new Set(['C0SHARED']),
+    botUserId: 'U0BOT',
+  });
+  try {
+    assert.equal(channel.accept(slackEnvelope('EvUnm1', 'conversa do time', { channel: 'C0SHARED', ts: '1793000001.000100' })).outcome, 'ignored');
+    assert.equal(channel.accept(slackEnvelope('EvUnm2', 'oi pessoal', { channel: 'C0SHARED', user: 'U0STRANGER', ts: '1793000001.000200' })).outcome, 'ignored');
+    assert.equal(channel.accept(slackEnvelope('EvAppMent1', '<@U0BOT> qual o status?', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000002.000100' })).outcome, 'relayed');
+    assert.equal(channel.accept(slackEnvelope('EvMsgDup1', '<@U0BOT> qual o status?', { type: 'message', channel: 'C0SHARED', ts: '1793000002.000100' })).outcome, 'duplicate');
+    assert.equal(channel.accept(slackEnvelope('EvMsgFirst', '<@U0BOT>: roda os testes', { type: 'message', channel: 'C0SHARED', ts: '1793000003.000100' })).outcome, 'relayed');
+    assert.equal(channel.accept(slackEnvelope('EvAppDup2', '<@U0BOT>: roda os testes', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000003.000100' })).outcome, 'duplicate');
+    assert.equal(channel.accept(slackEnvelope('EvThreadOk', 'pode seguir', { type: 'message', channel: 'C0SHARED', ts: '1793000004.000100', thread_ts: '1793000002.000100' })).outcome, 'relayed');
+    assert.equal(channel.accept(slackEnvelope('EvOtherThread', 'nada a ver', { type: 'message', channel: 'C0SHARED', ts: '1793000005.000100', thread_ts: '1793000001.000100' })).outcome, 'ignored');
+    assert.equal(channel.accept(slackEnvelope('EvStrangerMent', '<@U0BOT> oi', { type: 'app_mention', channel: 'C0SHARED', user: 'U0STRANGER', ts: '1793000006.000100' })).outcome, 'unauthorized_sender');
+    assert.equal(channel.accept(slackEnvelope('EvOpenMsg', '<@U0BOT> oi', { type: 'message', channel: 'C0DENTAI', ts: '1793000007.000100' })).outcome, 'relayed');
+    assert.equal(channel.accept(slackEnvelope('EvOpenMentDup', '<@U0BOT> oi', { type: 'app_mention', channel: 'C0DENTAI', ts: '1793000007.000100' })).outcome, 'duplicate');
+    assert.deepEqual(relay.after(0, 10).map(m => [m.channel, m.thread, m.text]), [
+      ['C0SHARED', null, 'qual o status?'],
+      ['C0SHARED', null, 'roda os testes'],
+      ['C0SHARED', '1793000002.000100', 'pode seguir'],
+      ['C0DENTAI', null, 'oi'],
+    ]);
+  } finally { relay.close(); f.close(); }
+});
+
+test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and supports chat.postEphemeral and HTTP /v1/slack/ephemeral', async () => {
+  const slack = fakeSlack();
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch });
+  const secretToken = 'ghp_' + 'a'.repeat(36);
+  const viaUrl = await poster.sendEphemeral(`ok token=${secretToken}`, { responseUrl: 'https://hooks.slack.com/commands/T0TEST/1/abc' });
+  assert.deepEqual(viaUrl, { parts: 1, via: 'response_url' });
+  assert.equal(slack.calls[0]!.url, 'https://hooks.slack.com/commands/T0TEST/1/abc');
+  assert.equal(slack.calls[0]!.auth, null, 'response_url never receives bot token');
+  assert.equal(slack.calls[0]!.body.response_type, 'ephemeral');
+  assert.ok(!String(slack.calls[0]!.body.text).includes(secretToken), 'secrets are scrubbed from ephemeral replies');
+  await assert.rejects(poster.sendEphemeral('x', { responseUrl: 'https://evil.example/hook' }), /invalid_response_url/);
+  const viaApi = await poster.sendEphemeral(`status ${secretToken}`, { channel: 'C0DENTAI', user: 'U0OWNER' });
+  assert.deepEqual(viaApi, { parts: 1, via: 'ephemeral' });
+  assert.equal(slack.calls[1]!.url, 'https://slack.com/api/chat.postEphemeral');
+  assert.equal(slack.calls[1]!.body.channel, 'C0DENTAI');
+  assert.equal(slack.calls[1]!.body.user, 'U0OWNER');
+  assert.ok(!String(slack.calls[1]!.body.text).includes(secretToken));
+
+  const r = relayFixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  try {
+    const bad = await fetch(`${base}/v1/slack/ephemeral`, { method: 'POST', headers, body: JSON.stringify({ text: 'oi', responseUrl: 'https://evil.example/hook' }) });
+    assert.equal(bad.status, 400);
+    const ok = await fetch(`${base}/v1/slack/ephemeral`, { method: 'POST', headers, body: JSON.stringify({ text: `segredo ${secretToken}`, channel: 'C0DENTAI', user: 'U0OWNER' }) });
+    assert.equal(ok.status, 200);
+    const outbox = r.relay.outbox.list('sent');
+    assert.equal(outbox.length, 1);
+    assert.equal(outbox[0]!.kind, 'ephemeral');
+    assert.ok(!JSON.stringify(outbox[0]!.payload).includes(secretToken), 'outbox log scrubs secrets');
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });

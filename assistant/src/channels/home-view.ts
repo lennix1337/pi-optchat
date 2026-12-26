@@ -59,15 +59,15 @@ const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', te
 const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
 const button = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plain(label), ...extra });
 
-function itemBlocks({ title, text, choices = [], url, approval, sessionAllow }: HomeItem, at: number): unknown[] {
-  const session = approval && sessionAllow ? [button(`optchat_home_approve_session_${at}`, 'Aprovar nesta sessão', {
+function itemBlocks({ title, text, choices = [], url, approval, sessionAllow }: HomeItem, at: number, offline = false): unknown[] {
+  const session = !offline && approval && sessionAllow ? [button(`optchat_home_approve_session_${at}`, 'Aprovar nesta sessão', {
     value: approval,
     confirm: { title: plain('Liberar nesta sessão?'), text: plain(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plain('Liberar'), deny: plain('Cancelar') },
   })] : [];
   const buttons = [
-    ...approval ? [button(`optchat_home_approve_${at}`, 'Aprovar', { style: 'primary', value: approval }), ...session, button(`optchat_home_deny_${at}`, 'Negar', { style: 'danger', value: approval })] : [],
+    ...!offline && approval ? [button(`optchat_home_approve_${at}`, 'Aprovar', { style: 'primary', value: approval }), ...session, button(`optchat_home_deny_${at}`, 'Negar', { style: 'danger', value: approval })] : [],
     ...url ? [button(`${HOME_OPEN}_${at}`, 'Abrir', { url })] : [],
-    ...choices.map((choice, i) => button(`${HOME_CHOICE}_${at}_${i}`, choice, { value: `Sobre "${title}": ${choice}` })),
+    ...!offline ? choices.map((choice, i) => button(`${HOME_CHOICE}_${at}_${i}`, choice, { value: `Sobre "${title}": ${choice}` })) : [],
   ];
   return [section([`*${slackEscape(title)}*`, ...text ? [text] : []].join('\n')), ...buttons.length ? [{ type: 'actions', elements: buttons }] : []];
 }
@@ -88,13 +88,14 @@ const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { 
  * the container block. `silentSince`: the session stopped reading its inbox then, so what it said about itself is old.
  */
 export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image?: string | undefined; flat?: boolean; silentSince?: number } = {}): unknown[] {
+  const offline = Boolean(silentSince);
   const { card, items } = body, total = Math.max(body.itemsTotal ?? items.length, items.length), down = [...silentSince ? [`🔴 *Jarvis parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
-  const details = [...body.details.map(section), ...body.settings ? settingBlocks(body.settings) : []];
+  const details = [...body.details.map(section), ...!offline && body.settings ? settingBlocks(body.settings) : []];
   return [
     ...down.length ? [section(down.join('\n').slice(0, SECTION))] : [],
     ...card ? [image ? { type: 'image', slack_file: { id: image }, alt_text: cardText(card) } : section(slackEscape(cardText(card)))] : [],
     ...body.caption ? [context(body.caption)] : [],
-    header(total ? `Precisa de você (${total})` : 'Precisa de você'), ...items.length ? items.flatMap(itemBlocks) : [section('Nada esperando você.')],
+    header(total ? `Precisa de você (${total})` : 'Precisa de você'), ...items.length ? items.flatMap((item, at) => itemBlocks(item, at, offline)) : [section('Nada esperando você.')],
     ...total > items.length ? [context(`e mais ${total - items.length}`)] : [],
     header('Jarvis'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
     context(body.status),

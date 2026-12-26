@@ -11,6 +11,7 @@ import { sampleQuotaRound } from './quota-load.ts';
 import { applyRemedies, type Remedy } from './self-fix.ts';
 import { appendSignals } from './journal-spool.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
+import { record } from './record.ts';
 
 
 
@@ -55,17 +56,17 @@ export function configuredProbes(specs: ProbeSpec[]): Probe[] {
 export const DEFAULT_PROBES: Probe[] = [];
 
 export function validProductionHealth(value: unknown): value is ProductionHealthConfig {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
+  if (!record(value)) return false;
+  const v = value;
   if (!Array.isArray(v.probes) || !(v.channel === null || typeof v.channel === 'string' && !!v.channel.trim()) || v.wakeNote !== undefined && typeof v.wakeNote !== 'string') return false;
   const names = new Set<string>();
   return v.probes.every((raw: unknown) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-    const p = raw as Record<string, unknown>;
-    if (typeof p.name !== 'string' || !p.name.trim() || names.has(p.name) || typeof p.url !== 'string' || typeof p.slowMs !== 'number' || !Number.isFinite(p.slowMs) || p.slowMs <= 0 || !p.judge || typeof p.judge !== 'object' || Array.isArray(p.judge)) return false;
+    if (!record(raw)) return false;
+    const p = raw;
+    const j = p.judge;
+    if (typeof p.name !== 'string' || !p.name.trim() || names.has(p.name) || typeof p.url !== 'string' || typeof p.slowMs !== 'number' || !Number.isFinite(p.slowMs) || p.slowMs <= 0 || !record(j)) return false;
     names.add(p.name);
     try { if (new URL(p.url).protocol !== 'https:') return false; } catch { return false; }
-    const j = p.judge as Record<string, unknown>;
     if (j.kind === 'jsonHealth') return typeof j.okStatus === 'string' && !!j.okStatus;
     if (j.kind !== 'regex' || typeof j.pattern !== 'string' || !j.pattern || typeof j.problem !== 'string' || !j.problem || j.flags !== undefined && j.flags !== 'i' || j.buildPattern !== undefined && typeof j.buildPattern !== 'string') return false;
     try { new RegExp(j.pattern, j.flags as string | undefined); if (j.buildPattern !== undefined) new RegExp(j.buildPattern as string); } catch { return false; }

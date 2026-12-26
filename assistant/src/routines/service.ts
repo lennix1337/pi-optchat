@@ -6,6 +6,7 @@ import { WorkerRuntime } from '../runtime/worker.ts';
 import type { TaskStore } from '../store/db.ts';
 import { prepareDatabase } from '../store/privacy.ts';
 import { createRoutines, type RoutineEvent, type RoutineManager } from './manager.ts';
+import { record } from '../record.ts';
 
 /** The only routine kind the service runs: each due slot becomes one queued task in a channel. */
 export const TASK_KIND = 'task';
@@ -14,10 +15,9 @@ type RunInput = { routineId: string; profileId: string; slot: string; missed: nu
 
 const line = (max: number) => (value: unknown) => boundedText(max)(value) && !/[\x00-\x1f\x7f]/.test(value as string);
 export function parseRoutineTask(value: unknown): RoutineTask {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_routine_task');
-  const v = value as Record<string, unknown>;
-  if (Object.keys(v).sort().join(',') !== 'channelId,title' || !line(200)(v.title) || !line(80)(v.channelId)) throw new Error('invalid_routine_task');
-  return { title: v.title as string, channelId: v.channelId as string };
+  if (!record(value)) throw new Error('invalid_routine_task');
+  if (Object.keys(value).sort().join(',') !== 'channelId,title' || !line(200)(value.title) || !line(80)(value.channelId)) throw new Error('invalid_routine_task');
+  return { title: value.title as string, channelId: value.channelId as string };
 }
 
 function eventNote(routineId: string, event: NonNullable<RunInput['event']>): string {

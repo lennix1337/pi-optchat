@@ -250,3 +250,175 @@ test('app_home_opened refreshes App Home for authorized users with a 10s cooldow
     ]);
   } finally { relay.close(); f.close(); }
 });
+
+test('DM and App Home approval taps carry approvalAction metadata and App Home taps retire that approval\'s buttons immediately', async () => {
+  const r = fixture();
+  const homeTap = (actionId: string, actionTs: string, value: string) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: actionId, value, action_ts: actionTs }],
+  });
+  const dmTap = (actionId: string, actionTs: string) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
+    container: { type: 'message', message_ts: QUESTION_TS, channel_id: 'D0OWNER' }, message: { ts: QUESTION_TS, text: '⏸ *Aprovação pendente*' },
+    actions: [{ action_id: actionId, value: actionId, action_ts: actionTs }],
+  });
+  try {
+    r.relay.after(0, 0);
+    await r.poster.publishHome({
+      down: [],
+      items: [
+        { title: 'Aprovar: git push', text: 'push origin main', approval: QUESTION_TS, sessionAllow: 'git push origin main', url: 'https://example.com/pr/1' },
+        { title: 'Aprovar: deploy', approval: '1793000000.000300' },
+      ],
+      jarvis: '🟢 *Livre*.',
+      status: 'Agora',
+      details: [],
+      working: false,
+    });
+    const beforePublish = r.calls.filter(c => c.url.endsWith('views.publish')).length;
+
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_0', '1793000001.000100', QUESTION_TS)).outcome, 'relayed');
+    await r.relay.idle();
+    const publishes = r.calls.filter(c => c.url.endsWith('views.publish'));
+    assert.equal(publishes.length, beforePublish + 1, 'tapping App Home approval republishes Home without that approval\'s buttons');
+    const updatedBlocks = publishes.at(-1)!.body.view.blocks as Block[];
+    const actionIds = updatedBlocks.filter(b => b.type === 'actions').flatMap(b => (b.elements ?? []).map(e => e.action_id));
+    assert.ok(!actionIds.some(id => /^optchat_home_(?:approve|deny|approve_session)_0$/.test(id)), 'tapped approval buttons are retired');
+    assert.ok(actionIds.includes('optchat_home_open_0'), 'external Abrir link stays visible on the retired item');
+    assert.ok(actionIds.includes('optchat_home_approve_1') && actionIds.includes('optchat_home_deny_1'), 'other pending approvals stay interactive');
+
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_0', '1793000001.000200', QUESTION_TS)).outcome, 'relayed');
+    await r.relay.idle();
+    assert.equal(r.calls.filter(c => c.url.endsWith('views.publish')).length, beforePublish + 1, 'second rapid tap does not trigger redundant Home republish');
+
+    assert.equal(r.channel.accept(dmTap('optchat_approve', '1793000001.000300')).outcome, 'relayed');
+    assert.equal(r.channel.accept(dmTap('optchat_deny', '1793000001.000400')).outcome, 'relayed');
+    assert.equal(r.channel.accept(dmTap('optchat_approve_session', '1793000001.000500')).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_refresh', '1793000001.000600', 'optchat_home_refresh')).outcome, 'relayed');
+
+    assert.deepEqual(r.relay.after(0, 10).map(m => [m.channel, m.thread, m.text, m.approvalAction]), [
+      ['home', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['home', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['D0OWNER', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['D0OWNER', QUESTION_TS, 'negar', 'negar'],
+      ['D0OWNER', QUESTION_TS, 'aprovar sessão', 'aprovar sessão'],
+      ['home', null, 'atualizar', undefined],
+    ]);
+  } finally { r.close(); }
+});
+
+function commandTap(index: number, command: string, actionTs: string, over: Record<string, unknown> = {}) {
+  return {
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
+    container: { type: 'message', message_ts: QUESTION_TS, channel_id: 'D0OWNER' },
+    message: { ts: QUESTION_TS, text: '🔐 *Claude conta 2* (`anthropic-account-2`) perdeu o login e saiu da rotação.' },
+    actions: [{ action_id: `optchat_cmd_${index}`, value: command, action_ts: actionTs }], ...over,
+  };
+}
+
+test('commands render as 1..5 optchat_cmd buttons in DM with the first primary', async () => {
+  const r = fixture();
+  try {
+    await r.poster.send('🔐 Sessão expirada.', undefined, undefined, { commands: ['login anthropic-account-2', 'status'] });
+    const body = r.calls[0]!.body as { text: string; blocks: Block[] };
+    assert.equal(body.text, '🔐 Sessão expirada.');
+    assert.deepEqual(body.blocks.map(b => b.type), ['section', 'actions']);
+    assert.deepEqual(body.blocks[1]!.elements!.map(e => [e.action_id, e.text.text, e.value, e.style]), [
+      ['optchat_cmd_0', 'login anthropic-account-2', 'login anthropic-account-2', 'primary'],
+      ['optchat_cmd_1', 'status', 'status', undefined],
+    ]);
+    await r.poster.send('Só status', undefined, undefined, { commands: ['status'] });
+    assert.equal((r.calls[1]!.body.blocks as Block[])[1]!.elements!.length, 1, 'single command button is allowed');
+  } finally { r.close(); }
+});
+
+test('commands that fail allowlist, count, uniqueness, length, DM-only, or mix with approval/choices never reach Slack', async () => {
+  const r = fixture();
+  try {
+    const badLists = [
+      [],
+      ['login a', 'login b', 'login c', 'login d', 'login e', 'status'],
+      ['status', 'status'],
+      ['aprovar'],
+      ['negar'],
+      ['parar'],
+      ['modelo opus'],
+      ['login'],
+      ['login claude 2'],
+      ['login ../etc'],
+      [`login ${'a'.repeat(70)}`],
+      [' status'],
+    ];
+    for (const commands of badLists)
+      await assert.rejects(r.poster.send('Alerta', undefined, undefined, { commands }), /invalid_commands/, JSON.stringify(commands));
+    await assert.rejects(r.poster.send('Alerta', undefined, 'dentai', { commands: ['status'] }), /invalid_commands/, 'non-DM channel rejected');
+    await assert.rejects(r.poster.send('Alerta', undefined, undefined, { approval: true, commands: ['status'] }), /invalid_commands/, 'cannot mix with approval');
+    await assert.rejects(r.poster.send('Alerta', undefined, undefined, { choices: ['Sim', 'Não'], commands: ['status'] }), /invalid_commands/, 'cannot mix with choices');
+    assert.equal(r.calls.length, 0);
+  } finally { r.close(); }
+});
+
+test('a long DM alert with commands keeps command buttons on the last part within the section limit', async () => {
+  const r = fixture();
+  try {
+    await r.poster.send('alerta '.repeat(900), undefined, undefined, { commands: ['login anthropic-account-2', 'status'] });
+    const withBlocks = r.calls.filter(c => c.body.blocks);
+    assert.equal(withBlocks.length, 1);
+    assert.equal(r.calls.at(-1)!.body.blocks, withBlocks[0]!.body.blocks);
+    for (const block of withBlocks[0]!.body.blocks as Block[]) if (block.text) assert.ok(block.text.text.length <= 3000);
+  } finally { r.close(); }
+});
+
+test('HTTP: send accepts DM commands and rejects invalid, non-DM, or mixed command payloads with 400 before Slack', async () => {
+  const r = fixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster: r.poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/slack/send`;
+  const post = (body: unknown) => fetch(url, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ text: '🔐 Expirado', threadTs: null, commands: ['login anthropic-account-2', 'status'] })).status, 200);
+    assert.deepEqual(((r.calls[0]!.body.blocks as Block[])[1]!.elements!).map(e => e.action_id), ['optchat_cmd_0', 'optchat_cmd_1']);
+    const before = r.calls.length;
+    for (const body of [
+      { text: 'x', threadTs: null, commands: [] },
+      { text: 'x', threadTs: null, commands: ['login a', 'login b', 'login c', 'login d', 'login e', 'status'] },
+      { text: 'x', threadTs: null, commands: ['status', 'status'] },
+      { text: 'x', threadTs: null, commands: ['aprovar'] },
+      { text: 'x', threadTs: null, commands: ['parar'] },
+      { text: 'x', threadTs: null, commands: ['login anthropic-account-2'], channel: 'dentai' },
+      { text: 'x', threadTs: null, commands: ['status'], approval: true },
+      { text: 'x', threadTs: null, commands: ['status'], choices: ['Sim', 'Não'] },
+    ]) {
+      assert.equal((await post(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal(r.calls.length, before);
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('tapping optchat_cmd_<n> in DM enqueues the raw command, retires buttons, deduplicates repeat taps, and blocks unsafe taps before SlackRelay', async () => {
+  const r = fixture();
+  try {
+    r.relay.after(0, 0);
+    assert.equal(r.channel.accept(commandTap(0, 'login anthropic-account-2', '1793000001.000300')).outcome, 'relayed');
+    assert.equal(r.channel.accept(commandTap(0, 'login anthropic-account-2', '1793000001.000300')).outcome, 'duplicate', 'redelivered tap stays one');
+    assert.equal(r.channel.accept(commandTap(1, 'status', '1793000002.000400')).outcome, 'duplicate', 'second button on the same command post is deduplicated');
+    assert.equal(r.channel.accept(commandTap(0, 'login anthropic-account-2', '1793000003.000500', { user: { id: 'U0STRANGER' }, container: { type: 'message', message_ts: '1793000000.000901', channel_id: 'D0OWNER' } })).outcome, 'unauthorized_sender');
+    assert.equal(r.channel.accept(commandTap(0, 'login anthropic-account-2', '1793000004.000600', { team: { id: 'T0OTHER' }, container: { type: 'message', message_ts: '1793000000.000902', channel_id: 'D0OWNER' } })).outcome, 'foreign_workspace');
+    assert.equal(r.channel.accept(commandTap(0, 'login anthropic-account-2', '1793000005.000700', { channel: { id: 'C0DENTAI' }, container: { type: 'message', message_ts: '1793000000.000903', channel_id: 'C0DENTAI' } })).outcome, 'ignored', 'project channel taps are rejected');
+    assert.equal(r.channel.accept(commandTap(0, 'aprovar', '1793000006.000800', { container: { type: 'message', message_ts: '1793000000.000904', channel_id: 'D0OWNER' } })).outcome, 'ignored', 'disallowed approval command rejected');
+    assert.equal(r.channel.accept(commandTap(0, 'parar', '1793000007.000900', { container: { type: 'message', message_ts: '1793000000.000905', channel_id: 'D0OWNER' } })).outcome, 'ignored', 'disallowed stop command rejected');
+    assert.equal(r.channel.accept(commandTap(1, 'status', '1793000008.001000', { container: { type: 'message', message_ts: '1793000000.000906', channel_id: 'D0OWNER' } })).outcome, 'relayed');
+
+    const messages = r.relay.after(0, 10);
+    assert.deepEqual(messages.map(m => [m.sender, m.channel, m.thread, m.text]), [
+      ['U0OWNER', 'D0OWNER', null, 'login anthropic-account-2'],
+      ['U0OWNER', 'D0OWNER', null, 'status'],
+    ]);
+    await r.relay.idle();
+    const updates = r.calls.filter(c => c.url === 'https://slack.com/api/chat.update');
+    assert.equal(updates.length, 2);
+    assert.deepEqual([updates[0]!.body.channel, updates[0]!.body.ts, updates[0]!.body.blocks], ['D0OWNER', QUESTION_TS, []]);
+    assert.match(String(updates[0]!.body.text), /→ Executado: \*login anthropic-account-2\*/);
+  } finally { r.close(); }
+});

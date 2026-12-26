@@ -1,4 +1,4 @@
-import { record } from '../../../src/record.ts';
+import { record } from '../record.ts';
 
 /**
  * The environment port: everything the service does on this machine that is a process (Docker, the Windows toast, the
