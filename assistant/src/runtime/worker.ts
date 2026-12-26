@@ -119,7 +119,11 @@ export class WorkerRuntime {
     return { owner: this.options.owner, token: this.token };
   }
   private renew(): void {
-    this.fenced(() => { this.db.prepare("UPDATE lease SET expires = ? WHERE name = 'worker'").run(this.now() + this.leaseMs); });
+    const lease = this.db.prepare("SELECT owner, token, expires FROM lease WHERE name = 'worker'").get() as { owner: string; token: number; expires: number } | undefined;
+    if (!this.token || !lease || lease.owner !== this.options.owner || this.token !== lease.token) throw new Error('lease_lost');
+    if (lease.expires - this.now() <= Math.floor(this.leaseMs / 2)) {
+      this.fenced(() => { this.db.prepare("UPDATE lease SET expires = ? WHERE name = 'worker'").run(this.now() + this.leaseMs); });
+    }
   }
 
   private async recover(): Promise<void> {
@@ -184,6 +188,7 @@ export class WorkerRuntime {
     this.renew();
     const slots = this.maxConcurrent - this.inflight.size;
     if (slots <= 0) return 0;
+    if (!this.db.prepare("SELECT 1 FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 1").get()) return 0;
     const claimed = this.fenced(() => {
       const rows = this.db.prepare("SELECT * FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT ?").all(slots) as Row[];
       for (const row of rows) this.db.prepare("UPDATE jobs SET state = 'running', attempts = attempts + 1, fence = ? WHERE id = ?").run(this.token, row.id);
