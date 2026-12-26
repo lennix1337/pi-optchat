@@ -268,6 +268,15 @@ export class SlackRelay {
   /** The poster that delivers the outbox; optional, so intake works before a bot token is configured. Pending rows go out now. */
   attach(poster: SlackPoster): void { this.poster = poster; this.schedule(); }
 
+  /** Whether a Slack poster is attached for direct interactive API calls such as `views.open`. */
+  get hasPoster(): boolean { return this.poster !== undefined; }
+
+  /** Opens a Slack modal directly using the interactive `trigger_id` without waiting on the outbox queue. */
+  openModal(triggerId: string, view: Record<string, unknown>): Promise<void> {
+    if (!this.poster) return Promise.reject(new OutboxRefused('poster_unavailable'));
+    return this.poster.openModal(triggerId, view);
+  }
+
   private keep(channel: string, id: string): void { this.db.prepare('INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)').run(channel, id, this.now()); }
 
   /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */
@@ -722,6 +731,12 @@ export class SlackPoster {
 
   async replyToDraftReview(post: { channel: string; ts: string }, text: string): Promise<void> {
     await this.call(POST_URL, { channel: post.channel, thread_ts: post.ts, text, unfurl_links: false, unfurl_media: false });
+  }
+
+  /** Opens a Block Kit modal view directly via `views.open` using an interactive `trigger_id`. */
+  async openModal(triggerId: string, view: Record<string, unknown>): Promise<void> {
+    if (typeof triggerId !== 'string' || !triggerId.trim()) throw new OutboxRefused('invalid_trigger_id');
+    await this.call(`${API}views.open`, { trigger_id: triggerId.trim(), view });
   }
 
   /** Attaches any local generated file (PDF, Markdown, CSV, ZIP, pictures...) up to 50 MB to the operator's DM or a configured channel (Slack's external upload flow; needs `files:write`). */

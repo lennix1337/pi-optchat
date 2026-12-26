@@ -419,14 +419,14 @@ const buttons = (blocks: any[]) => blocks.filter(b => b.type === 'actions').flat
 test('HTTP: the Home carries Atualizar, Parar (with confirm) while working, and each item with its own buttons under it', () => homeService(async (publish, r) => {
   const free = await publish(HOME);
   assert.equal(free.status, 200);
-  assert.deepEqual(buttons(free.blocks).map(e => e.action_id), ['optchat_home_refresh']);
+  assert.deepEqual(buttons(free.blocks).map(e => e.action_id), ['optchat_home_refresh', 'optchat_home_instruction']);
   const items = [{ title: 'Aprovar: git push', approval: POST_TS }, { title: 'Comprar <um> teste', text: 'Pelo celular.', url: 'https://loja.example/x', choices: ['Já comprei', 'Depois'] }];
   const { blocks } = await publish({ ...HOME, working: true, items });
   assert.deepEqual(blocks.map(b => b.type), ['header', 'section', 'actions', 'section', 'actions', 'header', 'section', 'context', 'actions']);
   assert.equal(blocks[0].text.text, 'Precisa de você (2)');
   assert.equal(blocks[3].text.text, '*Comprar &lt;um&gt; teste*\nPelo celular.');
   assert.deepEqual(buttons(blocks).map(e => [e.text.text, e.url ?? e.value]), [['Aprovar', POST_TS], ['Negar', POST_TS], ['Abrir', 'https://loja.example/x'],
-    ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Parar', 'optchat_home_stop']]);
+    ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Nova instrução', 'optchat_home_instruction'], ['Parar', 'optchat_home_stop']]);
   assert.ok(buttons(blocks).at(-1).confirm, 'Parar asks before stopping');
   const choiceButton = buttons(blocks).find(e => e.text.text === 'Já comprei')!;
   assert.equal(r.channel.accept(homeClick(choiceButton.action_id, '1793000003.000100', {}, choiceButton.value)).outcome, 'relayed', 'the service reads back the answer it wrote');
