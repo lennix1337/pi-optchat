@@ -127,6 +127,8 @@ const policyRefusalPattern = /\b(?:content|safety|usage)\s+policy\b|\bpolicy\s+(
 function isPolicyRefusal(error: unknown) {
   const messages: string[] = [];
   for (let depth = 0; depth < 5 && typeof error === 'object' && error !== null; depth++) {
+    // external: Anthropic reports a refusal in the stop reason; its message is free text.
+    if ('rawStopReason' in error && error.rawStopReason === 'refusal') return true;
     if (error instanceof Error) { messages.push(error.message); error = error.cause; }
     else if ('errorMessage' in error && typeof error.errorMessage === 'string') { messages.push(error.errorMessage); break; }
     else break;
