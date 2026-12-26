@@ -915,3 +915,41 @@ test('POST /v1/slack/send from main profile to its own mention-gated channel reg
     f.close();
   }
 });
+
+test('slash_commands /optchat returns ephemeral acks when unauthorized or offline, and stays silent when online', async () => {
+  let now = 1_793_000_000_000;
+  const slack = fakeSlack();
+  const r = relayFixture(() => now);
+  try {
+    r.relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    const base = {
+      team_id: TEAM, api_app_id: APP, command: '/optchat', text: 'status',
+      user_id: 'U0OWNER', channel_id: 'C0DENTAI', trigger_id: 'trig-online',
+      response_url: 'https://hooks.slack.com/commands/T0TEST/1/secret',
+    };
+
+    const unauth = r.channel.accept({ ...base, user_id: 'U0STRANGER', trigger_id: 'trig-unauth' }, 'slash_commands');
+    assert.equal(unauth.outcome, 'unauthorized_sender');
+    assert.equal(unauth.ack?.response_type, 'ephemeral');
+    assert.match(String(unauth.ack?.text), /autoriza/i);
+
+    r.relay.after(0, 10);
+    const online = r.channel.accept(base, 'slash_commands');
+    assert.equal(online.outcome, 'relayed');
+    assert.equal(online.ack, undefined, 'online slash command keeps Socket Mode ack silent');
+
+    now += 3 * 60_000;
+    const offline = r.channel.accept({ ...base, trigger_id: 'trig-offline' }, 'slash_commands');
+    assert.equal(offline.outcome, 'relayed');
+    assert.equal(offline.ack?.response_type, 'ephemeral');
+    assert.match(String(offline.ack?.text), /fila/i);
+    assert.match(String(offline.ack?.text), /voltar/i);
+
+    const dupOffline = r.channel.accept({ ...base, trigger_id: 'trig-offline' }, 'slash_commands');
+    assert.equal(dupOffline.outcome, 'duplicate');
+    assert.equal(dupOffline.ack, undefined);
+
+    await r.relay.idle();
+    assert.equal(slack.calls.length, 0, 'offline slash commands never post public receipts to shared channels');
+  } finally { r.close(); }
+});

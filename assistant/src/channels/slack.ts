@@ -163,7 +163,9 @@ export class SlackChannel {
     const o = this.options;
     if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
     if (body.command !== SLASH_COMMAND || !o.relay || typeof body.user_id !== 'string' || typeof body.channel_id !== 'string' || !/^[CDG][A-Z0-9]{2,20}$/.test(body.channel_id)) return { outcome: 'ignored' };
-    if (!o.ledger.authorized('slack', o.team, body.user_id)) return { outcome: 'unauthorized_sender' };
+    if (!o.ledger.authorized('slack', o.team, body.user_id)) {
+      return { outcome: 'unauthorized_sender', ack: { response_type: 'ephemeral', text: 'Você não tem autorização para usar /optchat.' } };
+    }
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
     const text = rawText || 'comandos';
     const responseUrl = typeof body.response_url === 'string' && RESPONSE_URL_HOST.test(body.response_url) ? body.response_url : undefined;
@@ -173,6 +175,11 @@ export class SlackChannel {
       delivery: `slash:${trigger}`, sender: body.user_id, channel: body.channel_id, ts, text,
       silent: true, slash: true, ...(responseUrl ? { responseUrl } : {}),
     });
+    const botId = o.bots?.owners.get(body.channel_id);
+    const targetRelay = (botId ? o.bots?.byId.get(botId)?.relay : undefined) ?? o.relay;
+    if (outcome === 'relayed' && !targetRelay.readerActive()) {
+      return { outcome, ack: { response_type: 'ephemeral', text: 'O OptChat não está aberto agora; seu comando ficou na fila e será respondido assim que ele voltar.' } };
+    }
     return { outcome };
   }
 

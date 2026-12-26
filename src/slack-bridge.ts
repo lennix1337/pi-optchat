@@ -928,13 +928,16 @@ export class SlackBridge {
       (at, lead) => { const m = Math.max(0, Math.round((now - at) / 60_000)); return `${lead} ${m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`}`; });
   }
 
-  private async runLoginCommand(arg: string): Promise<{ text: string; commands?: readonly string[] }> {
+  private async runLoginCommand(arg: string): Promise<{ text: string; commands?: readonly string[]; dmOnly?: boolean }> {
     const login = this.options.remoteLogin!;
     const failover = this.options.failover() as { invalidatedByProvider?: Record<string, unknown> } | undefined;
     const invalidated = failover?.invalidatedByProvider && typeof failover.invalidatedByProvider === 'object'
       ? Object.keys(failover.invalidatedByProvider) : [];
     const resolved = login.resolveAccount(arg, this.options.models().map(m => m.provider), invalidated);
-    if ('provider' in resolved) return login.start(resolved.provider, { reason: 'manual' });
+    if ('provider' in resolved) {
+      const started = await login.start(resolved.provider, { reason: 'manual' });
+      return { ...started, ...(started.provider ? { dmOnly: true } : {}) };
+    }
     const commands = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
       ? resolved.candidates.map(id => `login ${id}`) : undefined;
     return { text: resolved.message, ...(commands ? { commands } : {}) };
@@ -1012,11 +1015,23 @@ export class SlackBridge {
   private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget): Promise<void> {
     const result = await command.run(this.commandState(), arg);
     if (!result.confirm) {
-      if (ephemeral && !result.commands) await this.sendEphemeral(result.text, { ...ephemeral, ...(result.choices ? { choices: result.choices } : {}) });
-      else await this.send(result.text, null, null, {
-        ...(result.choices ? { choices: result.choices } : {}),
-        ...(result.commands ? { commands: result.commands } : {}),
-      });
+      const dmOnly = Boolean(result.commands || result.dmOnly);
+      if (ephemeral && !dmOnly) {
+        await this.sendEphemeral(result.text, { ...ephemeral, ...(result.choices ? { choices: result.choices } : {}) });
+      } else {
+        await this.send(result.text, null, null, {
+          ...(result.choices ? { choices: result.choices } : {}),
+          ...(result.commands ? { commands: result.commands } : {}),
+        });
+        if (ephemeral && !ephemeral.channel?.startsWith('D')) {
+          const notice = result.dmOnly
+            ? '🔐 Enviei as instruções de login na sua DM.'
+            : 'Enviei as opções com botões na sua DM.';
+          await this.sendEphemeral(notice, ephemeral).catch(error => {
+            this.options.warn(`Slack slash command DM redirect notice not sent: ${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
+      }
       this.answered(null);
       this.refreshHome();
       return;
