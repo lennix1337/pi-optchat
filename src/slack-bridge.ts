@@ -239,14 +239,16 @@ export class SlackBridge {
   private machineOnly: boolean | undefined;
   private continuationOnly: boolean | undefined;
   private lastAnswerAt = 0;
-  /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat. */
-  private owed = false;
+  /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat, and goes back to its Slack origin when it had one. */
+  private owed: Origin | 'terminal' | undefined;
+  /** The current run re-bound a pending Slack owed origin via a provider resume. */
+  private resumedOwed = false;
   /**
    * The answer he is owed is on its way: its resume is armed, or the run it opened goes on (or is starting). A report that came first would cancel the resume,
    * and one that joined the run would end it with words about the report.
    */
   get answerComing(): boolean {
-    return this.owed && (quotaResumeArmed(this.options.failover(), process.pid) || !this.options.idle() && this.continuationOnly !== false && this.machineOnly !== true);
+    return Boolean(this.owed) && (quotaResumeArmed(this.options.failover(), process.pid) || !this.options.idle() && this.continuationOnly !== false && this.machineOnly !== true);
   }
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
@@ -416,7 +418,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
+    this.takeOrder(); this.owed = undefined; this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
     clearInterval(this.liveTimer); this.liveTimer = undefined;
@@ -1117,10 +1119,11 @@ export class SlackBridge {
     const resumed = this.cutWake && !wakeTask(text) && PROVIDER_RESUME.test(text) && this.options.now() - this.cutWake.endedAt <= RESUME_WINDOW_MS ? this.cutWake : undefined;
     this.cutWake = undefined;
     const wake = wakeTask(text) !== undefined || resumed !== undefined;
+    const owedSlack = !match && !wake && !this.answering && !this.stalled && this.owed && this.owed !== 'terminal' && PROVIDER_RESUME.test(text) ? this.owed : undefined;
     const about = wake || fromMachine(kindOf(text)) ? '' : scrubSecrets(text.replace(FROM_SLACK, '').replace(MID_RUN, '').split('\n')[0]!).slice(0, 300);
 
     if (!this.work || match) {
-      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match ? 'Slack' : about ? 'terminal' : 'notice', about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
+      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match || owedSlack ? 'Slack' : about ? 'terminal' : 'notice', about: owedSlack ? (owedSlack.about ?? '') : about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
       this.refreshHome();
       this.showWork();
     }
@@ -1133,7 +1136,11 @@ export class SlackBridge {
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
       void this.deliverReady(kind);
-      if (this.stalled && PROVIDER_RESUME.test(text)) this.answering = this.stalled;
+      if (!fromMachine(kind) && !CONTINUATION.test(text)) this.owed = undefined;
+      if (PROVIDER_RESUME.test(text)) {
+        if (this.stalled) this.answering = this.stalled;
+        else if (owedSlack) { this.answering = this.taskOrigin = this.slackStarted = owedSlack; this.resumedOwed = true; }
+      }
       this.claimJob(text, kind);
       return;
     }
@@ -1150,6 +1157,7 @@ export class SlackBridge {
       return;
     }
     this.answering = origin; this.taskOrigin = this.slackStarted = origin;
+    this.owed = undefined; this.resumedOwed = false;
     this.sentToOrigin = '';
   }
 
@@ -1354,9 +1362,9 @@ export class SlackBridge {
 
   /** What the run has for the order it answers; the run no longer answers it. `died`: an order it dropped before. */
   private takeOrder() {
-    const { answering, replied, delivered, sentToOrigin, stalled } = this, orders = [...this.endings.values()], ends = this.takeEnds();
-    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied || delivered;
-    return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled };
+    const { answering, replied, delivered, sentToOrigin, stalled, resumedOwed } = this, orders = [...this.endings.values()], ends = this.takeEnds();
+    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.resumedOwed = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied || delivered;
+    return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled, resumedOwed };
   }
 
   /** An answer may name pull requests that are still open: the order is kept with them, so `merged` knows whose thread waits. An answer about one takes it over; a list of several only fills those no order named. */
@@ -1390,7 +1398,7 @@ export class SlackBridge {
     if (answering) this.awaitPrs(answering, [delivered, said].join('\n'));
     let how: Outcome | undefined;
     if (said) {
-      this.owed = false;
+      this.owed = undefined;
       const has = said === delivered || sameAnswer(sentToOrigin, said);
       if (has) this.markDone(answering);
       how = await this.settle(ends, has || this.answer(answering, said, true, posted)) ? 'done' : 'failed';
@@ -1484,12 +1492,17 @@ export class SlackBridge {
           notice = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
+      if (!notice && order.resumedOwed) {
+        if (!failed && !broke && how === 'done') { this.owed = undefined; return 'done'; }
+        this.owed = orderOf(answering);
+        return failed || broke ? 'failed' : how ?? 'done';
+      }
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
-      if (notice) { this.owed = true; await this.answer(answering, whole(notice), true, posted); return 'failed'; }
+      if (notice) { this.owed = orderOf(answering); await this.answer(answering, whole(notice), true, posted); return 'failed'; }
       return how ?? 'done';
     }
     if (!waking) {
-      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed === 'terminal' && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1500,7 +1513,7 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      if (text && !machineOnly) this.owed = text !== last;
+      if (text && !machineOnly) this.owed = text !== last ? 'terminal' : undefined;
       if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
       catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
