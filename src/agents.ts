@@ -28,6 +28,7 @@ import { atomicWrite } from './store.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
 import { inputTokenBudget, priceTierBudget } from './run-context.ts';
 import { registerShellTools, workingShells, type ShellJobs } from './shells.ts';
+import { record } from './record.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
@@ -124,7 +125,7 @@ export const PARK_NOTE_MS = 2000;
 /** Asks a Codex request for the priority tier while `untilYear` (0: off) has not ended. */
 export function codexFastPayload(payload: unknown, api: string | undefined, untilYear: number, now: number): unknown {
   if (api !== 'openai-codex-responses' || new Date(now).getFullYear() > untilYear) return payload;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  if (!record(payload)) return payload;
   return { ...payload, service_tier: 'priority' };
 }
 

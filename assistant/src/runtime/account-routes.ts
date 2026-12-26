@@ -27,8 +27,7 @@ const PATTERN_KEYS: Record<RouteFailure | 'ignore', string> = {
 
 function readJson(path: string): Json {
   try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
+    return asRecord(JSON.parse(readFileSync(path, 'utf8')));
   } catch { return {}; }
 }
 

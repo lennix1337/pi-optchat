@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
 import { isIP } from 'node:net';
 import { checkNavigation } from './network.ts';
+import { record } from '../../../src/record.ts';
 
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export type BrowserRead = { id: number; url: string; method: string; headers: Record<string, string> };
@@ -30,7 +31,7 @@ export function validateRead(value: unknown, origins: readonly string[]): Browse
   if (!check.ok) throw new Error(`egress_${check.reason}`);
   const url = new URL(r.url);
   if (url.protocol !== 'https:' || url.port || url.hash) throw new Error('egress_https_only');
-  if (!r.headers || typeof r.headers !== 'object' || Array.isArray(r.headers) || Object.keys(r.headers).length > 16) throw new Error('egress_invalid_headers');
+  if (!record(r.headers) || Object.keys(r.headers).length > 16) throw new Error('egress_invalid_headers');
   for (const [name, value] of Object.entries(r.headers)) {
     if (!safeHeaders.has(name) || typeof value !== 'string' || value.length > 4096 || /[\r\n\0]/.test(value)) throw new Error('egress_invalid_headers');
   }

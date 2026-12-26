@@ -114,7 +114,7 @@ test('help is side-effect free; invalid configs cannot open a database', async (
 test('configuration guards reject disposable mutations', { timeout: 180000 }, async () => {
   const root = privateTemp('entry-mutations-');
   const assistant = fileURLToPath(new URL('../', import.meta.url));
-  const sourcePath = join(root, 'src', 'main.ts');
+  const sourcePath = join(root, 'assistant', 'src', 'main.ts');
   const config = join(root, 'config.json'), databasePath = join(root, 'never.db');
   const { invalid } = configExamples({ version: 1, profileId, databasePath, endpoint: 'http://127.0.0.1:54321', token: secret });
   const variants: [string, string][] = [
@@ -124,7 +124,7 @@ test('configuration guards reject disposable mutations', { timeout: 180000 }, as
     ['notifications: validNotifications', 'notifications: () => true'],
     ['google: validGoogle', 'google: () => true'],
     ["!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(g.dailyAt)", 'false'],
-    ["typeof (value as Record<string, unknown>).local === 'boolean'", 'true'],
+    ["typeof value.local === 'boolean'", 'true'],
     ["/^xapp-[\\x21-\\x7e]+$/.test(s.appToken) &&", ''],
     ['v.version !== 1', 'false'],
     ['!v.profileId.trim()', 'false'],
@@ -134,8 +134,9 @@ test('configuration guards reject disposable mutations', { timeout: 180000 }, as
     ['port > 65535', 'false'],
   ];
   try {
-    cpSync(join(assistant, 'src'), join(root, 'src'), { recursive: true });
-    cpSync(join(assistant, 'package.json'), join(root, 'package.json'));
+    cpSync(join(assistant, '..', 'src', 'record.ts'), join(root, 'src', 'record.ts'));
+    cpSync(join(assistant, 'src'), join(root, 'assistant', 'src'), { recursive: true });
+    cpSync(join(assistant, 'package.json'), join(root, 'assistant', 'package.json'));
     const source = readFileSync(sourcePath, 'utf8');
     for (const [index, [before, after]] of variants.entries()) {
       assert.equal(source.split(before).length, 2, before);

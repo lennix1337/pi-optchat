@@ -5,6 +5,7 @@ import { TaskStore } from '../store/db.ts';
 import { WorkerRuntime, type Job } from './worker.ts';
 import { ToolTask } from './tool-task.ts';
 import type { EffectRequest } from '../policy/gateway.ts';
+import { record } from '../../../src/record.ts';
 
 /** `context` is the origin note of a task a routine created (an event's quoted data); the draft treats it as untrusted data. */
 export type DraftInput = { title: string; response: string | null; context?: string };
@@ -15,18 +16,16 @@ export const WAIT = { kind: 'wait' } as const;
 export type PreviewPlan = { kind: 'browser_text'; text: string };
 export type DraftRunner = (input: DraftInput, signal: AbortSignal) => Promise<DraftResult | PreviewPlan | typeof WAIT>;
 export function parsePreview(value: unknown): PreviewPlan {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_preview');
-  const v = value as Record<string, unknown>;
-  if (Object.keys(v).sort().join(',') !== 'kind,text' || v.kind !== 'browser_text' || typeof v.text !== 'string' || !v.text.isWellFormed() || Buffer.byteLength(v.text) > 1000) throw new Error('invalid_preview');
-  return v as PreviewPlan;
+  if (!record(value)) throw new Error('invalid_preview');
+  if (Object.keys(value).sort().join(',') !== 'kind,text' || value.kind !== 'browser_text' || typeof value.text !== 'string' || !value.text.isWellFormed() || Buffer.byteLength(value.text) > 1000) throw new Error('invalid_preview');
+  return value as PreviewPlan;
 }
 export function parseDraftResult(value: unknown): DraftResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_draft');
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v).sort().join(',');
-  if (!(keys === 'kind,text' || keys === 'kind,options,text' && v.kind === 'input' && validOptions(v.options)) || !['input', 'draft'].includes(String(v.kind)) ||
-      typeof v.text !== 'string' || !v.text.trim() || !v.text.isWellFormed() || v.text.length > 4000) throw new Error('invalid_draft');
-  return v as DraftResult;
+  if (!record(value)) throw new Error('invalid_draft');
+  const keys = Object.keys(value).sort().join(',');
+  if (!(keys === 'kind,text' || keys === 'kind,options,text' && value.kind === 'input' && validOptions(value.options)) || !['input', 'draft'].includes(String(value.kind)) ||
+      typeof value.text !== 'string' || !value.text.trim() || !value.text.isWellFormed() || value.text.length > 4000) throw new Error('invalid_draft');
+  return value as DraftResult;
 }
 function validOptions(value: unknown): boolean {
   return Array.isArray(value) && value.length >= 2 && value.length <= 4 && new Set(value).size === value.length &&

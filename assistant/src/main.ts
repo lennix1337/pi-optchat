@@ -6,6 +6,7 @@ import { AclInspectionTimeout, checkConfigPrivacy, prepareDatabase } from './sto
 import { validPersona } from './channels/persona.ts';
 import { validExecutorConfig, type ExecutorConfig } from './runtime/executor-config.ts';
 import { validWeekly, weeklyNotice, weeklySchedule, type WeeklyConfig } from './briefing/weekly.ts';
+import { record } from '../../src/record.ts';
 
 const help = `Manual optional assistant server (Node.js >=24)
 Usage: node assistant/src/main.ts --config <absolute-path>
@@ -85,8 +86,8 @@ function validSenders(value: unknown): value is string[] {
 }
 
 function validGoogle(value: unknown): value is GoogleConfig {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const g = value as Record<string, unknown>;
+  if (!record(value)) return false;
+  const g = value;
   if (g.weekly !== undefined && !validWeekly(g.weekly)) return false;
   if (Object.keys(g).some(key => !['connections', 'dailyAt', 'timeZone', 'meetingPrep', 'weekly', 'bills', 'trustedSenders'].includes(key))
       || (Object.hasOwn(g, 'meetingPrep') && typeof g.meetingPrep !== 'boolean') || typeof g.dailyAt !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(g.dailyAt)
@@ -98,25 +99,25 @@ function validGoogle(value: unknown): value is GoogleConfig {
 }
 
 function validEvents(value: unknown): value is EventsConfig {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).join(',') !== 'sources') return false;
-  const sources = (value as { sources: unknown }).sources;
-  if (!sources || typeof sources !== 'object' || Array.isArray(sources)) return false;
+  if (!record(value) || Object.keys(value).join(',') !== 'sources') return false;
+  const sources = value.sources;
+  if (!record(sources)) return false;
   const entries = Object.entries(sources);
-  return entries.length >= 1 && entries.length <= 10 && entries.every(([name, source]) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) && !!source && typeof source === 'object' && !Array.isArray(source)
-    && Object.keys(source).sort().join(',') === 'format,secret' && ['github', 'shared'].includes((source as Record<string, unknown>).format as string)
-    && typeof (source as Record<string, unknown>).secret === 'string' && /^[\x21-\x7e]{16,200}$/.test((source as Record<string, string>).secret));
+  return entries.length >= 1 && entries.length <= 10 && entries.every(([name, source]) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) && record(source)
+    && Object.keys(source).sort().join(',') === 'format,secret' && ['github', 'shared'].includes(source.format as string)
+    && typeof source.secret === 'string' && /^[\x21-\x7e]{16,200}$/.test(source.secret));
 }
 
 function validNotifications(value: unknown): value is NotificationsConfig {
-  return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).join(',') === 'local' &&
-    typeof (value as Record<string, unknown>).local === 'boolean';
+  return record(value) && Object.keys(value).join(',') === 'local' &&
+    typeof value.local === 'boolean';
 }
 
 const OPTIONAL_CHECKS: Record<string, (value: unknown) => boolean> = { slack: validSlack, notifications: validNotifications, google: validGoogle, executor: validExecutorConfig, routines: value => value === true, events: validEvents, signals: value => value === true };
 
 function validSlack(value: unknown): value is SlackConfig {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const s = value as Record<string, unknown>;
+  if (!record(value)) return false;
+  const s = value;
   const keys = Object.keys(s);
   const allowed = ['appId', 'appToken', 'botToken', 'channels', 'operators', 'persona', 'team'];
   if (!keys.every(key => allowed.includes(key)) || !['appId', 'appToken', 'operators', 'team'].every(key => keys.includes(key))) return false;
@@ -131,7 +132,7 @@ function validSlack(value: unknown): value is SlackConfig {
 }
 
 function validSlackChannels(value: unknown): value is Record<string, string> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (!record(value)) return false;
   const entries = Object.entries(value);
   return entries.length >= 1 && entries.length <= 20 && new Set(entries.map(([, id]) => id)).size === entries.length &&
     entries.every(([name, id]) => /^[a-z0-9][a-z0-9_-]{0,79}$/.test(name) && typeof id === 'string' && /^[CG][A-Z0-9]{2,20}$/.test(id));
@@ -156,8 +157,8 @@ export function readConfig(path: string): Config {
     data = data.subarray(0, count);
   } finally { closeSync(fd); }
   const value: unknown = JSON.parse(data.toString('utf8'));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid configuration');
-  const v = value as Record<string, unknown>;
+  if (!record(value)) throw new Error('Invalid configuration');
+  const v = value;
   const keys = Object.keys(v).filter(key => !OPTIONAL_KEYS.includes(key) && !IGNORED_KEYS.includes(key)).sort().join(',');
   if (keys !== BASE_KEYS || OPTIONAL_KEYS.some(key => key in v && !OPTIONAL_CHECKS[key](v[key])) || v.version !== 1 || ('events' in v && v.routines !== true) ||
       typeof v.profileId !== 'string' || !v.profileId.trim() || typeof v.databasePath !== 'string' ||

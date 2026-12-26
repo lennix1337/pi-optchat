@@ -2,6 +2,7 @@
 
 
 import { GLOBAL_PROJECT, OVERDUE_MS, type DueFinding, type DueState } from './commitment-due.ts';
+import { record } from './record.ts';
 
 export type PatrolKind = 'mechanical' | 'code';
 /** Config `specialistPatrol`: the worker kind a patrol runs as, and the least hours between two patrols of one specialist. Absent: no patrol. */
@@ -10,7 +11,7 @@ const HOUR_MS = 3_600_000;
 
 export function invalidPatrol(value: unknown) {
   if (value === undefined) return undefined;
-  const plan = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const plan = record(value) ? value : undefined;
   return plan && (plan.kind === 'mechanical' || plan.kind === 'code') && typeof plan.minHours === 'number' && Number.isFinite(plan.minHours) && plan.minHours > 0 ? undefined
     : 'specialistPatrol must be { "kind": "mechanical" | "code", "minHours": hours }, hours a positive number.';
 }

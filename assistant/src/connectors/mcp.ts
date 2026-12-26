@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Gateway, EffectRequest } from '../policy/gateway.ts';
 import { boundedInteger } from '../limits.ts';
 import { immediate } from '../store/transaction.ts';
+import { record } from '../../../src/record.ts';
 
 export type ToolEffect = 'read' | 'write' | 'unknown';
 export type McpTool = { name: string; description?: string; inputSchema?: unknown; annotations?: Record<string, unknown> };
@@ -178,9 +179,9 @@ export class ConnectorRegistry {
 function ownedCall(input: ToolCall): ToolCall {
   try {
     const args: unknown = JSON.parse(JSON.stringify(input.args));
-    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error();
+    if (!record(args)) throw new Error();
     const write = input.write === undefined ? undefined : { ...input.write };
-    return { agentId: input.agentId, accountId: input.accountId, toolId: input.toolId, args: args as Record<string, unknown>, write };
+    return { agentId: input.agentId, accountId: input.accountId, toolId: input.toolId, args, write };
   } catch { return fail('invalid_call'); }
 }
 

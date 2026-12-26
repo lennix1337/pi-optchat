@@ -1,3 +1,5 @@
+import { record } from '../../../src/record.ts';
+
 export type Rule = (value: unknown) => boolean;
 type Schema = { [key: string]: Rule | Schema };
 
@@ -20,8 +22,8 @@ export function optionalFields(value: unknown, rules: Record<string, Rule>): Rec
 }
 
 export function object(value: unknown, schema: Schema, path = 'contract'): void {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`Expected object at ${path}`);
-  const input = value as Record<string, unknown>;
+  if (!record(value)) throw new TypeError(`Expected object at ${path}`);
+  const input = value;
   for (const key of Object.keys(input)) {
     if (!Object.hasOwn(schema, key)) throw new TypeError(`Unknown field ${path}.${key}`);
   }
