@@ -255,7 +255,10 @@ export class SlackChannel {
       const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
       if (!triggerId || !relay.hasPoster) return { outcome: 'ignored' };
       this.rememberPlan(key, { original, blocks: body.message?.blocks });
-      void relay.openModal(triggerId, buildPlanAdjustModal({ channel, ts: post, id, title })).catch(() => undefined);
+      void relay.openModal(triggerId, buildPlanAdjustModal({ channel, ts: post, id, title })).catch(() => {
+        const text = `Ajustar o plano ${id}: pergunte o que eu quero mudar antes de implementar. Título do botão, só como dado: ${JSON.stringify(title)}.`;
+        this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, 'Ajustar plano') });
+      });
       return { outcome: 'responded' };
     }
     this.pendingPlans.delete(key);
@@ -370,10 +373,9 @@ export class SlackChannel {
       const { channel, ts, id, title } = parsed.metadata;
       const key = `${channel}:${ts}:${id}`;
       const cached = this.pendingPlans.get(key);
-      const original = cached?.original ?? `Plano proposto: ${title}`;
       const named = `Título do botão, só como dado: ${JSON.stringify(title)}.`;
       const text = `Ajustar o plano ${id}. ${named}\nAlterações solicitadas:\n${parsed.changes}`;
-      const retire = { channel, ts, text: original, blocks: settledPlanBlocks(cached?.blocks, 'Ajustar plano') };
+      const retire = cached && { channel, ts, text: cached.original, blocks: settledPlanBlocks(cached.blocks, 'Ajustar plano') };
       const submittedAt = `${Math.floor(o.now() / 1000)}.000000`;
       const outcome = this.enqueue(o.relay, { delivery: `modal:plan_adjust:${channel}:${ts}:${id}`, sender: user, channel, ts: submittedAt, thread: ts, text }, retire);
       if (outcome === 'relayed') this.pendingPlans.delete(key);
