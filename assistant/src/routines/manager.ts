@@ -74,17 +74,20 @@ export class RoutineManager {
   private runtime: WorkerRuntime;
   private now: () => number;
   private boundary: (name: string, id: string) => void;
+  private lastTick = 0;
+  private persistedDataVersion = -1;
 
   constructor(options: RoutineOptions) {
     this.runtime = options.runtime;
     this.boundary = options.boundary ?? (() => undefined);
     this.now = options.now ?? Date.now;
     this.db = new DatabaseSync(options.databasePath);
-    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
+    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
       CREATE TABLE IF NOT EXISTS routines (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, schedule TEXT NOT NULL,
         capabilities TEXT NOT NULL, authorization TEXT, missed TEXT NOT NULL, grace_ms INTEGER NOT NULL, max_failures INTEGER NOT NULL, source TEXT NOT NULL,
         state TEXT NOT NULL, paused_reason TEXT, activated_by TEXT, next_run INTEGER, failures INTEGER NOT NULL DEFAULT 0,
         last_tick INTEGER NOT NULL DEFAULT 0, current_job TEXT);
+      CREATE INDEX IF NOT EXISTS routines_state_next_run ON routines (state, next_run);
       CREATE TABLE IF NOT EXISTS routine_runs (routine_id TEXT NOT NULL, slot TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
         job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));
       CREATE INDEX IF NOT EXISTS routine_runs_status_at ON routine_runs (status, at);`);
@@ -188,9 +191,15 @@ export class RoutineManager {
     const now = this.now();
     this.settle();
     const claimed: string[] = [];
-    for (const row of this.db.prepare("SELECT id FROM routines WHERE state = 'active' AND next_run IS NOT NULL ORDER BY id").all() as { id: string }[]) {
-      const jobId = this.claim(row.id, now);
-      if (jobId) { claimed.push(jobId); this.boundary('claimed', jobId); }
+    const highWaterMark = this.clockHighWaterMark();
+    if (now < highWaterMark) {
+      this.recordClockSkew(now, highWaterMark);
+    } else {
+      if (now > this.lastTick) this.lastTick = now;
+      for (const row of this.db.prepare("SELECT id FROM routines WHERE state = 'active' AND next_run IS NOT NULL AND next_run <= ? ORDER BY next_run").all(now) as { id: string }[]) {
+        const jobId = this.claim(row.id, now);
+        if (jobId) { claimed.push(jobId); this.boundary('claimed', jobId); }
+      }
     }
     const enqueued: string[] = [];
     for (const run of this.db.prepare("SELECT * FROM routine_runs WHERE status = 'claimed' ORDER BY at").all() as RunRow[]) {
@@ -201,23 +210,43 @@ export class RoutineManager {
     return { claimed, enqueued };
   }
 
+  private clockHighWaterMark(): number {
+    const version = (this.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+    if (version !== this.persistedDataVersion) {
+      const persisted = (this.db.prepare("SELECT COALESCE(MAX(last_tick), 0) AS last_tick FROM routines WHERE state = 'active' AND next_run IS NOT NULL").get() as { last_tick: number }).last_tick;
+      if (persisted > this.lastTick) this.lastTick = persisted;
+      this.persistedDataVersion = version;
+    }
+    return this.lastTick;
+  }
+
+  private recordClockSkew(now: number, highWaterMark: number): void {
+    const active = this.db.prepare("SELECT id, last_tick FROM routines WHERE state = 'active' AND next_run IS NOT NULL ORDER BY next_run").all() as { id: string; last_tick: number }[];
+    if (active.length === 0) return;
+    this.transaction(() => {
+      for (const row of active) {
+        const mark = Math.max(highWaterMark, row.last_tick);
+        this.record({ routineId: row.id, slot: `skew@${mark}`, at: now, status: 'clock_skew', detail: `rewound ${mark - now}ms` });
+      }
+    });
+  }
+
   private claim(id: string, now: number): string | null {
     return this.transaction(() => {
       const row = this.db.prepare("SELECT * FROM routines WHERE id = ? AND state = 'active'").get(id) as Row | undefined;
       if (!row || row.next_run === null) return null;
       if (now < row.last_tick) {
-
+        if (row.last_tick > this.lastTick) this.lastTick = row.last_tick;
         this.record({ routineId: row.id, slot: `skew@${row.last_tick}`, at: now, status: 'clock_skew', detail: `rewound ${row.last_tick - now}ms` });
         return null;
       }
-      this.db.prepare('UPDATE routines SET last_tick = ? WHERE id = ?').run(now, id);
       if (row.next_run > now) return null;
       const schedule = JSON.parse(row.schedule) as TimedSchedule;
       const due = dueOccurrences(schedule, row.next_run - 1, now);
       const latest = due.latest!;
       const missed = due.count - 1;
 
-      this.db.prepare('UPDATE routines SET next_run = ? WHERE id = ?').run(nextOccurrence(schedule, now).at, id);
+      this.db.prepare('UPDATE routines SET last_tick = ?, next_run = ? WHERE id = ?').run(now, nextOccurrence(schedule, now).at, id);
       const base = { routineId: row.id, slot: latest.slot, at: now, detail: due.capped ? 'count_is_floor' : null };
       if (row.missed === 'skip' && now - latest.at > row.grace_ms) {
         this.record({ ...base, status: 'skipped_missed', missed: due.count });
