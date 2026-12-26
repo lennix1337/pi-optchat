@@ -90,7 +90,7 @@ const CLASSES: Record<ToolClass, readonly string[]> = {
   pass: ['tell_parent', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
   bash: ['bash'],
   delegate: ['spawn', 'tell', 'crew', 'retarget'],
-  external: ['slack_send', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],
+  external: ['slack_send', 'slack_action', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],
   'internal-write': ['commitments', 'operational_state', 'operation_state', 'memory_write_page'],
   'path-write': ['write', 'edit'],
 };

@@ -24,6 +24,10 @@ export type SlackFile = { id: string; name: string; mimetype: string; url: strin
 export type SlackHistoryMessage = { ts: string; user: string; author: string; username?: string; text: string; threadTs?: string; replyCount?: number; files: SlackFile[] };
 /** A Slack channel or conversation returned by channel listing. */
 export type SlackChannelInfo = { id: string; name: string; isPrivate: boolean; isIm: boolean; isMember: boolean; topic?: string; purpose?: string };
+/** A reaction entry on a Slack message returned by `reactions.get`. */
+export type SlackReaction = { name: string; count: number; users: string[] };
+/** A pinned Slack message returned by `pins.list`. */
+export type SlackPin = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
 /** Parses a Slack timestamp (`1793000000.000100` or epoch seconds) or ISO-8601 timestamp into Slack epoch seconds. */
 export function parseSlackTimestamp(value: string): string | undefined {
   const trimmed = value.trim();
@@ -785,10 +789,20 @@ export class SlackPoster {
     return slot.file_id;
   }
 
+  private assertWritableChannel(channel: string): void {
+    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
+  }
+
   /** Rewrites one of the bot's own posts (in the DM or a configured project channel) as plain text, dropping its buttons unless `blocks` is given. */
   async update(channel: string, ts: string, text: string, blocks: unknown[] = []): Promise<void> {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
+    this.assertWritableChannel(channel);
     await this.call(UPDATE_URL, { channel, ts, text: slackText(text), blocks });
+  }
+
+  /** Deletes one of the bot's own posts in the DM or a configured project channel. */
+  async deleteMessage(channel: string, ts: string): Promise<void> {
+    this.assertWritableChannel(channel);
+    await this.call(`${API}chat.delete`, { channel, ts });
   }
 
   /** Redraws a plan card in the DM with its live N/M; an update never brings the buttons back. */
@@ -801,9 +815,81 @@ export class SlackPoster {
 
   /** Marks a message the operator wrote (DM or a configured channel) with an emoji: seen, done. */
   async react(channel: string, ts: string, name: string, remove = false): Promise<void> {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
+    this.assertWritableChannel(channel);
     try { await this.call(`${API}reactions.${remove ? 'remove' : 'add'}`, { channel, timestamp: ts, name }); }
     catch (error) { if (!/already_reacted|no_reaction/.test((error as Error).message)) throw error; }
+  }
+
+  /** Lists emoji reactions on a message in a channel visible to the operator. */
+  async getReactions(channel: string, ts: string): Promise<{ reactions: SlackReaction[] }> {
+    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
+    if (!this.nameOf(channel) && !await this.operatorSees(channel)) throw new Error('channel_not_visible');
+    const body = await this.call(`${API}reactions.get`, { channel, timestamp: ts, full: true }, true) as { message?: { reactions?: unknown[] } };
+    const raw = Array.isArray(body.message?.reactions) ? body.message.reactions : [];
+    const reactions: SlackReaction[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as { name?: unknown; count?: unknown; users?: unknown };
+      if (typeof r.name !== 'string' || !r.name) continue;
+      const users = Array.isArray(r.users) ? r.users.filter((u): u is string => typeof u === 'string' && u.length > 0) : [];
+      const count = typeof r.count === 'number' && Number.isFinite(r.count) ? r.count : users.length;
+      reactions.push({ name: r.name, count, users });
+    }
+    return { reactions };
+  }
+
+  /** Pins a message in the DM or a configured project channel; ignores `already_pinned` idempotently. */
+  async pin(channel: string, ts: string): Promise<void> {
+    this.assertWritableChannel(channel);
+    try { await this.call(`${API}pins.add`, { channel, timestamp: ts }); }
+    catch (error) {
+      if (error instanceof OutboxRefused && error.message === 'slack_already_pinned') return;
+      if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_pin_scope');
+      throw error;
+    }
+  }
+
+  /** Unpins a message in the DM or a configured project channel; ignores `no_pin` idempotently. */
+  async unpin(channel: string, ts: string): Promise<void> {
+    this.assertWritableChannel(channel);
+    try { await this.call(`${API}pins.remove`, { channel, timestamp: ts }); }
+    catch (error) {
+      if (error instanceof OutboxRefused && error.message === 'slack_no_pin') return;
+      if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_pin_scope');
+      throw error;
+    }
+  }
+
+  /** Lists pinned messages in a channel visible to the operator. */
+  async listPins(channel: string): Promise<{ pins: SlackPin[] }> {
+    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!this.nameOf(channel) && !await this.operatorSees(channel)) throw new Error('channel_not_visible');
+    let body: { items?: unknown[] };
+    try { body = await this.call(`${API}pins.list`, { channel }, true) as { items?: unknown[] }; }
+    catch (error) {
+      if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_pin_scope');
+      throw error;
+    }
+    const items = Array.isArray(body.items) ? body.items : [];
+    const pins: SlackPin[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as { type?: unknown; channel?: unknown; created?: unknown; created_by?: unknown; message?: Record<string, unknown> };
+      if (entry.type !== 'message' || !entry.message || typeof entry.message !== 'object') continue;
+      const ts = typeof entry.message.ts === 'string' ? entry.message.ts : '';
+      if (!ts) continue;
+      pins.push({
+        ts,
+        channel: typeof entry.channel === 'string' ? entry.channel : channel,
+        text: typeof entry.message.text === 'string' ? entry.message.text : '',
+        ...(typeof entry.message.user === 'string' && entry.message.user ? { user: entry.message.user } : {}),
+        ...(typeof entry.created_by === 'string' && entry.created_by ? { createdBy: entry.created_by } : {}),
+        ...(typeof entry.created === 'number' && Number.isFinite(entry.created) ? { created: entry.created } : {}),
+        ...(typeof entry.message.permalink === 'string' && entry.message.permalink ? { permalink: entry.message.permalink } : {}),
+      });
+    }
+    return { pins };
   }
 
   /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */

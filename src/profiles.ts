@@ -16,6 +16,7 @@ import { accountGroup } from './account.ts';
 import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
+import { invalidSlackActionsPolicy, type SlackActionsPolicy } from './slack-policy.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -31,7 +32,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
-  slack?: { taskThreadAfterMs?: number };
+  slack?: { taskThreadAfterMs?: number; actions?: SlackActionsPolicy };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
   wakeTriage?: { buildMinutes: number };
@@ -198,10 +199,14 @@ export function loadConfig(dir: string): ProfileConfig {
   try {
     const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder);
     if (problem) throw new Error(problem);
-    if (value.slack !== undefined && (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
-      && (typeof value.slack.taskThreadAfterMs !== 'number' || !Number.isInteger(value.slack.taskThreadAfterMs)
-        || value.slack.taskThreadAfterMs < 0 || value.slack.taskThreadAfterMs > 2_147_483_647)))) {
-      throw new Error('slack.taskThreadAfterMs must be a whole number between 0 and 2147483647 milliseconds');
+    if (value.slack !== undefined) {
+      if (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
+        && (typeof value.slack.taskThreadAfterMs !== 'number' || !Number.isInteger(value.slack.taskThreadAfterMs)
+          || value.slack.taskThreadAfterMs < 0 || value.slack.taskThreadAfterMs > 2_147_483_647))) {
+        throw new Error('slack.taskThreadAfterMs must be a whole number between 0 and 2147483647 milliseconds');
+      }
+      const actionsProblem = invalidSlackActionsPolicy(value.slack.actions);
+      if (actionsProblem) throw new Error(actionsProblem);
     }
     validateBots(value.bots, basename(resolve(dir)));
     const present = Object.fromEntries(OPTIONAL.filter(key => value[key]).map(key => [key, value[key]])) as Pick<ProfileConfig, typeof OPTIONAL[number]>;

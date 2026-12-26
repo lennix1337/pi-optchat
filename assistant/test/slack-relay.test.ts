@@ -684,6 +684,8 @@ test('slack-manifest.json declares /optchat slash command, app_mentions:read sco
   };
   assert.ok(manifest.features.slash_commands?.some(cmd => cmd.command === '/optchat'));
   assert.ok(manifest.oauth_config.scopes.bot.includes('app_mentions:read'));
+  assert.ok(manifest.oauth_config.scopes.bot.includes('pins:read'));
+  assert.ok(manifest.oauth_config.scopes.bot.includes('pins:write'));
   assert.ok(manifest.settings.event_subscriptions.bot_events.includes('app_mention'));
 });
 
@@ -783,5 +785,146 @@ test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and
     assert.equal(outbox.length, 1);
     assert.equal(outbox[0]!.kind, 'ephemeral');
     assert.ok(!JSON.stringify(outbox[0]!.payload).includes(secretToken), 'outbox log scrubs secrets');
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('SlackPoster message delete, reactions, and pins enforce channel boundaries, handle idempotency, and translate missing_scope', async () => {
+  const calls: { method: string; body: Record<string, unknown> | string }[] = [];
+  let mode: 'ok' | 'idempotent' | 'missing_scope' = 'ok';
+  const fetch = (async (url: string, init: RequestInit) => {
+    const method = url.split('/').pop() ?? url;
+    const raw = String(init.body ?? '');
+    calls.push({ method, body: raw.startsWith('{') ? JSON.parse(raw) : raw });
+    if (method === 'conversations.info') {
+      const ch = new URLSearchParams(raw).get('channel');
+      return new Response(JSON.stringify({ ok: true, channel: ch === 'D0OWNER' ? { is_im: true, user: 'U0OWNER' } : { is_channel: false, is_private: true } }));
+    }
+    if (method === 'conversations.members') return new Response(JSON.stringify({ ok: true, members: [] }));
+    if (mode === 'missing_scope' && method.startsWith('pins.')) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (mode === 'idempotent' && method === 'pins.add') return new Response(JSON.stringify({ ok: false, error: 'already_pinned' }));
+    if (mode === 'idempotent' && method === 'pins.remove') return new Response(JSON.stringify({ ok: false, error: 'no_pin' }));
+    if (mode === 'idempotent' && method === 'reactions.add') return new Response(JSON.stringify({ ok: false, error: 'already_reacted' }));
+    if (mode === 'idempotent' && method === 'reactions.remove') return new Response(JSON.stringify({ ok: false, error: 'no_reaction' }));
+    if (method === 'reactions.get') {
+      return new Response(JSON.stringify({ ok: true, message: { reactions: [{ name: 'thumbsup', count: 2, users: ['U0OWNER', 'U0BOT'] }] } }));
+    }
+    if (method === 'pins.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        items: [
+          { type: 'message', channel: 'C0DENTAI', created: 1793000000, created_by: 'U0OWNER', message: { ts: '1793000000.000100', text: 'Release v2', user: 'U0BOT', permalink: 'https://x.slack.com/p1' } },
+          { type: 'file', file: { id: 'F1' } },
+        ],
+      }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const ts = '1793000000.000100';
+
+  await poster.deleteMessage('C0DENTAI', ts);
+  await poster.deleteMessage('D0OWNER', ts);
+  await assert.rejects(poster.deleteMessage('C0UNCONFIGURED', ts), /unknown_channel/);
+  await assert.rejects(poster.pin('C0UNCONFIGURED', ts), /unknown_channel/);
+  await assert.rejects(poster.unpin('C0UNCONFIGURED', ts), /unknown_channel/);
+
+  const reactions = await poster.getReactions('C0DENTAI', ts);
+  assert.deepEqual(reactions, { reactions: [{ name: 'thumbsup', count: 2, users: ['U0OWNER', 'U0BOT'] }] });
+  await assert.rejects(poster.getReactions('C0HIDDEN', ts), /channel_not_visible/);
+
+  await poster.pin('C0DENTAI', ts);
+  await poster.unpin('C0DENTAI', ts);
+  const pins = await poster.listPins('C0DENTAI');
+  assert.deepEqual(pins, {
+    pins: [{ ts, channel: 'C0DENTAI', text: 'Release v2', user: 'U0BOT', createdBy: 'U0OWNER', created: 1793000000, permalink: 'https://x.slack.com/p1' }],
+  });
+  await assert.rejects(poster.listPins('C0HIDDEN'), /channel_not_visible/);
+
+  mode = 'idempotent';
+  await poster.pin('C0DENTAI', ts);
+  await poster.unpin('C0DENTAI', ts);
+  await poster.react('C0DENTAI', ts, 'thumbsup', false);
+  await poster.react('C0DENTAI', ts, 'thumbsup', true);
+
+  mode = 'missing_scope';
+  await assert.rejects(poster.pin('C0DENTAI', ts), /slack_missing_pin_scope/);
+  await assert.rejects(poster.unpin('C0DENTAI', ts), /slack_missing_pin_scope/);
+  await assert.rejects(poster.listPins('C0DENTAI'), /slack_missing_pin_scope/);
+  await poster.deleteMessage('C0DENTAI', ts);
+
+  const methods = calls.map(c => c.method);
+  assert.ok(methods.includes('chat.delete'));
+  assert.ok(methods.includes('reactions.get'));
+  assert.ok(methods.includes('pins.add'));
+  assert.ok(methods.includes('pins.remove'));
+  assert.ok(methods.includes('pins.list'));
+});
+
+test('HTTP Slack action routes scrub secrets on update, record mutating calls in outbox, and return actionable pin scope errors', async () => {
+  const slackCalls: { url: string; body: string }[] = [];
+  let missingPinScope = false;
+  const fetchMock = (async (url: string, init: RequestInit) => {
+    const raw = String(init.body ?? '');
+    slackCalls.push({ url, body: raw });
+    if (missingPinScope && url.includes('/pins.')) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (url.endsWith('reactions.get')) {
+      return new Response(JSON.stringify({ ok: true, message: { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] } }));
+    }
+    if (url.endsWith('pins.list')) {
+      return new Response(JSON.stringify({ ok: true, items: [{ type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', text: 'pinned note', user: 'U0BOT' } }] }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+  const r = relayFixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const secretToken = 'ghp_' + 'b'.repeat(36);
+    const ts = '1793000000.000100';
+
+    const up = await post('/v1/slack/update', { channel: 'C0DENTAI', ts, text: `fixed token=${secretToken}` });
+    assert.equal(up.status, 200);
+    assert.ok(!slackCalls.at(-1)!.body.includes(secretToken), 'edited text sent to Slack is scrubbed');
+
+    assert.equal((await post('/v1/slack/delete', { channel: 'C0DENTAI', ts })).status, 200);
+    assert.equal((await post('/v1/slack/react', { channel: 'C0DENTAI', ts, name: 'eyes', remove: false })).status, 200);
+    const rx = await post('/v1/slack/reactions', { channel: 'C0DENTAI', ts });
+    assert.equal(rx.status, 200);
+    assert.deepEqual(await rx.json(), { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] });
+
+    assert.equal((await post('/v1/slack/pin', { channel: 'C0DENTAI', ts })).status, 200);
+    assert.equal((await post('/v1/slack/unpin', { channel: 'C0DENTAI', ts })).status, 200);
+    const pins = await post('/v1/slack/pins', { channel: 'C0DENTAI' });
+    assert.equal(pins.status, 200);
+    assert.deepEqual(await pins.json(), { pins: [{ ts, channel: 'C0DENTAI', text: 'pinned note', user: 'U0BOT' }] });
+
+    const outbox = r.relay.outbox.list('sent');
+    assert.deepEqual(outbox.map(row => row.kind).sort(), ['delete', 'pin', 'react', 'unpin', 'update']);
+    const updateRow = outbox.find(row => row.kind === 'update')!;
+    assert.ok(!JSON.stringify(updateRow.payload).includes(secretToken), 'outbox update payload scrubs secrets');
+
+    missingPinScope = true;
+    const pinFail = await post('/v1/slack/pin', { channel: 'C0DENTAI', ts });
+    assert.equal(pinFail.status, 502);
+    const pinFailBody = await pinFail.json() as { error?: string; message?: string };
+    assert.equal(pinFailBody.error, 'slack_missing_pin_scope');
+    assert.match(pinFailBody.message ?? '', /pins:read.*pins:write/);
+
+    const listFail = await post('/v1/slack/pins', { channel: 'C0DENTAI' });
+    assert.equal(listFail.status, 502);
+    assert.equal((await listFail.json()).error, 'slack_missing_pin_scope');
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });

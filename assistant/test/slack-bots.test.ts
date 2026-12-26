@@ -2077,3 +2077,55 @@ test('x-optchat-bot read and download routes enforce strict channel ownership in
   assert.equal((await botPost('/v1/slack/home', {})).status, 404, 'unlisted routes stay blocked for project bots');
 });
 
+test('fleet bots can execute Slack actions on owned channels and receive 403 on unowned channels', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture(); t.after(() => f.close());
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE }); t.after(() => relay.close());
+  const calls: string[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    calls.push(url.split('/').pop() ?? url);
+    if (url.endsWith('reactions.get')) {
+      return Response.json({ ok: true, message: { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] } });
+    }
+    if (url.endsWith('pins.list')) {
+      return Response.json({ ok: true, items: [{ type: 'message', channel: 'CATLAS', message: { ts: '1793000000.000100', text: 'pinned', user: 'U0BOT' } }] });
+    }
+    return Response.json({ ok: true });
+  };
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fakeFetch });
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fakeFetch }, launch: () => {} });
+  t.after(() => fleet.close());
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster, filesDir: f.dir, bots: fleet } });
+  server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const atlas = fleet.byId.get('atlas')!;
+  const botPost = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${atlas.token}`, 'x-optchat-bot': 'atlas', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const ts = '1793000000.000100';
+  const routes: [string, (channel: string) => Record<string, unknown>][] = [
+    ['/v1/slack/update', channel => ({ channel, ts, text: 'edited by atlas' })],
+    ['/v1/slack/delete', channel => ({ channel, ts })],
+    ['/v1/slack/react', channel => ({ channel, ts, name: 'eyes', remove: false })],
+    ['/v1/slack/reactions', channel => ({ channel, ts })],
+    ['/v1/slack/pin', channel => ({ channel, ts })],
+    ['/v1/slack/unpin', channel => ({ channel, ts })],
+    ['/v1/slack/pins', channel => ({ channel })],
+  ];
+
+  for (const [path, makeBody] of routes) {
+    assert.equal((await botPost(path, makeBody('CATLAS'))).status, 200, `${path} allowed on owned channel`);
+    for (const forbidden of ['CBERYL', 'CMAIN', 'D0OWNER']) {
+      assert.equal((await botPost(path, makeBody(forbidden))).status, 403, `${path} forbidden on ${forbidden}`);
+    }
+  }
+  const outboxKinds = atlas.relay.outbox.list('sent').map(row => row.kind);
+  assert.deepEqual(outboxKinds.sort(), ['delete', 'pin', 'react', 'unpin', 'update']);
+});
+

@@ -7,7 +7,7 @@
         "slash_commands": [ { "command": "/optchat", "description": "Executa comandos remotos do OptChat", "usage_hint": "[status|cota|resumo|modelo|thinking|modelos|parar|vendas|recusas|login|comandos]", "should_escape": false } ]
     },
     "oauth_config": {
-        "scopes": { "bot": ["im:history", "im:read", "im:write", "chat:write", "chat:write.customize", "channels:read", "channels:history", "channels:manage", "channels:join", "groups:read", "groups:history", "groups:write", "users:read", "reactions:write", "reactions:read", "files:read", "files:write", "commands", "app_mentions:read"] },
+        "scopes": { "bot": ["im:history", "im:read", "im:write", "chat:write", "chat:write.customize", "channels:read", "channels:history", "channels:manage", "channels:join", "groups:read", "groups:history", "groups:write", "users:read", "reactions:write", "reactions:read", "pins:write", "pins:read", "files:read", "files:write", "commands", "app_mentions:read"] },
         "pkce_enabled": false
     },
     "settings": {
