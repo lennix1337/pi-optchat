@@ -25,6 +25,7 @@ import { SlackChannel } from '../assistant/src/channels/slack.ts';
 import { SlackPoster, SlackRelay } from '../assistant/src/channels/slack-relay.ts';
 import { ChannelLedger } from '../assistant/src/channels/inbound.ts';
 import { TaskStore } from '../assistant/src/store/db.ts';
+import { removeDir } from './support.ts';
 
 const NOW = Date.UTC(2026, 10, 27, 1, 45);
 const ANTHROPIC_PLACEHOLDER = 'sk-ant-oat01-pi-multi-account-proxy';
@@ -403,10 +404,18 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
   const agentDir = tempDir('remote-login-cmd-agent-');
   const profileDir = tempDir('remote-login-cmd-profile-');
   const relayDir = tempDir('remote-login-cmd-relay-');
+  let manager: RemoteLoginManager | undefined;
+  let store: TaskStore | undefined;
+  let ledger: ChannelLedger | undefined;
+  let relay: SlackRelay | undefined;
   t.after(() => {
-    rmSync(agentDir, { recursive: true, force: true });
-    rmSync(profileDir, { recursive: true, force: true });
-    rmSync(relayDir, { recursive: true, force: true });
+    relay?.close();
+    ledger?.close();
+    store?.close();
+    manager?.stop();
+    removeDir(agentDir);
+    removeDir(profileDir);
+    removeDir(relayDir);
   });
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
     'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
@@ -420,18 +429,17 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
       return { type: 'oauth', access: 'fresh-acc', refresh: 'fresh-ref', expires: NOW + 28_800_000 };
     },
   };
-  const manager = new RemoteLoginManager({
+  manager = new RemoteLoginManager({
     agentDir,
     now: () => NOW,
     oauthDriver: family => family === 'anthropic' ? fakeAnthropic : undefined,
   });
-  t.after(() => manager.stop());
 
   const authority = {};
-  const store = new TaskStore(join(relayDir, 'tasks.sqlite'), 'swlucas05');
-  const ledger = new ChannelLedger({ databasePath: join(relayDir, 'ledger.sqlite'), profileId: 'swlucas05', operatorAuthority: authority });
+  store = new TaskStore(join(relayDir, 'tasks.sqlite'), 'swlucas05');
+  ledger = new ChannelLedger({ databasePath: join(relayDir, 'ledger.sqlite'), profileId: 'swlucas05', operatorAuthority: authority });
   ledger.authorize('slack', 'T0TEST', 'U0OWNER', 'operador', authority);
-  const relay = new SlackRelay({ databasePath: join(relayDir, 'relay.sqlite'), profileId: 'swlucas05', now: () => NOW });
+  relay = new SlackRelay({ databasePath: join(relayDir, 'relay.sqlite'), profileId: 'swlucas05', now: () => NOW });
   const slackCalls: { url: string; body: Record<string, any> }[] = [];
   const poster = new SlackPoster({
     botToken: ['xoxb', 'disposable', 'fixture'].join('-'),
@@ -443,7 +451,6 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
   });
   relay.attach(poster);
   const channel = new SlackChannel({ store, ledger, profileId: 'swlucas05', team: 'T0TEST', appId: 'A0TEST', relay });
-  t.after(() => { relay.close(); ledger.close(); store.close(); });
 
   const sentToPi: string[] = [];
   const sends: any[] = [];
@@ -509,15 +516,16 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
 test('SlackBridge.send falls back cleanly to plain text without commands when an older assistant rejects commands with HTTP 400', async t => {
   const agentDir = tempDir('remote-login-fallback-agent-');
   const profileDir = tempDir('remote-login-fallback-profile-');
+  let manager: RemoteLoginManager | undefined;
   t.after(() => {
-    rmSync(agentDir, { recursive: true, force: true });
-    rmSync(profileDir, { recursive: true, force: true });
+    manager?.stop();
+    removeDir(agentDir);
+    removeDir(profileDir);
   });
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
     'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
   }));
-  const manager = new RemoteLoginManager({ agentDir, now: () => NOW });
-  t.after(() => manager.stop());
+  manager = new RemoteLoginManager({ agentDir, now: () => NOW });
 
   const attempts: any[] = [];
   const bridge = new SlackBridge(
