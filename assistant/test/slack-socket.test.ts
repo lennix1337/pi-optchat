@@ -17,7 +17,7 @@ class FakeSocket implements SocketLike {
   deliver(message: unknown) { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(message) }); }
 }
 
-function harness(accept: (payload: unknown) => ReturnType<SlackChannel['accept']>, answers: unknown[] = []) {
+function harness(accept: (payload: unknown, envelopeType?: string) => ReturnType<SlackChannel['accept']>, answers: unknown[] = []) {
   const sockets: FakeSocket[] = []; const opened: string[] = []; const logs: string[] = []; const auth: string[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
     opened.push(url); auth.push(String((init.headers as Record<string, string>).authorization));
@@ -121,4 +121,25 @@ test('the operator list is the exact authorized set: a sender dropped from it is
     assert.equal(f.ledger.authorized('slack', 'T0OTHER', 'U0OWNER'), false);
     assert.throws(() => f.ledger.replaceSenders('slack', TEAM, ['U0X'], 'x', {}), /unauthorized/);
   } finally { f.close(); }
+});
+
+test('Socket Mode forwards envelope type to accept and includes optional ack payload in the reply', async () => {
+  const seen: { payload: unknown; type: string | undefined }[] = [];
+  const h = harness((payload, type) => {
+    seen.push({ payload, type });
+    return type === 'slash_commands'
+      ? { outcome: 'relayed', ack: { response_type: 'ephemeral', text: 'Processando…' } }
+      : { outcome: 'ignored' };
+  });
+  try {
+    h.socket.start(); await settle();
+    const [ws] = h.sockets;
+    ws.deliver({ envelope_id: 'env-slash', type: 'slash_commands', payload: { command: '/optchat', text: 'status' } });
+    ws.deliver({ envelope_id: 'env-other', type: 'events_api', payload: { type: 'event_callback' } });
+    assert.deepEqual(seen.map(s => s.type), ['slash_commands', 'events_api']);
+    assert.deepEqual(ws.sent.map(s => JSON.parse(s)), [
+      { envelope_id: 'env-slash', payload: { response_type: 'ephemeral', text: 'Processando…' } },
+      { envelope_id: 'env-other' },
+    ]);
+  } finally { h.socket.stop(); }
 });

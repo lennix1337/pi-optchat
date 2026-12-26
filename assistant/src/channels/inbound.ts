@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { immediate } from '../store/transaction.ts';
 import type { Event } from '../contracts/events.ts';
 import type { Task } from '../contracts/tasks.ts';
 import type { TaskStore } from '../store/db.ts';
@@ -14,10 +16,8 @@ import type { EffectMetadata, Gateway } from '../policy/gateway.ts';
 export type Platform = 'slack' | 'teams';
 export type Outcome = 'unauthenticated' | 'foreign_workspace' | 'duplicate' | 'ignored_not_human' | 'unauthorized_sender'
   | 'task_created' | 'responded' | 'stale' | 'review_required' | 'ignored' | 'relayed';
-export type Received = { outcome: Outcome; taskId?: string };
+export type Received = { outcome: Outcome; taskId?: string; ack?: Record<string, unknown> };
 export type ThreadBinding = { platform: Platform; account: string; conversation: string; thread: string; taskId: string; revision: number; inputRevision: number };
-
-const fail = (code: string): never => { throw new Error(code); };
 
 export class ChannelLedger {
   private readonly db: DatabaseSync;
@@ -47,12 +47,10 @@ export class ChannelLedger {
   /** Makes `senders` the exact authorized set for one account: anyone dropped from the operator's list is revoked. */
   replaceSenders(platform: Platform, account: string, senders: readonly string[], label: string, authority: object): void {
     if (authority !== this.authority) fail('unauthorized');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    immediate(this.db, () => {
       this.revokeAll(platform, account);
       for (const sender of senders) this.authorize(platform, account, sender, label, authority);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   authorized(platform: Platform, account: string, sender: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM channel_senders WHERE profile = ? AND platform = ? AND account = ? AND sender = ? AND revoked = 0').get(this.profileId, platform, account, sender));

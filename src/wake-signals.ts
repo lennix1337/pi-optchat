@@ -3,6 +3,7 @@ import { errorCategory } from './compactor-diagnostics.ts';
 import { dueFindings, type DueItem, type DueState, type ProjectPatterns } from './commitment-due.ts';
 import { areaOfRepo, type Area } from './projects.ts';
 import type { RunInfo } from './runs.ts';
+import { record } from './record.ts';
 
 /** What a wake triage reads, per tick, besides the radar: the profile's cadence and what the crew is doing. */
 export interface Triage {
@@ -120,7 +121,7 @@ export function lastRunsOf(runs: readonly Pick<RunInfo, 'id' | 'kind' | 'project
 /** Why a config.json `wakeTriage` entry can't be used, or undefined if it can (absent keeps every wake on the schedule). */
 export function invalidTriage(value: unknown) {
   if (value === undefined) return undefined;
-  const plan = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const plan = record(value) ? value : undefined;
   const positive = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0;
   return plan && positive(plan.buildMinutes) ? undefined
     : 'wakeTriage must be { "buildMinutes": minutes }, a positive number.';

@@ -107,7 +107,7 @@ test('a model on the same account switches at once; another account only after a
   assert.match((await run('modelo sonnet', s)).text, /Já estou/);
 });
 
-function bridgeFixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string }[], selected: ModelRef[] = []) {
+function bridgeFixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string; sender?: string; slash?: boolean; responseUrl?: string }[], selected: ModelRef[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'remote-commands-'));
   const agent: string[] = [], posts: { path: string; body: any }[] = [];
   let ts = 0;
@@ -180,4 +180,43 @@ test('when the Aprovar post cannot go out, the operator is told nothing changed 
 test('modelName: the model as he names it, with its account', () => {
   assert.equal(modelName('anthropic-account-2/claude-opus-5-5'), 'Opus 5.5 · conta 2');
   assert.equal(modelName('openai-codex-account-2/gpt-6.1-sol'), 'gpt-6.1-sol · Codex conta 2');
+});
+
+test('slash command /optchat runs in project channels and DMs with ephemeral replies and no model turn', async () => {
+  const f = bridgeFixture([
+    { seq: 1, ts: '1.0', thread: null, text: 'status', channel: 'C0HARNESS', channelName: 'harness', sender: 'U0OWNER', slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/a' },
+    { seq: 2, ts: '2.0', thread: null, text: 'desconhecido', channel: 'C0HARNESS', channelName: 'harness', sender: 'U0OWNER', slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/b' },
+  ]);
+  try {
+    await f.bridge.poll();
+    assert.deepEqual(f.agent, [], 'slash commands never trigger a model turn');
+    const ephemerals = f.posts.filter(p => p.path === '/v1/slack/ephemeral');
+    assert.equal(ephemerals.length, 2);
+    assert.match(ephemerals[0]!.body.text, /Modelo:/);
+    assert.equal(ephemerals[0]!.body.channel, 'C0HARNESS');
+    assert.equal(ephemerals[0]!.body.user, 'U0OWNER');
+    assert.equal(ephemerals[0]!.body.responseUrl, 'https://hooks.slack.com/commands/T0/1/a');
+    assert.match(ephemerals[1]!.body.text, /Comando não reconhecido/);
+    assert.equal(f.posts.filter(p => p.path === '/v1/slack/send').length, 0);
+  } finally { f.close(); }
+});
+
+test('confirmation-gated /optchat modelo routes approval buttons to DM and returns an ephemeral notice', async () => {
+  const selected: ModelRef[] = [];
+  const f = bridgeFixture([
+    { seq: 1, ts: '1.0', thread: null, text: 'modelo gpt', channel: 'C0HARNESS', channelName: 'harness', sender: 'U0OWNER', slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/c' },
+  ], selected);
+  try {
+    await f.bridge.poll();
+    const ask = f.posts.find(p => p.path === '/v1/slack/send')!;
+    assert.equal(ask.body.approval, true);
+    assert.equal(ask.body.channel, undefined, 'approval buttons go to the operator DM');
+    const notice = f.posts.find(p => p.path === '/v1/slack/ephemeral')!;
+    assert.match(notice.body.text, /Enviei o pedido de aprovação na sua DM/);
+    assert.equal(notice.body.responseUrl, 'https://hooks.slack.com/commands/T0/1/c');
+    assert.equal(selected.length, 0);
+    f.inbox.push({ seq: 2, ts: '2.0', thread: '9.1', text: 'aprovar' });
+    await f.bridge.poll();
+    assert.deepEqual(selected, [{ provider: 'openai-codex', id: 'gpt-6.1-sol' }]);
+  } finally { f.close(); }
 });

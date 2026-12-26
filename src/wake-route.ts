@@ -1,6 +1,7 @@
 import type { ModelChoice } from './compactor.ts';
 import { brasiliaDayTime } from './pc-health.ts';
 import { routeBlock } from './quota-health.ts';
+import { record } from './record.ts';
 
 /** What a wake may run on right now. A `choice` is the first route that is not out of quota; with none, `until` is when the
  * earliest blocked route comes back. Neither: nothing is known about any route, so the wake goes ahead as before. */
@@ -27,6 +28,6 @@ export function pickWakeRoute(routes: ModelChoice[], state: unknown, blocks: Rea
 /** Every provider id the cached quota file or the failed-wake blocks mention: the accounts a wake could be routed across. */
 export function knownProviders(state: unknown, blocks: Readonly<Record<string, number>> = {}): string[] {
   const data = state !== null && typeof state === 'object' ? state as Record<string, unknown> : {};
-  const keys = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : [];
+  const keys = (value: unknown) => record(value) ? Object.keys(value) : [];
   return [...new Set([...keys(data.usageByProvider), ...keys(data.exhaustedUntilByProvider), ...Object.keys(blocks)])];
 }

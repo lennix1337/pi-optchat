@@ -127,3 +127,31 @@ test('a DST fold with the machine asleep across it still runs the local slot onc
     assert.deepEqual(seen, ['2026-11-01T01:30'], '01:30 EST after the fold is not a second run');
   } finally { await r.close(); }
 }));
+
+test('a clock that moves backwards after idle ticks or across a restart records clock_skew and claims nothing', () => withDir('missed-skew-', async dir => {
+  const r = await rig(dir, '2026-10-01T08:00:00Z', { brief: () => 'ok' });
+  try {
+    r.routines.create(daily('a', '09:00'));
+    r.routines.resume('a', 'operator');
+    r.clock.now = utc('2026-10-01T08:30:00Z');
+    assert.deepEqual(r.routines.tick(), { claimed: [], enqueued: [] });
+
+    r.clock.now = utc('2026-10-01T08:20:00Z');
+    assert.deepEqual(r.routines.tick().claimed, [], 'rewound clock after idle tick claims nothing');
+    assert.equal(r.routines.history('a')[0].status, 'clock_skew');
+
+    r.clock.now = utc('2026-10-01T09:00:00Z');
+    assert.deepEqual(r.routines.tick().enqueued, ['routine:a:2026-10-01T09:00']);
+    await drain(r.runtime);
+    r.routines.tick();
+
+    let restartedNow = utc('2026-10-01T08:50:00Z');
+    const restarted = createRoutines({ databasePath: join(dir, 'assistant.db'), runtime: r.runtime, now: () => restartedNow });
+    try {
+      assert.deepEqual(restarted.tick().claimed, [], 'rewound clock across restart claims nothing');
+      const latest = restarted.history('a')[0];
+      assert.equal(latest.status, 'clock_skew');
+      assert.equal(latest.slot, `skew@${utc('2026-10-01T09:00:00Z')}`);
+    } finally { restarted.close(); }
+  } finally { await r.close(); }
+}));

@@ -4,6 +4,7 @@ import type { EffectMetadata, EffectRequest, Gateway } from '../policy/gateway.t
 import { VaultError, type Vault } from '../secrets/vault.ts';
 import type { WriteContext } from './mcp.ts';
 import { boundedInteger } from '../limits.ts';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import { local } from '../routines/schedule.ts';
 import { immediate } from '../store/transaction.ts';
@@ -71,7 +72,6 @@ const DATE = /^\d{4}-\d\d-\d\d$/;
 const EXECUTABLE_EXTENSIONS = new Set(['exe', 'com', 'scr', 'pif', 'msi', 'msp', 'msix', 'appx', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'mjs', 'wsf', 'wsh', 'hta', 'jar', 'lnk', 'url', 'reg', 'dll', 'cpl', 'iso', 'img', 'vhd', 'docm', 'xlsm', 'pptm', 'sh', 'app', 'apk', 'dmg', 'pkg']);
 const EXECUTABLE_TYPES = new Set(['application/x-msdownload', 'application/x-msdos-program', 'application/x-msi', 'application/x-ms-installer', 'application/vnd.microsoft.portable-executable', 'application/x-executable', 'application/x-sh', 'application/java-archive', 'application/hta', 'application/x-bat']);
 
-const fail = (code: string): never => { throw new Error(code); };
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.isWellFormed() && value.length > 0 && value.length <= max;
 const singleLine = (value: unknown, max: number): value is string => isText(value, max) && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 const randomToken = () => randomBytes(32).toString('base64url');

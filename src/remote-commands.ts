@@ -42,7 +42,7 @@ export interface CommandState {
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
-export type CommandResult = { text: string; choices?: readonly string[]; confirm?: { summary: string; apply: () => Promise<string> } };
+export type CommandResult = { text: string; choices?: readonly string[]; commands?: readonly string[]; confirm?: { summary: string; apply: () => Promise<string> } };
 export interface RemoteCommand { name: string; aliases: readonly string[]; summary: string; available?(state: CommandState): boolean; run(state: CommandState, arg: string): CommandResult | Promise<CommandResult> }
 
 const refName = (m: ModelRef) => `${m.provider}/${m.id}`;

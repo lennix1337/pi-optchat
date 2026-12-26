@@ -119,8 +119,13 @@ export class WorkerRuntime {
     return { owner: this.options.owner, token: this.token };
   }
   private renew(): void {
-    this.fenced(() => { this.db.prepare("UPDATE lease SET expires = ? WHERE name = 'worker'").run(this.now() + this.leaseMs); });
+    const lease = this.db.prepare("SELECT owner, token, expires FROM lease WHERE name = 'worker'").get() as { owner: string; token: number; expires: number } | undefined;
+    if (!this.token || !lease || lease.owner !== this.options.owner || this.token !== lease.token) throw new Error('lease_lost');
+    if (lease.expires - this.now() <= Math.floor(this.leaseMs / 2)) {
+      this.fenced(() => this.extend());
+    }
   }
+  private extend(): void { this.db.prepare("UPDATE lease SET expires = ? WHERE name = 'worker'").run(this.now() + this.leaseMs); }
 
   private async recover(): Promise<void> {
     const rows = this.db.prepare("SELECT * FROM jobs WHERE state IN ('running', 'dispatching') ORDER BY seq").all() as Row[];
@@ -184,7 +189,9 @@ export class WorkerRuntime {
     this.renew();
     const slots = this.maxConcurrent - this.inflight.size;
     if (slots <= 0) return 0;
+    if (!this.db.prepare("SELECT 1 FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 1").get()) return 0;
     const claimed = this.fenced(() => {
+      this.extend();
       const rows = this.db.prepare("SELECT * FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT ?").all(slots) as Row[];
       for (const row of rows) this.db.prepare("UPDATE jobs SET state = 'running', attempts = attempts + 1, fence = ? WHERE id = ?").run(this.token, row.id);
       return rows.map(row => ({ ...row, attempts: row.attempts + 1 }));
@@ -287,6 +294,7 @@ export class WorkerRuntime {
     this.assertRunning();
     this.renew();
     const rows = this.db.prepare("SELECT id, body, attempts FROM outbox WHERE channel = ? AND state = 'pending' ORDER BY seq LIMIT ?").all(channel, limit) as { id: string; body: string; attempts: number }[];
+    if (rows.length) this.fenced(() => this.extend());
     let delivered = 0; let failed = 0;
     for (const row of rows) {
       try { await send({ id: row.id, body: row.body }); }
