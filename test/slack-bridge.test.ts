@@ -25,7 +25,7 @@ import { ACCEPT_CALL, acceptResult, FAILED, SHIPPED, UNCERTAIN } from './accept-
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
+function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
@@ -2325,5 +2325,52 @@ test('the words of the Revisor go out once, in the thread of the job, and its PR
       [{ name: 'Revisor' }, 'harness', '1.1', '*Passou* (rodada 2 de 3)'],
       [undefined, 'harness', '1.1', '✅ CI verde'],
     ]);
+  } finally { f.close(); }
+});
+
+test('stale DM and App Home approval button taps post an expired notice, refresh App Home, and never call sendUserMessage', async () => {
+  const f = fixture();
+  try {
+    const decisions: boolean[] = [];
+    await f.bridge.askApproval({ token: '9'.repeat(24), summary: 'git push origin main', label: 'push', expires: 1_000_000 + 60_000, decide: approve => (decisions.push(approve), true) });
+    f.advance(60_000);
+    f.timers[0]!.run();
+    await f.bridge.idle();
+    await settle();
+
+    const homesBefore = f.homes.length;
+    f.inbox.push(
+      { seq: 1, ts: '2.0', thread: '1.1', channel: 'D1', text: 'aprovar', approvalAction: 'aprovar' },
+      { seq: 2, ts: '2.1', thread: '1.1', channel: 'home', text: 'negar', approvalAction: 'negar' },
+      { seq: 3, ts: '2.2', thread: '9.9', channel: 'home', text: 'aprovar sessão', approvalAction: 'aprovar sessão' },
+    );
+    assert.equal(await f.bridge.poll(), 0);
+    await settle();
+    assert.deepEqual(decisions, []);
+    assert.equal(f.sent.length, 0, 'stale approval button taps never steer the agent');
+    assert.equal(readSlackCursor(f.dir), 3, 'cursor advances past all stale approval taps');
+    assert.ok(f.homes.length > homesBefore, 'App Home refreshes after stale approval taps');
+    const notices = f.requests.filter(r => r.path === '/v1/slack/send' && typeof (r.body as { text?: string }).text === 'string' && /expirou ou foi decidida/.test((r.body as { text: string }).text));
+    assert.deepEqual(notices.map(n => (n.body as { threadTs: string | null }).threadTs), ['1.1', '1.1', '9.9']);
+  } finally { f.close(); }
+});
+
+test('a second rapid App Home approval tap after the first decided it posts an expired notice and never steers the agent', async () => {
+  const f = fixture();
+  try {
+    const decisions: boolean[] = [];
+    await f.bridge.askApproval({ token: '8'.repeat(24), summary: 'deploy', label: 'deploy', expires: 1_000_000 + 600_000, decide: approve => (decisions.push(approve), true) });
+    f.inbox.push(
+      { seq: 1, ts: '2.0', thread: '1.1', channel: 'home', text: 'aprovar', approvalAction: 'aprovar' },
+      { seq: 2, ts: '2.1', thread: '1.1', channel: 'home', text: 'aprovar', approvalAction: 'aprovar' },
+    );
+    assert.equal(await f.bridge.poll(), 0);
+    await settle();
+    assert.deepEqual(decisions, [true], 'only the first tap decides the approval');
+    assert.equal(f.sent.length, 1, 'only the approval decision note reaches sendUserMessage, never the second tap');
+    assert.match(f.sent[0]!.text, /^\[Slack\] \(aprovação\) O operador aprovou no celular: deploy/);
+    assert.equal(readSlackCursor(f.dir), 2);
+    const expired = f.requests.filter(r => r.path === '/v1/slack/send' && /expirou ou foi decidida/.test(String((r.body as { text?: string }).text)));
+    assert.deepEqual(expired.map(n => (n.body as { threadTs: string | null }).threadTs), ['1.1']);
   } finally { f.close(); }
 });

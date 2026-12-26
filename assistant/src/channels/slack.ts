@@ -148,7 +148,7 @@ export class SlackChannel {
     const original = typeof body.message?.text === 'string' ? body.message.text : 'Aprovação';
 
     const retire = { channel, ts: post, text: `${original}\n→ Você tocou em *${answer === 'aprovar' ? 'Aprovar' : answer === 'negar' ? 'Negar' : 'Aprovar nesta sessão'}*; o resultado vem nesta thread.` };
-    return { outcome: this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text: answer }, retire) };
+    return { outcome: this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text: answer, approvalAction: answer }, retire) };
   }
 
   /**
@@ -241,7 +241,9 @@ export class SlackChannel {
     const isApproval = text === 'aprovar' || text === 'negar' || text === 'aprovar sessão';
     const thread = isApproval ? action.value : undefined;
     if (isApproval && (typeof thread !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(thread))) return { outcome: 'ignored' };
-    return { outcome: this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), text }) };
+    const outcome = this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), ...(isApproval ? { approvalAction: text } : {}), text });
+    if (isApproval && outcome === 'relayed') relay.retireHomeApproval(thread);
+    return { outcome };
   }
 
   /** To the bot that owns the channel, unless it answers a post of the main profile; else to the main profile. */

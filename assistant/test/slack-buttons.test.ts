@@ -250,3 +250,60 @@ test('app_home_opened refreshes App Home for authorized users with a 10s cooldow
     ]);
   } finally { relay.close(); f.close(); }
 });
+
+test('DM and App Home approval taps carry approvalAction metadata and App Home taps retire that approval\'s buttons immediately', async () => {
+  const r = fixture();
+  const homeTap = (actionId: string, actionTs: string, value: string) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: actionId, value, action_ts: actionTs }],
+  });
+  const dmTap = (actionId: string, actionTs: string) => ({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
+    container: { type: 'message', message_ts: QUESTION_TS, channel_id: 'D0OWNER' }, message: { ts: QUESTION_TS, text: '⏸ *Aprovação pendente*' },
+    actions: [{ action_id: actionId, value: actionId, action_ts: actionTs }],
+  });
+  try {
+    r.relay.after(0, 0);
+    await r.poster.publishHome({
+      down: [],
+      items: [
+        { title: 'Aprovar: git push', text: 'push origin main', approval: QUESTION_TS, sessionAllow: 'git push origin main', url: 'https://example.com/pr/1' },
+        { title: 'Aprovar: deploy', approval: '1793000000.000300' },
+      ],
+      jarvis: '🟢 *Livre*.',
+      status: 'Agora',
+      details: [],
+      working: false,
+    });
+    const beforePublish = r.calls.filter(c => c.url.endsWith('views.publish')).length;
+
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_0', '1793000001.000100', QUESTION_TS)).outcome, 'relayed');
+    await r.relay.idle();
+    const publishes = r.calls.filter(c => c.url.endsWith('views.publish'));
+    assert.equal(publishes.length, beforePublish + 1, 'tapping App Home approval republishes Home without that approval\'s buttons');
+    const updatedBlocks = publishes.at(-1)!.body.view.blocks as Block[];
+    const actionIds = updatedBlocks.filter(b => b.type === 'actions').flatMap(b => (b.elements ?? []).map(e => e.action_id));
+    assert.ok(!actionIds.some(id => /^optchat_home_(?:approve|deny|approve_session)_0$/.test(id)), 'tapped approval buttons are retired');
+    assert.ok(actionIds.includes('optchat_home_open_0'), 'external Abrir link stays visible on the retired item');
+    assert.ok(actionIds.includes('optchat_home_approve_1') && actionIds.includes('optchat_home_deny_1'), 'other pending approvals stay interactive');
+
+    assert.equal(r.channel.accept(homeTap('optchat_home_approve_0', '1793000001.000200', QUESTION_TS)).outcome, 'relayed');
+    await r.relay.idle();
+    assert.equal(r.calls.filter(c => c.url.endsWith('views.publish')).length, beforePublish + 1, 'second rapid tap does not trigger redundant Home republish');
+
+    assert.equal(r.channel.accept(dmTap('optchat_approve', '1793000001.000300')).outcome, 'relayed');
+    assert.equal(r.channel.accept(dmTap('optchat_deny', '1793000001.000400')).outcome, 'relayed');
+    assert.equal(r.channel.accept(dmTap('optchat_approve_session', '1793000001.000500')).outcome, 'relayed');
+    assert.equal(r.channel.accept(homeTap('optchat_home_refresh', '1793000001.000600', 'optchat_home_refresh')).outcome, 'relayed');
+
+    assert.deepEqual(r.relay.after(0, 10).map(m => [m.channel, m.thread, m.text, m.approvalAction]), [
+      ['home', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['home', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['D0OWNER', QUESTION_TS, 'aprovar', 'aprovar'],
+      ['D0OWNER', QUESTION_TS, 'negar', 'negar'],
+      ['D0OWNER', QUESTION_TS, 'aprovar sessão', 'aprovar sessão'],
+      ['home', null, 'atualizar', undefined],
+    ]);
+  } finally { r.close(); }
+});

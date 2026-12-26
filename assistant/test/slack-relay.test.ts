@@ -622,3 +622,56 @@ test('HTTP: coordinator /v1/slack/inbox poll records its confirmed after cursor 
     } finally { db.close(); }
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
+
+test('offline receipts omit thread_ts for FORWARD_CHANNEL and non-approval HOME_CHANNEL taps, and keep real thread_ts for approvals and channels', async () => {
+  let now = 1_793_000_000_000;
+  const slack = fakeSlack();
+  const r = relayFixture(() => now);
+  try {
+    r.relay.attach(new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    now += 10 * 60_000;
+
+    assert.equal(r.channel.accept({
+      type: 'message_action', callback_id: 'optchat_forward', team: { id: TEAM, domain: 'acme' }, api_app_id: APP,
+      user: { id: 'U0OWNER' }, channel: { id: 'C0RANDOM' }, action_ts: '1793000600.000100',
+      message: { ts: '1793000000.000010', user: 'U0OTHER', text: 'olha isso' },
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept({
+      type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+      container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_refresh', value: 'optchat_home_refresh', action_ts: '1793000600.000200' }],
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept({
+      type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: 'U0OWNER' },
+      container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_approve_0', value: '1793000000.000999', action_ts: '1793000600.000300' }],
+    }).outcome, 'relayed');
+    assert.equal(r.channel.accept(slackEnvelope('EvOffDm', 'oi', { channel: 'D0OWNER', ts: '1793000600.000400' })).outcome, 'relayed');
+
+    await r.relay.idle();
+    const posts = slack.calls.filter(c => c.url === 'https://slack.com/api/chat.postMessage');
+    assert.equal(posts.length, 4);
+    assert.equal(posts[0]!.body.thread_ts, undefined, 'FORWARD_CHANNEL shortcut receipt omits bogus action_ts thread_ts');
+    assert.equal(posts[1]!.body.thread_ts, undefined, 'non-approval HOME_CHANNEL tap receipt omits bogus action_ts thread_ts');
+    assert.equal(posts[2]!.body.thread_ts, '1793000000.000999', 'approval HOME_CHANNEL tap receipt keeps the approval post thread_ts');
+    assert.equal(posts[3]!.body.thread_ts, '1793000600.000400', 'real DM message receipt threads under message ts');
+  } finally { r.close(); }
+});
+
+test('legacy slack_relay table without approval_action migrates cleanly in SlackRelay and reconcileSlackInbox', () => {
+  const f = channelFixture();
+  try {
+    const dbPath = join(f.dir, 'pre-approval-action.sqlite');
+    const oldDb = new DatabaseSync(dbPath);
+    oldDb.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
+      INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at) VALUES ('old-bot', 'EvOld', 'U0OWNER', 'C0DENTAI', '1.1', NULL, 'oi', '2026-01-01T00:00:00.000Z');`);
+    oldDb.close();
+    reconcileSlackInbox(dbPath, PROFILE, new Map(), new Set(), () => 0);
+    const relay = new SlackRelay({ databasePath: dbPath, profileId: PROFILE });
+    try {
+      assert.equal(relay.enqueue({ delivery: 'click:D0OWNER:1.2:2.0', sender: 'U0OWNER', channel: 'D0OWNER', ts: '2.0', thread: '1.2', text: 'aprovar', approvalAction: 'aprovar' }), 'relayed');
+      const rows = relay.after(0, 10);
+      assert.deepEqual(rows.map(m => [m.text, m.approvalAction]), [['oi', undefined], ['aprovar', 'aprovar']]);
+    } finally { relay.close(); }
+  } finally { f.close(); }
+});
