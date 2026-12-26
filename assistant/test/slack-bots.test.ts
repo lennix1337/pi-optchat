@@ -2024,6 +2024,7 @@ test('x-optchat-bot read and download routes enforce strict channel ownership in
     if (url.startsWith('https://files.slack.com/')) {
       return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } });
     }
+    if (url.endsWith('conversations.info')) return Response.json({ ok: true, channel: { is_channel: true, is_private: false } });
     if (url.endsWith('conversations.replies')) {
       return Response.json({ ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', user_profile: { display_name: 'Alice' }, text: 'root' }] });
     }

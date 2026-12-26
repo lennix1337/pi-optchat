@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fail } from '../fail.ts';
 import { sha256 } from '../hash.ts';
 import type { KeyProtector } from '../secrets/protector.ts';
 import { RESTORE_HOLDS_FENCE, RESTORE_HOLDS_TABLE, TaskStore } from '../store/db.ts';
@@ -46,7 +47,6 @@ const restoreFences: readonly { key: keyof RestoreFences; table: string; sql: st
   { key: 'toolEffects', table: 'tool_effects', sql: "UPDATE tool_effects SET state = 'uncertain' WHERE state IN ('preparing', 'waiting', 'dispatching')" },
 ];
 
-function fail(code: string): never { throw new Error(code); }
 function isSqlite(path: string): boolean {
   const head = Buffer.alloc(SQLITE_MAGIC.length);
   const fd = openSync(path, 'r');

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -147,6 +147,7 @@ test('WorkerRuntime creates jobs_state_seq and outbox_channel_state_seq on new a
       assert.deepEqual((db.prepare("PRAGMA index_info('outbox_channel_state_seq')").all() as { name: string }[]).map(row => row.name), ['channel', 'state', 'seq']);
 
       const cases: [string, RegExp, boolean][] = [
+        ["SELECT 1 FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 1", /SEARCH jobs USING COVERING INDEX jobs_state_seq/u, true],
         ["SELECT * FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 4", /SEARCH jobs USING INDEX jobs_state_seq/u, true],
         ["SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running', 'dispatching')", /SEARCH jobs USING (?:COVERING )?INDEX jobs_state_seq/u, true],
         ["SELECT id, body, attempts FROM outbox WHERE channel = 'slack' AND state = 'pending' ORDER BY seq LIMIT 50", /SEARCH outbox USING INDEX outbox_channel_state_seq/u, true],
@@ -160,6 +161,64 @@ test('WorkerRuntime creates jobs_state_seq and outbox_channel_state_seq on new a
       }
     } finally { db.close(); }
   }
+}));
+
+test('idle runOnce and deliver avoid SQLite writes until lease renewal threshold and still reject lost leases', () => withDir('runtime-read-first-', async dir => {
+  const databasePath = join(dir, 'runtime.db');
+  let now = 10_000;
+  const leaseMs = 1_000;
+  const a = realCreateRuntime({ databasePath, owner: 'a', now: () => now, leaseMs, handlers: { task: () => 'ok' } });
+  const b = realCreateRuntime({ databasePath, owner: 'b', now: () => now, leaseMs, handlers: { task: () => 'ok' } });
+  const observer = new DatabaseSync(databasePath);
+  try {
+    const dataVersion = () => (observer.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+    const leaseExpires = () => (observer.prepare("SELECT expires FROM lease WHERE name = 'worker'").get() as { expires: number }).expires;
+    const walSize = () => existsSync(`${databasePath}-wal`) ? statSync(`${databasePath}-wal`).size : 0;
+
+    await assert.rejects(a.runOnce(), /lease_lost/);
+    await assert.rejects(a.deliver('tui', () => undefined), /lease_lost/);
+
+    assert.equal(await a.acquire(), true);
+    assert.equal(leaseExpires(), 11_000);
+    const dvAfterAcquire = dataVersion();
+    const walAfterAcquire = walSize();
+
+    for (const step of [100, 200, 199]) {
+      now += step;
+      assert.equal(await a.runOnce(), 0);
+      assert.deepEqual(await a.deliver('tui', () => undefined), { delivered: 0, failed: 0 });
+      assert.equal(dataVersion(), dvAfterAcquire, 'idle polling above renewal threshold must not commit SQLite writes');
+      assert.equal(walSize(), walAfterAcquire, 'idle polling above renewal threshold must not grow WAL');
+      assert.equal(leaseExpires(), 11_000);
+    }
+
+    now += 1;
+    assert.equal(await a.runOnce(), 0);
+    const dvAfterRenew = dataVersion();
+    assert.notEqual(dvAfterRenew, dvAfterAcquire, 'reaching half leaseMs must renew via a fenced write');
+    assert.equal(leaseExpires(), now + leaseMs);
+
+    const walAfterRenew = walSize();
+    now += 499;
+    assert.deepEqual(await a.deliver('tui', () => undefined), { delivered: 0, failed: 0 });
+    assert.equal(dataVersion(), dvAfterRenew, 'deliver above renewal threshold must not commit SQLite writes');
+    assert.equal(walSize(), walAfterRenew);
+
+    now += 1;
+    assert.deepEqual(await a.deliver('tui', () => undefined), { delivered: 0, failed: 0 });
+    const dvAfterDeliverRenew = dataVersion();
+    assert.notEqual(dvAfterDeliverRenew, dvAfterRenew, 'deliver at half leaseMs must renew via a fenced write');
+    assert.equal(leaseExpires(), now + leaseMs);
+
+    a.enqueue('job-1', 'task', {});
+    assert.equal(await a.runOnce(), 1);
+    assert.equal(a.job('job-1')!.state, 'done');
+
+    now += leaseMs + 1;
+    assert.equal(await b.acquire(), true);
+    await assert.rejects(a.runOnce(), /lease_lost/);
+    await assert.rejects(a.deliver('tui', () => undefined), /lease_lost/);
+  } finally { observer.close(); a.close(); b.close(); }
 }));
 
 function createRuntimeFor(dir: string, owner: string, handlers: Record<string, InternalHandler>, extra: Partial<RuntimeOptions> = {}) {

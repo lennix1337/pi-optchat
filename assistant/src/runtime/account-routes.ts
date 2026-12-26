@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { strings as stringList } from '../contracts/validation.ts';
-import { asRecord } from '../../../src/record.ts';
+import { asRecord } from '../record.ts';
 
 /**
  * Picks the account the draft executor tries next, following pi-multi-account's own files under the
@@ -27,8 +27,7 @@ const PATTERN_KEYS: Record<RouteFailure | 'ignore', string> = {
 
 function readJson(path: string): Json {
   try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
+    return asRecord(JSON.parse(readFileSync(path, 'utf8')));
   } catch { return {}; }
 }
 

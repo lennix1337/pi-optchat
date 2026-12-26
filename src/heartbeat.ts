@@ -22,6 +22,7 @@ import { formatObligations, liveObligations, nextObligationAt, urgentObligations
 import { projectDigests, signals as findSignals, steadyLine, type PreTriageResult, type Signal, type Triage } from './wake-signals.ts';
 import { suppressedWake } from './wake-refusal.ts';
 import { kindOf } from './message-kind.ts';
+import { record } from './record.ts';
 
 /** `unchanged`: the radar reads as at the last wake, so nothing pending moved and the wake must start something new. */
 export interface Beat {
@@ -353,7 +354,7 @@ interface Saved {
 
 const KEPT_DAILY_DAYS = 30, BACKOFF_MINUTES = [30, 60, 120, 240], LIMIT_MAX_MINUTES = 6 * 60;
 const emptySaved = (): Saved => ({ wakes: [], checks: [], wakeLog: [], routeBlocks: {}, routeFailures: {}, daily: [] });
-const numbers = (value: unknown): Record<string, number> => value !== null && typeof value === 'object' && !Array.isArray(value)
+const numbers = (value: unknown): Record<string, number> => record(value)
   ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]))) : {};
 const dailyCounts = (value: unknown): DailyCount[] => !Array.isArray(value) ? [] : value.flatMap(item => {
   const day = item as Partial<Record<keyof DailyCount, unknown>> | null;
@@ -373,14 +374,16 @@ function readSaved(file: string): Saved {
     const saved = JSON.parse(readFileSync(file, 'utf8')) as { wakes?: unknown; checks?: unknown; wakeLog?: unknown; radarDigest?: unknown; projectDigests?: unknown; dueSeen?: unknown; escalated?: unknown; obligationSeen?: unknown; patrolAt?: unknown; patrolled?: unknown; escalations?: unknown; heap?: unknown; heapAlarm?: unknown; rssAlarm?: unknown; routeBlocks?: unknown; routeFailures?: unknown; daily?: unknown } | null;
     const wakes = Array.isArray(saved?.wakes) ? saved.wakes.filter((at): at is number => typeof at === 'number') : [];
     const timed = <T>(items: unknown) => Array.isArray(items) ? items.filter((c): c is T => !!c && typeof c === 'object' && typeof (c as { at?: unknown }).at === 'number') : [];
+    const digests = saved?.projectDigests;
+    const escalated = saved?.escalated;
     return { wakes, checks: timed<Check>(saved?.checks), wakeLog: timed<WakeRecord>(saved?.wakeLog),
       routeBlocks: numbers(saved?.routeBlocks), routeFailures: numbers(saved?.routeFailures), daily: dailyCounts(saved?.daily),
       ...typeof saved?.radarDigest === 'string' ? { radarDigest: saved.radarDigest } : {},
-      ...saved?.projectDigests !== null && typeof saved?.projectDigests === 'object' && !Array.isArray(saved.projectDigests)
-        ? { projectDigests: Object.fromEntries(Object.entries(saved.projectDigests).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {},
+      ...record(digests)
+        ? { projectDigests: Object.fromEntries(Object.entries(digests).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {},
       ...isStrings(saved?.dueSeen) ? { dueSeen: saved.dueSeen } : {},
       ...isStrings(saved?.obligationSeen) ? { obligationSeen: saved.obligationSeen } : {},
-      ...saved?.escalated !== null && typeof saved?.escalated === 'object' && !Array.isArray(saved.escalated) ? { escalated: numbers(saved.escalated) } : {},
+      ...record(escalated) ? { escalated: numbers(escalated) } : {},
       ...saved?.patrolAt !== null && typeof saved?.patrolAt === 'object' ? { patrolAt: numbers(saved.patrolAt) } : {},
       ...saved?.patrolled !== null && typeof saved?.patrolled === 'object' ? { patrolled: numbers(saved.patrolled) } : {},
       ...Array.isArray(saved?.heap) ? { heap: heapSamples(saved.heap) } : {},

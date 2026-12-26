@@ -33,8 +33,8 @@ export function parseSlackTimestamp(value: string): string | undefined {
   const ms = Date.parse(trimmed);
   return Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(6) : undefined;
 }
-export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
-export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; silent?: boolean };
+export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; approvalAction?: ApprovalAnswer; slash?: true; responseUrl?: string };
+export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; approvalAction?: ApprovalAnswer; silent?: boolean; slash?: boolean; responseUrl?: string };
 export type RelayChannelScope = { only: readonly string[] } | { except: readonly string[] };
 /** The relay's channel for a message the operator forwarded with the shortcut: answered in the DM, never in the source channel. */
 export const FORWARD_CHANNEL = 'forward';
@@ -48,6 +48,8 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
+/** Trusted Slack webhook host for slash-command `response_url` ephemeral replies. */
+export const RESPONSE_URL_HOST = /^https:\/\/hooks\.slack\.com\//;
 
 /** Slack's file objects reduced to what the chat needs; anything not hosted by Slack is dropped. */
 export function slackFiles(value: unknown): SlackFile[] {
@@ -91,13 +93,13 @@ function pruneRelay(db: DatabaseSync, now: number): void {
   db.prepare('DELETE FROM slack_kept WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
-const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts';
+const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts, approval_action, slash, response_url';
 
-const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts';
+const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url';
 
 function addRelayColumns(db: DatabaseSync): void {
   const columns = db.prepare('PRAGMA table_info(slack_relay)').all() as { name: string }[];
-  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT']]) {
+  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT'], ['approval_action', 'TEXT'], ['slash', 'INTEGER'], ['response_url', 'TEXT']]) {
     if (!columns.some(c => c.name === name)) db.exec(`ALTER TABLE slack_relay ADD COLUMN ${name} ${type}`);
   }
 }
@@ -119,8 +121,8 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
     .filter(index => index.name !== 'slack_relay_delivery' && index.name !== 'slack_relay_profile_seq' && !dropped.has(index.name));
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
-    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, UNIQUE(profile, channel, delivery));
-    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts
+    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, approval_action TEXT, slash INTEGER, response_url TEXT, UNIQUE(profile, channel, delivery));
+    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url
       FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY profile, channel, delivery ORDER BY seq) AS n FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY ${IDENTICAL_ROW})) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
@@ -168,6 +170,7 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     db.prepare('INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)').run(ownerJson);
     db.prepare('INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))').run(ownerJson);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_relay'").get()) return 0;
+    addRelayColumns(db);
     migrated = rebuildRelayWithChannelKey(db);
     const now = Date.now();
     ensureSeen(db, now, migrated.rebuilt);
@@ -180,8 +183,8 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
     const pending = `${moved} AND r.seq > (SELECT value FROM json_each(?) WHERE key = r.profile)`;
     const args = [...targetArgs, cursors];
-    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts)
-      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts
+    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url)
+      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts, r.approval_action, r.slash, r.response_url
       ${pending} AND NOT EXISTS (SELECT 1 FROM slack_seen AS s WHERE s.profile = ${target} AND s.delivery = r.delivery AND s.channel = r.channel) ORDER BY r.seq ON CONFLICT(profile, channel, delivery) DO NOTHING`).run(...targetArgs, ...args, ...targetArgs);
     copySeen();
     db.prepare(`DELETE FROM slack_seen WHERE (profile, delivery, channel) IN (SELECT r.profile, r.delivery, r.channel ${pending} AND EXISTS (SELECT 1 FROM slack_relay AS t WHERE t.profile = ${target} AND t.delivery = r.delivery AND t.channel = r.channel))`).run(...args, ...targetArgs);
@@ -290,8 +293,8 @@ export class SlackRelay {
     const relayed = immediate(this.db, () => {
       const handoff = message.channel === HANDOFF_CHANNEL;
       if (this.db.prepare('SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?').get(this.profileId, message.delivery, message.channel)) return false;
-      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null);
+      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null, message.approvalAction ?? null, message.slash ? 1 : null, message.responseUrl ?? null);
       if (!result.changes) return false;
       this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)').run(this.profileId, message.delivery, message.channel, this.now());
       this.stageReceipt(message);
@@ -323,13 +326,21 @@ export class SlackRelay {
     return channel.startsWith('D') || channel === FORWARD_CHANNEL || channel === HOME_CHANNEL ? undefined : poster.nameOf(channel);
   }
 
+  /** Republishes the cached App Home view without the buttons for a tapped approval, so rapid duplicate taps do not pile up. */
+  retireHomeApproval(thread: string): void {
+    const poster = this.poster;
+    if (!poster) return;
+    this.pending = this.pending.then(() => poster.retireHomeApproval(thread)).catch(() => undefined);
+  }
+
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
     if (!this.receipts || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster || this.now() - this.lastRead <= READER_GRACE_MS) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
-    this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, thread: message.thread ?? message.ts, ...(destination ? { destination } : {}) } });
+    const thread = message.thread ?? (/^[CDG][A-Z0-9]{2,20}$/.test(message.channel) ? message.ts : undefined);
+    this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, ...(thread ? { thread } : {}), ...(destination ? { destination } : {}) } });
   }
 
   /** An outbound Slack write requested over the loopback API: its intent commits before the call (see `Outbox.perform`). */
@@ -399,8 +410,8 @@ export class SlackRelay {
   after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
     this.lastRead = this.now();
     const [filter, args] = inboxFilter(scope);
-    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
-    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}) }));
+    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
+    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.approval_action ? { approvalAction: String(row.approval_action) as ApprovalAnswer } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}), ...(row.slash ? { slash: true as const } : {}), ...(row.response_url ? { responseUrl: String(row.response_url) } : {}) }));
   }
 
   /** Settles the running dispatch pass (tests, shutdown). */
@@ -409,6 +420,7 @@ export class SlackRelay {
 }
 
 const POST_URL = 'https://slack.com/api/chat.postMessage';
+const EPHEMERAL_URL = 'https://slack.com/api/chat.postEphemeral';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -430,6 +442,19 @@ export const APPROVAL_ACTIONS: Readonly<Record<string, ApprovalAnswer>> = { optc
 /** The answer buttons of a question post: `optchat_choice_<n>`, each carrying its own label as value. */
 export const CHOICE_ACTION = 'optchat_choice';
 export const CHOICE_MIN = 2, CHOICE_MAX = 5, CHOICE_LABEL_MAX = 75, SESSION_ALLOW_MAX = 150;
+/** The command buttons of a DM recovery post: `optchat_cmd_<n>`, each carrying an allowlisted raw command as value. */
+export const COMMAND_ACTION = 'optchat_cmd';
+export const COMMAND_MIN = 1, COMMAND_MAX = 5, COMMAND_LABEL_MAX = 75;
+const ALLOWED_COMMAND = /^(?:status|login [a-z0-9][a-z0-9_-]{0,63})$/;
+
+/** Strict allowlist for one-tap DM command buttons: safe recovery and status commands only. */
+export const isAllowedCommand = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= COMMAND_LABEL_MAX && ALLOWED_COMMAND.test(value);
+
+/** Validates a list of 1..5 unique allowlisted DM command button payloads. */
+export const validCommands = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.length >= COMMAND_MIN && value.length <= COMMAND_MAX
+  && value.every(isAllowedCommand) && new Set(value).size === value.length;
 /** The longest text of a plan card. */
 export const PLAN_MAX = 12_000;
 
@@ -481,6 +506,14 @@ export function choiceBlocks(text: string, choices: readonly string[]): unknown[
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
     { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plain(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
+  ];
+}
+
+/** A DM post with 1..5 one-tap allowlisted command buttons under it, the first highlighted as primary. */
+export function commandBlocks(text: string, commands: readonly string[]): unknown[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text } },
+    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plain(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
   ];
 }
 
@@ -559,6 +592,7 @@ export class SlackPoster {
   /** This workspace refused the Home's container block: its details go out laid open. */
   private flatHome = false;
   private home: HomeBody | undefined;
+  private silentSince: number | undefined;
   private lastSeen = 0;
   private silence: NodeJS.Timeout | undefined;
   private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
@@ -603,11 +637,11 @@ export class SlackPoster {
    * `persona` is the name and icon of this post; what it leaves out stays the poster's own.
    * Also returns the conversation id Slack posted to (the DM's `D…` id), which `update` needs.
    */
-  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+  async send(text: string, threadTs?: string, channel?: string, options: { approval?: boolean; broadcast?: boolean; sessionAllow?: string; choices?: readonly string[]; commands?: readonly string[]; persona?: PosterIdentity } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
     const identity = this.identity(options.persona);
     const destination = channel !== undefined ? this.destination(channel) : Object.keys(identity).length ? await this.operatorDm() : this.options.operator;
     if (!destination) throw new OutboxRefused('unknown_channel');
-    const plan = options.approval || options.choices ? undefined : extractPlan(text);
+    const plan = options.approval || options.choices || options.commands ? undefined : extractPlan(text);
     if (plan && canCard(plan)) {
       const body = await this.call(POST_URL, { ...identity, channel: destination, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: channel === undefined }), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }) as { ts?: unknown; channel?: unknown };
       const ts = typeof body.ts === 'string' ? body.ts : '';
@@ -615,15 +649,18 @@ export class SlackPoster {
     }
     const chunks = parts(slackText(withoutPlanTags(text)));
     if (!chunks.length) throw new OutboxRefused('empty_message');
+    const commands = options.commands;
+    if (commands && (channel !== undefined || options.approval || options.choices || !validCommands(commands))) throw new OutboxRefused('invalid_commands');
     const choices = options.choices;
     if (choices && (options.approval || !validChoices(choices))) throw new OutboxRefused('invalid_choices');
     if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    if (commands && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha um comando:');
     const buttons = options.approval && chunks.length === 1 && chunks[0]!.length <= SECTION_MAX;
     let ts = '', posted: string | undefined;
     const timestamps: string[] = [];
     for (const [index, chunk] of chunks.entries()) {
       let body: { ts?: unknown; channel?: unknown };
-      try { body = await this.call(POST_URL, { ...identity, channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
+      try { body = await this.call(POST_URL, { ...identity, channel: destination, text: buttons ? preview(chunk) : chunk, ...(buttons ? { blocks: approvalBlocks(chunk, options.sessionAllow) } : choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : commands && index === chunks.length - 1 ? { blocks: commandBlocks(chunk, commands) } : {}), ...(threadTs ? { thread_ts: threadTs, ...(options.broadcast ? { reply_broadcast: true } : {}) } : {}), unfurl_links: false }); }
 
       catch (error) { throw index === 0 ? error : new Error('slack_partial_post'); }
       ts = typeof body.ts === 'string' ? body.ts : ts;
@@ -631,6 +668,39 @@ export class SlackPoster {
       posted = typeof body.channel === 'string' ? body.channel : posted;
     }
     return { parts: chunks.length, ts, ...(posted ? { channel: posted } : {}), ...(chunks.length > 1 ? { timestamps } : {}) };
+  }
+
+  /**
+   * Sends an ephemeral reply visible only to the invoking operator, via Slack's `response_url` (strictly validated
+   * against `https://hooks.slack.com/`) or `chat.postEphemeral`. Secrets are scrubbed before delivery.
+   */
+  async sendEphemeral(text: string, options: { channel?: string; user?: string; responseUrl?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; via: 'response_url' | 'ephemeral' }> {
+    const clean = scrubSecrets(text);
+    const chunks = parts(slackText(withoutPlanTags(clean)));
+    if (!chunks.length) throw new OutboxRefused('empty_message');
+    const choices = options.choices;
+    if (choices && !validChoices(choices)) throw new OutboxRefused('invalid_choices');
+    if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    if (options.responseUrl !== undefined) {
+      if (!RESPONSE_URL_HOST.test(options.responseUrl)) throw new OutboxRefused('invalid_response_url');
+      for (const [index, chunk] of chunks.entries()) {
+        const response = await this.options.fetch(options.responseUrl, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
+        });
+        if (!response.ok) throw new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+      }
+      return { parts: chunks.length, via: 'response_url' };
+    }
+    const channel = options.channel;
+    const user = options.user ?? this.options.operator;
+    if (!channel || !/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new OutboxRefused('unknown_channel');
+    if (!/^[UW][A-Z0-9]{2,20}$/.test(user)) throw new OutboxRefused('invalid_user');
+    for (const [index, chunk] of chunks.entries()) {
+      await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
+    }
+    return { parts: chunks.length, via: 'ephemeral' };
   }
 
   async postDraftReview(id: string, preview: string, expiresAt: number): Promise<{ ts: string; channel: string }> {
@@ -810,11 +880,27 @@ export class SlackPoster {
     return { limit, ...(oldest !== undefined ? { oldest } : {}), ...(latest !== undefined ? { latest } : {}), ...(oldest !== undefined || latest !== undefined ? { inclusive: false } : {}) };
   }
 
+  /** The bot token reads every conversation the bot is in, DMs of other people included: history is read only where the operator can see it too. */
+  private async operatorSees(channel: string): Promise<boolean> {
+    const info = (await this.call(`${API}conversations.info`, { channel }, true)).channel as { is_im?: unknown; is_channel?: unknown; is_private?: unknown; user?: unknown } | undefined;
+    if (info?.is_im === true) return info.user === this.options.operator;
+    if (info?.is_channel === true && info.is_private === false) return true;
+    for (let cursor = '', page = 0; page < 10; page++) {
+      const body = await this.call(`${API}conversations.members`, { channel, limit: 1000, ...(cursor ? { cursor } : {}) }, true) as { members?: unknown; response_metadata?: { next_cursor?: unknown } };
+      if (Array.isArray(body.members) && body.members.includes(this.options.operator)) return true;
+      const next = body.response_metadata?.next_cursor;
+      if (typeof next !== 'string' || !next) break;
+      cursor = next;
+    }
+    return false;
+  }
+
   /** Reads replies in a Slack thread in chronological order with resolved author names. */
   async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
     if (!/^\d{1,12}\.\d{1,8}$/.test(threadTs)) throw new Error('invalid_thread_ts');
     const bounds = this.historyBounds(options, 20);
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
     const messages = await this.normalizeMessages(Array.isArray(body.messages) ? body.messages : []);
     return { messages, hasMore: body.has_more === true };
@@ -824,6 +910,7 @@ export class SlackPoster {
   async fetchHistory(channel: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
     const bounds = this.historyBounds(options, 50);
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.history`, { channel, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
     const raw = Array.isArray(body.messages) ? [...body.messages].reverse() : [];
     const messages = await this.normalizeMessages(raw);
@@ -841,6 +928,7 @@ export class SlackPoster {
       const id = typeof c.id === 'string' ? c.id : '';
       if (!/^[CDG][A-Z0-9]{2,20}$/.test(id)) continue;
       if (options.onlyIds && !options.onlyIds.has(id)) continue;
+      if (c.is_im === true ? c.user !== this.options.operator : c.is_private === true && !await this.operatorSees(id)) continue;
       const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim() : this.nameOf(id) ?? id;
       const topic = typeof (c.topic as Record<string, unknown> | undefined)?.value === 'string' ? String((c.topic as Record<string, unknown>).value).trim() : '';
       const purpose = typeof (c.purpose as Record<string, unknown> | undefined)?.value === 'string' ? String((c.purpose as Record<string, unknown>).value).trim() : '';
@@ -862,7 +950,25 @@ export class SlackPoster {
    * the picture, then without the container block, so one part it does not take never costs him the whole screen.
    */
   async publishHome(body: HomeBody, silentSince?: number): Promise<void> {
-    if (!silentSince) { this.home = body; this.seen(); }
+    if (!silentSince) { this.home = body; this.silentSince = undefined; this.seen(); }
+    else this.silentSince = silentSince;
+    await this.renderHome(body, silentSince);
+  }
+
+  /** Strips the approval buttons for `thread` from the cached Home view and republishes it immediately. */
+  async retireHomeApproval(thread: string): Promise<boolean> {
+    if (!this.home || !this.home.items.some(item => item.approval === thread)) return false;
+    const items = this.home.items.map(item => {
+      if (item.approval !== thread) return item;
+      const { approval: _approval, sessionAllow: _sessionAllow, ...rest } = item;
+      return rest;
+    });
+    this.home = { ...this.home, items };
+    await this.renderHome(this.home, this.silentSince);
+    return true;
+  }
+
+  private async renderHome(body: HomeBody, silentSince?: number): Promise<void> {
     let image: string | undefined, replaced: string | undefined;
     if (body.card) {
       const key = JSON.stringify(body.card);

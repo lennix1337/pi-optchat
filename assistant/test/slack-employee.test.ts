@@ -173,6 +173,12 @@ test('poster read methods: fetchThread, fetchHistory, listChannels and TTL-cache
       if (body.user === 'U0ALICE') return { ok: true, user: { id: 'U0ALICE', profile: { display_name_normalized: 'Alice Silva' } } };
       return { ok: false, error: 'user_not_found' };
     }
+    if (url.endsWith('conversations.info')) {
+      // external: C0PUB is public, D0STRANGER is another person's DM with the bot, G0ALIEN is private without the operator.
+      if (body.channel === 'D0STRANGER') return { ok: true, channel: { is_im: true, user: 'U0BOB' } };
+      return { ok: true, channel: { is_channel: true, is_private: body.channel !== 'C0PUB' } };
+    }
+    if (url.endsWith('conversations.members')) return { ok: true, members: body.channel === 'G0PRIV' ? ['U0OWNER'] : ['U0BOB'] };
     if (url.endsWith('conversations.replies')) {
       return {
         ok: true,
@@ -201,7 +207,9 @@ test('poster read methods: fetchThread, fetchHistory, listChannels and TTL-cache
         channels: [
           { id: 'C0PUB', name: 'general', is_private: false, is_im: false, is_member: true, topic: { value: 'Main room' } },
           { id: 'G0PRIV', name: 'ops', is_private: true, is_im: false, is_member: true, purpose: { value: 'Ops only' } },
-          { id: 'D0OWNER', is_private: false, is_im: true, is_member: true },
+          { id: 'D0OWNER', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+          { id: 'D0STRANGER', is_private: false, is_im: true, is_member: true, user: 'U0BOB' },
+          { id: 'G0ALIEN', name: 'alien', is_private: true, is_im: false, is_member: true },
         ],
       };
     }
@@ -237,6 +245,11 @@ test('poster read methods: fetchThread, fetchHistory, listChannels and TTL-cache
 
   await assert.rejects(poster.fetchHistory('C0PUB', { after: '1793000002.000000', before: '1793000001.000000' }), /invalid_time_range/);
 
+  for (const hidden of ['D0STRANGER', 'G0ALIEN']) {
+    await assert.rejects(poster.fetchHistory(hidden), /channel_not_visible/);
+    await assert.rejects(poster.fetchThread(hidden, '1793000000.000100'), /channel_not_visible/);
+  }
+
   const all = await poster.listChannels();
   assert.deepEqual(all.channels.map(c => [c.id, c.name, c.isPrivate, c.isIm]), [
     ['C0PUB', 'general', false, false],
@@ -252,6 +265,7 @@ test('loopback API: /v1/slack/thread, /v1/slack/history and /v1/slack/channels v
   const r = fixture();
   const slack = fakeSlack(url => {
     if (url.endsWith('users.info')) return { ok: true, user: { id: 'U0ALICE', profile: { display_name: 'Alice' } } };
+    if (url.endsWith('conversations.info')) return { ok: true, channel: { is_channel: true, is_private: false } };
     if (url.endsWith('conversations.replies')) return { ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', text: 'root' }] };
     if (url.endsWith('conversations.history')) return { ok: true, has_more: false, messages: [{ ts: '1793000000.000100', user: 'U0ALICE', text: 'msg' }] };
     if (url.endsWith('conversations.list')) return { ok: true, channels: [{ id: 'C0PUB', name: 'general', is_private: false, is_im: false, is_member: true }] };

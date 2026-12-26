@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
+import { fail } from '../fail.ts';
 import { createGateway, type Gateway } from '../policy/gateway.ts';
 import { Vault } from '../secrets/vault.ts';
 import type { KeyProtector } from '../secrets/protector.ts';
@@ -27,7 +28,6 @@ export type GoogleLocalOptions = {
 };
 type ClientFile = { version: 1; clientId: string; clientSecretRef: string };
 const CALLBACK_PATH = '/';
-const fail = (code: string): never => { throw new Error(code); };
 
 const clientPath = (databasePath: string) => join(dirname(databasePath), 'google-client.json');
 

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { githubMerges, mergesFromFile, readCostLedger, repoBranch, repoPattern, runBranches, sessionEvidence, type Delivery, type Row } from './cost-delivery-sources.ts';
+import { record } from './record.ts';
 
 const tokenKeys = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 type Rate = Record<typeof tokenKeys[number], number> & { provider: string; modelPrefix: string; reference: string };
@@ -16,7 +17,7 @@ function optionalJson(path: string, required: boolean) {
 function loadConfig(dir: string, path?: string): Config {
   const defaults = JSON.parse(readFileSync(new URL('./cost-rates.json', import.meta.url), 'utf8')) as Config;
   const config = optionalJson(path ?? join(dir, 'cost-report.json'), !!path) as Partial<Config>;
-  if (!config || typeof config !== 'object' || Array.isArray(config) || (config.weekly !== undefined && typeof config.weekly !== 'boolean') ||
+  if (!record(config) || (config.weekly !== undefined && typeof config.weekly !== 'boolean') ||
     (config.deployRepo !== undefined && (typeof config.deployRepo !== 'string' || !repoPattern.test(config.deployRepo))) ||
     (config.sessionsDir !== undefined && (typeof config.sessionsDir !== 'string' || !config.sessionsDir)) ||
     (config.githubScope !== undefined && (typeof config.githubScope !== 'string' || !/^(?:author:@me|(?:repo:[\w.-]+\/[\w.-]+)(?: repo:[\w.-]+\/[\w.-]+)*)$/.test(config.githubScope)))) throw new Error('Configuração inválida do relatório de custo.');

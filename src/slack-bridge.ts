@@ -70,7 +70,8 @@ export type SlackOwner = { dir: string; name: string; bot?: boolean };
 export type RunAbortCause = 'context-over-budget-missing-summaries';
 const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
-type Inbound = { seq: number; ts: string; thread: string | null; text: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string };
+type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' };
+type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string };
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
@@ -132,6 +133,7 @@ const author = ({ author: resolved, user, username }: { author?: unknown; user?:
     : 'autor desconhecido';
 const clipText = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}…` : text;
 const HYDRATED_ROOT_FILES_MAX = 500;
+const THREAD_PAGES_MAX = 10;
 
 const CARD_STEP_MS = 20_000;
 const PR_NEWS_MS = 14 * 86_400_000;
@@ -247,14 +249,16 @@ export class SlackBridge {
   private machineOnly: boolean | undefined;
   private continuationOnly: boolean | undefined;
   private lastAnswerAt = 0;
-  /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat. */
-  private owed = false;
+  /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat, and goes back to its Slack origin when it had one. */
+  private owed: Origin | 'terminal' | undefined;
+  /** The current run re-bound a pending Slack owed origin via a provider resume. */
+  private resumedOwed = false;
   /**
    * The answer he is owed is on its way: its resume is armed, or the run it opened goes on (or is starting). A report that came first would cancel the resume,
    * and one that joined the run would end it with words about the report.
    */
   get answerComing(): boolean {
-    return this.owed && (quotaResumeArmed(this.options.failover(), process.pid) || !this.options.idle() && this.continuationOnly !== false && this.machineOnly !== true);
+    return Boolean(this.owed) && (quotaResumeArmed(this.options.failover(), process.pid) || !this.options.idle() && this.continuationOnly !== false && this.machineOnly !== true);
   }
   private offUntil = 0;
   /** Set when a `[Slack]` message entered the current run: its final answer goes back to the DM. */
@@ -425,7 +429,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
-    this.takeOrder(); this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
+    this.takeOrder(); this.owed = undefined; this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
     clearInterval(this.liveTimer); this.liveTimer = undefined;
@@ -576,6 +580,17 @@ export class SlackBridge {
           return delivered + 1;
         }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
+        const approvalTap = m.approvalAction === 'aprovar' || m.approvalAction === 'negar' || m.approvalAction === 'aprovar sessão' ? m.approvalAction : undefined;
+        if (!channel && approvalTap) {
+          if (typeof m.thread === 'string' && this.approvals.has(m.thread)) {
+            await this.decided(m.thread, approvalTap === 'aprovar' || approvalTap === 'aprovar sessão', approvalTap === 'aprovar sessão');
+          } else {
+            try { await this.send('Essa aprovação já expirou ou foi decidida; nada rodou por ela.', typeof m.thread === 'string' ? m.thread : null); } catch {   }
+            this.refreshHome();
+          }
+          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          continue;
+        }
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
           await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
@@ -614,8 +629,9 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = channel ? undefined : remoteCommand(m.text, this.commandState());
-        if (!channel && this.options.remoteLogin && !command) {
+        const isSlash = m.slash === true;
+        const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
+        if (!channel && !isSlash && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
             atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
@@ -624,7 +640,10 @@ export class SlackBridge {
             const replyText = activeModel
               ? `${loginStep.text.replace(/ Conta pronta para uso\.$/, '')} Cérebro ativo em *${activeModel}*.`
               : loginStep.text;
-            await this.send(replyText, null, null, loginStep.choices ? { choices: loginStep.choices } : {}).catch(error => {
+            await this.send(replyText, null, null, {
+              ...(loginStep.choices ? { choices: loginStep.choices } : {}),
+              ...(loginStep.commands ? { commands: loginStep.commands } : {}),
+            }).catch(error => {
               this.options.warn(`Slack login reply not sent: ${error instanceof Error ? error.message : String(error)}`);
             });
             this.answered(null);
@@ -633,10 +652,21 @@ export class SlackBridge {
             continue;
           }
         }
-        if (command) {
-
-          try { await this.command(command); }
-          catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+        if (command || isSlash) {
+          const ephemeral: EphemeralTarget | undefined = isSlash ? {
+            ...(typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? { channel: m.channel } : {}),
+            ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
+            ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
+          } : undefined;
+          if (command) {
+            try { await this.command(command, ephemeral); }
+            catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+          } else if (ephemeral) {
+            const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
+            await this.sendEphemeral(unknown, ephemeral).catch(error => {
+              this.options.warn(`Slack slash command not answered: ${error instanceof Error ? error.message : String(error)}`);
+            });
+          }
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           continue;
         }
@@ -718,10 +748,20 @@ export class SlackBridge {
       let replies: SlackHistoryItem[] = [];
       let usedThread = false;
       try {
-        const res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as { messages?: unknown } | undefined;
+        type Page = { messages?: unknown; hasMore?: unknown } | undefined;
+        let res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as Page;
         if (res && Array.isArray(res.messages)) {
           usedThread = true;
-          const items = res.messages as SlackHistoryItem[];
+          let items = res.messages as SlackHistoryItem[];
+          // external: Slack pages a thread oldest first: the recent replies of a long one are on its last page.
+          for (let page = 1; page < THREAD_PAGES_MAX && res?.hasMore === true; page++) {
+            const after = items.at(-1)?.ts;
+            if (typeof after !== 'string') break;
+            res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, after, limit: READ_HISTORY_MAX }) as Page;
+            const more = (Array.isArray(res?.messages) ? res.messages as SlackHistoryItem[] : []).filter(item => item.ts !== thread);
+            if (!more.length) break;
+            items = [...items, ...more];
+          }
           root = items.find(item => item.ts === thread) ?? items[0];
           if (!root) throw new Error('message_not_found');
           replies = items.filter(item => item.ts !== root!.ts && (!currentTs || item.ts !== currentTs)).slice(-THREAD_HISTORY_LIMIT);
@@ -888,16 +928,16 @@ export class SlackBridge {
       (at, lead) => { const m = Math.max(0, Math.round((now - at) / 60_000)); return `${lead} ${m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`}`; });
   }
 
-  private async runLoginCommand(arg: string): Promise<{ text: string; choices?: readonly string[] }> {
+  private async runLoginCommand(arg: string): Promise<{ text: string; commands?: readonly string[] }> {
     const login = this.options.remoteLogin!;
     const failover = this.options.failover() as { invalidatedByProvider?: Record<string, unknown> } | undefined;
     const invalidated = failover?.invalidatedByProvider && typeof failover.invalidatedByProvider === 'object'
       ? Object.keys(failover.invalidatedByProvider) : [];
     const resolved = login.resolveAccount(arg, this.options.models().map(m => m.provider), invalidated);
     if ('provider' in resolved) return login.start(resolved.provider, { reason: 'manual' });
-    const choices = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
+    const commands = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
       ? resolved.candidates.map(id => `login ${id}`) : undefined;
-    return { text: resolved.message, ...(choices ? { choices } : {}) };
+    return { text: resolved.message, ...(commands ? { commands } : {}) };
   }
 
   private resumeAfterLogin(prompt: ResumePrompt): void {
@@ -955,7 +995,7 @@ export class SlackBridge {
     if (login?.canRemoteLogin(provider)) {
       await this.send(
         `🔐 *${label}* (\`${provider}\`) perdeu o login e saiu da rotação. Toque abaixo ou mande *login ${provider}* para reconectar.`,
-        null, null, { choices: [`login ${provider}`, 'status'] },
+        null, null, { commands: [`login ${provider}`, 'status'] },
       ).catch(error => {
         this.options.warn(`Slack auth invalidation notice not sent: ${error instanceof Error ? error.message : String(error)}`);
       });
@@ -968,11 +1008,15 @@ export class SlackBridge {
     });
   }
 
-  /** Answers a remote command in the DM; an effect it asks to confirm goes out as an approval post first. */
-  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>): Promise<void> {
+  /** Answers a remote command (ephemerally for `/optchat`, else in the DM); an effect it asks to confirm goes out as a DM approval post first. */
+  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget): Promise<void> {
     const result = await command.run(this.commandState(), arg);
     if (!result.confirm) {
-      await this.send(result.text, null, null, result.choices ? { choices: result.choices } : {});
+      if (ephemeral && !result.commands) await this.sendEphemeral(result.text, { ...ephemeral, ...(result.choices ? { choices: result.choices } : {}) });
+      else await this.send(result.text, null, null, {
+        ...(result.choices ? { choices: result.choices } : {}),
+        ...(result.commands ? { commands: result.commands } : {}),
+      });
       this.answered(null);
       this.refreshHome();
       return;
@@ -985,8 +1029,21 @@ export class SlackBridge {
       onPhone: async approve => approve ? apply() : `Negado: continuo em ${this.options.model() ?? 'nenhum modelo'}.`,
     });
 
-    if (!posted) await this.send(`Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`).catch(() => {});
+    if (ephemeral) {
+      const notice = posted
+        ? `${result.text} Enviei o pedido de aprovação na sua DM.`
+        : `Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`;
+      await this.sendEphemeral(notice, ephemeral).catch(() => {});
+    } else if (!posted) {
+      await this.send(`Não consegui postar o Aprovar no Slack; nada mudou, continuo em ${this.options.model() ?? 'nenhum modelo'}. Tente de novo ou use /approve no terminal.`).catch(() => {});
+    }
     this.answered(null);
+  }
+
+  private async sendEphemeral(text: string, target: EphemeralTarget & { choices?: readonly string[] }): Promise<void> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    await this.options.request(owner, '/v1/slack/ephemeral', { text: scrubSecrets(text), ...target });
   }
 
   /** A report delivered as a custom message (a shell end, a subagent's report): machine text, and the end of a job a Slack run started. */
@@ -1185,10 +1242,11 @@ export class SlackBridge {
     const resumed = this.cutWake && !wakeTask(text) && PROVIDER_RESUME.test(text) && this.options.now() - this.cutWake.endedAt <= RESUME_WINDOW_MS ? this.cutWake : undefined;
     this.cutWake = undefined;
     const wake = wakeTask(text) !== undefined || resumed !== undefined;
+    const owedSlack = !match && !wake && !this.answering && !this.stalled && this.owed && this.owed !== 'terminal' && PROVIDER_RESUME.test(text) ? this.owed : undefined;
     const about = wake || fromMachine(kindOf(text)) ? '' : scrubSecrets(text.replace(FROM_SLACK, '').replace(MID_RUN, '').split('\n')[0]!).slice(0, 300);
 
     if (!this.work || match) {
-      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match ? 'Slack' : about ? 'terminal' : 'notice', about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
+      this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match || owedSlack ? 'Slack' : about ? 'terminal' : 'notice', about: owedSlack ? (owedSlack.about ?? '') : about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
       this.refreshHome();
       this.showWork();
     }
@@ -1201,7 +1259,11 @@ export class SlackBridge {
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
       void this.deliverReady(kind);
-      if (this.stalled && PROVIDER_RESUME.test(text)) this.answering = this.stalled;
+      if (!fromMachine(kind) && !CONTINUATION.test(text)) this.owed = undefined;
+      if (PROVIDER_RESUME.test(text)) {
+        if (this.stalled) this.answering = this.stalled;
+        else if (owedSlack) { this.answering = this.taskOrigin = this.slackStarted = owedSlack; this.resumedOwed = true; }
+      }
       this.claimJob(text, kind);
       return;
     }
@@ -1218,6 +1280,7 @@ export class SlackBridge {
       return;
     }
     this.answering = origin; this.taskOrigin = this.slackStarted = origin;
+    this.owed = undefined; this.resumedOwed = false;
     this.sentToOrigin = '';
   }
 
@@ -1422,9 +1485,9 @@ export class SlackBridge {
 
   /** What the run has for the order it answers; the run no longer answers it. `died`: an order it dropped before. */
   private takeOrder() {
-    const { answering, replied, delivered, sentToOrigin, stalled } = this, orders = [...this.endings.values()], ends = this.takeEnds();
-    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied || delivered;
-    return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled };
+    const { answering, replied, delivered, sentToOrigin, stalled, resumedOwed } = this, orders = [...this.endings.values()], ends = this.takeEnds();
+    this.answering = this.claimed = this.taskOrigin = this.slackStarted = this.stalled = undefined; this.foreignEnd = false; this.resumedOwed = false; this.replied = this.delivered = this.sentToOrigin = ''; this.handed = replied || delivered;
+    return { answering: answering!, replied, delivered, spoken: sentToOrigin || delivered, sentToOrigin, orders, ends, died: stalled === answering ? undefined : stalled, resumedOwed };
   }
 
   /** An answer may name pull requests that are still open: the order is kept with them, so `merged` knows whose thread waits. An answer about one takes it over; a list of several only fills those no order named. */
@@ -1458,7 +1521,7 @@ export class SlackBridge {
     if (answering) this.awaitPrs(answering, [delivered, said].join('\n'));
     let how: Outcome | undefined;
     if (said) {
-      this.owed = false;
+      this.owed = undefined;
       const has = said === delivered || sameAnswer(sentToOrigin, said);
       if (has) this.markDone(answering);
       how = await this.settle(ends, has || this.answer(answering, said, true, posted)) ? 'done' : 'failed';
@@ -1552,12 +1615,17 @@ export class SlackBridge {
           notice = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
+      if (!notice && order.resumedOwed) {
+        if (!failed && !broke && how === 'done') { this.owed = undefined; return 'done'; }
+        this.owed = orderOf(answering);
+        return failed || broke ? 'failed' : how ?? 'done';
+      }
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
-      if (notice) { this.owed = true; await this.answer(answering, whole(notice), true, posted); return 'failed'; }
+      if (notice) { this.owed = orderOf(answering); await this.answer(answering, whole(notice), true, posted); return 'failed'; }
       return how ?? 'done';
     }
     if (!waking) {
-      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
+      let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed === 'terminal' && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
         const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
         if (authFail && this.options.remoteLogin) {
@@ -1568,7 +1636,7 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      if (text && !machineOnly) this.owed = text !== last;
+      if (text && !machineOnly) this.owed = text !== last ? 'terminal' : undefined;
       if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
       catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
@@ -1756,11 +1824,11 @@ export class SlackBridge {
   private planCard: { shape: string; ts: string; channel: string } | undefined;
 
   /** To the operator's DM, or with `channel` to that configured project channel. */
-  async send(text: string, threadTs: string | null = null, channel: string | null = null, options: { approval?: true; broadcast?: true; sessionAllow?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
+  async send(text: string, threadTs: string | null = null, channel: string | null = null, options: { approval?: true; broadcast?: true; sessionAllow?: string; choices?: readonly string[]; commands?: readonly string[] } = {}): Promise<{ parts: number; ts: string; channel?: string; timestamps?: string[] }> {
     const owner = this.owner();
     if (!owner) throw new Error('No active profile.');
     try {
-      const plan = channel === null && !threadTs ? extractPlan(text) : undefined;
+      const plan = channel === null && !threadTs && !options.approval && !options.choices && !options.commands ? extractPlan(text) : undefined;
       const card = plan && this.planCard?.shape === planShape(plan.plan) ? this.planCard : undefined;
       if (card && plan && canCard(plan)) {
         const moved = await this.options.request(owner, '/v1/slack/plan', { channel: card.channel, ts: card.ts, text }).then(() => true, () => false);
@@ -1770,7 +1838,17 @@ export class SlackBridge {
         }
         this.planCard = undefined;
       }
-      const result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...options }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      let result: { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      try {
+        result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...options }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 400 && options.commands && channel === null) {
+          const { commands: _dropped, ...rest } = options;
+          result = await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...rest }) as { parts: number; ts: string; channel?: string; timestamps?: string[] };
+        } else {
+          throw error;
+        }
+      }
       if (plan && canCard(plan) && result.ts && result.channel && /^D/.test(result.channel)) this.planCard = { shape: planShape(plan.plan), ts: result.ts, channel: result.channel };
       this.options.sent(channel, text);
       return result;
@@ -1798,7 +1876,7 @@ export class SlackBridge {
       const res = await this.options.request(owner, path, body) as { messages?: SlackHistoryItem[]; hasMore?: boolean };
       return { messages: Array.isArray(res?.messages) ? res.messages : [], hasMore: res?.hasMore === true };
     } catch (error) {
-      if (error instanceof HttpError) throw new Error(error.status === 403 ? 'Access denied: this bot does not own that Slack channel.' : error.status === 404 ? 'The assistant service does not support Slack history reads or has no Slack chat configured.' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 ? 'Invalid Slack read parameters.' : `Slack read failed (HTTP ${error.status}).`);
+      if (error instanceof HttpError) throw new Error(error.status === 403 ? 'Access denied: the operator cannot see that conversation, or this bot does not own the channel.' : error.status === 404 ? 'The assistant service does not support Slack history reads or has no Slack chat configured.' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 ? 'Invalid Slack read parameters.' : `Slack read failed (HTTP ${error.status}).`);
       throw error;
     }
   }

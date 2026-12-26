@@ -9,7 +9,7 @@ import { createConnection, createServer } from 'node:net';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ACL_INSPECTION_TIMEOUT_MS } from '../src/store/privacy.ts';
-import { readConfig } from '../src/main.ts';
+import { readConfig, slackChannelIds, slackMentionChannels } from '../src/main.ts';
 import { createPrivateDirectory } from '../src/store/private-directory.ts';
 
 const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -67,7 +67,11 @@ function configExamples(base: { version: number; profileId: string; databasePath
   const invalid = ['{', JSON.stringify({ ...base, extra: true }), JSON.stringify({ ...base, version: 2 }), JSON.stringify({ ...base, endpoint: 'http://localhost:80' }), JSON.stringify({ ...base, endpoint: 'http://127.0.0.1:65536' }), JSON.stringify({ ...base, databasePath: ':memory:' }), JSON.stringify({ ...base, databasePath: 'relative.db' }), JSON.stringify({ ...base, profileId: ' ' }), JSON.stringify({ ...base, token: 'bad token' }), JSON.stringify(base) + ' '.repeat(8193)];
   const slack = { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'] };
   invalid.push(...[{ ...slack, appToken: 'xoxb-bot' }, { ...slack, team: 't0test' }, { ...slack, appId: '' }, { ...slack, operators: [] }, { ...slack, operators: ['U0OWNER', 'bob'] }, { ...slack, extra: 1 }, { ...slack, botToken: 'xapp-not-bot' }, { ...slack, botToken: '' }, null,
-    { ...slack, persona: { name: 'Atlas' } }, { ...slack, botToken: 'xoxb-1', persona: { icon: 'http://x.test/a.png' } }, { ...slack, botToken: 'xoxb-1', persona: { name: '' } }, { ...slack, botToken: 'xoxb-1', persona: { name: ' Atlas ' } }, { ...slack, botToken: 'xoxb-1', persona: { extra: 1 } }, { ...slack, botToken: 'xoxb-1', persona: {} }]
+    { ...slack, persona: { name: 'Atlas' } }, { ...slack, botToken: 'xoxb-1', persona: { icon: 'http://x.test/a.png' } }, { ...slack, botToken: 'xoxb-1', persona: { name: '' } }, { ...slack, botToken: 'xoxb-1', persona: { name: ' Atlas ' } }, { ...slack, botToken: 'xoxb-1', persona: { extra: 1 } }, { ...slack, botToken: 'xoxb-1', persona: {} },
+    { ...slack, botToken: 'xoxb-1', channels: { shared: { id: 'bad' } } },
+    { ...slack, botToken: 'xoxb-1', channels: { shared: { id: 'C0SHARED', requireMention: 'yes' } } },
+    { ...slack, botToken: 'xoxb-1', channels: { shared: { id: 'C0SHARED', extra: 1 } } },
+    { ...slack, botToken: 'xoxb-1', channels: { a: 'C0DUP', b: { id: 'C0DUP', requireMention: true } } }]
     .map(value => JSON.stringify({ ...base, slack: value })));
   invalid.push(...[{ local: 'yes' }, { local: true, web: true }, {}, [], null].map(value => JSON.stringify({ ...base, notifications: value })));
   const google = { connections: ['pessoal'], timeZone: 'America/Sao_Paulo', dailyAt: '07:00' };
@@ -100,6 +104,10 @@ test('help is side-effect free; invalid configs cannot open a database', async (
       writeFileSync(config, JSON.stringify({ ...base, slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-1', persona } }));
       assert.deepEqual(readConfig(config).slack?.persona, persona);
     }
+    writeFileSync(config, JSON.stringify({ ...base, slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-1', channels: { dentai: 'C0DENTAI', shared: { id: 'C0SHARED', requireMention: true }, open: { id: 'C0OPEN', requireMention: false } } } }));
+    const parsedSlack = readConfig(config).slack;
+    assert.deepEqual(slackChannelIds(parsedSlack?.channels), { dentai: 'C0DENTAI', shared: 'C0SHARED', open: 'C0OPEN' });
+    assert.deepEqual([...slackMentionChannels(parsedSlack?.channels)], ['C0SHARED']);
 
     writeFileSync(config, JSON.stringify({ ...base, webOrigins: ['https://desk.tail0000.ts.net'], voice: { piVoicePath: '/local/voice', settingsPath: '/local/settings' }, learning: true }));
     assert.equal(readConfig(config).profileId, profileId, 'a server.json from before the panel left still starts the service');
@@ -114,7 +122,7 @@ test('help is side-effect free; invalid configs cannot open a database', async (
 test('configuration guards reject disposable mutations', { timeout: 180000 }, async () => {
   const root = privateTemp('entry-mutations-');
   const assistant = fileURLToPath(new URL('../', import.meta.url));
-  const sourcePath = join(root, 'src', 'main.ts');
+  const sourcePath = join(root, 'assistant', 'src', 'main.ts');
   const config = join(root, 'config.json'), databasePath = join(root, 'never.db');
   const { invalid } = configExamples({ version: 1, profileId, databasePath, endpoint: 'http://127.0.0.1:54321', token: secret });
   const variants: [string, string][] = [
@@ -124,7 +132,7 @@ test('configuration guards reject disposable mutations', { timeout: 180000 }, as
     ['notifications: validNotifications', 'notifications: () => true'],
     ['google: validGoogle', 'google: () => true'],
     ["!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(g.dailyAt)", 'false'],
-    ["typeof (value as Record<string, unknown>).local === 'boolean'", 'true'],
+    ["typeof value.local === 'boolean'", 'true'],
     ["/^xapp-[\\x21-\\x7e]+$/.test(s.appToken) &&", ''],
     ['v.version !== 1', 'false'],
     ['!v.profileId.trim()', 'false'],
@@ -134,8 +142,9 @@ test('configuration guards reject disposable mutations', { timeout: 180000 }, as
     ['port > 65535', 'false'],
   ];
   try {
-    cpSync(join(assistant, 'src'), join(root, 'src'), { recursive: true });
-    cpSync(join(assistant, 'package.json'), join(root, 'package.json'));
+    cpSync(join(assistant, '..', 'src', 'record.ts'), join(root, 'src', 'record.ts'));
+    cpSync(join(assistant, 'src'), join(root, 'assistant', 'src'), { recursive: true });
+    cpSync(join(assistant, 'package.json'), join(root, 'assistant', 'package.json'));
     const source = readFileSync(sourcePath, 'utf8');
     for (const [index, [before, after]] of variants.entries()) {
       assert.equal(source.split(before).length, 2, before);

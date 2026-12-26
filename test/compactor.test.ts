@@ -48,7 +48,8 @@ async function setup() {
 
   const run = (source: string, context = view, signal = new AbortController().signal) => compress({ context, source: `${'x'.repeat(600)}\n${source}`, part: { l: 0, i: 0 } }, signal);
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-  return { calls, payloads, run, settle, view };
+  const asked = async (count: number) => { while (calls.length < count) await settle(); };
+  return { calls, payloads, run, settle, asked, view };
 }
 
 test('parallel calls on a cold view wait until one call has a response started, and a warm view skips the wait', async () => {
@@ -107,23 +108,23 @@ test('a waiting call that is cancelled stops at once without ever calling the mo
 });
 
 test('a dropped connection is asked again quietly instead of failing the summary', { timeout: 5000 }, async () => {
-  const { calls, run, settle } = await setup();
+  const { calls, run, asked } = await setup();
   const reply = run('a');
-  await settle();
+  await asked(1);
   calls[0].fail('terminated');
-  await settle();
+  await asked(2);
   calls[1].answer(); calls[1].finish();
   assert.equal(await reply, 'summary of a');
 });
 
 test('an error that is not transient surfaces at once, and a transient one after two retries', { timeout: 5000 }, async () => {
-  const { calls, run, settle } = await setup();
+  const { calls, run, asked } = await setup();
   const invalid = run('a').catch((error: Error) => error.message);
-  await settle();
+  await asked(1);
   calls[0].fail('invalid request');
   assert.equal(await invalid, 'invalid request');
   const dropped = run('b').catch((error: Error) => error.message);
-  for (let i = 1; i <= 3; i++) { await settle(); calls[i].fail('terminated'); }
+  for (let i = 1; i <= 3; i++) { await asked(i + 1); calls[i].fail('terminated'); }
   assert.match(await dropped, /stream interrupted before a usable summary/);
   assert.equal(calls.length, 4);
 });

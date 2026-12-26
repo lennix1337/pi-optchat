@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openCommitments, readCommitments, type Commitment } from './commitments.ts';
 import { CI_NOT_RUN, PRS, type PrSeen } from './slack-reports.ts';
+import { record } from './record.ts';
 
 /**
  * The work the App Home counts: the operator's open PRs (the PR watch), the commitments this chat keeps and what runs in the
@@ -93,8 +94,8 @@ export function readWatch(dir: string): Record<string, PrSeen> {
   let value: Record<string, PrSeen> = {}, valid = false;
   try {
     const raw = readFileSync(file, 'utf8'); watchReadBytes += Buffer.byteLength(raw);
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { value = parsed; valid = true; }
+    const parsed: unknown = JSON.parse(raw);
+    if (record(parsed)) { value = parsed as Record<string, PrSeen>; valid = true; }
   } catch { valid = false; }
   if (watchCache.size >= 16) watchCache.delete(watchCache.keys().next().value!);
   watchCache.set(file, { stamp, value, valid });
