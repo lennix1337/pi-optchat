@@ -10,6 +10,7 @@ import { boundedText, oneOf, optionalFields, positive, text, version } from '../
 import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, parseSlackTimestamp, PLAN_MAX, RESPONSE_URL_HOST, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
+import { isSlackChannelId, isSlackDmId, isSlackTs } from '../channels/slack-ids.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
@@ -62,7 +63,7 @@ export type JournalApi = {
   latestReview(): unknown;
   digest(day?: string): unknown;
 };
-const threadTs = (value: unknown) => value === null || typeof value === 'string' && /^\d{1,12}\.\d{1,8}$/.test(value);
+const threadTs = (value: unknown) => value === null || isSlackTs(value);
 
 const sendChoices = (v: unknown) => Array.isArray(v) && v.length >= CHOICE_MIN && v.length <= CHOICE_MAX && v.every(c => boundedText(CHOICE_LABEL_MAX)(c)) && new Set(v).size === v.length;
 
@@ -202,8 +203,8 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 }
 
 const MISSING_PIN_SCOPE_MESSAGE = 'Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions.';
-const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
-const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
+const channelId = isSlackChannelId;
+const messageTs = isSlackTs;
 const historyLimit = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 200;
 const slackBound = (v: unknown) => typeof v === 'string' && parseSlackTimestamp(v) !== undefined;
 const channelTypes = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 80 && v.split(',').every(t => ['public_channel', 'private_channel', 'im', 'mpim'].includes(t));
@@ -220,7 +221,7 @@ const BOT_OWNED_CHANNEL_ROUTES = new Set([
 ]);
 
 const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolean> | ((body: unknown) => Record<string, (v: unknown) => boolean>);   write?: string; run: (poster: SlackPoster, body: Record<string, any>, slack: SlackBridge, bot?: string) => Promise<unknown> }> = {
-  '/v1/slack/plan': { shape: { channel: (v: unknown) => typeof v === 'string' && /^D[A-Z0-9]{2,20}$/.test(v), ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
+  '/v1/slack/plan': { shape: { channel: isSlackDmId, ts: messageTs, text: boundedText(PLAN_MAX) }, write: 'plan', run: (p, b) => p.updatePlan(b.channel, b.ts, b.text) },
   '/v1/slack/delete': { shape: { channel: channelId, ts: messageTs }, write: 'delete', run: (p, b) => p.deleteMessage(b.channel, b.ts) },
   '/v1/slack/react': { shape: { channel: channelId, ts: messageTs, name: (v: unknown) => typeof v === 'string' && /^[a-z0-9_+-]{1,40}$/.test(v), remove: (v: unknown) => typeof v === 'boolean' }, write: 'react', run: (p, b) => p.react(b.channel, b.ts, b.name, b.remove) },
   '/v1/slack/reactions': { shape: { channel: channelId, ts: messageTs }, run: (p, b) => p.getReactions(b.channel, b.ts) },
