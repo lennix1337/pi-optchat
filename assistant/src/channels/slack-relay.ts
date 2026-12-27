@@ -299,6 +299,12 @@ export class SlackRelay {
     return this.poster.openModal(triggerId, view);
   }
 
+  /** Sends a direct DM notice to the operator when an interactive modal action cannot open. */
+  notifyOperator(text: string): Promise<void> {
+    if (!this.poster) return Promise.reject(new OutboxRefused('poster_unavailable'));
+    return this.poster.send(text).then(() => undefined);
+  }
+
   private keep(channel: string, id: string): void { this.db.prepare('INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)').run(channel, id, this.now()); }
 
   /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */

@@ -21,6 +21,7 @@ import {
   decodeModalMetadata,
   encodeModalMetadata,
 } from '../src/channels/slack-modals.ts';
+import { extractPlan, planBlocks } from '../src/channels/plan-card.ts';
 import { HOME_CHANNEL, SlackPoster, SlackRelay } from '../src/channels/slack-relay.ts';
 import { SlackSocket, type SocketLike } from '../src/channels/slack-socket.ts';
 import { createGateway } from '../src/policy/gateway.ts';
@@ -107,7 +108,7 @@ function modalFixture(t: TestContext) {
     },
   });
   const channelOptions: SlackOptions & { drafts: SlackDraftReviews } = {
-    store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, drafts, now,
+    store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay, drafts, now, log: s => logs.push(s),
   };
   const channel = new SlackChannel(channelOptions);
   t.after(() => { drafts.close(); gateway.close(); relay.close(); f.close(); });
@@ -225,7 +226,7 @@ test('draft Discard opens reason modal, view_closed keeps draft pending, and sub
   assert.deepEqual(m.dispatched, []);
 });
 
-test('expired draft modal submissions return stale and never mutate state', async t => {
+test('expired draft modal submissions return stale with inline error ack via SlackSocket.onMessage and never mutate state', async t => {
   const m = modalFixture(t);
   const id = await m.stage('Will expire');
   assert.equal(m.tapDraft('Editar').outcome, 'responded');
@@ -235,23 +236,56 @@ test('expired draft modal submissions return stale and never mutate state', asyn
   await flush();
   const discardView = m.openedViews()[1]!.body.view as { callback_id: string; private_metadata: string };
 
+  const sockets: FakeSocket[] = [];
+  const socket = new SlackSocket({
+    appToken: 'xapp-1-modal-exp',
+    accept: (payload, type) => m.channel.accept(payload, type),
+    fetch: (async () => new Response(JSON.stringify({ ok: true, url: 'wss://wss.example/exp' }))) as typeof fetch,
+    connect: () => { const s = new FakeSocket(); sockets.push(s); return s; },
+    delayMs: 5, maxDelayMs: 20,
+  });
+  t.after(() => socket.stop());
+  socket.start();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const ws = sockets[0]!;
+
   m.advance(60_000);
-  const editSubmit = m.channel.accept({
+  const editPayload = {
     type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
     view: {
       id: 'V0EXP1', callback_id: editView.callback_id, private_metadata: editView.private_metadata,
       state: { values: { [DRAFT_BODY_BLOCK]: { [DRAFT_BODY_ACTION]: { value: 'Too late edit.' } } } },
     },
-  });
-  assert.equal(editSubmit.outcome, 'stale');
-  const discardSubmit = m.channel.accept({
+  };
+  const discardPayload = {
     type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
     view: {
       id: 'V0EXP2', callback_id: discardView.callback_id, private_metadata: discardView.private_metadata,
       state: { values: { [DISCARD_REASON_BLOCK]: { [DISCARD_REASON_ACTION]: { value: 'Too late discard.' } } } },
     },
-  });
+  };
+
+  const editSubmit = m.channel.accept(editPayload);
+  assert.equal(editSubmit.outcome, 'stale');
+  assert.equal(editSubmit.ack?.response_action, 'errors');
+  assert.match(String((editSubmit.ack?.errors as Record<string, string>)[DRAFT_BODY_BLOCK]), /expirou|tratado/i);
+
+  const discardSubmit = m.channel.accept(discardPayload);
   assert.equal(discardSubmit.outcome, 'stale');
+  assert.equal(discardSubmit.ack?.response_action, 'errors');
+  assert.match(String((discardSubmit.ack?.errors as Record<string, string>)[DISCARD_REASON_BLOCK]), /expirou|tratado/i);
+
+  ws.deliver({ envelope_id: 'env-exp-edit', type: 'interactive', payload: editPayload });
+  ws.deliver({ envelope_id: 'env-exp-discard', type: 'interactive', payload: discardPayload });
+  const acks = ws.sent.map(raw => JSON.parse(raw));
+  assert.equal(acks.length, 2);
+  assert.equal(acks[0].envelope_id, 'env-exp-edit');
+  assert.equal(acks[0].payload.response_action, 'errors');
+  assert.ok(typeof acks[0].payload.errors[DRAFT_BODY_BLOCK] === 'string');
+  assert.equal(acks[1].envelope_id, 'env-exp-discard');
+  assert.equal(acks[1].payload.response_action, 'errors');
+  assert.ok(typeof acks[1].payload.errors[DISCARD_REASON_BLOCK] === 'string');
+
   assert.equal(m.prepared.length, 1);
   assert.equal(m.drafts.feedback(id), undefined);
 });
@@ -353,4 +387,185 @@ test('view_submission and view_closed enforce workspace, app, operator authoriza
   assert.equal(decodeModalMetadata('x'.repeat(3001)), undefined);
   assert.equal(decodeModalMetadata('not-json'), undefined);
   assert.deepEqual(m.relay.after(0, 10), []);
+});
+
+test('missing handlers and duplicate plan/home modal submissions return modalValidationAck targeted at the input block', async t => {
+  const m = modalFixture(t);
+  const bareChannel = new SlackChannel({
+    store: m.f.store, ledger: m.f.ledger, profileId: PROFILE, team: TEAM, appId: APP, now: () => 1_793_000_000_000,
+  });
+
+  const draftMeta = encodeModalMetadata({ channel: DM, ts: '1793000000.000100', id: 'draft-1' });
+  const planMeta = encodeModalMetadata({ channel: DM, ts: '1793000000.000200', id: '0123abcd', title: 'Migrar' });
+  const homeMeta = encodeModalMetadata({ channel: HOME_CHANNEL, ts: '1793000001.000100', id: HOME_INSTRUCTION });
+
+  const missingCases = [
+    {
+      block: DRAFT_BODY_BLOCK,
+      view: { id: 'V0MISS1', callback_id: DRAFT_EDIT_MODAL, private_metadata: draftMeta, state: { values: { [DRAFT_BODY_BLOCK]: { [DRAFT_BODY_ACTION]: { value: 'Corpo' } } } } },
+    },
+    {
+      block: DISCARD_REASON_BLOCK,
+      view: { id: 'V0MISS2', callback_id: DRAFT_DISCARD_MODAL, private_metadata: draftMeta, state: { values: { [DISCARD_REASON_BLOCK]: { [DISCARD_REASON_ACTION]: { value: 'Motivo' } } } } },
+    },
+    {
+      block: PLAN_CHANGES_BLOCK,
+      view: { id: 'V0MISS3', callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Ajuste' } } } } },
+    },
+    {
+      block: HOME_INSTRUCTION_BLOCK,
+      view: { id: 'V0MISS4', callback_id: HOME_INSTRUCTION_MODAL, private_metadata: homeMeta, state: { values: { [HOME_INSTRUCTION_BLOCK]: { [HOME_INSTRUCTION_ACTION]: { value: 'Instrução' } } } } },
+    },
+  ];
+  for (const c of missingCases) {
+    const res = bareChannel.accept({ type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER }, view: c.view });
+    assert.equal(res.outcome, 'ignored');
+    assert.equal(res.ack?.response_action, 'errors');
+    assert.ok(typeof (res.ack?.errors as Record<string, string>)[c.block] === 'string');
+  }
+
+  const planPayload = {
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { id: 'V0DUPPLAN', callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Ajuste repetido' } } } } },
+  };
+  assert.equal(m.channel.accept(planPayload).outcome, 'relayed');
+  const dupPlan = m.channel.accept(planPayload);
+  assert.equal(dupPlan.outcome, 'duplicate');
+  assert.equal(dupPlan.ack?.response_action, 'errors');
+  assert.ok(typeof (dupPlan.ack?.errors as Record<string, string>)[PLAN_CHANGES_BLOCK] === 'string');
+
+  const homePayload = {
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { id: 'V0DUPHOME', callback_id: HOME_INSTRUCTION_MODAL, private_metadata: homeMeta, state: { values: { [HOME_INSTRUCTION_BLOCK]: { [HOME_INSTRUCTION_ACTION]: { value: 'Instrução repetida' } } } } },
+  };
+  assert.equal(m.channel.accept(homePayload).outcome, 'relayed');
+  const dupHome = m.channel.accept(homePayload);
+  assert.equal(dupHome.outcome, 'duplicate');
+  assert.equal(dupHome.ack?.response_action, 'errors');
+  assert.ok(typeof (dupHome.ack?.errors as Record<string, string>)[HOME_INSTRUCTION_BLOCK] === 'string');
+});
+
+test('plan_adjust enqueues repeat submissions for the same plan card when viewId differs (or timestamp advances without viewId)', async t => {
+  const m = modalFixture(t);
+  const planMeta = encodeModalMetadata({ channel: DM, ts: '1793000000.000200', id: '0123abcd', title: 'Migrar' });
+
+  const first = m.channel.accept({
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { id: 'V0PLAN1', callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Primeiro ajuste.' } } } } },
+  });
+  const second = m.channel.accept({
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { id: 'V0PLAN2', callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Segundo ajuste.' } } } } },
+  });
+  const noViewIdFirst = m.channel.accept({
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Sem viewId 1.' } } } } },
+  });
+  m.advance(1000);
+  const noViewIdSecond = m.channel.accept({
+    type: 'view_submission', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    view: { callback_id: PLAN_ADJUST_MODAL, private_metadata: planMeta, state: { values: { [PLAN_CHANGES_BLOCK]: { [PLAN_CHANGES_ACTION]: { value: 'Sem viewId 2.' } } } } },
+  });
+
+  assert.equal(first.outcome, 'relayed');
+  assert.equal(second.outcome, 'relayed');
+  assert.equal(noViewIdFirst.outcome, 'relayed');
+  assert.equal(noViewIdSecond.outcome, 'relayed');
+
+  const queued = m.relay.after(0, 10);
+  assert.equal(queued.length, 4);
+  assert.match(queued[0]!.text, /Primeiro ajuste\./);
+  assert.match(queued[1]!.text, /Segundo ajuste\./);
+  assert.match(queued[2]!.text, /Sem viewId 1\./);
+  assert.match(queued[3]!.text, /Sem viewId 2\./);
+});
+
+test('planClick adjust falls back to thread reply and settles plan card when trigger_id or poster is missing', async t => {
+  const m = modalFixture(t);
+  const plan = extractPlan('<proposed_plan>\n# Migrar\n- [ ] Passo 1\n</proposed_plan>')!;
+  const blocks = planBlocks(plan, { actions: true }) as { type: string; elements?: { action_id?: string; value?: string }[] }[];
+  const adjustValue = blocks.at(-1)!.elements![1]!.value!;
+  const postTs = '1793000000.000200';
+
+  const missingTrigger = m.channel.accept({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    channel: { id: DM }, container: { type: 'message', message_ts: postTs, channel_id: DM },
+    message: { ts: postTs, text: 'Plano proposto: Migrar', blocks },
+    actions: [{ action_id: 'optchat_plan_adjust', value: adjustValue, action_ts: '1793000001.000300' }],
+  });
+  assert.equal(missingTrigger.outcome, 'relayed');
+  assert.equal(m.openedViews().length, 0);
+  assert.ok(m.logs.some(l => l.includes('missing_trigger_id')));
+  const msgs = m.relay.after(0, 10);
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0]!.thread, postTs);
+  assert.match(msgs[0]!.text, /pergunte o que eu quero mudar antes de implementar/i);
+  await m.relay.idle();
+  const update = m.calls.find(c => c.url.endsWith('chat.update'));
+  assert.ok(update, 'plan card blocks settled on missing trigger fallback');
+  assert.equal((update.body.blocks as { type: string }[]).some(b => b.type === 'actions'), false);
+
+  const noPosterRelay = new SlackRelay({ databasePath: join(m.f.dir, 'relay-noposter.sqlite'), profileId: PROFILE, now: () => 1_793_000_000_000 });
+  t.after(() => noPosterRelay.close());
+  const noPosterLogs: string[] = [];
+  const noPosterChannel = new SlackChannel({
+    store: m.f.store, ledger: m.f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: noPosterRelay, log: s => noPosterLogs.push(s),
+  });
+  const missingPoster = noPosterChannel.accept({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    trigger_id: 'trig-plan-noposter',
+    channel: { id: DM }, container: { type: 'message', message_ts: postTs, channel_id: DM },
+    message: { ts: postTs, text: 'Plano proposto: Migrar', blocks },
+    actions: [{ action_id: 'optchat_plan_adjust', value: adjustValue, action_ts: '1793000001.000400' }],
+  });
+  assert.equal(missingPoster.outcome, 'relayed');
+  assert.ok(noPosterLogs.some(l => l.includes('poster_unavailable')));
+  const noPosterMsgs = noPosterRelay.after(0, 10);
+  assert.equal(noPosterMsgs.length, 1);
+  assert.equal(noPosterMsgs[0]!.thread, postTs);
+  assert.match(noPosterMsgs[0]!.text, /pergunte o que eu quero mudar antes de implementar/i);
+});
+
+test('homeInstructionClick logs failure and sends DM fallback notice when views.open fails or trigger_id is missing', async t => {
+  const m = modalFixture(t);
+  m.failOpenModal();
+  const openFail = m.channel.accept({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    trigger_id: 'trig-home-expired',
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: HOME_INSTRUCTION, value: HOME_INSTRUCTION, action_ts: '1793000001.000100' }],
+  });
+  assert.equal(openFail.outcome, 'responded');
+  await flush();
+  await flush();
+  assert.equal(m.openedViews().length, 1);
+  assert.ok(m.logs.some(l => l.includes('Home instruction modal could not be opened')));
+  const dmNotices = m.calls.filter(c => c.url.endsWith('chat.postMessage'));
+  assert.equal(dmNotices.length, 1);
+  assert.match(String(dmNotices[0]!.body.text), /Não foi possível abrir o modal.*DM/i);
+
+  const missingTrigger = m.channel.accept({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: HOME_INSTRUCTION, value: HOME_INSTRUCTION, action_ts: '1793000001.000200' }],
+  });
+  assert.equal(missingTrigger.outcome, 'responded');
+  await flush();
+  assert.ok(m.logs.some(l => l.includes('missing_trigger_id')));
+  assert.equal(m.calls.filter(c => c.url.endsWith('chat.postMessage')).length, 2);
+
+  const noPosterRelay = new SlackRelay({ databasePath: join(m.f.dir, 'relay-home-noposter.sqlite'), profileId: PROFILE, now: () => 1_793_000_000_000 });
+  t.after(() => noPosterRelay.close());
+  const noPosterLogs: string[] = [];
+  const noPosterChannel = new SlackChannel({
+    store: m.f.store, ledger: m.f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: noPosterRelay, log: s => noPosterLogs.push(s),
+  });
+  const missingPoster = noPosterChannel.accept({
+    type: 'block_actions', team: { id: TEAM }, api_app_id: APP, user: { id: OWNER },
+    trigger_id: 'trig-home-noposter',
+    container: { type: 'view', view_id: 'V0HOME' }, view: { type: 'home' },
+    actions: [{ action_id: HOME_INSTRUCTION, value: HOME_INSTRUCTION, action_ts: '1793000001.000300' }],
+  });
+  assert.equal(missingPoster.outcome, 'ignored');
+  assert.ok(noPosterLogs.some(l => l.includes('poster_unavailable')));
 });
