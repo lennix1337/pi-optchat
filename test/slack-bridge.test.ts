@@ -2937,3 +2937,104 @@ test('slack_download is deferred read-only, saves attachments without base64, su
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('multi-page thread hydration uses 1 tail loopback request with identical prompt text, falls back on HTTP 400/404, and preserves readHistory paging', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-thread-tail-'));
+  const rootTs = '1793000000.000100';
+  const currentTs = '1793000000.000600';
+  const root = { ts: rootTs, user: 'U0ALICE', author: 'Alice Silva', text: 'Plano do release v2', files: [] };
+  const page1 = [
+    root,
+    ...Array.from({ length: 199 }, (_, i) => ({
+      ts: `1793000000.${String(101 + i).padStart(6, '0')}`,
+      user: 'U0P1',
+      author: 'OldOne',
+      text: `p1-${i + 1}`,
+      files: [],
+    })),
+  ];
+  const page2 = [
+    root,
+    ...Array.from({ length: 200 }, (_, i) => ({
+      ts: `1793000000.${String(300 + i).padStart(6, '0')}`,
+      user: 'U0P2',
+      author: 'MidTwo',
+      text: `p2-${i + 1}`,
+      files: [],
+    })),
+  ];
+  const page3 = [
+    root,
+    ...Array.from({ length: 15 }, (_, i) => ({
+      ts: `1793000000.${String(500 + i).padStart(6, '0')}`,
+      user: 'U0TAIL',
+      author: 'Carol',
+      text: `tail-${i + 1}`,
+      files: [],
+    })),
+    { ts: currentTs, user: 'U0OWNER', author: 'Lucas', text: 'podemos publicar?', files: [] },
+  ];
+  const allReplies = [...page1.slice(1), ...page2.slice(1), ...page3.slice(1)];
+
+  const runWithMode = async (mode: 'tail' | 'legacy-400' | 'legacy-404') => {
+    const sent: string[] = [];
+    const threadRequests: Record<string, unknown>[] = [];
+    const fetchRequests: Record<string, unknown>[] = [];
+    let inbox = [
+      { seq: 1, ts: currentTs, thread: rootTs, channel: 'C0PROJ', channelName: 'proj', text: 'podemos publicar?' },
+    ];
+    const subDir = mkdtempSync(join(dir, `${mode}-`));
+    const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir: subDir, name: 'p' }), {
+      request: async (_o, path, body: any) => {
+        if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+        if (path === '/v1/slack/thread') {
+          threadRequests.push(body);
+          if (mode === 'legacy-404') throw new HttpError(404, 'Not found');
+          if (mode === 'legacy-400' && body.tail) throw new HttpError(400, 'Bad request');
+          if (body.tail === true) {
+            const kept = allReplies.filter(m => m.ts !== body.excludeTs).slice(-(body.limit ?? 20));
+            return { messages: [root, ...kept], hasMore: false };
+          }
+          if (!body.after) return { messages: page1, hasMore: true };
+          if (body.after === page1.at(-1)!.ts) return { messages: page2, hasMore: true };
+          return { messages: page3, hasMore: false };
+        }
+        if (path === '/v1/slack/fetch') {
+          fetchRequests.push(body);
+          return root;
+        }
+        return { ok: true };
+      },
+    });
+    await bridge.poll();
+    return { prompt: sent[0]!, threadRequests, fetchRequests, bridge };
+  };
+
+  try {
+    const tailRun = await runWithMode('tail');
+    const legacy400Run = await runWithMode('legacy-400');
+    const legacy404Run = await runWithMode('legacy-404');
+
+    assert.equal(tailRun.threadRequests.length, 1, 'tail mode issues exactly 1 /v1/slack/thread loopback request');
+    assert.deepEqual(tailRun.threadRequests[0], {
+      channel: 'C0PROJ',
+      thread: rootTs,
+      limit: 20,
+      tail: true,
+      excludeTs: currentTs,
+    });
+    assert.equal(legacy400Run.threadRequests.length, 4, 'legacy 400 fallback retries without tail and pages all 3 pages');
+    assert.equal(tailRun.prompt, legacy400Run.prompt, 'tail hydration produces identical prompt text as legacy multi-page hydration');
+    assert.match(tailRun.prompt, /Mensagens recentes da thread \(20\):/);
+    assert.match(tailRun.prompt, /- MidTwo: p2-196/);
+    assert.match(tailRun.prompt, /- Carol: tail-15/);
+    assert.doesNotMatch(tailRun.prompt, /podemos publicar\?\n- Lucas:/);
+
+    assert.equal(legacy404Run.fetchRequests.length, 1, 'HTTP 404 on /v1/slack/thread falls back to /v1/slack/fetch');
+    assert.match(legacy404Run.prompt, /Plano do release v2/);
+
+    const readRes = await tailRun.bridge.readHistory({ channel: 'C0PROJ', thread_ts: rootTs, limit: 50 });
+    assert.equal(readRes.hasMore, true, 'readHistory keeps forward pagination and hasMore unchanged');
+    assert.equal(readRes.messages.length, page1.length);
+    assert.deepEqual(tailRun.threadRequests[1], { channel: 'C0PROJ', thread: rootTs, limit: 50 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -46,8 +46,11 @@ import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-
 import {
   RemoteLoginManager,
   accountLabel,
+  activateLoggedInProvider,
   authFailureFromMessages,
+  formatLoginReply,
   type AuthStorageLike,
+  type LoginChannel,
   type LoginCompletionEvent,
   type ResumePrompt,
 } from './remote-login.ts';
@@ -665,9 +668,7 @@ export class SlackBridge {
             atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
             const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
               ? await this.activateLoggedInProvider(loginStep.provider) : undefined;
-            const replyText = activeModel
-              ? `${loginStep.text.replace(/ Conta pronta para uso\.$/, '')} Cérebro ativo em *${activeModel}*.`
-              : loginStep.text;
+            const replyText = formatLoginReply(loginStep.text, activeModel);
             await this.send(replyText, null, null, {
               ...(loginStep.choices ? { choices: loginStep.choices } : {}),
               ...(loginStep.commands ? { commands: loginStep.commands } : {}),
@@ -777,18 +778,34 @@ export class SlackBridge {
       let usedThread = false;
       try {
         type Page = { messages?: unknown; hasMore?: unknown } | undefined;
-        let res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as Page;
+        let res: Page;
+        let usedTail = false;
+        try {
+          res = await this.options.request(owner, '/v1/slack/thread', {
+            channel,
+            thread,
+            limit: THREAD_HISTORY_LIMIT,
+            tail: true,
+            ...(currentTs ? { excludeTs: currentTs } : {}),
+          }) as Page;
+          usedTail = true;
+        } catch (error) {
+          if (!refused(error)) throw error;
+          res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as Page;
+        }
         if (res && Array.isArray(res.messages)) {
           usedThread = true;
           let items = res.messages as SlackHistoryItem[];
-          // external: Slack pages a thread oldest first: the recent replies of a long one are on its last page.
-          for (let page = 1; page < THREAD_PAGES_MAX && res?.hasMore === true; page++) {
-            const after = items.at(-1)?.ts;
-            if (typeof after !== 'string') break;
-            res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, after, limit: READ_HISTORY_MAX }) as Page;
-            const more = (Array.isArray(res?.messages) ? res.messages as SlackHistoryItem[] : []).filter(item => item.ts !== thread);
-            if (!more.length) break;
-            items = [...items, ...more];
+          if (!usedTail) {
+            // external: Slack pages a thread oldest first: the recent replies of a long one are on its last page.
+            for (let page = 1; page < THREAD_PAGES_MAX && res?.hasMore === true; page++) {
+              const after = items.at(-1)?.ts;
+              if (typeof after !== 'string') break;
+              res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, after, limit: READ_HISTORY_MAX }) as Page;
+              const more = (Array.isArray(res?.messages) ? res.messages as SlackHistoryItem[] : []).filter(item => item.ts !== thread);
+              if (!more.length) break;
+              items = [...items, ...more];
+            }
           }
           root = items.find(item => item.ts === thread) ?? items[0];
           if (!root) throw new Error('message_not_found');
@@ -938,12 +955,12 @@ export class SlackBridge {
   }
 
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
-  commandState(): CommandState {
+  commandState(channel: LoginChannel = 'slack'): CommandState {
     const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin } = this.options;
     const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity(), failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
       ...(sales ? { sales } : {}),
-      ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg) } : {}),
+      ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg, channel) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
       if (!owner) return 'Perfil indisponível.';
@@ -959,14 +976,14 @@ export class SlackBridge {
       (at, lead) => { const m = Math.max(0, Math.round((now - at) / 60_000)); return `${lead} ${m < 1 ? 'agora há pouco' : m < 120 ? `há ${m} min` : `há ${Math.round(m / 60)} h`}`; });
   }
 
-  private async runLoginCommand(arg: string): Promise<{ text: string; commands?: readonly string[]; dmOnly?: boolean }> {
+  private async runLoginCommand(arg: string, channel: LoginChannel = 'slack'): Promise<{ text: string; commands?: readonly string[]; dmOnly?: boolean }> {
     const login = this.options.remoteLogin!;
     const failover = this.options.failover() as { invalidatedByProvider?: Record<string, unknown> } | undefined;
     const invalidated = failover?.invalidatedByProvider && typeof failover.invalidatedByProvider === 'object'
       ? Object.keys(failover.invalidatedByProvider) : [];
     const resolved = login.resolveAccount(arg, this.options.models().map(m => m.provider), invalidated);
     if ('provider' in resolved) {
-      const started = await login.start(resolved.provider, { reason: 'manual' });
+      const started = await login.start(resolved.provider, { reason: 'manual', channel });
       return { ...started, ...(started.provider ? { dmOnly: true } : {}) };
     }
     const commands = resolved.candidates.length >= 2 && resolved.candidates.length <= 5
@@ -985,27 +1002,14 @@ export class SlackBridge {
     this.pi.sendUserMessage(prompt.text, { deliverAs: 'steer' });
   }
 
-  private async activateLoggedInProvider(provider: string): Promise<string | undefined> {
-    const current = this.options.model();
-    if (current?.split('/')[0] === provider) return current;
-    const pool = this.options.models().filter(m => m.provider === provider);
-    if (!pool.length) return this.options.model();
-    const currentId = current?.includes('/') ? current.slice(current.indexOf('/') + 1) : undefined;
-    const target =
-      (currentId ? pool.find(m => m.id === currentId) : undefined)
-      ?? pool.find(m => /opus/i.test(m.id))
-      ?? pool.find(m => /sonnet|gpt-6\.2-sol|gpt-6\.1-sol/i.test(m.id))
-      ?? pool[0]!;
-    const ok = await this.options.select(target).catch(() => false);
-    return ok ? `${target.provider}/${target.id}` : this.options.model();
+  private activateLoggedInProvider(provider: string): Promise<string | undefined> {
+    return activateLoggedInProvider(provider, this.options);
   }
 
   async handleBackgroundLogin(event: LoginCompletionEvent): Promise<void> {
     if (!this.owner()) return;
     const activeModel = event.ok ? await this.activateLoggedInProvider(event.provider) : undefined;
-    const text = activeModel
-      ? `${event.text.replace(/ Conta pronta para uso\.$/, '')} Cérebro ativo em *${activeModel}*.`
-      : event.text;
+    const text = formatLoginReply(event.text, activeModel);
     await this.send(text).catch(error => {
       this.options.warn(`Slack login completion not sent: ${error instanceof Error ? error.message : String(error)}`);
     });
