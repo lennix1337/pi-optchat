@@ -621,7 +621,10 @@ function parts(text: string): string[] {
 
 const USER_CACHE_TTL_MS = 15 * 60_000;
 const USER_CACHE_MAX = 500;
+const VISIBILITY_CACHE_TTL_MS = 60_000;
+const VISIBILITY_CACHE_MAX = 500;
 const SLACK_READ_MAX = 200;
+const THREAD_PAGES_MAX = 10;
 const ALLOWED_CHANNEL_TYPES = new Set(['public_channel', 'private_channel', 'im', 'mpim']);
 
 function profileDisplayName(profile: unknown): string | undefined {
@@ -644,6 +647,7 @@ export class SlackPoster {
   private lastSeen = 0;
   private silence: NodeJS.Timeout | undefined;
   private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
+  private readonly visibilityCache = new Map<string, { visible: boolean; expiresAt: number }>();
   constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; now?: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
@@ -1018,23 +1022,68 @@ export class SlackPoster {
 
   /** The bot token reads every conversation the bot is in, DMs of other people included: history is read only where the operator can see it too. */
   private async operatorSees(channel: string): Promise<boolean> {
+    const now = this.options.now();
+    const cached = this.visibilityCache.get(channel);
+    if (cached && cached.expiresAt > now) return cached.visible;
+    if (cached) this.visibilityCache.delete(channel);
+    let visible = false;
     const info = (await this.call(`${API}conversations.info`, { channel }, true)).channel as { is_im?: unknown; is_channel?: unknown; is_private?: unknown; user?: unknown } | undefined;
-    if (info?.is_im === true) return info.user === this.options.operator;
-    if (info?.is_channel === true && info.is_private === false) return true;
-    for (let cursor = '', page = 0; page < 10; page++) {
-      const body = await this.call(`${API}conversations.members`, { channel, limit: 1000, ...(cursor ? { cursor } : {}) }, true) as { members?: unknown; response_metadata?: { next_cursor?: unknown } };
-      if (Array.isArray(body.members) && body.members.includes(this.options.operator)) return true;
-      const next = body.response_metadata?.next_cursor;
-      if (typeof next !== 'string' || !next) break;
-      cursor = next;
+    if (info?.is_im === true) visible = info.user === this.options.operator;
+    else if (info?.is_channel === true && info.is_private === false) visible = true;
+    else {
+      for (let cursor = '', page = 0; page < 10; page++) {
+        const body = await this.call(`${API}conversations.members`, { channel, limit: 1000, ...(cursor ? { cursor } : {}) }, true) as { members?: unknown; response_metadata?: { next_cursor?: unknown } };
+        if (Array.isArray(body.members) && body.members.includes(this.options.operator)) { visible = true; break; }
+        const next = body.response_metadata?.next_cursor;
+        if (typeof next !== 'string' || !next) break;
+        cursor = next;
+      }
     }
-    return false;
+    if (this.visibilityCache.size >= VISIBILITY_CACHE_MAX) {
+      const oldest = this.visibilityCache.keys().next().value;
+      if (oldest !== undefined) this.visibilityCache.delete(oldest);
+    }
+    this.visibilityCache.set(channel, { visible, expiresAt: now + VISIBILITY_CACHE_TTL_MS });
+    return visible;
   }
 
   /** Reads replies in a Slack thread in chronological order with resolved author names. */
-  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
+  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string; tail?: boolean; excludeTs?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
     if (!/^\d{1,12}\.\d{1,8}$/.test(threadTs)) throw new Error('invalid_thread_ts');
+    if (options.tail === true) {
+      if (options.before !== undefined || options.after !== undefined) throw new Error('invalid_tail_options');
+      if (options.excludeTs !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(options.excludeTs)) throw new Error('invalid_exclude_ts');
+      const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(options.limit ?? 20)));
+      if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
+      const isValidMessage = (m: Record<string, unknown>): m is Record<string, unknown> & { ts: string } => typeof m.ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
+      let body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, limit: SLACK_READ_MAX }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+      const firstPage = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage);
+      const root = firstPage.find(m => m.ts === threadTs) ?? firstPage[0];
+      const rootTs = root?.ts;
+      let tailReplies = firstPage.filter(m => m.ts !== rootTs && m.ts !== options.excludeTs).slice(-limit);
+      let lastTs = firstPage.at(-1)?.ts;
+      let nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+      let hasMore = body.has_more === true || Boolean(nextCursor);
+      // external: Slack pages a thread oldest first: scan raw pages server-side and normalize only the root and tail slice.
+      for (let page = 1; page < THREAD_PAGES_MAX && hasMore; page++) {
+        const params: Record<string, unknown> = nextCursor
+          ? { channel, ts: threadTs, limit: SLACK_READ_MAX, cursor: nextCursor }
+          : lastTs ? { channel, ts: threadTs, limit: SLACK_READ_MAX, oldest: lastTs, inclusive: false } : {};
+        if (!('channel' in params)) { hasMore = false; break; }
+        body = await this.call(`${API}conversations.replies`, params, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+        const rawMore = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage).filter(m => m.ts !== threadTs && m.ts !== rootTs);
+        if (!rawMore.length) { hasMore = false; break; }
+        lastTs = rawMore.at(-1)!.ts;
+        const kept = options.excludeTs ? rawMore.filter(m => m.ts !== options.excludeTs) : rawMore;
+        if (kept.length) tailReplies = [...tailReplies, ...kept].slice(-limit);
+        nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+        hasMore = body.has_more === true || Boolean(nextCursor);
+      }
+      const messages = await this.normalizeMessages(root ? [root, ...tailReplies] : tailReplies);
+      return { messages, hasMore };
+    }
+    if (options.excludeTs !== undefined) throw new Error('invalid_tail_options');
     const bounds = this.historyBounds(options, 20);
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
