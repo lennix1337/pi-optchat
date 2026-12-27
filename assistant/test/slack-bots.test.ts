@@ -2077,6 +2077,67 @@ test('x-optchat-bot read and download routes enforce strict channel ownership in
   assert.equal((await botPost('/v1/slack/home', {})).status, 404, 'unlisted routes stay blocked for project bots');
 });
 
+test('fleet bots can download files by fileId only from channels they own', async t => {
+  const { createSlackBots } = await import('../src/channels/slack-bots.ts');
+  const f = channelFixture();
+  const databasePath = join(f.dir, 'relay.sqlite');
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith('https://files.slack.com/')) {
+      return new Response(new Uint8Array([7, 8, 9]), { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    const body = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')));
+    if (url.endsWith('files.info')) {
+      if (body.file === 'F0ATLAS') {
+        return Response.json({
+          ok: true,
+          file: { id: 'F0ATLAS', name: 'atlas.png', mimetype: 'image/png', size: 3, url_private_download: 'https://files.slack.com/files-pri/T1-F0ATLAS/atlas.png', channels: ['CATLAS'] },
+        });
+      }
+      if (body.file === 'F0BERYL') {
+        return Response.json({
+          ok: true,
+          file: { id: 'F0BERYL', name: 'beryl.png', mimetype: 'image/png', size: 3, url_private_download: 'https://files.slack.com/files-pri/T1-F0BERYL/beryl.png', channels: ['CBERYL'] },
+        });
+      }
+      return Response.json({ ok: false, error: 'file_not_found' });
+    }
+    if (url.endsWith('conversations.info')) {
+      return Response.json({ ok: true, channel: { is_channel: true, is_private: false } });
+    }
+    return Response.json({ ok: true });
+  };
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fakeFetch });
+  const fleet = createSlackBots({ bots, databasePath, profileId: PROFILE, token, profileDirectory: id => join(f.dir, id), poster: { botToken: 'xoxb-fake', operator, fetch: fakeFetch }, launch: () => {} });
+  const server = createAssistantServer({ store: f.store, token, profileId: PROFILE, slack: { relay, poster, filesDir: f.dir, bots: fleet } });
+  server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fleet.close();
+    relay.close();
+    f.close();
+  });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const atlasToken = fleet.byId.get('atlas')!.token;
+  const botPost = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${atlasToken}`, 'x-optchat-bot': 'atlas', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const ownExplicit = await botPost('/v1/slack/download', { fileId: 'F0ATLAS', channel: 'CATLAS' });
+  assert.equal(ownExplicit.status, 200);
+  assert.equal((await ownExplicit.json()).name, 'atlas.png');
+
+  const ownInferred = await botPost('/v1/slack/download', { fileId: 'F0ATLAS' });
+  assert.equal(ownInferred.status, 200);
+
+  assert.equal((await botPost('/v1/slack/download', { fileId: 'F0BERYL', channel: 'CBERYL' })).status, 403, 'unowned explicit channel is forbidden');
+  assert.equal((await botPost('/v1/slack/download', { fileId: 'F0BERYL' })).status, 403, 'file only in unowned channel is forbidden when channel is omitted');
+  assert.equal((await botPost('/v1/slack/download', { fileId: 'F0BERYL', channel: 'CATLAS' })).status, 403, 'spoofing owned channel for file in unowned channel is forbidden');
+});
+
 test('fleet bots can execute Slack actions on owned channels and receive 403 on unowned channels', async t => {
   const { createSlackBots } = await import('../src/channels/slack-bots.ts');
   const f = channelFixture(); t.after(() => f.close());

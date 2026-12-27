@@ -105,7 +105,7 @@ const CONTINUATION = /^(?:Provider (?:failover|retry|quota recovery) activated:|
 const EMPTY_RUN = 'Recebi, mas a execução terminou sem resposta em texto (erro ou interrupção). Manda de novo se precisar.';
 
 
-export const slackRequestTimeout = (path: string) => path === '/v1/slack/home' ? 120_000 : 20_000;
+export const slackRequestTimeout = (path: string) => path === '/v1/slack/home' ? 120_000 : path === '/v1/slack/download' ? 75_000 : 20_000;
 const defaultRequest: Request = async (owner, path, body, cancel) => assistantRequest(assistantConfig(owner), path, body, slackRequestTimeout(path), cancel);
 const APPROVE = /^(?:aprovar|aprova|aprovado|sim|ok|approve)[.!]?$/i;
 const DENY = /^(?:negar|nega|negado|n[aã]o|deny)[.!]?$/i;
@@ -140,6 +140,22 @@ export type SlackActionResult =
   | { ok: true; action: 'react' | 'unreact'; channel: string; ts: string; emoji: string }
   | { ok: true; action: 'reactions'; channel: string; ts: string; reactions: SlackReactionEntry[] }
   | { ok: true; action: 'list_pins'; channel: string; pins: SlackPinEntry[] };
+/** Structured result returned by `SlackBridge.downloadFile` and the `slack_download` tool. */
+export type SlackDownloadResult = {
+  fileId: string;
+  name: string;
+  mimetype: string;
+  path: string;
+  bytes: number;
+  transcript?: string;
+  transcriptionNote?: string;
+};
+const formatFileRef = (file: SlackFile): string => {
+  const id = typeof file.id === 'string' && file.id.trim() ? `id=${file.id.trim()}` : '';
+  const mime = typeof file.mimetype === 'string' && file.mimetype.trim() ? file.mimetype.trim() : '';
+  const meta = [id, mime].filter(Boolean).join(', ');
+  return meta ? `${file.name} (${meta})` : file.name;
+};
 const PIN_SCOPE_ERROR = 'Slack pin action failed because the Slack app is missing the required pins:read and pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pins.';
 const author = ({ author: resolved, user, username }: { author?: unknown; user?: unknown; username?: unknown }) =>
   typeof resolved === 'string' && resolved.trim() ? resolved.trim()
@@ -883,7 +899,7 @@ export class SlackBridge {
         for (const reply of replies) {
           const replyRaw = typeof reply.text === 'string' && reply.text.trim() ? reply.text.trim() : '(sem texto: só anexo ou bloco)';
           const clipped = clipText(replyRaw, THREAD_REPLY_MAX_CHARS).replace(/\n+/g, '\n  ');
-          const fileNames = Array.isArray(reply.files) && reply.files.length ? ` [anexos: ${reply.files.map(f => f.name).join(', ')}]` : '';
+          const fileNames = Array.isArray(reply.files) && reply.files.length ? ` [anexos: ${reply.files.map(formatFileRef).join(', ')}]` : '';
           formatted.push(`- ${author(reply)}: ${clipped}${fileNames}`);
         }
         const header = `\nMensagens recentes da thread (${formatted.length}):\n`;
@@ -928,8 +944,11 @@ export class SlackBridge {
   /** One Slack message he linked, quoted; a failure says why, so the agent never answers as if it had read it. */
   private async quote(owner: SlackOwner, channel: string, ts: string, thread: string | undefined): Promise<string> {
     try {
-      const found = await this.options.request(owner, '/v1/slack/fetch', { channel, ts, thread: thread ?? ts }) as { user?: unknown; username?: unknown; text: string };
-      return `Mensagem linkada (${author(found)} em <#${channel}>):\n${found.text.split('\n').map(line => `> ${line}`).join('\n')}`;
+      const found = await this.options.request(owner, '/v1/slack/fetch', { channel, ts, thread: thread ?? ts }) as { user?: unknown; username?: unknown; text: string; files?: SlackFile[] };
+      const hasFiles = Array.isArray(found.files) && found.files.length > 0;
+      const body = typeof found.text === 'string' && found.text.trim() ? found.text : hasFiles ? '(sem texto: só anexo ou bloco)' : found.text;
+      const files = hasFiles ? `\nAnexos: ${found.files!.map(formatFileRef).join(', ')}` : '';
+      return `Mensagem linkada (${author(found)} em <#${channel}>):\n${body.split('\n').map(line => `> ${line}`).join('\n')}${files}`;
     } catch (error) { return `Mensagem linkada em <#${channel}>: não consegui ler (${error instanceof Error ? error.message : String(error)}; o bot precisa estar no canal).`; }
   }
 
@@ -2006,6 +2025,61 @@ export class SlackBridge {
     }
   }
 
+  /** Downloads a Slack file attachment by file ID via the assistant service, optionally transcribing audio locally. */
+  async downloadFile(params: { file_id: string; channel?: string; transcribe?: boolean }): Promise<SlackDownloadResult> {
+    const owner = this.owner();
+    if (!owner) throw new Error('No active profile.');
+    const body = {
+      fileId: params.file_id,
+      ...(params.channel ? { channel: params.channel } : {}),
+    };
+    let downloaded: { id?: string; name?: string; mimetype?: string; path?: string; bytes?: number };
+    try {
+      downloaded = await this.options.request(owner, '/v1/slack/download', body) as typeof downloaded;
+    } catch (error) {
+      if (error instanceof HttpError) {
+        if (error.status === 403 || error.code === 'channel_not_visible' || error.code === 'file_not_visible' || error.code === 'slack_file_forbidden') {
+          throw new Error(error.code === 'slack_file_forbidden'
+            ? 'Access denied: Slack refused the file download (missing files:read permission or unauthorized file).'
+            : 'Access denied: the operator cannot see any channel where this file is shared, or this bot does not own the channel.');
+        }
+        if (error.status === 404 || error.code === 'slack_file_not_found' || error.code === 'slack_file_deleted') {
+          throw new Error(error.code === 'slack_file_not_found' || error.code === 'slack_file_deleted'
+            ? `Slack file "${params.file_id}" was not found or has been deleted.`
+            : 'The assistant service does not support Slack file downloads or has no Slack chat configured.');
+        }
+        if (error.status === 413 || error.code === 'file_too_large') {
+          throw new Error(`Slack file "${params.file_id}" exceeds the 50 MB download size limit.`);
+        }
+        if (error.status === 503) throw new Error('Slack bot token not configured.');
+        if (error.status === 400) throw new Error('Invalid Slack file download parameters.');
+        const reason = error.code ? `: ${error.code}` : '';
+        throw new Error(`Slack file download failed (HTTP ${error.status}${reason}).`);
+      }
+      throw error;
+    }
+    if (typeof downloaded?.path !== 'string' || !downloaded.path) {
+      throw new Error('Slack file download returned no local path.');
+    }
+    const result: SlackDownloadResult = {
+      fileId: typeof downloaded.id === 'string' && downloaded.id ? downloaded.id : params.file_id,
+      name: typeof downloaded.name === 'string' && downloaded.name ? downloaded.name : params.file_id,
+      mimetype: typeof downloaded.mimetype === 'string' && downloaded.mimetype ? downloaded.mimetype : 'application/octet-stream',
+      path: downloaded.path,
+      bytes: typeof downloaded.bytes === 'number' && Number.isFinite(downloaded.bytes) ? downloaded.bytes : 0,
+    };
+    if (result.mimetype.startsWith('audio/') && params.transcribe !== false) {
+      try {
+        const words = (await this.options.transcribe(result.path)).trim();
+        if (words) result.transcript = words;
+        else result.transcriptionNote = 'local transcription empty';
+      } catch (error) {
+        result.transcriptionNote = `local transcription failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    return result;
+  }
+
   /** Executes a Slack message, reaction, or pin action via the assistant service, enforcing `slack.actions` policy gates. */
   async slackAction(params: SlackActionParams): Promise<SlackActionResult> {
     if (!isSlackActionAllowed(params.action, this.options.actionsPolicy?.())) {
@@ -2095,7 +2169,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
@@ -2226,7 +2300,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
         const ts = typeof m.ts === 'string' ? m.ts : '?';
         const raw = typeof m.text === 'string' && m.text.trim() ? m.text.trim() : '(no text: attachment or blocks only)';
         const clipped = clipText(raw, READ_MESSAGE_MAX_CHARS).replace(/\n+/g, '\n  ');
-        const files = Array.isArray(m.files) && m.files.length ? ` [files: ${m.files.map(f => f.name).join(', ')}]` : '';
+        const files = Array.isArray(m.files) && m.files.length ? ` [files: ${m.files.map(formatFileRef).join(', ')}]` : '';
         const replies = typeof m.replyCount === 'number' && m.replyCount > 0 ? ` [${m.replyCount} replies]` : '';
         return `[${ts}] ${author(m)}: ${clipped}${files}${replies}`;
       });
@@ -2253,6 +2327,32 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
         return `- #${c.name} (${c.id}) [${kind}, ${membership}]${note ? ` — ${clipText(note, 120)}` : ''}`;
       });
       return { content: [{ type: 'text', text: lines.join('\n') }], details: { channels } };
+    },
+  });
+  pi.registerTool({
+    name: 'slack_download', label: 'Download a Slack file attachment', exposure: 'deferred', defaultActive: false,
+    description: 'Download a Slack attachment by its file ID (read-only) to the local Slack files directory. Pass file_id (e.g. F01234567 from slack_read, hydrated thread replies, or quoted messages) and optionally channel (Slack channel ID where the file was shared). Returns the local file path, byte size, filename, and MIME type without inline base64 payloads; inspect downloaded images with the read tool. Audio files are transcribed locally unless transcribe is set to false.',
+    parameters: Type.Object({
+      file_id: Type.String({ pattern: '^F[A-Z0-9]{2,20}$', description: 'Slack file ID (e.g. F01234567).' }),
+      channel: Type.Optional(Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Optional Slack channel ID where the file was shared (e.g. C01234567, G01234567, D01234567).' })),
+      transcribe: Type.Optional(Type.Boolean({ description: 'For audio attachments, run local transcription when true or omitted; set false to skip.' })),
+    }, { additionalProperties: false }),
+    async execute(_id, params) {
+      const result = await bridge.downloadFile(params);
+      const lines = [
+        `Downloaded ${result.name} (${result.fileId}, ${result.mimetype}, ${result.bytes} bytes)`,
+        `Path: ${result.path}`,
+      ];
+      if (result.mimetype.startsWith('image/')) {
+        lines.push(`Hint: inspect this image with the read tool using "${result.path}".`);
+      } else if (result.mimetype.startsWith('video/')) {
+        lines.push('Hint: video attachment; transcribe its audio if needed.');
+      } else if (result.transcript) {
+        lines.push(`Transcript: "${result.transcript}"`);
+      } else if (result.transcriptionNote) {
+        lines.push(`Audio note: ${result.transcriptionNote}`);
+      }
+      return { content: [{ type: 'text', text: lines.join('\n') }], details: result };
     },
   });
   return bridge;
