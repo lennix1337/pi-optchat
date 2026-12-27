@@ -1097,3 +1097,165 @@ test('slash_commands /optchat returns ephemeral acks when unauthorized or offlin
     assert.equal(slack.calls.length, 0, 'offline slash commands never post public receipts to shared channels');
   } finally { r.close(); }
 });
+
+test('SlackPoster.listChannels uses paginated users.conversations for 50 private channels and preserves visibility and onlyIds filters', async () => {
+  const privateCount = 50;
+  const visiblePrivateIds = new Set<string>();
+  const listChannelsPayload: Record<string, unknown>[] = [
+    { id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true, topic: { value: 'Public' } },
+    { id: 'D0OWNER1', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+    { id: 'D0OTHER1', is_private: false, is_im: true, is_member: true, user: 'U0STRANGER' },
+  ];
+  for (let i = 0; i < privateCount; i++) {
+    const id = `G0PRIV${String(i).padStart(2, '0')}`;
+    listChannelsPayload.push({ id, name: `priv-${i}`, is_private: true, is_im: false, is_member: true, purpose: { value: `Private ${i}` } });
+    if (i % 2 === 0) visiblePrivateIds.add(id);
+  }
+  const visibleList = [...visiblePrivateIds];
+  const page1 = visibleList.slice(0, 15).map(id => ({ id }));
+  const page2 = visibleList.slice(15).map(id => ({ id }));
+
+  const calls: { method: string; params: Record<string, string> }[] = [];
+  const simulatedRttMs = 5;
+  const fetchMock = (async (url: string, init?: RequestInit) => {
+    await new Promise(resolve => setTimeout(resolve, simulatedRttMs));
+    const method = url.split('/').pop() ?? '';
+    const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')).entries());
+    calls.push({ method, params });
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({ ok: true, channels: listChannelsPayload }));
+    }
+    if (method === 'users.conversations') {
+      if (!params.cursor) {
+        return new Response(JSON.stringify({ ok: true, channels: page1, response_metadata: { next_cursor: 'cursor-page-2' } }));
+      }
+      if (params.cursor === 'cursor-page-2') {
+        return new Response(JSON.stringify({ ok: true, channels: page2, response_metadata: { next_cursor: '' } }));
+      }
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock });
+  const startedAt = performance.now();
+  const res = await poster.listChannels();
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.equal(calls.filter(c => c.method === 'conversations.list').length, 1);
+  const userConvCalls = calls.filter(c => c.method === 'users.conversations');
+  assert.equal(userConvCalls.length, 2, 'paginates users.conversations across next_cursor');
+  assert.equal(userConvCalls[0]!.params.user, 'U0OWNER');
+  assert.equal(userConvCalls[0]!.params.exclude_archived, 'true');
+  assert.equal(userConvCalls[0]!.params.types, 'private_channel');
+  assert.equal(userConvCalls[1]!.params.cursor, 'cursor-page-2');
+  assert.equal(calls.filter(c => c.method === 'conversations.info').length, 0, 'never calls conversations.info');
+  assert.equal(calls.filter(c => c.method === 'conversations.members').length, 0, 'never falls back to per-channel conversations.members');
+  assert.equal(calls.length, 3, 'cold 50-private-channel listChannels uses 3 calls instead of 101');
+  assert.ok(elapsedMs < 5_000, `cold 50-private-channel listChannels completed in ${elapsedMs.toFixed(1)} ms, well below 20000 ms`);
+
+  const returnedIds = res.channels.map(c => c.id);
+  assert.deepEqual(returnedIds, ['C0PUB001', 'D0OWNER1', ...visibleList]);
+  assert.ok(!returnedIds.includes('D0OTHER1'), 'excludes other users DMs');
+  assert.ok(!returnedIds.includes('G0PRIV01'), 'excludes private channels where operator is not a member');
+  assert.equal(res.channels[0]!.topic, 'Public');
+  assert.equal(res.channels[2]!.purpose, 'Private 0');
+
+  const scoped = await poster.listChannels({ onlyIds: new Set(['C0PUB001', 'G0PRIV00', 'G0PRIV01']) });
+  assert.deepEqual(scoped.channels.map(c => c.id), ['C0PUB001', 'G0PRIV00'], 'onlyIds keeps bot ownership and excludes non-member private channels');
+});
+
+test('SlackPoster.listChannels falls back to bounded parallel cached conversations.members on missing_scope without conversations.info', async () => {
+  let clock = 1_000_000;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const counts: Record<string, number> = {};
+  const privateChannels = Array.from({ length: 12 }, (_, i) => ({
+    id: `G0FALL${String(i).padStart(2, '0')}`,
+    name: `fall-${i}`,
+    is_private: true,
+    is_im: false,
+    is_member: true,
+  }));
+  const visibleIds = new Set(privateChannels.filter((_, i) => i % 2 === 0).map(c => c.id));
+  const userConvTypesSeen: string[] = [];
+
+  const fetchMock = (async (url: string, init?: RequestInit) => {
+    const method = url.split('/').pop() ?? '';
+    counts[method] = (counts[method] ?? 0) + 1;
+    const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')).entries());
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        channels: [
+          { id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true },
+          { id: 'D0OWNER1', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+          { id: 'D0OTHER1', is_private: false, is_im: true, is_member: true, user: 'U0STRANGER' },
+          ...privateChannels,
+        ],
+      }));
+    }
+    if (method === 'users.conversations') {
+      userConvTypesSeen.push(params.types ?? '');
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (method === 'conversations.members') {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return new Response(JSON.stringify({ ok: true, members: visibleIds.has(params.channel ?? '') ? ['U0OWNER'] : ['U0STRANGER'] }));
+      } finally {
+        inFlight--;
+      }
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock, now: () => clock });
+  const first = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(userConvTypesSeen, ['private_channel,mpim']);
+  assert.equal(counts['conversations.info'] ?? 0, 0, 'fallback never calls conversations.info');
+  assert.equal(counts['conversations.members'], 12, 'cold fallback checks each private channel once');
+  assert.ok(maxInFlight > 1, `fallback runs in parallel (observed maxInFlight=${maxInFlight})`);
+  assert.ok(maxInFlight <= 5, `fallback concurrency stays bounded to <= 5 (observed maxInFlight=${maxInFlight})`);
+  assert.deepEqual(first.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+
+  const warm = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(warm.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+  assert.equal(counts['conversations.members'], 12, 'warm fallback reuses short-TTL membership cache');
+
+  clock += 61_000;
+  const expired = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(expired.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+  assert.equal(counts['conversations.members'], 24, 'expired membership cache refreshes via conversations.members');
+});
+
+test('SlackPoster.listChannels skips users.conversations when no private channels exist and propagates transient rate-limit errors', async () => {
+  let mode: 'public_only' | 'ratelimited' = 'public_only';
+  const methods: string[] = [];
+  const fetchMock = (async (url: string) => {
+    const method = url.split('/').pop() ?? '';
+    methods.push(method);
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        channels: mode === 'public_only'
+          ? [{ id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true }]
+          : [{ id: 'G0PRIV01', name: 'secret', is_private: true, is_im: false, is_member: true }],
+      }));
+    }
+    if (method === 'users.conversations' && mode === 'ratelimited') {
+      return new Response(JSON.stringify({ ok: false, error: 'ratelimited' }));
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock });
+  const pub = await poster.listChannels({ types: 'public_channel' });
+  assert.deepEqual(pub.channels.map(c => c.id), ['C0PUB001']);
+  assert.deepEqual(methods, ['conversations.list']);
+
+  mode = 'ratelimited';
+  await assert.rejects(poster.listChannels(), /slack_ratelimited/);
+  assert.ok(!methods.includes('conversations.members'), 'rate-limit error does not fan out into conversations.members');
+});

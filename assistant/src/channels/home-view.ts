@@ -57,15 +57,15 @@ const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_
 export const slackAgo = (at: number, lead: string) => `<!date^${Math.floor(at / 1000)}^${lead} {ago}|${lead} às ${BRASILIA_TIME.format(at)}>`;
 
 const DETAILS = 'PRs, tarefas marcadas, cotas e modelo';
-const plain = (text: string) => ({ type: 'plain_text', text });
-const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text } }), header = (text: string) => ({ type: 'header', text: plain(text) });
+export const plainText = (text: string) => ({ type: 'plain_text', text });
+const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text } }), header = (text: string) => ({ type: 'header', text: plainText(text) });
 const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
-const button = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plain(label), ...extra });
+const button = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plainText(label), ...extra });
 
 function itemBlocks({ title, text, choices = [], url, approval, sessionAllow }: HomeItem, at: number, offline = false): unknown[] {
   const session = !offline && approval && sessionAllow ? [button(`optchat_home_approve_session_${at}`, 'Aprovar nesta sessão', {
     value: approval,
-    confirm: { title: plain('Liberar nesta sessão?'), text: plain(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plain('Liberar'), deny: plain('Cancelar') },
+    confirm: { title: plainText('Liberar nesta sessão?'), text: plainText(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plainText('Liberar'), deny: plainText('Cancelar') },
   })] : [];
   const buttons = [
     ...!offline && approval ? [button(`optchat_home_approve_${at}`, 'Aprovar', { style: 'primary', value: approval }), ...session, button(`optchat_home_deny_${at}`, 'Negar', { style: 'danger', value: approval })] : [],
@@ -76,15 +76,15 @@ function itemBlocks({ title, text, choices = [], url, approval, sessionAllow }: 
 }
 
 function settingBlocks({ models, model, levels = [], level }: HomeSettings): unknown[] {
-  const option = (o: { value: string; label: string }) => ({ text: plain(o.label), value: o.value });
+  const option = (o: { value: string; label: string }) => ({ text: plainText(o.label), value: o.value });
   const select = (action_id: string, placeholder: string, options: HomeSettings['models'], current: string | undefined) => {
     const initial = options.find(o => o.value === current);
-    return { type: 'static_select', action_id, placeholder: plain(placeholder), options: options.map(option), ...initial ? { initial_option: option(initial) } : {} };
+    return { type: 'static_select', action_id, placeholder: plainText(placeholder), options: options.map(option), ...initial ? { initial_option: option(initial) } : {} };
   };
   return models.length ? [{ type: 'actions', elements: [select('optchat_home_model', 'Modelo / conta', models, model), ...levels.length ? [select('optchat_home_thinking', 'Thinking', levels.map(l => ({ value: l, label: `Thinking ${l}` })), level)] : []] }] : [];
 }
 
-const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { title: plain('Parar o trabalho?'), text: plain('Interrompe o que estou fazendo agora, como Esc no terminal.'), confirm: plain('Parar'), deny: plain('Continuar') } });
+const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { title: plainText('Parar o trabalho?'), text: plainText('Interrompe o que estou fazendo agora, como Esc no terminal.'), confirm: plainText('Parar'), deny: plainText('Continuar') } });
 
 /**
  * `image` is the uploaded card; without it the card goes out in words. `flat` lays the details open, for a client that refuses
@@ -102,7 +102,7 @@ export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image
     ...total > items.length ? [context(`e mais ${total - items.length}`)] : [],
     header('Jarvis'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
     context(body.status),
-    ...!details.length ? [] : flat ? [header(DETAILS), ...details] : [{ type: 'container', title: plain(DETAILS), is_collapsible: true, default_collapsed: true, width: 'full', child_blocks: details }],
+    ...!details.length ? [] : flat ? [header(DETAILS), ...details] : [{ type: 'container', title: plainText(DETAILS), is_collapsible: true, default_collapsed: true, width: 'full', child_blocks: details }],
     { type: 'actions', elements: [button('optchat_home_refresh', 'Atualizar'), ...!silentSince ? [button(HOME_INSTRUCTION, 'Nova instrução')] : [], ...body.working && !silentSince ? [STOP] : []] },
   ];
 }

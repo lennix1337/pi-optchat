@@ -12,6 +12,7 @@ import { readMission, readNumbers } from './mission.ts';
 import { typedWords } from './operator-words.ts';
 import { healthLines, PC_FILE, readHealth } from './prod-health.ts';
 import { QUOTA_HEALTH_FILE } from './quota-health.ts';
+import { clipLine } from './text-clip.ts';
 import { textContent } from './transcript.ts';
 
 /** The most the operator reads at 07:00; everything else is in the full summary, one question away. */
@@ -45,8 +46,6 @@ export interface BriefFacts {
   broken: string[];
 }
 
-const clip = (text: string, max: number) => { const flat = text.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat; };
-
 function storyOf(chat: Chat, now: number): BriefFacts['story'] {
   const first = chat.root.findLastIndex(entry => Date.parse(entry.date) < now - DAY_MS) + 1, story: BriefFacts['story'] = [];
   let reply: BriefFacts['story'][number] | undefined;
@@ -54,14 +53,14 @@ function storyOf(chat: Chat, now: number): BriefFacts['story'] {
     const entry = chat.root[i]!, at = Date.parse(entry.date);
     if (at > now || chat.isHidden(i) || !['user', 'work', 'talk'].includes(entry.kind)) continue;
     if (entry.kind === 'talk') {
-      const text = clip(entry.text, MINE);
+      const text = clipLine(entry.text, MINE);
       if (!text) continue;
       if (reply) Object.assign(reply, { at, text }); else story.push(reply = { at, his: false, text });
       continue;
     }
     reply = undefined;
     const words = entry.kind === 'user' && !entry.origin && typedWords(entry.text);
-    if (words) story.push({ at, his: true, text: clip(words, HIS) });
+    if (words) story.push({ at, his: true, text: clipLine(words, HIS) });
   }
   let left = STORY_MAX;
   return story.reverse().filter(said => said.his || (left -= said.text.length) >= 0).reverse();
@@ -134,10 +133,10 @@ function othersLine({ waiting, decision }: BriefFacts): string {
 /** The brief without a model: the money, counts and what is broken. The notes behind the counts are internal, so it points at `resumo`. */
 export function composeBrief({ numbers, since, done, stuck, approvals, waiting: decisions, broken }: BriefFacts): string {
   const lines = numbers?.split('\n').map(line => line.trim()).filter(Boolean) ?? [], money = lines.findIndex(line => line.includes('R$')), waiting = approvals + decisions;
-  const head = !numbers ? '' : money < 0 ? '*Não consegui ler as vendas agora.*' : [`*${clip(lines[money]!.replaceAll('*', ''), 300)}*`, ...lines.slice(0, money).map(line => clip(line, 200))].join(' ');
+  const head = !numbers ? '' : money < 0 ? '*Não consegui ler as vendas agora.*' : [`*${clipLine(lines[money]!.replaceAll('*', ''), 300)}*`, ...lines.slice(0, money).map(line => clipLine(line, 200))].join(' ');
   const counts = [...done ? [`${done} pedido${done === 1 ? '' : 's'} fechado${done === 1 ? '' : 's'}`] : [], ...stuck ? [`${stuck} parado${stuck === 1 ? '' : 's'}`] : [], ...waiting ? [`${waiting} esperando você`] : []];
   return [head ? `${GREETING}${head}` : GREETING.trimEnd(), ...counts.length ? [`• ${since === undefined ? 'Nas últimas 24 horas' : `Desde a sua última mensagem, às ${brasiliaTime(since)}`}: ${counts.join(' · ')}`] : [],
-    ...broken.slice(0, BULLETS).map(line => `• ${clip(line, 160)}`), `Não consegui resumir ${head ? 'o resto' : 'a noite'} agora: manda *resumo* que eu mostro.`].join('\n');
+    ...broken.slice(0, BULLETS).map(line => `• ${clipLine(line, 160)}`), `Não consegui resumir ${head ? 'o resto' : 'a noite'} agora: manda *resumo* que eu mostro.`].join('\n');
 }
 
 const NUMBER = /\d+(?:[.,]\d+)*/g, CHECKED = [/R\$\s*-?\s*\d+(?:[.,]\d+)*/g, /\d+(?= vendas?)/g, NUMBER];

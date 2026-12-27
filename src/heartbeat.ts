@@ -23,6 +23,7 @@ import { projectDigests, signals as findSignals, steadyLine, type PreTriageResul
 import { suppressedWake } from './wake-refusal.ts';
 import { kindOf } from './message-kind.ts';
 import { record } from './record.ts';
+import { clipText } from './text-clip.ts';
 
 /** `unchanged`: the radar reads as at the last wake, so nothing pending moved and the wake must start something new. */
 export interface Beat {
@@ -316,7 +317,6 @@ export const SWEEP_MS = 25_000;
 /** The part of the daily wakes only an urgent beat may use: scheduled, build and mission wakes, and a radar that moved, stop before it. */
 export const URGENT_SHARE = 1 / 4;
 const DAY = 24 * 60 * 60_000, KEPT_CHECKS = 48, KEPT_WAKES = 48, KEPT_WAKE_DAYS = 7, REPLY_MAX = 300;
-const boundedReply = (reply: string) => reply.length > REPLY_MAX ? `${reply.slice(0, REPLY_MAX - 1)}…` : reply;
 type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
 
 /** What a woken turn did, read from its messages when the chat settles. */
@@ -436,7 +436,7 @@ export class Heartbeat {
   holdReload(ticket: string, deadline: number, summary?: WakeSummary) {
     if (this.open === undefined) return;
     this.amend(log => log.map(w => w.at === this.open ? { ...w, reloadTicket: ticket, reloadDeadline: deadline,
-      ...summary ? { reply: boundedReply(summary.reply), tools: summary.tools, commits: summary.commits } : {} } : w));
+      ...summary ? { reply: clipText(summary.reply, REPLY_MAX), tools: summary.tools, commits: summary.commits } : {} } : w));
   }
   combine(summary: WakeSummary): WakeSummary {
     const w = this.saved().wakeLog.find(w => w.at === this.open && w.outcome === 'running');
@@ -528,7 +528,7 @@ export class Heartbeat {
   get wokeAt() { return this.open; }
   turnSettled(summary: WakeSummary) {
     if (this.open === undefined) return;
-    const reply = boundedReply(summary.reply), saved = this.saved();
+    const reply = clipText(summary.reply, REPLY_MAX), saved = this.saved();
     let ended: WakeRecord['outcome'] | undefined, model: string | undefined;
     const wakeLog = saved.wakeLog.map((wake): WakeRecord => {
       if (wake.at !== this.open) return wake;

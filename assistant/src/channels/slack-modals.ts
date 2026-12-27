@@ -1,5 +1,5 @@
 import { HOME_CHANNEL } from './slack-relay.ts';
-import { HOME_INSTRUCTION } from './home-view.ts';
+import { HOME_INSTRUCTION, plainText } from './home-view.ts';
 import { isSlackChannelId, isSlackDmId, isSlackTs } from './slack-ids.ts';
 
 // external: Slack limits plain_text_input values and modal private_metadata to 3,000 characters.
@@ -47,7 +47,64 @@ const PLAN_TITLE = /^[^\n\r]{1,80}$/;
 const ITEM_ID = /^[\w:-]{1,128}$/;
 const ALLOWED_METADATA_KEYS = new Set(['channel', 'ts', 'id', 'title']);
 
-const plain = (text: string) => ({ type: 'plain_text', text });
+type ModalKind = ParsedModalClose['kind'];
+
+type SingleInputModalSpec = {
+  callbackId: string;
+  metadata: ModalMetadata;
+  title: string;
+  submit: string;
+  blockId: string;
+  actionId: string;
+  label: string;
+  maxLength: number;
+  initialValue?: string;
+  placeholder?: string;
+};
+
+type ModalFieldSpec = {
+  kind: ModalKind;
+  blockId: string;
+  actionId: string;
+  maxLength: number;
+  requiredMessage: string;
+  trim: boolean;
+};
+
+const MODAL_FIELDS = new Map<string, ModalFieldSpec>([
+  [DRAFT_EDIT_MODAL, {
+    kind: 'draft_edit',
+    blockId: DRAFT_BODY_BLOCK,
+    actionId: DRAFT_BODY_ACTION,
+    maxLength: MODAL_INPUT_MAX,
+    requiredMessage: 'Informe o corpo do e-mail.',
+    trim: false,
+  }],
+  [DRAFT_DISCARD_MODAL, {
+    kind: 'draft_discard',
+    blockId: DISCARD_REASON_BLOCK,
+    actionId: DISCARD_REASON_ACTION,
+    maxLength: DISCARD_REASON_MAX,
+    requiredMessage: 'Informe o motivo do descarte.',
+    trim: true,
+  }],
+  [PLAN_ADJUST_MODAL, {
+    kind: 'plan_adjust',
+    blockId: PLAN_CHANGES_BLOCK,
+    actionId: PLAN_CHANGES_ACTION,
+    maxLength: MODAL_INPUT_MAX,
+    requiredMessage: 'Informe o que você quer mudar no plano.',
+    trim: true,
+  }],
+  [HOME_INSTRUCTION_MODAL, {
+    kind: 'home_instruction',
+    blockId: HOME_INSTRUCTION_BLOCK,
+    actionId: HOME_INSTRUCTION_ACTION,
+    maxLength: MODAL_INPUT_MAX,
+    requiredMessage: 'Informe a instrução.',
+    trim: true,
+  }],
+]);
 
 function validMetadata(value: unknown): value is ModalMetadata {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -85,115 +142,94 @@ export function decodeModalMetadata(raw: unknown): ModalMetadata | undefined {
   return validMetadata(parsed) ? parsed : undefined;
 }
 
-/** Builds the Block Kit modal view for editing a pending Gmail draft body. */
-export function buildDraftEditModal(input: { channel: string; ts: string; id: string; body: string }): Record<string, unknown> {
-  if (!isSlackDmId(input.channel) || !input.body.isWellFormed() || input.body.length > MODAL_INPUT_MAX) throw new Error('invalid_draft_modal');
+function buildSingleInputModal(spec: SingleInputModalSpec): Record<string, unknown> {
   return {
     type: 'modal',
-    callback_id: DRAFT_EDIT_MODAL,
+    callback_id: spec.callbackId,
     notify_on_close: true,
-    private_metadata: encodeModalMetadata({ channel: input.channel, ts: input.ts, id: input.id }),
-    title: plain('Editar rascunho'),
-    submit: plain('Salvar'),
-    close: plain('Cancelar'),
+    private_metadata: encodeModalMetadata(spec.metadata),
+    title: plainText(spec.title),
+    submit: plainText(spec.submit),
+    close: plainText('Cancelar'),
     blocks: [
       {
         type: 'input',
-        block_id: DRAFT_BODY_BLOCK,
-        label: plain('Corpo do e-mail'),
+        block_id: spec.blockId,
+        label: plainText(spec.label),
         element: {
           type: 'plain_text_input',
-          action_id: DRAFT_BODY_ACTION,
+          action_id: spec.actionId,
           multiline: true,
-          initial_value: input.body,
-          max_length: MODAL_INPUT_MAX,
+          ...(spec.initialValue !== undefined ? { initial_value: spec.initialValue } : {}),
+          ...(spec.placeholder !== undefined ? { placeholder: plainText(spec.placeholder) } : {}),
+          max_length: spec.maxLength,
         },
       },
     ],
   };
+}
+
+/** Builds the Block Kit modal view for editing a pending Gmail draft body. */
+export function buildDraftEditModal(input: { channel: string; ts: string; id: string; body: string }): Record<string, unknown> {
+  if (!isSlackDmId(input.channel) || !input.body.isWellFormed() || input.body.length > MODAL_INPUT_MAX) throw new Error('invalid_draft_modal');
+  return buildSingleInputModal({
+    callbackId: DRAFT_EDIT_MODAL,
+    metadata: { channel: input.channel, ts: input.ts, id: input.id },
+    title: 'Editar rascunho',
+    submit: 'Salvar',
+    blockId: DRAFT_BODY_BLOCK,
+    actionId: DRAFT_BODY_ACTION,
+    label: 'Corpo do e-mail',
+    initialValue: input.body,
+    maxLength: MODAL_INPUT_MAX,
+  });
 }
 
 /** Builds the Block Kit modal view for discarding a pending Gmail draft with a reason. */
 export function buildDraftDiscardModal(input: { channel: string; ts: string; id: string }): Record<string, unknown> {
   if (!isSlackDmId(input.channel)) throw new Error('invalid_draft_modal');
-  return {
-    type: 'modal',
-    callback_id: DRAFT_DISCARD_MODAL,
-    notify_on_close: true,
-    private_metadata: encodeModalMetadata({ channel: input.channel, ts: input.ts, id: input.id }),
-    title: plain('Descartar rascunho'),
-    submit: plain('Descartar'),
-    close: plain('Cancelar'),
-    blocks: [
-      {
-        type: 'input',
-        block_id: DISCARD_REASON_BLOCK,
-        label: plain('Motivo do descarte'),
-        element: {
-          type: 'plain_text_input',
-          action_id: DISCARD_REASON_ACTION,
-          multiline: true,
-          placeholder: plain('Explique por que este rascunho não deve ser enviado'),
-          max_length: DISCARD_REASON_MAX,
-        },
-      },
-    ],
-  };
+  return buildSingleInputModal({
+    callbackId: DRAFT_DISCARD_MODAL,
+    metadata: { channel: input.channel, ts: input.ts, id: input.id },
+    title: 'Descartar rascunho',
+    submit: 'Descartar',
+    blockId: DISCARD_REASON_BLOCK,
+    actionId: DISCARD_REASON_ACTION,
+    label: 'Motivo do descarte',
+    placeholder: 'Explique por que este rascunho não deve ser enviado',
+    maxLength: DISCARD_REASON_MAX,
+  });
 }
 
 /** Builds the Block Kit modal view for requesting changes to a proposed plan card. */
 export function buildPlanAdjustModal(input: { channel: string; ts: string; id: string; title: string }): Record<string, unknown> {
   if (!isSlackDmId(input.channel) || !PLAN_ID.test(input.id) || !PLAN_TITLE.test(input.title)) throw new Error('invalid_plan_modal');
-  return {
-    type: 'modal',
-    callback_id: PLAN_ADJUST_MODAL,
-    notify_on_close: true,
-    private_metadata: encodeModalMetadata({ channel: input.channel, ts: input.ts, id: input.id, title: input.title }),
-    title: plain('Ajustar plano'),
-    submit: plain('Enviar ajustes'),
-    close: plain('Cancelar'),
-    blocks: [
-      {
-        type: 'input',
-        block_id: PLAN_CHANGES_BLOCK,
-        label: plain('O que mudar no plano?'),
-        element: {
-          type: 'plain_text_input',
-          action_id: PLAN_CHANGES_ACTION,
-          multiline: true,
-          placeholder: plain('Descreva os ajustes desejados antes de implementar'),
-          max_length: MODAL_INPUT_MAX,
-        },
-      },
-    ],
-  };
+  return buildSingleInputModal({
+    callbackId: PLAN_ADJUST_MODAL,
+    metadata: { channel: input.channel, ts: input.ts, id: input.id, title: input.title },
+    title: 'Ajustar plano',
+    submit: 'Enviar ajustes',
+    blockId: PLAN_CHANGES_BLOCK,
+    actionId: PLAN_CHANGES_ACTION,
+    label: 'O que mudar no plano?',
+    placeholder: 'Descreva os ajustes desejados antes de implementar',
+    maxLength: MODAL_INPUT_MAX,
+  });
 }
 
 /** Builds the Block Kit modal view for submitting a custom instruction from App Home. */
 export function buildHomeInstructionModal(input: { ts: string }): Record<string, unknown> {
-  return {
-    type: 'modal',
-    callback_id: HOME_INSTRUCTION_MODAL,
-    notify_on_close: true,
-    private_metadata: encodeModalMetadata({ channel: HOME_CHANNEL, ts: input.ts, id: HOME_INSTRUCTION }),
-    title: plain('Nova instrução'),
-    submit: plain('Enviar'),
-    close: plain('Cancelar'),
-    blocks: [
-      {
-        type: 'input',
-        block_id: HOME_INSTRUCTION_BLOCK,
-        label: plain('Instrução para o Jarvis'),
-        element: {
-          type: 'plain_text_input',
-          action_id: HOME_INSTRUCTION_ACTION,
-          multiline: true,
-          placeholder: plain('Digite o que você quer pedir ao Jarvis'),
-          max_length: MODAL_INPUT_MAX,
-        },
-      },
-    ],
-  };
+  return buildSingleInputModal({
+    callbackId: HOME_INSTRUCTION_MODAL,
+    metadata: { channel: HOME_CHANNEL, ts: input.ts, id: HOME_INSTRUCTION },
+    title: 'Nova instrução',
+    submit: 'Enviar',
+    blockId: HOME_INSTRUCTION_BLOCK,
+    actionId: HOME_INSTRUCTION_ACTION,
+    label: 'Instrução para o Jarvis',
+    placeholder: 'Digite o que você quer pedir ao Jarvis',
+    maxLength: MODAL_INPUT_MAX,
+  });
 }
 
 /** Builds the synchronous Slack modal validation error ack payload. */
@@ -223,49 +259,41 @@ function metadataMatchesKind(callbackId: string, metadata: ModalMetadata): boole
   return false;
 }
 
-/** Extracts and validates a built-in modal submission payload. */
-export function parseModalSubmission(view: unknown): ParsedModalSubmission {
-  if (!view || typeof view !== 'object') return { ok: false, invalid: true };
+function decodeModalView(view: unknown): { view: Record<string, any>; spec: ModalFieldSpec; metadata: ModalMetadata; viewId?: string } | undefined {
+  if (!view || typeof view !== 'object') return undefined;
   const v = view as Record<string, any>;
   const callbackId = typeof v.callback_id === 'string' ? v.callback_id : '';
+  const spec = MODAL_FIELDS.get(callbackId);
   const metadata = decodeModalMetadata(v.private_metadata);
-  if (!metadata || !metadataMatchesKind(callbackId, metadata)) return { ok: false, invalid: true };
+  if (!spec || !metadata || !metadataMatchesKind(callbackId, metadata)) return undefined;
   const viewId = viewIdOf(v);
+  return { view: v, spec, metadata, ...(viewId ? { viewId } : {}) };
+}
 
-  if (callbackId === DRAFT_EDIT_MODAL) {
-    const field = validateText(readInput(v, DRAFT_BODY_BLOCK, DRAFT_BODY_ACTION), DRAFT_BODY_BLOCK, MODAL_INPUT_MAX, 'Informe o corpo do e-mail.');
-    if ('errors' in field) return { ok: false, errors: field.errors };
-    return { ok: true, kind: 'draft_edit', metadata, body: field.value, ...(viewId ? { viewId } : {}) };
+/** Extracts and validates a built-in modal submission payload. */
+export function parseModalSubmission(view: unknown): ParsedModalSubmission {
+  const decoded = decodeModalView(view);
+  if (!decoded) return { ok: false, invalid: true };
+  const { spec, metadata, viewId } = decoded;
+  const field = validateText(readInput(decoded.view, spec.blockId, spec.actionId), spec.blockId, spec.maxLength, spec.requiredMessage);
+  if ('errors' in field) return { ok: false, errors: field.errors };
+  const value = spec.trim ? field.value.trim() : field.value;
+  const base = viewId ? { viewId } : {};
+  switch (spec.kind) {
+    case 'draft_edit':
+      return { ok: true, kind: 'draft_edit', metadata, body: value, ...base };
+    case 'draft_discard':
+      return { ok: true, kind: 'draft_discard', metadata, reason: value, ...base };
+    case 'plan_adjust':
+      return { ok: true, kind: 'plan_adjust', metadata: metadata as ModalMetadata & { title: string }, changes: value, ...base };
+    case 'home_instruction':
+      return { ok: true, kind: 'home_instruction', metadata, instruction: value, ...base };
   }
-  if (callbackId === DRAFT_DISCARD_MODAL) {
-    const field = validateText(readInput(v, DISCARD_REASON_BLOCK, DISCARD_REASON_ACTION), DISCARD_REASON_BLOCK, DISCARD_REASON_MAX, 'Informe o motivo do descarte.');
-    if ('errors' in field) return { ok: false, errors: field.errors };
-    return { ok: true, kind: 'draft_discard', metadata, reason: field.value.trim(), ...(viewId ? { viewId } : {}) };
-  }
-  if (callbackId === PLAN_ADJUST_MODAL) {
-    const field = validateText(readInput(v, PLAN_CHANGES_BLOCK, PLAN_CHANGES_ACTION), PLAN_CHANGES_BLOCK, MODAL_INPUT_MAX, 'Informe o que você quer mudar no plano.');
-    if ('errors' in field) return { ok: false, errors: field.errors };
-    return { ok: true, kind: 'plan_adjust', metadata: metadata as ModalMetadata & { title: string }, changes: field.value.trim(), ...(viewId ? { viewId } : {}) };
-  }
-  if (callbackId === HOME_INSTRUCTION_MODAL) {
-    const field = validateText(readInput(v, HOME_INSTRUCTION_BLOCK, HOME_INSTRUCTION_ACTION), HOME_INSTRUCTION_BLOCK, MODAL_INPUT_MAX, 'Informe a instrução.');
-    if ('errors' in field) return { ok: false, errors: field.errors };
-    return { ok: true, kind: 'home_instruction', metadata, instruction: field.value.trim(), ...(viewId ? { viewId } : {}) };
-  }
-  return { ok: false, invalid: true };
 }
 
 /** Validates a built-in modal close payload (`view_closed`). */
 export function parseModalClose(view: unknown): ParsedModalClose | undefined {
-  if (!view || typeof view !== 'object') return undefined;
-  const v = view as Record<string, any>;
-  const callbackId = typeof v.callback_id === 'string' ? v.callback_id : '';
-  const metadata = decodeModalMetadata(v.private_metadata);
-  if (!metadata || !metadataMatchesKind(callbackId, metadata)) return undefined;
-  const viewId = viewIdOf(v);
-  const kind = callbackId === DRAFT_EDIT_MODAL ? 'draft_edit'
-    : callbackId === DRAFT_DISCARD_MODAL ? 'draft_discard'
-      : callbackId === PLAN_ADJUST_MODAL ? 'plan_adjust'
-        : 'home_instruction';
-  return { kind, metadata, ...(viewId ? { viewId } : {}) };
+  const decoded = decodeModalView(view);
+  if (!decoded) return undefined;
+  return { kind: decoded.spec.kind, metadata: decoded.metadata, ...(decoded.viewId ? { viewId: decoded.viewId } : {}) };
 }

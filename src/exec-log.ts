@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { classifyEffects, runsDeploy, type Action } from './effect-classifier.ts';
 import { scrubSecrets } from './secret-scrub.ts';
+import { clipLine } from './text-clip.ts';
 
 /** What happened to one execution, in words the operator can read in the log. */
 export type ExecClass = 'ok' | 'exit_nonzero' | 'timeout' | 'not_found' | 'refused' | 'aborted' | 'network' | 'rate_limited' | 'error';
@@ -12,8 +13,6 @@ export type ExecEntry = { at: string; source: 'tool' | 'background'; name: strin
 export const EXEC_LOG = 'exec-log.jsonl';
 /** One live file plus one rotated `.1`: at most about 2 MB on disk. */
 export const EXEC_LOG_MAX_BYTES = 1_000_000;
-
-const clip = (text: string, max: number) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
 
 const clipTail = (text: string, max: number) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > max ? `…${one.slice(one.length - max + 1)}` : one; };
 
@@ -94,7 +93,7 @@ const targetOf = (args: unknown): { raw: string; target: string } | undefined =>
   if (!args || typeof args !== 'object') return undefined;
   const a = args as Record<string, unknown>;
   const value = a.command ?? a.path ?? a.action ?? a.url ?? a.name;
-  return typeof value === 'string' ? { raw: value, target: clip(value, 200) } : undefined;
+  return typeof value === 'string' ? { raw: value, target: clipLine(value, 200) } : undefined;
 };
 
 const undoAdvice: Partial<Record<Action, [label: string, revert: string]>> = {
@@ -118,7 +117,7 @@ export function executedEffects(tool: string, input: unknown, cwd: string, resul
   const opened = /\bgh\s+pr\s+create\b|\bship\.mjs\b/.test(command) && pr;
   if (opened) effects.push({ label: `PR #${opened[1]} aberta`, revert: 'Feche a PR no GitHub se ela ainda estiver aberta.' });
   const merged = /\bgh\s+pr\s+merge\s+(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/)?(\d+)\b/.exec(command);
-  const safe = (value: string) => clip(scrubSecrets(value), 150);
+  const safe = (value: string) => clipLine(scrubSecrets(value), 150);
   const repo = { slug: () => undefined, branch: () => undefined };
   for (const { action, targets } of tool === 'shell_start' ? [] : classifyEffects({ tool, input, cwd }, repo)) {
     const advice = undoAdvice[action];
@@ -164,5 +163,5 @@ export function logBackgroundFailure(dir: string | undefined, name: string, erro
   const e = error as { message?: string; code?: number | string; stderr?: string; killed?: boolean } | undefined;
   const text = [e?.stderr, e?.message ?? String(error)].filter(Boolean).join(' | ');
   appendExecLog(dir, { at: new Date().toISOString(), source: 'background', name, class: e?.killed ? 'timeout' : classify(true, text, e?.code),
-    ...(typeof e?.code === 'number' ? { code: e.code } : {}), detail: clip(text, 400) });
+    ...(typeof e?.code === 'number' ? { code: e.code } : {}), detail: clipLine(text, 400) });
 }
