@@ -8,7 +8,7 @@ import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
 import { renderCard } from './home-card.ts';
-import { homeBlocks, type HomeBody } from './home-view.ts';
+import { homeBlocks, plainText, type HomeBody } from './home-view.ts';
 import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
 
@@ -506,9 +506,7 @@ export const validCommands = (value: unknown): value is readonly string[] =>
 /** The longest text of a plan card. */
 export const PLAN_MAX = 12_000;
 
-const plain = (text: string) => ({ type: 'plain_text', text });
-
-const approvalButton = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plain(label), ...extra });
+const approvalButton = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plainText(label), ...extra });
 
 export const DRAFT_ACTIONS: ReadonlyMap<string, DraftAction> = new Map([
   ['optchat_draft_approve', 'approve'], ['optchat_draft_edit', 'edit'], ['optchat_draft_discard', 'discard'],
@@ -517,7 +515,7 @@ export type DraftAction = 'approve' | 'edit' | 'discard';
 
 function approvalBlocks(text: string, sessionAllow?: string): unknown[] {
   const button = approvalButton;
-  const session = sessionAllow ? [button('optchat_approve_session', 'Aprovar nesta sessão', { confirm: { title: plain('Liberar nesta sessão?'), text: plain(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plain('Liberar'), deny: plain('Cancelar') } })] : [];
+  const session = sessionAllow ? [button('optchat_approve_session', 'Aprovar nesta sessão', { confirm: { title: plainText('Liberar nesta sessão?'), text: plainText(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plainText('Liberar'), deny: plainText('Cancelar') } })] : [];
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
     { type: 'actions', elements: [button('optchat_approve', 'Aprovar', { style: 'primary' }), ...session, button('optchat_deny', 'Negar', { style: 'danger' })] },
@@ -553,7 +551,7 @@ const choiceStyle = (label: string, index: number) => DENIAL.test(label) ? 'dang
 export function choiceBlocks(text: string, choices: readonly string[]): unknown[] {
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
-    { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plain(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
+    { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plainText(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
   ];
 }
 
@@ -561,7 +559,7 @@ export function choiceBlocks(text: string, choices: readonly string[]): unknown[
 export function commandBlocks(text: string, commands: readonly string[]): unknown[] {
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
-    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plain(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
+    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plainText(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
   ];
 }
 
@@ -756,7 +754,7 @@ export class SlackPoster {
     if (!sections.length || sections.length > 48) throw new OutboxRefused('draft_preview_too_long');
     const blocks = [
       { type: 'section', text: { type: 'mrkdwn', text: `Revise este rascunho. Prazo: <!date^${Math.floor(expiresAt / 1000)}^{date_short} {time}|${new Date(expiresAt).toISOString()}>` } },
-      ...sections.map(text => ({ type: 'section', text: plain(text) })),
+      ...sections.map(text => ({ type: 'section', text: plainText(text) })),
       { type: 'actions', elements: [
         approvalButton('optchat_draft_approve', 'Aprovar', { value: id, style: 'primary' }),
         approvalButton('optchat_draft_edit', 'Editar', { value: id }),
