@@ -16,7 +16,7 @@ import { accountGroup } from './account.ts';
 import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
-import { invalidSlackActionsPolicy, type SlackActionsPolicy } from './slack-policy.ts';
+import { invalidSlackActionsPolicy, invalidSlackEventsPolicy, type SlackActionsPolicy, type SlackEventsPolicy } from './slack-policy.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -32,7 +32,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
-  slack?: { taskThreadAfterMs?: number; actions?: SlackActionsPolicy };
+  slack?: { taskThreadAfterMs?: number; actions?: SlackActionsPolicy; events?: SlackEventsPolicy };
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
   wakeTriage?: { buildMinutes: number };
@@ -207,6 +207,8 @@ export function loadConfig(dir: string): ProfileConfig {
       }
       const actionsProblem = invalidSlackActionsPolicy(value.slack.actions);
       if (actionsProblem) throw new Error(actionsProblem);
+      const eventsProblem = invalidSlackEventsPolicy(value.slack.events);
+      if (eventsProblem) throw new Error(eventsProblem);
     }
     validateBots(value.bots, basename(resolve(dir)));
     const present = Object.fromEntries(OPTIONAL.filter(key => value[key]).map(key => [key, value[key]])) as Pick<ProfileConfig, typeof OPTIONAL[number]>;

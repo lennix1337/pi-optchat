@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SlackChannel } from '../src/channels/slack.ts';
 import type { HomeBody } from '../src/channels/home-view.ts';
-import { reconcileSlackInbox, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
+import { MAX_TEXT, reconcileSlackInbox, SlackPoster, SlackRelay, slackText, type SlackLifecycleEvent } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -694,6 +694,9 @@ test('slack-manifest.json declares /optchat slash command, app_mentions:read sco
   assert.ok(manifest.oauth_config.scopes.bot.includes('pins:read'));
   assert.ok(manifest.oauth_config.scopes.bot.includes('pins:write'));
   assert.ok(manifest.settings.event_subscriptions.bot_events.includes('app_mention'));
+  for (const eventName of ['reaction_removed', 'pin_added', 'pin_removed', 'member_joined_channel', 'member_left_channel', 'channel_rename']) {
+    assert.ok(manifest.settings.event_subscriptions.bot_events.includes(eventName), `manifest subscribes to ${eventName}`);
+  }
 });
 
 test('slash_commands /optchat authenticates, authorizes, validates response_url, and enqueues without offline receipt', async () => {
@@ -1449,4 +1452,205 @@ test('SlackPoster.listChannels skips users.conversations when no private channel
   mode = 'ratelimited';
   await assert.rejects(poster.listChannels(), /slack_ratelimited/);
   assert.ok(!methods.includes('conversations.members'), 'rate-limit error does not fan out into conversations.members');
+});
+
+test('SlackChannel routes message_changed, message_deleted, reactions, pins, membership, and channel_rename as typed lifecycle events', () => {
+  const r = relayFixture();
+  try {
+    const wrap = (event_id: string, event: Record<string, unknown>) => ({ type: 'event_callback', team_id: TEAM, api_app_id: APP, event_id, event });
+    const edit = wrap('EvEdit1', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000100',
+      message: { type: 'message', user: 'U0OWNER', text: 'corrigido: deploy agora', ts: '1793000000.000100', thread_ts: '1793000000.000050' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'typo: deply agora', ts: '1793000000.000100' },
+    });
+    assert.equal(r.channel.accept(edit).outcome, 'relayed');
+    assert.equal(r.channel.accept(edit).outcome, 'duplicate');
+    assert.equal(r.channel.accept(wrap('EvEditUnfurl', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000110',
+      message: { type: 'message', user: 'U0OWNER', text: 'same text', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'same text', ts: '1793000000.000100' },
+    })).outcome, 'ignored');
+    assert.equal(r.channel.accept(wrap('EvEditBot', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000120',
+      message: { type: 'message', bot_id: 'B0BOT', user: 'U0OWNER', text: 'bot edit', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'ignored_not_human');
+    assert.equal(r.channel.accept(wrap('EvEditStranger', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000130',
+      message: { type: 'message', user: 'U0STRANGER', text: 'new', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0STRANGER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'unauthorized_sender');
+    assert.equal(r.channel.accept(wrap('EvEditNonRelay', {
+      type: 'message', subtype: 'message_changed', channel: 'C0RANDOM', ts: '1793000001.000140',
+      message: { type: 'message', user: 'U0OWNER', text: 'new', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'ignored_not_human');
+
+    assert.equal(r.channel.accept(wrap('EvDel1', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000200',
+      deleted_ts: '1793000000.000100',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'mensagem errada', ts: '1793000000.000100', thread_ts: '1793000000.000050' },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvDelStranger', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000210',
+      deleted_ts: '1793000000.000101',
+      previous_message: { type: 'message', user: 'U0STRANGER', text: 'nope', ts: '1793000000.000101' },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvReactAdd1', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' }, event_ts: '1793000001.000300',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvReactRem1', {
+      type: 'reaction_removed', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' }, event_ts: '1793000001.000310',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvReactStranger', {
+      type: 'reaction_added', user: 'U0STRANGER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvPinAdd1', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI', event_ts: '1793000001.000400',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', user: 'U0BOT', text: 'Checklist' } },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvPinRem1', {
+      type: 'pin_removed', user: 'U0OWNER', channel_id: 'C0DENTAI', event_ts: '1793000001.000410',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', user: 'U0BOT', text: 'Checklist' } },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvPinStranger', {
+      type: 'pin_added', user: 'U0STRANGER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100' } },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvJoin1', {
+      type: 'member_joined_channel', user: 'U0TEAMMATE', inviter: 'U0OWNER', channel: 'C0DENTAI', event_ts: '1793000001.000500',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvLeft1', {
+      type: 'member_left_channel', user: 'U0TEAMMATE', channel: 'C0DENTAI', event_ts: '1793000001.000510',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvRenameOk', {
+      type: 'channel_rename', channel: { id: 'C0DENTAI', name: 'dentai-v2' }, event_ts: '1793000001.000600',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvRenameForeign', {
+      type: 'channel_rename', channel: { id: 'C0RANDOM', name: 'other' }, event_ts: '1793000001.000610',
+    })).outcome, 'ignored');
+
+    const rows = r.relay.after(0, 20);
+    assert.deepEqual(rows.map(m => m.lifecycleEvent?.kind), [
+      'message_changed', 'message_deleted', 'reaction_added', 'reaction_removed',
+      'pin_added', 'pin_removed', 'member_joined_channel', 'member_left_channel', 'channel_rename',
+    ]);
+    assert.deepEqual(rows[0]!.lifecycleEvent, {
+      kind: 'message_changed', targetTs: '1793000000.000100', text: 'corrigido: deploy agora',
+      previousText: 'typo: deply agora', user: 'U0OWNER', threadTs: '1793000000.000050',
+    });
+    assert.equal(rows[0]!.thread, '1793000000.000050');
+    assert.deepEqual(rows[1]!.lifecycleEvent, {
+      kind: 'message_deleted', targetTs: '1793000000.000100', previousText: 'mensagem errada',
+      user: 'U0OWNER', threadTs: '1793000000.000050',
+    });
+    assert.deepEqual(rows[2]!.lifecycleEvent, {
+      kind: 'reaction_added', emoji: 'thumbsup', targetTs: '1793000000.000100', user: 'U0OWNER', itemUser: 'U0BOT',
+    });
+    assert.deepEqual(rows[8]!.lifecycleEvent, { kind: 'channel_rename', name: 'dentai-v2' });
+  } finally { r.close(); }
+});
+
+test('mention-gated channels scope edits, deletes, reactions, and pins to active threads or kept bot posts', () => {
+  const f = channelFixture();
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE });
+  try {
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0DENTAI']), mentionChannels: new Set(['C0DENTAI']), botUserId: 'U0BOT',
+    });
+    const wrap = (event_id: string, event: Record<string, unknown>) => ({ type: 'event_callback', team_id: TEAM, api_app_id: APP, event_id, event });
+    assert.equal(channel.accept(wrap('EvEditUnrelated', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000100',
+      message: { type: 'message', user: 'U0OWNER', text: 'edited', ts: '1793000000.000999' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'orig', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvDelUnrelated', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000101',
+      deleted_ts: '1793000000.000999',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'orig', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvReactUnrelated', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'eyes',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvPinUnrelated', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000999', text: 'note' } },
+    })).outcome, 'ignored');
+
+    relay.rememberThread('C0DENTAI', '1793000000.000100');
+    relay.opened('C0DENTAI', ['1793000000.000200']);
+
+    assert.equal(channel.accept(wrap('EvEditActive', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000200',
+      message: { type: 'message', user: 'U0OWNER', text: '<@U0BOT> corrigido', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: '<@U0BOT> errado', ts: '1793000000.000100' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvDelActive', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000201',
+      deleted_ts: '1793000000.000150',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'reply', ts: '1793000000.000150', thread_ts: '1793000000.000100' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvReactKept', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'white_check_mark',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000200' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvPinKept', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000200', text: 'pinned bot post' } },
+    })).outcome, 'relayed');
+
+    const rows = relay.after(0, 10);
+    assert.deepEqual(rows.map(m => m.lifecycleEvent?.kind), ['message_changed', 'message_deleted', 'reaction_added', 'pin_added']);
+    assert.equal(rows[0]!.text, 'corrigido');
+  } finally { relay.close(); f.close(); }
+});
+
+test('SlackRelay migrates lifecycle_event, bounds payloads to MAX_TEXT, preserves across reconcileSlackInbox, and never stages offline receipts', async () => {
+  let now = 1_793_000_000_000;
+  const f = channelFixture();
+  const dbPath = join(f.dir, 'legacy-lifecycle.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
+  legacy.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(PROFILE, 'EvLegacy', 'U0OWNER', 'C0DENTAI', '1793000000.000010', null, 'oi', new Date(now).toISOString());
+  legacy.close();
+
+  const slack = fakeSlack();
+  const relay = new SlackRelay({ databasePath: dbPath, profileId: PROFILE, now: () => now });
+  try {
+    relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    now += 10 * 60_000;
+    const huge = 'x'.repeat(MAX_TEXT + 500);
+    const ev: SlackLifecycleEvent = { kind: 'message_changed', targetTs: '1793000000.000010', text: huge, previousText: huge, user: 'U0OWNER' };
+    assert.equal(relay.enqueue({ delivery: 'EvHugeEdit', sender: 'U0OWNER', channel: 'C0DENTAI', ts: '1793000000.000010', text: huge, silent: true, lifecycleEvent: ev }), 'relayed');
+    await relay.idle();
+    assert.equal(slack.calls.length, 0, 'lifecycle events never stage offline receipts');
+    const rows = relay.after(0, 10);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1]!.lifecycleEvent?.kind, 'message_changed');
+    if (rows[1]!.lifecycleEvent?.kind === 'message_changed') {
+      assert.equal(rows[1]!.lifecycleEvent.text.length, MAX_TEXT);
+      assert.equal(rows[1]!.lifecycleEvent.previousText?.length, MAX_TEXT);
+    }
+  } finally { relay.close(); }
+
+  reconcileSlackInbox(dbPath, PROFILE, new Map([['C0DENTAI', 'bot-dentai']]), new Set(['bot-dentai']), () => 0);
+  const botRelay = new SlackRelay({ databasePath: dbPath, profileId: 'bot-dentai', now: () => now });
+  try {
+    const moved = botRelay.after(0, 10);
+    assert.equal(moved.length, 2);
+    assert.equal(moved[1]!.lifecycleEvent?.kind, 'message_changed');
+    if (moved[1]!.lifecycleEvent?.kind === 'message_changed') {
+      assert.equal(moved[1]!.lifecycleEvent.targetTs, '1793000000.000010');
+      assert.equal(moved[1]!.lifecycleEvent.text.length, MAX_TEXT);
+    }
+  } finally { botRelay.close(); f.close(); }
 });
