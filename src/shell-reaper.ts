@@ -83,7 +83,7 @@ export async function reapShellTree(root: number, shell: string): Promise<void> 
   const owned = ownedWindowsPids(root, new Map([...await windowsParents(), ...killed]), msys);
   const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
   const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
-  // A pid already killed may name another process by now.
+  // external: Windows reuses a pid as soon as its process ends.
   const left = new Set([...[...owned].filter(pid => !killed.has(pid)), ...late]);
   if (left.size) await killTrees([...left]);
 }
