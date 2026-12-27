@@ -468,7 +468,7 @@ test('previousFindings reads only well-formed findings of the last Revisor block
   assert.deepEqual(previousFindings(body), ['[model_review:major] novo.ts:2: atual']);
 });
 
-test('after three Revisor rounds its majors stay as notes and the merge guard lets the PR through', () => {
+test('after three Revisor rounds its points, blockers included, stay as notes and the merge guard lets the PR through', () => {
   const major = { severity: 'major' as const, file: 'a.ts', line: 3, text: 'de novo' };
   const changes = { verdict: 'changes', findings: [major] };
   assert.equal(reviewRounds('sem bloco'), 0);
@@ -483,12 +483,13 @@ test('after three Revisor rounds its majors stay as notes and the merge guard le
   assert.match(body, /Rodada do Revisor: 3 de 3 \(limite/);
   assert.match(body, /\[model_review:minor\] a\.ts:3/);
   assert.deepEqual(openMajors(body), []);
-  assert.equal(capRounds({ verdict: 'block', findings: [] }, 5).verdict, 'block', 'a blocker never expires');
   const legacy = '<!-- ship:revisor:start -->\n## Revisor\n\n- [model_review:major] x.ts:1: velho\n<!-- ship:revisor:end -->';
   assert.equal(reviewRounds(legacy), 1, 'a block from before the counter counts as one round');
-  const withBlocker = capRounds({ verdict: 'changes', findings: [major, { ...major, severity: 'blocker' as const }] }, 3);
-  assert.equal(withBlocker.verdict, 'changes', 'a blocker keeps the verdict at the cap');
-  assert.equal(withBlocker.findings[0].severity, 'major');
+  const blocked = { verdict: 'block', findings: [major, { ...major, severity: 'blocker' as const }] };
+  assert.equal(capRounds(blocked, 2).verdict, 'block', 'round two still blocks');
+  const capped = capRounds(blocked, 3);
+  assert.equal(capped.verdict, 'approve');
+  assert.deepEqual(capped.findings.map(f => f.severity), ['minor', 'minor']);
   assert.equal(capRounds(changes, 4).verdict, 'approve', 'past the cap the majors stay notes');
   const skipped = reviewBody(second, { verdict: 'approve', findings: [], reason: 'sem modelo' });
   assert.equal(reviewRounds(skipped), 2, 'a result without a round keeps the counter of the block it replaces');

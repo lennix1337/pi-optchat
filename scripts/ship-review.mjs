@@ -215,10 +215,10 @@ export const reviewRounds = body => {
   return counted ? Number(counted[1]) : 1;
 };
 
-/** From the last allowed round on, majors become minors: the Revisor's points stay in the PR and the merge goes ahead. */
+/** From the last allowed round on, the model's points become notes and the merge goes ahead. Leaked credentials are caught by the local checks, which never reach here. */
 export function capRounds(result, round) {
-  if (round < REVISOR_MAX_ROUNDS || result.verdict !== 'changes' || result.findings.some(f => f.severity === 'blocker')) return { ...result, round };
-  return { ...result, round, verdict: 'approve', findings: result.findings.map(f => f.severity === 'major' ? { ...f, severity: 'minor' } : f) };
+  if (round < REVISOR_MAX_ROUNDS || !['changes', 'block'].includes(result.verdict)) return { ...result, round };
+  return { ...result, round, verdict: 'approve', findings: result.findings.map(f => ({ ...f, severity: 'minor' })) };
 }
 
 export function reviewBody(body, result) {

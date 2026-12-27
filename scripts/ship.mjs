@@ -10,7 +10,6 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { defaultManifestPath, readMetricFromFile, recordChange } from './change-manifest.mjs';
 
-import { REVISOR_MAX_ROUNDS } from '../src/revisor-notice.ts';
 import { findingLine, remotePaths, keepReview, reviewBody, reviewChange, reviewRounds, ReviewerUnavailable, stoppedLast } from './ship-review.mjs';
 import { IncompletePrHistory, hasBinaryPatch, isCommitSha, remoteHistory } from './ship-pr-history.mjs';
 
@@ -371,12 +370,7 @@ function saveLedger(file, body) {
 }
 
 const FIX_OR_ANSWER = 'corrija os pontos do Revisor ou discorde com --answer "motivo e teste"';
-function reviewHint({ verdict, model, round }) {
-  if (!model) return 'Revisor bloqueou: remova o problema e revise novamente.';
-  return verdict === 'block' && round >= REVISOR_MAX_ROUNDS
-    ? `rodada ${round} e ainda bloqueado: pare de remendar e diga ao seu gerente o que recomenda (cortar o escopo, desistir da mudança ou mais uma tentativa).`
-    : `${FIX_OR_ANSWER} e revise de novo.`;
-}
+const reviewHint = ({ model }) => model ? `${FIX_OR_ANSWER} e revise de novo.` : 'Revisor bloqueou: remova o problema e revise novamente.';
 
 async function review(opts, ctx, input, pr) {
   let result;

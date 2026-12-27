@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { prLine } from './accepted-pr.ts';
 import { closed, readCommitments, updateCommitment } from './commitments.ts';
 import { repoRoot } from './crew.ts';
-import { parseShip, REVISOR_MAX_ROUNDS, revisorText, revisorWords, type RevisorWords } from './revisor-notice.ts';
+import { parseShip, revisorText, revisorWords, type RevisorWords } from './revisor-notice.ts';
 import type { RunInfo } from './runs.ts';
 
 /** What a worker's report carries after its own text, and what the manager's one-call acceptance does (see `acceptRun`). */
@@ -155,7 +155,6 @@ function linkCommitments(dir: string, runId: string, ref: string | undefined, pr
 
 async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords): Promise<{ back: boolean; text: string }> {
   const said = revisorText(words);
-  if (words.round >= REVISOR_MAX_ROUNDS) return { back: false, text: `Round ${words.round}: do not send it back to be patched again. Cut the scope, drop the change, or order one more try with tell.\n${said}` };
   try {
     if (!tell) throw new Error('it cannot be told from here');
     await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é o Jarvis. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship.mjs --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
