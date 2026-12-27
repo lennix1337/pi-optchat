@@ -43,12 +43,12 @@ export function ownedWindowsPids(root: number, windowsParents: Map<number, numbe
 const run = (file: string, args: string[]) => new Promise<string>(resolve =>
   execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 8 * 1024 * 1024 }, (_error, stdout) => resolve(stdout ?? '')));
 
-async function windowsParents(): Promise<Map<number, number>> {
-  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }']);
-  const parents = new Map<number, number>();
-  for (const m of out.matchAll(/^(\d+) (\d+)\s*$/gm)) parents.set(Number(m[1]), Number(m[2]));
-  return parents;
+const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+
+// external: `taskkill /T` prints one line per killed process, in the system's language, with its pid and then its parent's.
+async function killTrees(pids: number[]): Promise<Map<number, number>> {
+  const out = await run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
+  return new Map([...out.matchAll(/^[^\d\r\n]*(\d+)[^\d\r\n]+(\d+)/gm)].map(m => [Number(m[1]), Number(m[2])]));
 }
 
 // external: Git Bash locates MSYS ps in usr/bin alongside its bin/bash wrapper.
@@ -64,20 +64,17 @@ async function msysProcesses(shell: string): Promise<MsysProcess[]> {
     .map(m => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), winpid: Number(m[4]) }));
 }
 
-const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-
 /**
- * Kills the shell started as `root` with every process it left, then resolves. Both snapshots come before any kill, while the
- * tree is whole. A stage forked between them and the kill is in neither, but keeps the shell's process group: a second look kills it.
+ * Kills the shell started as `root` with every process it left, then resolves. MSYS is read before the kill, while the tree is
+ * whole. The kill itself names the Windows tree: a separate process listing could take longer than its limit and leave the stages
+ * unknown. The second look finds those stages, and any forked meanwhile, which keeps the shell's process group.
  */
 export async function reapShellTree(root: number, shell: string): Promise<void> {
-  const parents = await windowsParents(), msys = await msysProcesses(shell);
-  const kill = (pids: number[]) => run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
-  const owned = ownedWindowsPids(root, parents, msys);
-  await kill([...owned]);
+  const msys = await msysProcesses(shell);
+  const owned = ownedWindowsPids(root, await killTrees([root]), msys);
   const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
-  const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
-  if (late.length) await kill(late);
+  const stages = (await msysProcesses(shell)).filter(p => owned.has(p.winpid) || groups.has(p.pgid)).map(p => p.winpid);
+  if (stages.length) await killTrees(stages);
 }
 
 const EXIT_STDIO_GRACE_MS = 100;
