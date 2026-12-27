@@ -32,7 +32,7 @@ import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
-import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type WordBudgets } from './slack-policy.ts';
+import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, isSlackEventAllowed, isSlackLifecycleEventKind, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type SlackEventsPolicy, type WordBudgets } from './slack-policy.ts';
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
@@ -43,6 +43,7 @@ import { screenTap } from './pending-screen.ts';
 import { LiveFile, nextStep, type LiveScreen, type LiveStep } from './live-screen.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
+import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
 import {
   RemoteLoginManager,
   accountLabel,
@@ -73,7 +74,7 @@ export type SlackOwner = { dir: string; name: string; bot?: boolean };
 export type RunAbortCause = 'context-over-budget-missing-summaries';
 const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
-type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' };
+type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent };
 type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string };
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
@@ -173,6 +174,41 @@ const HOME_AT_LEAST_EVERY_MS = 3 * 60_000;
 const HOME_SETTING_VALUE = /^[\w./:-]{1,80}$/;
 
 const refused = (error: unknown) => error instanceof HttpError ? error.status === 400 : error instanceof Error && /HTTP 400/.test(error.message);
+
+function formatLifecycleEdit(event: Extract<SlackLifecycleEvent, { kind: 'message_changed' }>): string {
+  const lines = [`(Mensagem editada · ts ${event.targetTs}${event.threadTs ? ` · thread ${event.threadTs}` : ''})`];
+  if (event.previousText !== undefined) lines.push(`Antes: ${event.previousText}`);
+  lines.push(`Agora: ${event.text}`);
+  return lines.join('\n');
+}
+
+function formatLifecycleNotice(event: Exclude<SlackLifecycleEvent, { kind: 'message_changed' }>, channel: string | null, channelId?: string): string {
+  const where = channel ? `#${channel}` : channelId ?? 'DM';
+  let body: string;
+  switch (event.kind) {
+    case 'message_deleted':
+      body = `message_deleted in ${where}: message ts=${event.targetTs}${event.threadTs ? ` thread=${event.threadTs}` : ''}${event.user ? ` by <@${event.user}>` : ''} was deleted.${event.previousText ? `\nPrevious text: ${event.previousText}` : ''}`;
+      break;
+    case 'reaction_added':
+    case 'reaction_removed':
+      body = `${event.kind} in ${where}: <@${event.user}> ${event.kind === 'reaction_added' ? 'added' : 'removed'} :${event.emoji}: on message ts=${event.targetTs}${event.itemUser ? ` (author <@${event.itemUser}>)` : ''}.`;
+      break;
+    case 'pin_added':
+    case 'pin_removed':
+      body = `${event.kind} in ${where}: <@${event.user}> ${event.kind === 'pin_added' ? 'pinned' : 'unpinned'} message ts=${event.targetTs}${event.threadTs ? ` thread=${event.threadTs}` : ''}${event.itemUser ? ` (author <@${event.itemUser}>)` : ''}.${event.text ? `\nText: ${event.text}` : ''}`;
+      break;
+    case 'member_joined_channel':
+      body = `member_joined_channel in ${where}: <@${event.user}> joined the channel${event.inviter ? ` (invited by <@${event.inviter}>)` : ''}.`;
+      break;
+    case 'member_left_channel':
+      body = `member_left_channel in ${where}: <@${event.user}> left the channel.`;
+      break;
+    case 'channel_rename':
+      body = `channel_rename in ${where}: channel was renamed to #${event.name}.`;
+      break;
+  }
+  return `[OptChat Slack event] ${body}\n(Context notice only; do not reply on Slack unless necessary.)`;
+}
 
 function openingParagraph(text: string, max: number): string {
   const first = text.trim().split(/\n\s*\n/)[0]!.replace(/\s*\n\s*/g, ' ');
@@ -387,6 +423,7 @@ export class SlackBridge {
     toWorker?: (id: string, text: string) => Promise<boolean>;
     taskThreadAfterMs?: () => number | undefined;
     actionsPolicy?: () => SlackActionsPolicy | undefined;
+    eventsPolicy?: () => SlackEventsPolicy | undefined;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
     /** Reports the model has not seen yet: a shell that ended before a restart can wait there for quota. */
@@ -611,6 +648,38 @@ export class SlackBridge {
           return delivered + 1;
         }
         const channel = typeof m.channelName === 'string' ? m.channelName : null;
+        if (m.lifecycleEvent) {
+          const event = m.lifecycleEvent;
+          if (!isSlackLifecycleEventKind(event.kind) || !isSlackEventAllowed(event.kind, this.options.eventsPolicy?.())) {
+            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            continue;
+          }
+          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+          const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
+          if (event.kind === 'message_changed') {
+            const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: false };
+            this.follow(origin);
+            const extras = await this.enrich(owner, m, id);
+            if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+            const summary = formatLifecycleEdit(event);
+            let text = `${slackPrefix(channel)}${summary}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
+            while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
+            origin.promptText = text;
+            this.threads.set(text, origin);
+            this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            const inboundAt = this.options.now();
+            this.measure(dir => recordInbound(dir, channel, event.text, inboundAt));
+            this.options.onInbound?.(channel, inboundAt);
+            delivered++;
+            continue;
+          }
+          const notice = formatLifecycleNotice(event, channel, id);
+          this.pi.sendUserMessage(notice, { deliverAs: 'steer' });
+          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          delivered++;
+          continue;
+        }
         const approvalTap = m.approvalAction === 'aprovar' || m.approvalAction === 'negar' || m.approvalAction === 'aprovar sessão' ? m.approvalAction : undefined;
         if (!channel && approvalTap) {
           if (typeof m.thread === 'string' && this.approvals.has(m.thread)) {
@@ -2100,7 +2169,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

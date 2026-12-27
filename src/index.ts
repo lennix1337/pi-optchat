@@ -1107,6 +1107,7 @@ export default function optchat(host: ExtensionAPI) {
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
+      eventsPolicy: () => active?.config.slack?.events,
       agents: () => active?.children.ids.flatMap(id => { const run = active?.children.live(id); return run?.info.state === 'running' ? [{ info: run.info, tool: run.lastTool }] : []; }) ?? [],
 
       items: () => {

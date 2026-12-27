@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { HomeBody } from '../assistant/src/channels/home-view.ts';
+import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
+import { kindOf } from '../src/message-kind.ts';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
@@ -25,7 +27,7 @@ import { ACCEPT_CALL, acceptResult, FAILED, SHIPPED, UNCERTAIN } from './accept-
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
+function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
@@ -2935,6 +2937,82 @@ test('slack_download is deferred read-only, saves attachments without base64, su
     failWith = new HttpError(413, 'file_too_large');
     await assert.rejects(downloadTool.execute('9', { file_id: 'F0HUGE' }), /exceeds the 50 MB download size limit/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('SlackBridge.poll delivers edits as actionable Slack updates, passive lifecycle events as machine notices, honors slack.events policy, and skips reactions/approvals/commands', async t => {
+  let decided = false;
+  let undoCalled = false;
+  let eventsPolicy: Record<string, boolean> | undefined;
+  const inbox: Parameters<typeof fixture>[0] = [
+    {
+      seq: 1, ts: '1793000000.000100', thread: '1793000000.000050', channel: 'D0OWNER', text: 'aprovar',
+      lifecycleEvent: { kind: 'message_changed', targetTs: '1793000000.000100', threadTs: '1793000000.000050', previousText: 'status', text: 'aprovar', user: 'U0OWNER' },
+    },
+    {
+      seq: 2, ts: '1793000001.000200', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'message_deleted', targetTs: '1793000000.000100', previousText: 'mensagem errada', user: 'U0OWNER' },
+    },
+    {
+      seq: 3, ts: '1793000001.000300', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'reaction_added', emoji: 'thumbsup', targetTs: '1793000000.000100', user: 'U0OWNER', itemUser: 'U0BOT' },
+    },
+    {
+      seq: 4, ts: '1793000001.000400', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'pin_added', targetTs: '1793000000.000100', user: 'U0OWNER', text: 'Checklist' },
+    },
+    {
+      seq: 5, ts: '1793000001.000500', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'channel_rename', name: 'dentai-v2' },
+    },
+  ];
+  const f = fixture(inbox, {
+    eventsPolicy: () => eventsPolicy,
+    everyAnswer: () => true,
+    memoryUndo: () => { undoCalled = true; return 'undone'; },
+  });
+  t.after(() => f.close());
+
+  await f.bridge.askApproval({
+    token: 'tok-1', summary: 'deploy', label: 'deploy', expires: Date.now() + 60_000,
+    decide: () => { decided = true; return true; },
+  });
+  eventsPolicy = { pins: false };
+
+  const delivered = await f.bridge.poll();
+  assert.equal(delivered, 4, 'pin_added is skipped by policy while the other 4 events deliver');
+  assert.equal(readSlackCursor(f.dir), 5);
+  assert.equal(decided, false, 'lifecycle edit with "aprovar" never decides a pending approval');
+  assert.equal(undoCalled, false, 'lifecycle events never trigger memoryUndo');
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/react'), [], 'lifecycle events never post :eyes: reactions');
+
+  assert.equal(f.sent.length, 4);
+  assert.equal(kindOf(f.sent[0]!.text), 'slack');
+  assert.match(f.sent[0]!.text, /Mensagem editada · ts 1793000000\.000100 · thread 1793000000\.000050/);
+  assert.match(f.sent[0]!.text, /Antes: status/);
+  assert.match(f.sent[0]!.text, /Agora: aprovar/);
+
+  for (const notice of f.sent.slice(1)) {
+    assert.equal(kindOf(notice.text), 'machine', 'passive lifecycle events are classified as machine notices');
+    assert.match(notice.text, /^\[OptChat Slack event\] /);
+  }
+  assert.match(f.sent[1]!.text, /message_deleted in #dentai/);
+  assert.match(f.sent[1]!.text, /Previous text: mensagem errada/);
+  assert.match(f.sent[2]!.text, /reaction_added in #dentai: <@U0OWNER> added :thumbsup: on message ts=1793000000\.000100/);
+  assert.match(f.sent[3]!.text, /channel_rename in #dentai: channel was renamed to #dentai-v2/);
+
+  const passiveBridge = fixture([inbox[2]!], { everyAnswer: () => true });
+  t.after(() => passiveBridge.close());
+  assert.equal(await passiveBridge.bridge.poll(), 1);
+  const passiveMsg: AgentMessage = { role: 'user', content: passiveBridge.sent[0]!.text, timestamp: Date.now() };
+  passiveBridge.bridge.sawUserMessage(passiveBridge.sent[0]!.text, passiveMsg);
+  const passiveReply = { ...replies('Noted.')[0]!, stopReason: 'stop' } as AgentMessage;
+  await passiveBridge.bridge.runEnded([passiveMsg, passiveReply]);
+  assert.deepEqual(passiveBridge.requests.filter(r => r.path === '/v1/slack/send'), [], 'passive lifecycle notice never forces a Slack reply');
+
+  saveConfig(f.dir, { ...defaults, slack: { events: { pins: false, reaction_removed: false } } });
+  assert.deepEqual(loadConfig(f.dir).slack?.events, { pins: false, reaction_removed: false });
+  saveConfig(f.dir, { ...defaults, slack: { events: { nope: false } as never } });
+  assert.throws(() => loadConfig(f.dir), /slack\.events\.nope/);
 });
 
 test('multi-page thread hydration uses 1 tail loopback request with identical prompt text, falls back on HTTP 400/404, and preserves readHistory paging', async () => {
