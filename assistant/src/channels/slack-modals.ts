@@ -1,5 +1,6 @@
 import { HOME_CHANNEL } from './slack-relay.ts';
 import { HOME_INSTRUCTION, plainText } from './home-view.ts';
+import { isSlackChannelId, isSlackDmId, isSlackTs } from './slack-ids.ts';
 
 // external: Slack limits plain_text_input values and modal private_metadata to 3,000 characters.
 export const MODAL_INPUT_MAX = 3000;
@@ -41,9 +42,6 @@ export type ParsedModalClose = {
   viewId?: string;
 };
 
-const SLACK_CHANNEL = /^[CDG][A-Z0-9]{2,20}$/;
-const SLACK_DM = /^D[A-Z0-9]{2,20}$/;
-const SLACK_TS = /^\d{1,12}\.\d{1,9}$/;
 const PLAN_ID = /^[0-9a-f]{8}$/;
 const PLAN_TITLE = /^[^\n\r]{1,80}$/;
 const ITEM_ID = /^[\w:-]{1,128}$/;
@@ -115,8 +113,8 @@ function validMetadata(value: unknown): value is ModalMetadata {
     if (!ALLOWED_METADATA_KEYS.has(key)) return false;
   }
   const { channel, ts, id, title } = obj;
-  if (typeof channel !== 'string' || (channel !== HOME_CHANNEL && !SLACK_CHANNEL.test(channel))) return false;
-  if (typeof ts !== 'string' || !SLACK_TS.test(ts)) return false;
+  if (channel !== HOME_CHANNEL && !isSlackChannelId(channel)) return false;
+  if (!isSlackTs(ts)) return false;
   if (typeof id !== 'string' || !ITEM_ID.test(id)) return false;
   if (title !== undefined && (typeof title !== 'string' || !PLAN_TITLE.test(title) || !title.isWellFormed())) return false;
   return true;
@@ -173,7 +171,7 @@ function buildSingleInputModal(spec: SingleInputModalSpec): Record<string, unkno
 
 /** Builds the Block Kit modal view for editing a pending Gmail draft body. */
 export function buildDraftEditModal(input: { channel: string; ts: string; id: string; body: string }): Record<string, unknown> {
-  if (!SLACK_DM.test(input.channel) || !input.body.isWellFormed() || input.body.length > MODAL_INPUT_MAX) throw new Error('invalid_draft_modal');
+  if (!isSlackDmId(input.channel) || !input.body.isWellFormed() || input.body.length > MODAL_INPUT_MAX) throw new Error('invalid_draft_modal');
   return buildSingleInputModal({
     callbackId: DRAFT_EDIT_MODAL,
     metadata: { channel: input.channel, ts: input.ts, id: input.id },
@@ -189,7 +187,7 @@ export function buildDraftEditModal(input: { channel: string; ts: string; id: st
 
 /** Builds the Block Kit modal view for discarding a pending Gmail draft with a reason. */
 export function buildDraftDiscardModal(input: { channel: string; ts: string; id: string }): Record<string, unknown> {
-  if (!SLACK_DM.test(input.channel)) throw new Error('invalid_draft_modal');
+  if (!isSlackDmId(input.channel)) throw new Error('invalid_draft_modal');
   return buildSingleInputModal({
     callbackId: DRAFT_DISCARD_MODAL,
     metadata: { channel: input.channel, ts: input.ts, id: input.id },
@@ -205,7 +203,7 @@ export function buildDraftDiscardModal(input: { channel: string; ts: string; id:
 
 /** Builds the Block Kit modal view for requesting changes to a proposed plan card. */
 export function buildPlanAdjustModal(input: { channel: string; ts: string; id: string; title: string }): Record<string, unknown> {
-  if (!SLACK_DM.test(input.channel) || !PLAN_ID.test(input.id) || !PLAN_TITLE.test(input.title)) throw new Error('invalid_plan_modal');
+  if (!isSlackDmId(input.channel) || !PLAN_ID.test(input.id) || !PLAN_TITLE.test(input.title)) throw new Error('invalid_plan_modal');
   return buildSingleInputModal({
     callbackId: PLAN_ADJUST_MODAL,
     metadata: { channel: input.channel, ts: input.ts, id: input.id, title: input.title },
@@ -255,8 +253,8 @@ function viewIdOf(view: Record<string, any>): string | undefined {
 }
 
 function metadataMatchesKind(callbackId: string, metadata: ModalMetadata): boolean {
-  if (callbackId === DRAFT_EDIT_MODAL || callbackId === DRAFT_DISCARD_MODAL) return SLACK_DM.test(metadata.channel) && metadata.title === undefined;
-  if (callbackId === PLAN_ADJUST_MODAL) return SLACK_DM.test(metadata.channel) && PLAN_ID.test(metadata.id) && typeof metadata.title === 'string' && PLAN_TITLE.test(metadata.title);
+  if (callbackId === DRAFT_EDIT_MODAL || callbackId === DRAFT_DISCARD_MODAL) return isSlackDmId(metadata.channel) && metadata.title === undefined;
+  if (callbackId === PLAN_ADJUST_MODAL) return isSlackDmId(metadata.channel) && PLAN_ID.test(metadata.id) && typeof metadata.title === 'string' && PLAN_TITLE.test(metadata.title);
   if (callbackId === HOME_INSTRUCTION_MODAL) return metadata.channel === HOME_CHANNEL && metadata.id === HOME_INSTRUCTION && metadata.title === undefined;
   return false;
 }

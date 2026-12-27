@@ -6,6 +6,7 @@ import { PLAN_ACTIONS, PLAN_VALUE, settledPlanBlocks } from './plan-card.ts';
 import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, COMMAND_ACTION, DRAFT_ACTIONS, FORWARD_CHANNEL, HOME_CHANNEL, isAllowedCommand, MAX_TEXT, RESPONSE_URL_HOST, slackFiles, type ApprovalAnswer, type DraftAction, type SlackLifecycleEvent, type SlackRelay } from './slack-relay.ts';
 import { homeAction, HOME_CHOICE, HOME_INSTRUCTION, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
+import { isSlackChannelId, isSlackTs } from './slack-ids.ts';
 import { buildHomeInstructionModal, buildPlanAdjustModal, modalValidationAck, parseModalClose, parseModalSubmission } from './slack-modals.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
@@ -47,7 +48,6 @@ export type SlackOptions = {
 };
 
 const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
-const SLACK_TS = /^\d{1,12}\.\d{1,9}$/;
 const HOME_OPEN_COOLDOWN_MS = 10_000;
 const DEDUP_LIMIT = 2000;
 const LEADING_MENTION = /^\s*<@[UW][A-Z0-9]+(?:\|[^>]*)?>\s*[,:-]?\s*/;
@@ -184,7 +184,7 @@ export class SlackChannel {
   private slashCommand(body: Record<string, any>): Received {
     const o = this.options;
     if (body.team_id !== o.team || body.api_app_id !== o.appId) return { outcome: 'foreign_workspace' };
-    if (body.command !== SLASH_COMMAND || !o.relay || typeof body.user_id !== 'string' || typeof body.channel_id !== 'string' || !/^[CDG][A-Z0-9]{2,20}$/.test(body.channel_id)) return { outcome: 'ignored' };
+    if (body.command !== SLASH_COMMAND || !o.relay || typeof body.user_id !== 'string' || !isSlackChannelId(body.channel_id)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, body.user_id)) {
       return { outcome: 'unauthorized_sender', ack: { response_type: 'ephemeral', text: 'Você não tem autorização para usar /optchat.' } };
     }
@@ -222,12 +222,12 @@ export class SlackChannel {
     const { channel, ts, type } = event.item ?? {};
     const emoji = typeof event.reaction === 'string' ? event.reaction.trim() : '';
     if (!o.relay || type !== 'message' || !emoji
-      || typeof delivery !== 'string' || typeof channel !== 'string' || typeof ts !== 'string' || !SLACK_TS.test(ts)
+      || typeof delivery !== 'string' || typeof channel !== 'string' || !isSlackTs(ts)
       || typeof event.user !== 'string' || !this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
-    const threadTs = typeof event.item?.thread_ts === 'string' && SLACK_TS.test(event.item.thread_ts) && event.item.thread_ts !== ts ? event.item.thread_ts : undefined;
+    const threadTs = isSlackTs(event.item?.thread_ts) && event.item.thread_ts !== ts ? event.item.thread_ts : undefined;
     if (!this.inMentionScope(o.relay, channel, ts, threadTs)) return { outcome: 'ignored' };
-    const eventTs = typeof event.event_ts === 'string' && SLACK_TS.test(event.event_ts) ? event.event_ts : ts;
+    const eventTs = isSlackTs(event.event_ts) ? event.event_ts : ts;
     const lifecycleEvent: SlackLifecycleEvent = {
       kind: event.type === 'reaction_removed' ? 'reaction_removed' : 'reaction_added',
       emoji, targetTs: ts, user: event.user,
@@ -241,13 +241,13 @@ export class SlackChannel {
     const channel = typeof event.channel_id === 'string' ? event.channel_id : typeof event.item?.channel === 'string' ? event.item.channel : undefined;
     const msg = event.item?.message && typeof event.item.message === 'object' ? event.item.message : undefined;
     const targetTs = typeof msg?.ts === 'string' ? msg.ts : typeof event.item?.ts === 'string' ? event.item.ts : undefined;
-    if (!o.relay || typeof delivery !== 'string' || !channel || !targetTs || !SLACK_TS.test(targetTs)
+    if (!o.relay || typeof delivery !== 'string' || !channel || !isSlackTs(targetTs)
       || typeof event.user !== 'string' || !this.isRelayChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
-    const threadTs = typeof msg?.thread_ts === 'string' && SLACK_TS.test(msg.thread_ts) && msg.thread_ts !== targetTs ? msg.thread_ts : undefined;
+    const threadTs = isSlackTs(msg?.thread_ts) && msg.thread_ts !== targetTs ? msg.thread_ts : undefined;
     if (!this.inMentionScope(o.relay, channel, targetTs, threadTs)) return { outcome: 'ignored' };
     const text = typeof msg?.text === 'string' && msg.text.trim() ? msg.text.trim().slice(0, MAX_TEXT) : undefined;
-    const eventTs = typeof event.event_ts === 'string' && SLACK_TS.test(event.event_ts) ? event.event_ts : targetTs;
+    const eventTs = isSlackTs(event.event_ts) ? event.event_ts : targetTs;
     const lifecycleEvent: SlackLifecycleEvent = {
       kind: event.type === 'pin_removed' ? 'pin_removed' : 'pin_added',
       targetTs, user: event.user,
@@ -262,7 +262,7 @@ export class SlackChannel {
     const o = this.options;
     const channel = typeof event.channel === 'string' ? event.channel : undefined;
     if (!o.relay || typeof delivery !== 'string' || !channel || typeof event.user !== 'string' || !this.isRelayChannel(channel)) return { outcome: 'ignored' };
-    const eventTs = typeof event.event_ts === 'string' && SLACK_TS.test(event.event_ts) ? event.event_ts : `${Math.floor(o.now() / 1000)}.000000`;
+    const eventTs = isSlackTs(event.event_ts) ? event.event_ts : `${Math.floor(o.now() / 1000)}.000000`;
     const lifecycleEvent: SlackLifecycleEvent = event.type === 'member_left_channel'
       ? { kind: 'member_left_channel', user: event.user }
       : { kind: 'member_joined_channel', user: event.user, ...(typeof event.inviter === 'string' ? { inviter: event.inviter } : {}) };
@@ -275,14 +275,14 @@ export class SlackChannel {
     const name = typeof event.channel?.name === 'string' ? event.channel.name.trim().slice(0, 200) : '';
     if (!o.relay || typeof delivery !== 'string' || !channel || !name) return { outcome: 'ignored' };
     if (o.bots?.owners.has(channel) !== true && o.relayChannels?.has(channel) !== true) return { outcome: 'ignored' };
-    const eventTs = typeof event.event_ts === 'string' && SLACK_TS.test(event.event_ts) ? event.event_ts : `${Math.floor(o.now() / 1000)}.000000`;
+    const eventTs = isSlackTs(event.event_ts) ? event.event_ts : `${Math.floor(o.now() / 1000)}.000000`;
     const lifecycleEvent: SlackLifecycleEvent = { kind: 'channel_rename', name };
     return { outcome: this.enqueue(o.relay, { delivery, sender: 'system', channel, ts: eventTs, text: '', silent: true, lifecycleEvent }) };
   }
 
   private messageChanged(relay: SlackRelay, delivery: string, event: Record<string, any>, botUserId?: string): Received {
     const msg = event.message && typeof event.message === 'object' ? event.message : undefined;
-    if (!msg || msg.bot_id || NON_HUMAN_SUBTYPES.has(msg.subtype) || typeof msg.user !== 'string' || typeof msg.ts !== 'string' || !SLACK_TS.test(msg.ts)) {
+    if (!msg || msg.bot_id || NON_HUMAN_SUBTYPES.has(msg.subtype) || typeof msg.user !== 'string' || !isSlackTs(msg.ts)) {
       return { outcome: 'ignored_not_human' };
     }
     const editor = typeof msg.edited?.user === 'string' ? msg.edited.user : msg.user;
@@ -293,7 +293,7 @@ export class SlackChannel {
     const rawNew = typeof msg.text === 'string' ? msg.text : '';
     const rawPrev = typeof event.previous_message?.text === 'string' ? event.previous_message.text : undefined;
     if (!rawNew.trim() || (rawPrev !== undefined && rawNew.trim() === rawPrev.trim())) return { outcome: 'ignored' };
-    const threadTs = typeof msg.thread_ts === 'string' && SLACK_TS.test(msg.thread_ts) && msg.thread_ts !== msg.ts ? msg.thread_ts : undefined;
+    const threadTs = isSlackTs(msg.thread_ts) && msg.thread_ts !== msg.ts ? msg.thread_ts : undefined;
     if (!this.inMentionScope(relay, event.channel, msg.ts, threadTs)) return { outcome: 'ignored' };
     const text = (hasBotMention(rawNew, botUserId) ? stripBotMention(rawNew, botUserId, false) : rawNew.trim()).slice(0, MAX_TEXT);
     if (!text) return { outcome: 'ignored' };
@@ -317,14 +317,14 @@ export class SlackChannel {
   private messageDeleted(relay: SlackRelay, delivery: string, event: Record<string, any>): Received {
     const prev = event.previous_message && typeof event.previous_message === 'object' ? event.previous_message : undefined;
     if (prev && (prev.bot_id || NON_HUMAN_SUBTYPES.has(prev.subtype))) return { outcome: 'ignored_not_human' };
-    const targetTs = typeof event.deleted_ts === 'string' && SLACK_TS.test(event.deleted_ts)
+    const targetTs = isSlackTs(event.deleted_ts)
       ? event.deleted_ts
-      : typeof prev?.ts === 'string' && SLACK_TS.test(prev.ts) ? prev.ts : undefined;
+      : isSlackTs(prev?.ts) ? prev.ts : undefined;
     if (!targetTs) return { outcome: 'ignored_not_human' };
     const user = typeof prev?.user === 'string' ? prev.user : typeof event.user === 'string' ? event.user : undefined;
     if (!user) return { outcome: 'ignored_not_human' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
-    const threadTs = typeof prev?.thread_ts === 'string' && SLACK_TS.test(prev.thread_ts) && prev.thread_ts !== targetTs ? prev.thread_ts : undefined;
+    const threadTs = isSlackTs(prev?.thread_ts) && prev.thread_ts !== targetTs ? prev.thread_ts : undefined;
     if (!this.inMentionScope(relay, event.channel, targetTs, threadTs)) return { outcome: 'ignored' };
     const previousText = typeof prev?.text === 'string' && prev.text.trim() ? prev.text.trim().slice(0, MAX_TEXT) : undefined;
     const lifecycleEvent: SlackLifecycleEvent = {
@@ -345,7 +345,7 @@ export class SlackChannel {
     const o = this.options;
     const { channel, ts, type } = event.item ?? {};
     if (!o.relay || event.reaction !== 'leftwards_arrow_with_hook' || type !== 'message'
-      || typeof delivery !== 'string' || typeof channel !== 'string' || typeof ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(ts)
+      || typeof delivery !== 'string' || typeof channel !== 'string' || !isSlackTs(ts)
       || typeof event.user !== 'string' || event.item_user !== event.user
       || !this.isAnswerableChannel(channel)) return { outcome: 'ignored' };
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
@@ -479,7 +479,7 @@ export class SlackChannel {
     if (!o.ledger.authorized('slack', o.team, event.user)) return { outcome: 'unauthorized_sender' };
     const now = o.now(), last = this.homeOpenedAt.get(event.user);
     if (last !== undefined && now - last < HOME_OPEN_COOLDOWN_MS) return { outcome: 'ignored' };
-    const ts = typeof event.event_ts === 'string' && /^\d{1,12}\.\d{1,9}$/.test(event.event_ts) ? event.event_ts : `${Math.floor(now / 1000)}.000000`;
+    const ts = isSlackTs(event.event_ts) ? event.event_ts : `${Math.floor(now / 1000)}.000000`;
     const outcome = this.enqueue(o.relay, { delivery: `home_open:${delivery}`, sender: event.user, channel: HOME_CHANNEL, ts, text: 'atualizar', silent: true });
     if (outcome === 'relayed') this.homeOpenedAt.set(event.user, now);
     return { outcome };
@@ -541,7 +541,7 @@ export class SlackChannel {
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
     const isApproval = text === 'aprovar' || text === 'negar' || text === 'aprovar sessão';
     const thread = isApproval ? action.value : undefined;
-    if (isApproval && (typeof thread !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(thread))) return { outcome: 'ignored' };
+    if (isApproval && !isSlackTs(thread)) return { outcome: 'ignored' };
     const outcome = this.enqueue(relay, { delivery: `home:${action.action_id}:${at}`, sender: user, channel: HOME_CHANNEL, ts: at, ...(thread ? { thread } : {}), ...(isApproval ? { approvalAction: text } : {}), text });
     if (isApproval && outcome === 'relayed') relay.retireHomeApproval(thread);
     return { outcome };

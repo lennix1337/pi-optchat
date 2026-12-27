@@ -11,6 +11,7 @@ import { renderCard } from './home-card.ts';
 import { homeBlocks, plainText, type HomeBody } from './home-view.ts';
 import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
+import { isSlackChannelId, isSlackDmId, isSlackTs } from './slack-ids.ts';
 
 
 
@@ -64,14 +65,13 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
-const CHANNEL_ID = /^[CDG][A-Z0-9]{2,20}$/;
 const FILE_ID = /^F[A-Z0-9]{2,20}$/;
 
 function fileChannels(file: Record<string, unknown>): Set<string> {
   const channels = new Set<string>();
   const addList = (value: unknown) => {
     if (!Array.isArray(value)) return;
-    for (const item of value) if (typeof item === 'string' && CHANNEL_ID.test(item)) channels.add(item);
+    for (const item of value) if (isSlackChannelId(item)) channels.add(item);
   };
   addList(file.channels);
   addList(file.groups);
@@ -80,7 +80,7 @@ function fileChannels(file: Record<string, unknown>): Set<string> {
   for (const bucket of [shares?.public, shares?.private]) {
     if (!bucket || typeof bucket !== 'object') continue;
     for (const key of Object.keys(bucket as Record<string, unknown>)) {
-      if (CHANNEL_ID.test(key)) channels.add(key);
+      if (isSlackChannelId(key)) channels.add(key);
     }
   }
   return channels;
@@ -450,7 +450,7 @@ export class SlackRelay {
     if (this.readerActive() || message.silent || message.lifecycleEvent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
-    const thread = message.thread ?? (/^[CDG][A-Z0-9]{2,20}$/.test(message.channel) ? message.ts : undefined);
+    const thread = message.thread ?? (isSlackChannelId(message.channel) ? message.ts : undefined);
     this.outbox.stage({ id: `receipt:${message.delivery}`, channel: 'slack', kind: 'receipt', payload: { text: OFFLINE_RECEIPT, ...(thread ? { thread } : {}), ...(destination ? { destination } : {}) } });
   }
 
@@ -820,7 +820,7 @@ export class SlackPoster {
     }
     const channel = options.channel;
     const user = options.user ?? this.options.operator;
-    if (!channel || !/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new OutboxRefused('unknown_channel');
+    if (!isSlackChannelId(channel)) throw new OutboxRefused('unknown_channel');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(user)) throw new OutboxRefused('invalid_user');
     for (const [index, chunk] of chunks.entries()) {
       await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
@@ -841,7 +841,7 @@ export class SlackPoster {
       ] },
     ];
     const body = await this.call(POST_URL, { channel: this.options.operator, text: 'Rascunho de e-mail para revisar', blocks, unfurl_links: false, unfurl_media: false });
-    if (typeof body.channel !== 'string' || !/^D[A-Z0-9]{2,20}$/.test(body.channel) || typeof body.ts !== 'string' || !/^\d{1,12}\.\d{1,9}$/.test(body.ts)) throw new Error('draft_dm_not_confirmed');
+    if (!isSlackDmId(body.channel) || !isSlackTs(body.ts)) throw new Error('draft_dm_not_confirmed');
     return { ts: body.ts, channel: body.channel };
   }
 
@@ -879,7 +879,7 @@ export class SlackPoster {
     if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');
+    if (!isSlackChannelId(target)) throw new OutboxRefused('unknown_channel');
     const identity = this.identity();
     if (!Object.keys(identity).length || !isPicture(bytes)) return { file: await this.uploadBytes(bytes, name, target, options.threadTs) };
     // external: a shared file always shows the app's own name and picture; a picture in an image block keeps the persona.
@@ -915,7 +915,7 @@ export class SlackPoster {
   }
 
   private assertWritableChannel(channel: string): void {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
+    if (!isSlackDmId(channel) && !this.nameOf(channel)) throw new OutboxRefused('unknown_channel');
   }
 
   /** Rewrites one of the bot's own posts (in the DM or a configured project channel) as plain text, dropping its buttons unless `blocks` is given. */
@@ -932,7 +932,7 @@ export class SlackPoster {
 
   /** Redraws a plan card in the DM with its live N/M; an update never brings the buttons back. */
   async updatePlan(channel: string, ts: string, text: string): Promise<void> {
-    if (!/^D[A-Z0-9]{2,20}$/.test(channel)) throw new OutboxRefused('unknown_channel');
+    if (!isSlackDmId(channel)) throw new OutboxRefused('unknown_channel');
     const plan = extractPlan(text);
     if (!plan || !canCard(plan)) throw new OutboxRefused('not_a_plan');
     await this.call(UPDATE_URL, { channel, ts, text: planPreview(plan.plan), blocks: planBlocks(plan, { actions: false }) });
@@ -947,8 +947,8 @@ export class SlackPoster {
 
   /** Lists emoji reactions on a message in a channel visible to the operator. */
   async getReactions(channel: string, ts: string): Promise<{ reactions: SlackReaction[] }> {
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
-    if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
+    if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
+    if (!isSlackTs(ts)) throw new Error('invalid_ts');
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}reactions.get`, { channel, timestamp: ts, full: true }, true) as { message?: { reactions?: unknown[] } };
     const raw = Array.isArray(body.message?.reactions) ? body.message.reactions : [];
@@ -988,7 +988,7 @@ export class SlackPoster {
 
   /** Lists pinned messages in a channel visible to the operator. */
   async listPins(channel: string): Promise<{ pins: SlackPin[] }> {
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     let body: { items?: unknown[] };
     try { body = await this.call(`${API}pins.list`, { channel }, true) as { items?: unknown[] }; }
@@ -1019,9 +1019,9 @@ export class SlackPoster {
 
   /** Reads one message the operator linked (read-only) in a channel visible to the operator. */
   async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
-    if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
-    if (!/^\d{1,12}\.\d{1,8}$/.test(thread)) throw new Error('invalid_thread_ts');
+    if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
+    if (!isSlackTs(ts)) throw new Error('invalid_ts');
+    if (!isSlackTs(thread)) throw new Error('invalid_thread_ts');
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
@@ -1064,7 +1064,7 @@ export class SlackPoster {
     }));
     const out: SlackHistoryMessage[] = [];
     for (const m of raw) {
-      if (typeof m.ts !== 'string' || !/^\d{1,12}\.\d{1,8}$/.test(m.ts)) continue;
+      if (!isSlackTs(m.ts)) continue;
       const user = typeof m.user === 'string' ? m.user : '';
       const username = typeof m.username === 'string' && m.username.trim() ? m.username.trim() : undefined;
       const botName = typeof (m.bot_profile as Record<string, unknown> | undefined)?.name === 'string' ? String((m.bot_profile as Record<string, unknown>).name).trim() || undefined : undefined;
@@ -1181,14 +1181,14 @@ export class SlackPoster {
 
   /** Reads replies in a Slack thread in chronological order with resolved author names. */
   async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string; tail?: boolean; excludeTs?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
-    if (!/^\d{1,12}\.\d{1,8}$/.test(threadTs)) throw new Error('invalid_thread_ts');
+    if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
+    if (!isSlackTs(threadTs)) throw new Error('invalid_thread_ts');
     if (options.tail === true) {
       if (options.before !== undefined || options.after !== undefined) throw new Error('invalid_tail_options');
-      if (options.excludeTs !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(options.excludeTs)) throw new Error('invalid_exclude_ts');
+      if (options.excludeTs !== undefined && !isSlackTs(options.excludeTs)) throw new Error('invalid_exclude_ts');
       const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(options.limit ?? 20)));
       if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
-      const isValidMessage = (m: Record<string, unknown>): m is Record<string, unknown> & { ts: string } => typeof m.ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
+      const isValidMessage = (m: Record<string, unknown>): m is Record<string, unknown> & { ts: string } => isSlackTs(m.ts);
       let body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, limit: SLACK_READ_MAX }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
       const firstPage = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage);
       const root = firstPage.find(m => m.ts === threadTs) ?? firstPage[0];
@@ -1225,7 +1225,7 @@ export class SlackPoster {
 
   /** Reads messages in a Slack channel in chronological order with resolved author names. */
   async fetchHistory(channel: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
-    if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
     const bounds = this.historyBounds(options, 50);
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.history`, { channel, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
@@ -1245,7 +1245,7 @@ export class SlackPoster {
     const privateIds: string[] = [];
     for (const c of Array.isArray(body.channels) ? body.channels : []) {
       const id = typeof c.id === 'string' ? c.id : '';
-      if (!/^[CDG][A-Z0-9]{2,20}$/.test(id)) continue;
+      if (!isSlackChannelId(id)) continue;
       if (options.onlyIds && !options.onlyIds.has(id)) continue;
       if (c.is_im === true) {
         if (c.user !== this.options.operator) continue;
@@ -1365,7 +1365,7 @@ export class SlackPoster {
   async downloadById(fileId: string, dir: string, options: { channel?: string; onlyChannels?: ReadonlySet<string> } = {}): Promise<SlackDownloadedFile> {
     if (!FILE_ID.test(fileId)) throw new Error('invalid_file_id');
     if (options.channel !== undefined) {
-      if (!CHANNEL_ID.test(options.channel)) throw new Error('unknown_channel');
+      if (!isSlackChannelId(options.channel)) throw new Error('unknown_channel');
       if (options.onlyChannels && !options.onlyChannels.has(options.channel)) throw new Error('channel_not_visible');
     }
     const body = await this.call(`${API}files.info`, { file: fileId }, true) as { file?: Record<string, unknown> };
@@ -1416,7 +1416,7 @@ export class SlackPoster {
 
   private async openOperatorDm(): Promise<string> {
     const id = (await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id;
-    if (typeof id !== 'string' || !/^D[A-Z0-9]{2,20}$/.test(id)) throw new OutboxRefused('unknown_channel');
+    if (!isSlackDmId(id)) throw new OutboxRefused('unknown_channel');
     return id;
   }
 

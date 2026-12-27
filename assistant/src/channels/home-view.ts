@@ -1,5 +1,6 @@
 import { boundedText, object, optionalFields, positive } from '../contracts/validation.ts';
 import { cardText, validHomeCard, type HomeCard } from './home-card.ts';
+import { isSlackTs } from './slack-ids.ts';
 
 /** App Home buttons, each queued as a word the session answers (approval buttons in the approval's thread). */
 export type HomeAction = 'atualizar' | 'parar' | 'aprovar' | 'negar' | 'aprovar sessão';
@@ -39,7 +40,7 @@ const listOf = (max: number, rule: (v: unknown) => boolean) => (v: unknown) => A
 const shaped = (schema: (v: unknown) => Parameters<typeof object>[1]) => (v: unknown) => { try { object(v, schema(v)); return true; } catch { return false; } };
 const level = (v: unknown) => typeof v === 'string' && /^[a-z]{2,8}$/.test(v), setting = (v: unknown) => typeof v === 'string' && SETTING_VALUE.test(v);
 const link = (v: unknown) => typeof v === 'string' && v.length <= SECTION && URL.canParse(v) && new URL(v).protocol === 'https:';
-const item = shaped(v => ({ title: boundedText(160), ...optionalFields(v, { text: line, choices: listOf(4, boundedText(40)), url: link, approval: (ts: unknown) => typeof ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(ts), sessionAllow: boundedText(150) }) }));
+const item = shaped(v => ({ title: boundedText(160), ...optionalFields(v, { text: line, choices: listOf(4, boundedText(40)), url: link, approval: isSlackTs, sessionAllow: boundedText(150) }) }));
 const settings = shaped(v => ({ models: listOf(100, shaped(() => ({ value: setting, label: boundedText(LABEL) }))), ...optionalFields(v, { model: setting, level, levels: listOf(7, level) }) }));
 /** What the service accepts from the session. */
 export const homeShape = (body: unknown) => {
