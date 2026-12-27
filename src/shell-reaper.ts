@@ -43,6 +43,14 @@ export function ownedWindowsPids(root: number, windowsParents: Map<number, numbe
 const run = (file: string, args: string[]) => new Promise<string>(resolve =>
   execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 8 * 1024 * 1024 }, (_error, stdout) => resolve(stdout ?? '')));
 
+async function windowsParents(): Promise<Map<number, number>> {
+  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }']);
+  const parents = new Map<number, number>();
+  for (const m of out.matchAll(/^(\d+) (\d+)\s*$/gm)) parents.set(Number(m[1]), Number(m[2]));
+  return parents;
+}
+
 const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
 
 // external: `taskkill /T` prints one line per killed process, in the system's language, with its pid and then its parent's.
@@ -65,16 +73,19 @@ async function msysProcesses(shell: string): Promise<MsysProcess[]> {
 }
 
 /**
- * Kills the shell started as `root` with every process it left, then resolves. MSYS is read before the kill, while the tree is
- * whole. The kill itself names the Windows tree: a separate process listing could take longer than its limit and leave the stages
- * unknown. The second look finds those stages, and any forked meanwhile, which keeps the shell's process group.
+ * Kills the shell started as `root` with every process it left, then resolves. MSYS is read while the tree is whole, and the
+ * first kill names the Windows tree itself, because the process listing can exceed its limit and come back empty. The listing
+ * adds what a shell that had already exited left behind. The second MSYS look finds stages forked meanwhile, by process group.
  */
 export async function reapShellTree(root: number, shell: string): Promise<void> {
   const msys = await msysProcesses(shell);
-  const owned = ownedWindowsPids(root, await killTrees([root]), msys);
+  const killed = await killTrees([root]);
+  const owned = ownedWindowsPids(root, new Map([...await windowsParents(), ...killed]), msys);
   const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
-  const stages = (await msysProcesses(shell)).filter(p => owned.has(p.winpid) || groups.has(p.pgid)).map(p => p.winpid);
-  if (stages.length) await killTrees(stages);
+  const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
+  // A pid already killed may name another process by now.
+  const left = new Set([...[...owned].filter(pid => !killed.has(pid)), ...late]);
+  if (left.size) await killTrees([...left]);
 }
 
 const EXIT_STDIO_GRACE_MS = 100;
