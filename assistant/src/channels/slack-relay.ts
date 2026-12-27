@@ -808,10 +808,8 @@ export class SlackPoster {
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
     const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text);
-    const namedMarks = (value: string) => value.match(/\[segredo:(?!entropy\])/g)?.length ?? 0;
-    const leaks = bytes.includes(0) ? namedMarks(scrubbed) > namedMarks(text) : scrubbed !== text;
-    if (leaks) throw new OutboxRefused('file_has_secret');
+    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
+    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');

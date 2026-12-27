@@ -71,6 +71,17 @@ for (let i = 0; i < repeats; i++) scrubSecrets(realCorpus);
 const elapsedMs = performance.now() - t0;
 const msPerMb = Math.round((elapsedMs / totalMb) * 1000) / 1000;
 
+const logLine = '2026-04-01T12:00:00Z INFO https://api.example.com/v2?k=9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA /var/log/app/run.log\n';
+const singleDocTargetMb = 4;
+const singleDocRepeats = Math.ceil((singleDocTargetMb * 1024 * 1024) / Buffer.byteLength(logLine, 'utf8'));
+const singleDoc = logLine.repeat(singleDocRepeats);
+const singleDocMb = Buffer.byteLength(singleDoc, 'utf8') / (1024 * 1024);
+
+const tSingle0 = performance.now();
+scrubSecrets(singleDoc);
+const singleDocMs = performance.now() - tSingle0;
+const singleDocMsPerMb = Math.round((singleDocMs / singleDocMb) * 1000) / 1000;
+
 if (process.argv.includes('--verbose')) {
   console.error({
     planted: PLANTED_SECRETS.length,
@@ -83,6 +94,9 @@ if (process.argv.includes('--verbose')) {
     totalMb: Math.round(totalMb * 100) / 100,
     elapsedMs: Math.round(elapsedMs * 100) / 100,
     msPerMb,
+    singleDocMb: Math.round(singleDocMb * 100) / 100,
+    singleDocMs: Math.round(singleDocMs * 100) / 100,
+    singleDocMsPerMb,
   });
 }
 
@@ -93,4 +107,7 @@ console.log(JSON.stringify({
   lowerIsBetter: true,
   recallPct,
   falsePositives: fpMatches.length,
+  singleDocMb: Math.round(singleDocMb * 100) / 100,
+  singleDocMs: Math.round(singleDocMs * 100) / 100,
+  singleDocMsPerMb,
 }));
