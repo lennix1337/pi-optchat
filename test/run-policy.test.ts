@@ -137,6 +137,34 @@ test('bash flag bypasses are refused by toolVerdict and registerEffectApprovals 
   }
 });
 
+test('ANSI-C quoting, locale quoting, and comment-hidden quote bypasses are refused by toolVerdict and registerEffectApprovals', async () => {
+  const patrol = derive({ source: 'worker', parent: person, patrol: true }, 'p1');
+  const bypasses = [
+    "echo $'a\\' ' ; touch /tmp/canary # '",
+    "echo $'\\\\' ; touch /tmp/canary",
+    'git diff $"--output=/tmp/canary"',
+    "echo hi # '\ntouch /tmp/canary\n# '",
+    "git log --oneline\n# '\nrm -rf / # '",
+  ];
+  const safeReads = [
+    'echo foo#bar',
+    "gh pr view '#5'",
+    'git status # check working tree',
+  ];
+  for (const ctx of [wake, read, patrol]) {
+    const call = hooks({ runContext: () => ctx });
+    for (const command of bypasses) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, false, `${ctx.kind}: ${command}`);
+      const blocked = await call('bash', { command });
+      assert.equal(blocked?.block, true, `${ctx.kind} hook: ${command}`);
+    }
+    for (const command of safeReads) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, true, `${ctx.kind} safe: ${command}`);
+      assert.equal(await call('bash', { command }), undefined, `${ctx.kind} hook safe: ${command}`);
+    }
+  }
+});
+
 test('a person keeps the intersection with the powers of the agent', () => {
   const no = (tool: string) => tool !== 'slack_send';
   assert.equal(toolVerdict(person, 'slack_send', undefined, no).allow, false);

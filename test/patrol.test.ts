@@ -204,6 +204,44 @@ test('patrol bash: strict flag allowlists block execution, output, and attached 
   for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
 });
 
+test('patrol bash: ANSI-C quoting, locale quoting, and comment-hidden quotes are refused while safe # and escaped quotes stay allowed', () => {
+  const safe = [
+    'echo foo#bar',
+    'echo "a # b"',
+    "echo 'a # b'",
+    "gh pr view '#5'",
+    'gh pr view "#5"',
+    'echo "a"#bar',
+    'echo ""#bar',
+    'echo \\#notacomment',
+    'git status # check working tree',
+    'echo "$\'a\'"',
+    "echo \\$'hello'",
+    'echo "a\\"b"',
+    'echo "a\\\\"',
+  ];
+  for (const ok of safe) assert.equal(patrolBashRefusal(ok), undefined, ok);
+
+  const blocked = [
+    "echo $'a\\' ' ; touch /tmp/canary # '",
+    "echo $'hello'",
+    "echo $'\\\\'",
+    "echo \\\\$'a\\' ' ; touch /tmp/canary # '",
+    'git diff $"--output=/tmp/canary"',
+    'echo $"a\\"b" ; touch /tmp/canary',
+    'echo $"a\\\\" ; touch /tmp/canary',
+    "echo hi # '\ntouch /tmp/canary\n# '",
+    "git log --oneline\n# '\nrm -rf / # '",
+    'echo a # comment \\\ntouch /tmp/canary',
+    'git status;# comment\ntouch /tmp/canary',
+    'echo "a\\\\" ; touch /tmp/canary',
+    "echo 'a # b",
+    'echo a\u00a0# ; touch /tmp/canary',
+    'echo a\r# ; touch /tmp/canary',
+  ];
+  for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
+});
+
 test('a patrol worker has no edit, write or spawn tool', () => {
   for (const tool of ['edit', 'write', 'shell_start', 'spawn', 'tell', 'tell_parent']) assert.ok(!PATROL_TOOLS.includes(tool), tool);
   assert.ok(PATROL_TOOLS.includes('commitments') && PATROL_TOOLS.includes('bash') && PATROL_TOOLS.includes('read'));

@@ -174,13 +174,20 @@ function commandsOf(line: string): string[][] | string {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (quote === "'") { if (ch === "'") quote = ''; else word += ch; continue; }
+    // external: bash removes a backslash-newline outside single quotes before it reads the word.
+    if (ch === '\\' && line[i + 1] === '\n') { i++; continue; }
+    if (ch === '$' && line.startsWith('\\\n', i + 1)) return 'a line continuation after $';
     if (ch === '`' || ch === '$' && line[i + 1] === '(') return 'command substitution';
     if (quote === '"') { if (ch === '"') quote = ''; else word += ch === '\\' && i + 1 < line.length ? line[++i] : ch; continue; }
+    if (ch === '$' && line[i + 1] === "'") return 'ANSI-C quoting';
+    if (ch === '$' && line[i + 1] === '"') return 'locale quoting';
+    if (ch === '#' && !open) { while (i + 1 < line.length && line[i + 1] !== '\n') i++; continue; }
     if (ch === "'" || ch === '"') { quote = ch; open = true; continue; }
     if (ch === '>' || ch === '<') return 'a redirection';
     if (ch === '\\' && i + 1 < line.length) { word += line[++i]; open = true; continue; }
     if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') { end(); if (commands.at(-1)!.length) commands.push([]); continue; }
-    if (/\s/.test(ch)) { end(); continue; }
+    // external: bash splits words only on space, tab and newline; any other space character is part of the word, so a # after it is no comment.
+    if (ch === ' ' || ch === '\t') { end(); continue; }
     word += ch; open = true;
   }
   if (quote) return 'an unclosed quote';
