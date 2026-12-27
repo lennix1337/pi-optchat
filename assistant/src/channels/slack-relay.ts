@@ -20,6 +20,8 @@ import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from '
 
 /** A Slack file the operator sent: only Slack's own file host is a trusted download. */
 export type SlackFile = { id: string; name: string; mimetype: string; url: string };
+/** A Slack file downloaded to disk under `<dir>/slack-files`. */
+export type SlackDownloadedFile = { id: string; name: string; mimetype: string; path: string; bytes: number };
 /** A normalized message returned by Slack thread or channel history reads. */
 export type SlackHistoryMessage = { ts: string; user: string; author: string; username?: string; text: string; threadTs?: string; replyCount?: number; files: SlackFile[] };
 /** A Slack channel or conversation returned by channel listing. */
@@ -52,6 +54,27 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
+const CHANNEL_ID = /^[CDG][A-Z0-9]{2,20}$/;
+const FILE_ID = /^F[A-Z0-9]{2,20}$/;
+
+function fileChannels(file: Record<string, unknown>): Set<string> {
+  const channels = new Set<string>();
+  const addList = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) if (typeof item === 'string' && CHANNEL_ID.test(item)) channels.add(item);
+  };
+  addList(file.channels);
+  addList(file.groups);
+  addList(file.ims);
+  const shares = file.shares as { public?: unknown; private?: unknown } | undefined;
+  for (const bucket of [shares?.public, shares?.private]) {
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const key of Object.keys(bucket as Record<string, unknown>)) {
+      if (CHANNEL_ID.test(key)) channels.add(key);
+    }
+  }
+  return channels;
+}
 /** Trusted Slack webhook host for slash-command `response_url` ephemeral replies. */
 export const RESPONSE_URL_HOST = /^https:\/\/hooks\.slack\.com\//;
 
@@ -1151,6 +1174,8 @@ export class SlackPoster {
     if (!response.ok) throw new Error(`slack_http_${response.status}`);
     // external: Slack may return an HTML login page without files:read.
     if (/^text\/html/.test(response.headers.get('content-type') ?? '')) throw new Error('slack_file_forbidden');
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_DOWNLOAD) throw new Error('file_too_large');
     const data = Buffer.from(await response.arrayBuffer());
     if (data.length > MAX_DOWNLOAD) throw new Error('file_too_large');
     const folder = join(dir, 'slack-files');
@@ -1159,6 +1184,52 @@ export class SlackPoster {
     const path = join(folder, `${Date.now()}-${safe}`);
     writeFileSync(path, data);
     return { path, bytes: data.length };
+  }
+
+  /** Resolves a Slack file ID via `files.info`, verifies operator visibility and optional bot channel ownership, and saves it under `<dir>/slack-files`. */
+  async downloadById(fileId: string, dir: string, options: { channel?: string; onlyChannels?: ReadonlySet<string> } = {}): Promise<SlackDownloadedFile> {
+    if (!FILE_ID.test(fileId)) throw new Error('invalid_file_id');
+    if (options.channel !== undefined) {
+      if (!CHANNEL_ID.test(options.channel)) throw new Error('unknown_channel');
+      if (options.onlyChannels && !options.onlyChannels.has(options.channel)) throw new Error('channel_not_visible');
+    }
+    const body = await this.call(`${API}files.info`, { file: fileId }, true) as { file?: Record<string, unknown> };
+    const file = body.file;
+    if (!file || typeof file !== 'object') throw new Error('slack_file_not_found');
+    const shared = fileChannels(file);
+    let candidates: string[];
+    if (options.channel !== undefined) {
+      if (!shared.has(options.channel)) throw new Error('file_not_visible');
+      candidates = [options.channel];
+    } else {
+      candidates = [...shared];
+      if (options.onlyChannels) candidates = candidates.filter(ch => options.onlyChannels!.has(ch));
+    }
+    if (!candidates.length) throw new Error('file_not_visible');
+    let visible = false;
+    for (const ch of candidates) {
+      try {
+        if (await this.operatorSees(ch)) { visible = true; break; }
+      } catch {
+        // external: Slack conversations.info can fail for channels the bot cannot inspect; check remaining shared channels.
+      }
+    }
+    if (!visible) throw new Error('channel_not_visible');
+    if (typeof file.size === 'number' && Number.isFinite(file.size) && file.size > MAX_DOWNLOAD) throw new Error('file_too_large');
+    const url = typeof file.url_private_download === 'string' && file.url_private_download
+      ? file.url_private_download
+      : typeof file.url_private === 'string' ? file.url_private : '';
+    if (!url || !FILE_HOST.test(url)) throw new Error('invalid_file_url');
+    const name = typeof file.name === 'string' && file.name.trim()
+      ? file.name.trim().slice(0, 200)
+      : typeof file.title === 'string' && file.title.trim()
+        ? file.title.trim().slice(0, 200)
+        : fileId;
+    const mimetype = typeof file.mimetype === 'string' && file.mimetype.trim()
+      ? file.mimetype.trim()
+      : 'application/octet-stream';
+    const { path, bytes } = await this.download(url, name, dir);
+    return { id: fileId, name, mimetype, path, bytes };
   }
 
   private dm?: Promise<string>;

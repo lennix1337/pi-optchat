@@ -293,3 +293,125 @@ test('loopback API: /v1/slack/thread, /v1/slack/history and /v1/slack/channels v
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
+test('downloadById and /v1/slack/download by fileId enforce visibility, Slack host, HTML refusal, missing files, and 50 MB limit', async () => {
+  const { createAssistantServer } = await import('../src/http/server.ts');
+  const r = fixture();
+  const files: Record<string, Record<string, unknown>> = {
+    F0OK: {
+      id: 'F0OK',
+      name: 'shot.png',
+      mimetype: 'image/png',
+      size: 3,
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0OK/shot.png',
+      channels: ['C0PUB'],
+    },
+    F0MULTI: {
+      id: 'F0MULTI',
+      name: 'shared.pdf',
+      mimetype: 'application/pdf',
+      size: 3,
+      url_private: 'https://files.slack.com/files-pri/T1-F0MULTI/shared.pdf',
+      groups: ['G0ALIEN'],
+      shares: { private: { G0PRIV: [{ ts: '1.1' }] } },
+    },
+    F0HIDDEN: {
+      id: 'F0HIDDEN',
+      name: 'secret.txt',
+      mimetype: 'text/plain',
+      size: 3,
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0HIDDEN/secret.txt',
+      ims: ['D0STRANGER'],
+    },
+    F0UNSHARED: {
+      id: 'F0UNSHARED',
+      name: 'orphan.txt',
+      mimetype: 'text/plain',
+      size: 3,
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0UNSHARED/orphan.txt',
+    },
+    F0EVIL: {
+      id: 'F0EVIL',
+      name: 'evil.bin',
+      mimetype: 'application/octet-stream',
+      size: 3,
+      url_private_download: 'https://evil.example/evil.bin',
+      channels: ['C0PUB'],
+    },
+    F0HTML: {
+      id: 'F0HTML',
+      name: 'login.png',
+      mimetype: 'image/png',
+      size: 16,
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0HTML/login.png',
+      channels: ['C0PUB'],
+    },
+    F0BIG: {
+      id: 'F0BIG',
+      name: 'huge.zip',
+      mimetype: 'application/zip',
+      size: 50 * 1024 * 1024 + 1,
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0BIG/huge.zip',
+      channels: ['C0PUB'],
+    },
+    F0BIGHEADER: {
+      id: 'F0BIGHEADER',
+      name: 'stream.zip',
+      mimetype: 'application/zip',
+      url_private_download: 'https://files.slack.com/files-pri/T1-F0BIGHEADER/stream.zip',
+      channels: ['C0PUB'],
+    },
+  };
+  const customFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith('https://files.slack.com/')) {
+      if (url.includes('F0HTML')) return new Response('<html>login</html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      if (url.includes('F0BIGHEADER')) return new Response(new Uint8Array([1]), { status: 200, headers: { 'content-type': 'application/zip', 'content-length': String(50 * 1024 * 1024 + 1) } });
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    }
+    const body = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')));
+    if (url.endsWith('files.info')) {
+      const f = files[body.file ?? ''];
+      return Response.json(f ? { ok: true, file: f } : { ok: false, error: 'file_not_found' });
+    }
+    if (url.endsWith('conversations.info')) {
+      if (body.channel === 'D0STRANGER') return Response.json({ ok: true, channel: { is_im: true, user: 'U0BOB' } });
+      if (body.channel === 'C0PUB') return Response.json({ ok: true, channel: { is_channel: true, is_private: false } });
+      return Response.json({ ok: true, channel: { is_channel: true, is_private: true } });
+    }
+    if (url.endsWith('conversations.members')) {
+      return Response.json({ ok: true, members: body.channel === 'G0PRIV' ? ['U0OWNER'] : ['U0BOB'] });
+    }
+    return Response.json({ ok: true });
+  };
+  const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: customFetch });
+  const server = createAssistantServer({ store: r.f.store, token: 'tok', profileId: PROFILE, slack: { relay: r.relay, poster, filesDir: r.f.dir } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const okRes = await post('/v1/slack/download', { fileId: 'F0OK' });
+    assert.equal(okRes.status, 200);
+    const saved = await okRes.json() as { id: string; name: string; mimetype: string; path: string; bytes: number };
+    assert.equal(saved.id, 'F0OK');
+    assert.equal(saved.name, 'shot.png');
+    assert.equal(saved.mimetype, 'image/png');
+    assert.equal(saved.bytes, 3);
+    assert.ok(saved.path.startsWith(join(r.f.dir, 'slack-files')));
+    assert.ok(existsSync(saved.path));
+
+    const multiRes = await post('/v1/slack/download', { fileId: 'F0MULTI' });
+    assert.equal(multiRes.status, 200, 'succeeds when at least one shared channel is visible to the operator');
+    assert.equal((await multiRes.json()).name, 'shared.pdf');
+
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0OK', channel: 'G0PRIV' })).status, 403, 'rejects channel where file is not shared');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0HIDDEN' })).status, 403, 'rejects file only in stranger DM');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0UNSHARED' })).status, 403, 'fails closed when file has no shared channels');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0MISSING' })).status, 404, 'returns 404 for missing file');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0EVIL' })).status, 502, 'rejects download URLs outside files.slack.com');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0HTML' })).status, 403, 'rejects HTML responses indicating missing permissions');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0BIG' })).status, 413, 'rejects files exceeding 50 MB via metadata');
+    assert.equal((await post('/v1/slack/download', { fileId: 'F0BIGHEADER' })).status, 413, 'rejects files exceeding 50 MB via content-length');
+    assert.equal((await post('/v1/slack/download', { fileId: 'not-a-file-id' })).status, 400, 'rejects malformed fileId');
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+

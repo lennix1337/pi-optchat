@@ -180,8 +180,12 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     }
     if (bot !== undefined) {
       if (url.pathname === '/v1/slack/download') {
-        if (typeof input.channel !== 'string') throw new BadRequest();
-        if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+        if (typeof input.fileId === 'string') {
+          if (typeof input.channel === 'string' && slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+        } else {
+          if (typeof input.channel !== 'string') throw new BadRequest();
+          if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
+        }
       } else if (BOT_OWNED_CHANNEL_ROUTES.has(url.pathname)) {
         if (slack.bots?.owners.get(input.channel) !== bot) { send(res, 403, { error: 'Forbidden' }); return; }
       }
@@ -194,7 +198,12 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
         send(res, 502, { error: code, message: MISSING_PIN_SCOPE_MESSAGE });
         return;
       }
-      send(res, code === 'channel_not_visible' ? 403 : 502, { error: code });
+      const status = code === 'channel_not_visible' || code === 'file_not_visible' || code === 'slack_file_forbidden' ? 403
+        : code === 'slack_file_not_found' || code === 'slack_file_deleted' ? 404
+          : code === 'file_too_large' ? 413
+            : code === 'invalid_file_id' ? 400
+              : 502;
+      send(res, status, { error: code });
     }
     return;
   }
@@ -203,6 +212,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 
 const MISSING_PIN_SCOPE_MESSAGE = 'Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions.';
 const channelId = (v: unknown) => typeof v === 'string' && /^[CDG][A-Z0-9]{2,20}$/.test(v);
+const fileId = (v: unknown) => typeof v === 'string' && /^F[A-Z0-9]{2,20}$/.test(v);
 const messageTs = (v: unknown) => typeof v === 'string' && threadTs(v);
 const historyLimit = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 200;
 const slackBound = (v: unknown) => typeof v === 'string' && parseSlackTimestamp(v) !== undefined;
@@ -246,8 +256,25 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
   '/v1/slack/home': { shape: homeShape, run: (p, b) => p.publishHome(b as HomeBody) },
   '/v1/slack/upload': { shape: body => ({ path: boundedText(500), ...optionalFields(body, { channel: (v: unknown) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(v), threadTs: messageTs }) }), write: 'upload', run: (p, b) => p.upload(b.path, { ...(b.channel ? { channel: b.channel } : {}), ...(b.threadTs ? { threadTs: b.threadTs } : {}) }) },
   '/v1/slack/download': {
-    shape: body => ({ url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200), ...optionalFields(body, { channel: channelId }) }),
-    run: (p, b, slack) => { if (!slack.filesDir) throw new Error('no_files_dir'); return p.download(b.url, b.name, slack.filesDir); },
+    shape: body => {
+      const byId = body !== null && typeof body === 'object' && 'fileId' in body;
+      return byId
+        ? { fileId, ...optionalFields(body, { channel: channelId }) }
+        : { url: (v: unknown) => typeof v === 'string' && v.length < 2000, name: boundedText(200), ...optionalFields(body, { channel: channelId }) };
+    },
+    run: (p, b, slack, bot) => {
+      if (!slack.filesDir) throw new Error('no_files_dir');
+      if (typeof b.fileId === 'string') {
+        const onlyChannels = bot !== undefined
+          ? new Set([...(slack.bots?.owners ?? [])].filter(([, owner]) => owner === bot).map(([id]) => id))
+          : undefined;
+        return p.downloadById(b.fileId, slack.filesDir, {
+          ...(typeof b.channel === 'string' ? { channel: b.channel } : {}),
+          ...(onlyChannels ? { onlyChannels } : {}),
+        });
+      }
+      return p.download(b.url, b.name, slack.filesDir);
+    },
   },
 };
 

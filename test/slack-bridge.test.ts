@@ -2651,7 +2651,7 @@ test('registerSlackBridge exposes deferred read-only tools slack_read and slack_
     assert.match(histOut.content[0].text, /hasMore=true; oldest=1793000001\.000000/);
 
     const threadOut = await readTool.execute('3', { channel: 'C0PROJ', thread_ts: '1793000001.000000', limit: 50 });
-    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt\]/);
+    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt \(id=F1, text\/plain\)\]/);
 
     assert.deepEqual(requests, [
       { path: '/v1/slack/channels', body: { limit: 10 } },
@@ -2803,6 +2803,137 @@ test('slack_action supports all eight operations, translates missing_scope on pi
     assert.deepEqual(loadConfig(dir).slack?.actions, { pins: false, delete: false });
     saveConfig(dir, { ...defaults, slack: { actions: { nope: false } as never } });
     assert.throws(() => loadConfig(dir), /slack\.actions\.nope/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('hydrated thread replies and quoted messages surface file IDs and MIME types', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-file-meta-'));
+  const sent: string[] = [];
+  let inbox = [
+    {
+      seq: 1,
+      ts: '1793000000.000200',
+      thread: '1793000000.000100',
+      channel: 'C0PROJ',
+      channelName: 'proj',
+      text: 'olha isso https://workspace.slack.com/archives/C0OTHER/p1793000000000050',
+    },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
+    request: async (_o, path) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/thread') {
+        return {
+          messages: [
+            { ts: '1793000000.000100', user: 'U0ALICE', author: 'Alice', text: 'abertura', files: [] },
+            {
+              ts: '1793000000.000150',
+              user: 'U0BOB',
+              author: 'Bob',
+              text: 'segue o print e o audio',
+              files: [
+                { id: 'F0SCRN', name: 'erro.png', mimetype: 'image/png', url: 'https://files.slack.com/files-pri/T1-F0SCRN/erro.png' },
+                { id: 'F0VOZ', name: 'nota.ogg', mimetype: 'audio/ogg', url: 'https://files.slack.com/files-pri/T1-F0VOZ/nota.ogg' },
+              ],
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      if (path === '/v1/slack/fetch') {
+        return {
+          user: 'U0CAROL',
+          text: 'relatorio anexo',
+          files: [{ id: 'F0PDF', name: 'report.pdf', mimetype: 'application/pdf', url: 'https://files.slack.com/files-pri/T1-F0PDF/report.pdf' }],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    await bridge.poll();
+    const prompt = sent[0]!;
+    assert.match(prompt, /- Bob: segue o print e o audio \[anexos: erro\.png \(id=F0SCRN, image\/png\), nota\.ogg \(id=F0VOZ, audio\/ogg\)\]/);
+    assert.match(prompt, /Mensagem linkada \(<@U0CAROL> em <#C0OTHER>\):\n> relatorio anexo\nAnexos: report\.pdf \(id=F0PDF, application\/pdf\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('slack_download is deferred read-only, saves attachments without base64, supports optional audio transcription, and maps errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-download-tool-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  const transcribed: string[] = [];
+  let failTranscribe = false;
+  let failWith: Error | undefined;
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    transcribe: async (audioPath) => {
+      transcribed.push(audioPath);
+      if (failTranscribe) throw new Error('whisper missing');
+      return 'deploy aprovado';
+    },
+    request: async (_o, path, body: any) => {
+      requests.push({ path, body });
+      if (failWith) throw failWith;
+      if (path === '/v1/slack/download') {
+        if (body.fileId === 'F0IMG1') return { id: 'F0IMG1', name: 'screen.png', mimetype: 'image/png', path: '/tmp/slack-files/1-screen.png', bytes: 4096 };
+        if (body.fileId === 'F0DOC1') return { id: 'F0DOC1', name: 'report.pdf', mimetype: 'application/pdf', path: '/tmp/slack-files/2-report.pdf', bytes: 2048 };
+        if (body.fileId === 'F0AUD1') return { id: 'F0AUD1', name: 'voice.ogg', mimetype: 'audio/ogg', path: '/tmp/slack-files/3-voice.ogg', bytes: 1024 };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const downloadTool = registered.get('slack_download');
+    assert.equal(downloadTool?.exposure, 'deferred');
+    assert.equal(downloadTool?.defaultActive, false);
+
+    const img = await downloadTool.execute('1', { file_id: 'F0IMG1', channel: 'C0PROJ' });
+    assert.equal(img.content.length, 1);
+    assert.equal(img.content[0].type, 'text', 'never returns inline base64 image payloads');
+    assert.match(img.content[0].text, /Downloaded screen\.png \(F0IMG1, image\/png, 4096 bytes\)/);
+    assert.match(img.content[0].text, /Path: \/tmp\/slack-files\/1-screen\.png/);
+    assert.match(img.content[0].text, /inspect this image with the read tool/);
+    assert.deepEqual(img.details, { fileId: 'F0IMG1', name: 'screen.png', mimetype: 'image/png', path: '/tmp/slack-files/1-screen.png', bytes: 4096 });
+
+    const doc = await downloadTool.execute('2', { file_id: 'F0DOC1' });
+    assert.match(doc.content[0].text, /Downloaded report\.pdf \(F0DOC1, application\/pdf, 2048 bytes\)/);
+    assert.doesNotMatch(doc.content[0].text, /inspect this image/);
+
+    const aud = await downloadTool.execute('3', { file_id: 'F0AUD1' });
+    assert.match(aud.content[0].text, /Transcript: "deploy aprovado"/);
+    assert.equal(aud.details.transcript, 'deploy aprovado');
+    assert.deepEqual(transcribed, ['/tmp/slack-files/3-voice.ogg']);
+
+    const audNoTx = await downloadTool.execute('4', { file_id: 'F0AUD1', transcribe: false });
+    assert.doesNotMatch(audNoTx.content[0].text, /Transcript:/);
+    assert.equal(transcribed.length, 1, 'transcribe=false skips local transcription');
+
+    failTranscribe = true;
+    const audErrTx = await downloadTool.execute('5', { file_id: 'F0AUD1', transcribe: true });
+    assert.match(audErrTx.content[0].text, /Audio note: local transcription failed: whisper missing/);
+    failTranscribe = false;
+
+    assert.deepEqual(requests.slice(0, 2), [
+      { path: '/v1/slack/download', body: { fileId: 'F0IMG1', channel: 'C0PROJ' } },
+      { path: '/v1/slack/download', body: { fileId: 'F0DOC1' } },
+    ]);
+
+    failWith = new HttpError(403, 'channel_not_visible');
+    await assert.rejects(downloadTool.execute('6', { file_id: 'F0DENY' }), /Access denied: the operator cannot see/);
+
+    failWith = new HttpError(403, 'slack_file_forbidden');
+    await assert.rejects(downloadTool.execute('7', { file_id: 'F0PERM' }), /missing files:read permission/);
+
+    failWith = new HttpError(404, 'slack_file_not_found');
+    await assert.rejects(downloadTool.execute('8', { file_id: 'F0MISS' }), /not found or has been deleted/);
+
+    failWith = new HttpError(413, 'file_too_large');
+    await assert.rejects(downloadTool.execute('9', { file_id: 'F0HUGE' }), /exceeds the 50 MB download size limit/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
