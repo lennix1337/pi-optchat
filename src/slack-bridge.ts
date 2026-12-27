@@ -762,18 +762,34 @@ export class SlackBridge {
       let usedThread = false;
       try {
         type Page = { messages?: unknown; hasMore?: unknown } | undefined;
-        let res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as Page;
+        let res: Page;
+        let usedTail = false;
+        try {
+          res = await this.options.request(owner, '/v1/slack/thread', {
+            channel,
+            thread,
+            limit: THREAD_HISTORY_LIMIT,
+            tail: true,
+            ...(currentTs ? { excludeTs: currentTs } : {}),
+          }) as Page;
+          usedTail = true;
+        } catch (error) {
+          if (!refused(error)) throw error;
+          res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, limit: READ_HISTORY_MAX }) as Page;
+        }
         if (res && Array.isArray(res.messages)) {
           usedThread = true;
           let items = res.messages as SlackHistoryItem[];
-          // external: Slack pages a thread oldest first: the recent replies of a long one are on its last page.
-          for (let page = 1; page < THREAD_PAGES_MAX && res?.hasMore === true; page++) {
-            const after = items.at(-1)?.ts;
-            if (typeof after !== 'string') break;
-            res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, after, limit: READ_HISTORY_MAX }) as Page;
-            const more = (Array.isArray(res?.messages) ? res.messages as SlackHistoryItem[] : []).filter(item => item.ts !== thread);
-            if (!more.length) break;
-            items = [...items, ...more];
+          if (!usedTail) {
+            // external: Slack pages a thread oldest first: the recent replies of a long one are on its last page.
+            for (let page = 1; page < THREAD_PAGES_MAX && res?.hasMore === true; page++) {
+              const after = items.at(-1)?.ts;
+              if (typeof after !== 'string') break;
+              res = await this.options.request(owner, '/v1/slack/thread', { channel, thread, after, limit: READ_HISTORY_MAX }) as Page;
+              const more = (Array.isArray(res?.messages) ? res.messages as SlackHistoryItem[] : []).filter(item => item.ts !== thread);
+              if (!more.length) break;
+              items = [...items, ...more];
+            }
           }
           root = items.find(item => item.ts === thread) ?? items[0];
           if (!root) throw new Error('message_not_found');

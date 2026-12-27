@@ -178,6 +178,9 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
     if ((url.pathname === '/v1/slack/thread' || url.pathname === '/v1/slack/history') && typeof input.before === 'string' && typeof input.after === 'string') {
       if (Number(parseSlackTimestamp(input.after)) > Number(parseSlackTimestamp(input.before))) throw new BadRequest();
     }
+    if (url.pathname === '/v1/slack/thread' && ((input.tail === true && (input.before !== undefined || input.after !== undefined)) || (input.excludeTs !== undefined && input.tail !== true))) {
+      throw new BadRequest();
+    }
     if (bot !== undefined) {
       if (url.pathname === '/v1/slack/download') {
         if (typeof input.channel !== 'string') throw new BadRequest();
@@ -229,8 +232,8 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
   '/v1/slack/pins': { shape: { channel: channelId }, run: (p, b) => p.listPins(b.channel) },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
   '/v1/slack/thread': {
-    shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound }) }),
-    run: (p, b) => p.fetchThread(b.channel, b.thread, { ...(b.limit !== undefined ? { limit: b.limit } : {}), ...(b.before !== undefined ? { before: b.before } : {}), ...(b.after !== undefined ? { after: b.after } : {}) }),
+    shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound, tail: (v: unknown) => typeof v === 'boolean', excludeTs: messageTs }) }),
+    run: (p, b) => p.fetchThread(b.channel, b.thread, { ...(b.limit !== undefined ? { limit: b.limit } : {}), ...(b.before !== undefined ? { before: b.before } : {}), ...(b.after !== undefined ? { after: b.after } : {}), ...(b.tail !== undefined ? { tail: b.tail } : {}), ...(b.excludeTs !== undefined ? { excludeTs: b.excludeTs } : {}) }),
   },
   '/v1/slack/history': {
     shape: body => ({ channel: channelId, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound }) }),

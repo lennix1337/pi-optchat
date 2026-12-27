@@ -1105,6 +1105,190 @@ test('slash_commands /optchat returns ephemeral acks when unauthorized or offlin
   } finally { r.close(); }
 });
 
+test('SlackPoster.fetchThread tail mode caches private-channel visibility, skips intermediate users.info, and beats legacy paging', async () => {
+  let clock = 1_793_000_000_000;
+  let memberAllowed = true;
+  const rootTs = '1793000000.000100';
+  const currentTs = '1793000000.000600';
+  const makeMsg = (idx: number, user: string, text: string) => ({
+    ts: `1793000000.${String(100 + idx).padStart(6, '0')}`,
+    user,
+    text,
+  });
+  const page1 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 199 }, (_, i) => makeMsg(i + 1, `U0P1A${i}`, `p1-${i + 1}`)),
+  ];
+  const page2 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 200 }, (_, i) => makeMsg(200 + i, `U0P2A${i}`, `p2-${i + 1}`)),
+  ];
+  const page3 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 15 }, (_, i) => makeMsg(400 + i, `U0TAIL${i}`, `tail-${i + 1}`)),
+    { ts: currentTs, user: 'U0CURR', text: 'triggering reply' },
+  ];
+  const allPages = [page1, page2, page3];
+  const shortPage = [
+    { ts: rootTs, user: 'U0ROOT', text: 'short root' },
+    { ts: '1793000000.000101', user: 'U0TAIL0', text: 'short reply' },
+  ];
+
+  const makeMockSlack = () => {
+    const counts = { info: 0, members: 0, replies: 0, users: 0 };
+    const lookedUpUsers = new Set<string>();
+    const fetch = (async (url: string, init: RequestInit) => {
+      const u = new URL(url);
+      const body = Object.fromEntries(new URLSearchParams(String(init.body ?? '')).entries());
+      if (u.pathname.endsWith('conversations.info')) {
+        counts.info++;
+        return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: true } }), { status: 200 });
+      }
+      if (u.pathname.endsWith('conversations.members')) {
+        counts.members++;
+        return new Response(JSON.stringify({ ok: true, members: memberAllowed ? ['U0OWNER'] : ['U0OTHER'] }), { status: 200 });
+      }
+      if (u.pathname.endsWith('users.info')) {
+        counts.users++;
+        lookedUpUsers.add(body.user ?? '');
+        return new Response(JSON.stringify({ ok: true, user: { id: body.user, profile: { display_name_normalized: `Name-${body.user}` } } }), { status: 200 });
+      }
+      if (u.pathname.endsWith('conversations.replies')) {
+        counts.replies++;
+        if (body.ts === '1793000001.000100') {
+          return new Response(JSON.stringify({ ok: true, has_more: false, messages: shortPage }), { status: 200 });
+        }
+        const pageIdx = body.cursor === 'c2' ? 1 : body.cursor === 'c3' ? 2
+          : body.oldest === page1.at(-1)!.ts ? 1
+            : body.oldest === page2.at(-1)!.ts ? 2
+              : 0;
+        const nextCursor = pageIdx === 0 ? 'c2' : pageIdx === 1 ? 'c3' : '';
+        return new Response(JSON.stringify({
+          ok: true,
+          has_more: pageIdx < 2,
+          ...(nextCursor ? { response_metadata: { next_cursor: nextCursor } } : {}),
+          messages: allPages[pageIdx],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    return { counts, lookedUpUsers, fetch };
+  };
+
+  const tailSlack = makeMockSlack();
+  const tailPoster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: tailSlack.fetch, now: () => clock });
+  const tailResult = await tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true, excludeTs: currentTs });
+
+  assert.equal(tailResult.hasMore, false);
+  assert.equal(tailResult.messages.length, 21, 'root + 20 kept tail replies');
+  assert.equal(tailResult.messages[0]!.ts, rootTs);
+  assert.equal(tailResult.messages[0]!.author, 'Name-U0ROOT');
+  assert.equal(tailResult.messages[1]!.text, 'p2-196');
+  assert.equal(tailResult.messages.at(-1)!.text, 'tail-15');
+  assert.equal(tailResult.messages.some(m => m.ts === currentTs), false, 'excludeTs is omitted');
+
+  assert.equal(tailSlack.counts.info, 1, 'conversations.info runs once for 3-page thread');
+  assert.equal(tailSlack.counts.members, 1, 'conversations.members runs once for 3-page thread');
+  assert.equal(tailSlack.counts.replies, 3, 'raw conversations.replies scans all 3 pages server-side');
+  assert.equal(tailSlack.counts.users, 21, 'users.info runs only for root + 20 kept tail replies');
+  assert.equal(tailSlack.lookedUpUsers.has('U0P1A0'), false, 'discarded page-1 author never triggers users.info');
+  assert.equal(tailSlack.lookedUpUsers.has('U0P2A0'), false, 'discarded page-2 author never triggers users.info');
+  assert.equal(tailSlack.lookedUpUsers.has('U0CURR'), false, 'excluded triggering message author never triggers users.info');
+
+  await tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true, excludeTs: currentTs });
+  assert.equal(tailSlack.counts.info, 1, 'repeated reply within 60s TTL reuses cached visibility');
+  assert.equal(tailSlack.counts.members, 1, 'repeated reply within 60s TTL skips conversations.members');
+
+  const shortBefore = tailSlack.counts.replies;
+  const shortRes = await tailPoster.fetchThread('G0PRIV', '1793000001.000100', { limit: 20, tail: true });
+  assert.equal(tailSlack.counts.replies - shortBefore, 1, 'short thread runs a single conversations.replies call');
+  assert.equal(shortRes.messages.length, 2);
+
+  clock += 61_000;
+  memberAllowed = false;
+  await assert.rejects(tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true }), /channel_not_visible/);
+  assert.equal(tailSlack.counts.info, 2, 'visibility cache expires after 60s TTL and detects revoked access');
+  assert.equal(tailSlack.counts.members, 2);
+
+  memberAllowed = true;
+  const legacySlack = makeMockSlack();
+  const legacyPoster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: legacySlack.fetch, now: () => clock });
+  const p1 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200 });
+  assert.equal(p1.hasMore, true, 'non-tail fetchThread preserves forward pagination and hasMore');
+  const p2 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200, after: p1.messages.at(-1)!.ts });
+  const p3 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200, after: p2.messages.at(-1)!.ts });
+  assert.equal(p3.hasMore, false);
+  const legacyCombined = [
+    p1.messages[0]!,
+    ...[...p1.messages.slice(1), ...p2.messages.filter(m => m.ts !== rootTs), ...p3.messages.filter(m => m.ts !== rootTs)]
+      .filter(m => m.ts !== currentTs)
+      .slice(-20),
+  ];
+  assert.deepEqual(tailResult.messages, legacyCombined, 'tail mode returns identical normalized messages as legacy forward paging');
+  assert.ok(tailSlack.counts.users < legacySlack.counts.users, `tail users.info (${tailSlack.counts.users}) < legacy (${legacySlack.counts.users})`);
+});
+
+test('HTTP /v1/slack/thread supports tail hydration, validates tail options, and preserves forward pagination', async () => {
+  const r = relayFixture();
+  const rootTs = '1793000000.000100';
+  const fetch = (async (url: string, init: RequestInit) => {
+    const u = new URL(url);
+    const body = Object.fromEntries(new URLSearchParams(String(init.body ?? '')).entries());
+    if (u.pathname.endsWith('conversations.info')) {
+      const ch = body.channel;
+      return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: ch !== 'C0PUB' } }), { status: 200 });
+    }
+    if (u.pathname.endsWith('conversations.members')) {
+      return new Response(JSON.stringify({ ok: true, members: ['U0OTHER'] }), { status: 200 });
+    }
+    if (u.pathname.endsWith('users.info')) {
+      const user = body.user;
+      return new Response(JSON.stringify({ ok: true, user: { id: user, profile: { display_name: `User-${user}` } } }), { status: 200 });
+    }
+    if (u.pathname.endsWith('conversations.replies')) {
+      const page2 = body.cursor === 'next';
+      return new Response(JSON.stringify(page2
+        ? { ok: true, has_more: false, messages: [{ ts: rootTs, user: 'U0ROOT', text: 'root' }, { ts: '1793000000.000200', user: 'U0B', text: 'r2' }, { ts: '1793000000.000300', user: 'U0C', text: 'curr' }] }
+        : { ok: true, has_more: true, response_metadata: { next_cursor: 'next' }, messages: [{ ts: rootTs, user: 'U0ROOT', text: 'root' }, { ts: '1793000000.000150', user: 'U0A', text: 'r1' }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof globalThis.fetch;
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch });
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (body: unknown) => globalThis.fetch(`${base}/v1/slack/thread`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const tailRes = await post({ channel: 'C0PUB', thread: rootTs, limit: 1, tail: true, excludeTs: '1793000000.000300' });
+    assert.equal(tailRes.status, 200);
+    const tailJson = await tailRes.json() as { messages: { ts: string; author: string; text: string }[]; hasMore: boolean };
+    assert.equal(tailJson.hasMore, false);
+    assert.deepEqual(tailJson.messages.map(m => [m.ts, m.author, m.text]), [
+      [rootTs, 'User-U0ROOT', 'root'],
+      ['1793000000.000200', 'User-U0B', 'r2'],
+    ]);
+
+    const fwdRes = await post({ channel: 'C0PUB', thread: rootTs, limit: 20 });
+    assert.equal(fwdRes.status, 200);
+    const fwdJson = await fwdRes.json() as { messages: { ts: string }[]; hasMore: boolean };
+    assert.equal(fwdJson.hasMore, true);
+    assert.deepEqual(fwdJson.messages.map(m => m.ts), [rootTs, '1793000000.000150']);
+
+    assert.equal((await post({ channel: 'G0HIDDEN', thread: rootTs, limit: 20, tail: true })).status, 403);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: true, after: '1793000000.000150' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: true, before: '1793000000.000200' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, excludeTs: '1793000000.000300' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: 'yes' })).status, 400);
+  } finally {
+    await new Promise(done => server.close(done));
+    r.close();
+  }
+});
+
 test('SlackPoster.listChannels uses paginated users.conversations for 50 private channels and preserves visibility and onlyIds filters', async () => {
   const privateCount = 50;
   const visiblePrivateIds = new Set<string>();
