@@ -119,7 +119,7 @@ const HOME: HomeBody = { down: [], items: [], jarvis: '🟢 *Livre*.', status: '
 test('poster: reactions, reading a linked message, the home tab, broadcast replies and file downloads', async () => {
   const r = fixture();
   try {
-    const slack = fakeSlack(url => url.endsWith('conversations.replies') ? { ok: true, messages: [{ user: 'U0ALICE', text: 'texto original', ts: '1793000000.123456', files: [FILE] }] } : { ok: true, ts: '1.1' });
+    const slack = fakeSlack(url => url.endsWith('conversations.info') ? { ok: true, channel: { is_channel: true, is_private: false } } : url.endsWith('conversations.replies') ? { ok: true, messages: [{ user: 'U0ALICE', text: 'texto original', ts: '1793000000.123456', files: [FILE] }] } : { ok: true, ts: '1.1' });
     const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', channels: { harness: 'C0HARNESS' }, fetch: slack.fetch });
     await poster.react('D0OWNER', '1793000000.000100', 'eyes');
     await poster.react('D0OWNER', '1793000000.000100', 'eyes', true);
@@ -145,7 +145,7 @@ test('poster: reactions, reading a linked message, the home tab, broadcast repli
 test('loopback API: react, fetch, home and download go through the poster; bad shapes are refused', async () => {
   const { createAssistantServer } = await import('../src/http/server.ts');
   const r = fixture();
-  const slack = fakeSlack(url => url.endsWith('conversations.replies') ? { ok: true, messages: [{ user: 'U0ALICE', text: 'oi', ts: '1793000000.123456' }] } : { ok: true });
+  const slack = fakeSlack(url => url.endsWith('conversations.info') ? { ok: true, channel: { is_channel: true, is_private: false } } : url.endsWith('conversations.replies') ? { ok: true, messages: [{ user: 'U0ALICE', text: 'oi', ts: '1793000000.123456' }] } : { ok: true });
   const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch });
   const server = createAssistantServer({ store: r.f.store, token: 'tok', profileId: PROFILE, slack: { relay: r.relay, poster, filesDir: r.f.dir } });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
@@ -245,7 +245,11 @@ test('poster read methods: fetchThread, fetchHistory, listChannels and TTL-cache
 
   await assert.rejects(poster.fetchHistory('C0PUB', { after: '1793000002.000000', before: '1793000001.000000' }), /invalid_time_range/);
 
+  await assert.rejects(poster.fetchMessage('C0PUB', 'not-a-ts'), /invalid_ts/);
+  await assert.rejects(poster.fetchMessage('C0PUB', '1793000000.000100', 'not-a-thread'), /invalid_thread_ts/);
+
   for (const hidden of ['D0STRANGER', 'G0ALIEN']) {
+    await assert.rejects(poster.fetchMessage(hidden, '1793000000.000100'), /channel_not_visible/);
     await assert.rejects(poster.fetchHistory(hidden), /channel_not_visible/);
     await assert.rejects(poster.fetchThread(hidden, '1793000000.000100'), /channel_not_visible/);
   }
@@ -290,6 +294,49 @@ test('loopback API: /v1/slack/thread, /v1/slack/history and /v1/slack/channels v
     assert.equal(chanRes.status, 200);
     assert.deepEqual((await chanRes.json()).channels.map((c: any) => c.id), ['C0PUB']);
     assert.equal((await post('/v1/slack/channels', { types: 'invalid_type' })).status, 400);
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('loopback API: /v1/slack/fetch enforces operator visibility and blocks invisible DMs and private channels', async () => {
+  const { createAssistantServer } = await import('../src/http/server.ts');
+  const r = fixture();
+  const repliesChannels: string[] = [];
+  const slack = fakeSlack((url, body) => {
+    if (url.endsWith('conversations.info')) {
+      if (body.channel === 'D0OTHERDM1') return { ok: true, channel: { is_im: true, user: 'U0OTHER' } };
+      if (body.channel === 'D0OWNER') return { ok: true, channel: { is_im: true, user: 'U0OWNER' } };
+      if (body.channel === 'G0ALIENPRIV' || body.channel === 'G0PRIV') return { ok: true, channel: { is_channel: false, is_private: true } };
+      return { ok: true, channel: { is_channel: true, is_private: false } };
+    }
+    if (url.endsWith('conversations.members')) {
+      return { ok: true, members: body.channel === 'G0PRIV' ? ['U0OWNER'] : ['U0OTHER'] };
+    }
+    if (url.endsWith('conversations.replies')) {
+      repliesChannels.push(String(body.channel ?? ''));
+      return { ok: true, messages: [{ user: 'U0OTHER', text: `msg:${body.channel}`, ts: '1793000000.000100', files: [FILE] }] };
+    }
+    return { ok: true };
+  });
+  const poster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: slack.fetch });
+  const server = createAssistantServer({ store: r.f.store, token: 'tok', profileId: PROFILE, slack: { relay: r.relay, poster, filesDir: r.f.dir } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (body: unknown) => fetch(`${base}/v1/slack/fetch`, { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    for (const hidden of ['D0OTHERDM1', 'G0ALIENPRIV']) {
+      const res = await post({ channel: hidden, ts: '1793000000.000100', thread: '1793000000.000100' });
+      assert.equal(res.status, 403, `expected 403 for ${hidden}`);
+      assert.deepEqual(await res.json(), { error: 'channel_not_visible' });
+    }
+    assert.deepEqual(repliesChannels, [], 'invisible channels must never reach conversations.replies');
+
+    for (const visible of ['C0PUBLIC01', 'D0OWNER', 'G0PRIV']) {
+      const res = await post({ channel: visible, ts: '1793000000.000100', thread: '1793000000.000100' });
+      assert.equal(res.status, 200, `expected 200 for ${visible}`);
+      const payload = await res.json() as { text: string };
+      assert.equal(payload.text, `msg:${visible}`);
+    }
+    assert.deepEqual(repliesChannels, ['C0PUBLIC01', 'D0OWNER', 'G0PRIV']);
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 

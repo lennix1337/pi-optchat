@@ -942,9 +942,12 @@ export class SlackPoster {
     return { pins };
   }
 
-  /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */
+  /** Reads one message the operator linked (read-only) in a channel visible to the operator. */
   async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(thread)) throw new Error('invalid_thread_ts');
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
     const message = body.messages?.find(m => m.ts === ts);
