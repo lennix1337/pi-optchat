@@ -8,7 +8,7 @@ import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
 import { renderCard } from './home-card.ts';
-import { homeBlocks, type HomeBody } from './home-view.ts';
+import { homeBlocks, plainText, type HomeBody } from './home-view.ts';
 import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
 
@@ -546,9 +546,7 @@ export const validCommands = (value: unknown): value is readonly string[] =>
 /** The longest text of a plan card. */
 export const PLAN_MAX = 12_000;
 
-const plain = (text: string) => ({ type: 'plain_text', text });
-
-const approvalButton = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plain(label), ...extra });
+const approvalButton = (action_id: string, label: string, extra: Record<string, unknown> = {}) => ({ type: 'button', action_id, value: action_id, text: plainText(label), ...extra });
 
 export const DRAFT_ACTIONS: ReadonlyMap<string, DraftAction> = new Map([
   ['optchat_draft_approve', 'approve'], ['optchat_draft_edit', 'edit'], ['optchat_draft_discard', 'discard'],
@@ -557,7 +555,7 @@ export type DraftAction = 'approve' | 'edit' | 'discard';
 
 function approvalBlocks(text: string, sessionAllow?: string): unknown[] {
   const button = approvalButton;
-  const session = sessionAllow ? [button('optchat_approve_session', 'Aprovar nesta sessão', { confirm: { title: plain('Liberar nesta sessão?'), text: plain(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plain('Liberar'), deny: plain('Cancelar') } })] : [];
+  const session = sessionAllow ? [button('optchat_approve_session', 'Aprovar nesta sessão', { confirm: { title: plainText('Liberar nesta sessão?'), text: plainText(`Libera só: ${sessionAllow}. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.`.slice(0, 300)), confirm: plainText('Liberar'), deny: plainText('Cancelar') } })] : [];
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
     { type: 'actions', elements: [button('optchat_approve', 'Aprovar', { style: 'primary' }), ...session, button('optchat_deny', 'Negar', { style: 'danger' })] },
@@ -593,7 +591,7 @@ const choiceStyle = (label: string, index: number) => DENIAL.test(label) ? 'dang
 export function choiceBlocks(text: string, choices: readonly string[]): unknown[] {
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
-    { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plain(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
+    { type: 'actions', elements: choices.map((label, index) => ({ type: 'button', action_id: `${CHOICE_ACTION}_${index}`, value: label, text: plainText(label), ...(choiceStyle(label, index) ? { style: choiceStyle(label, index) } : {}) })) },
   ];
 }
 
@@ -601,7 +599,7 @@ export function choiceBlocks(text: string, choices: readonly string[]): unknown[
 export function commandBlocks(text: string, commands: readonly string[]): unknown[] {
   return [
     { type: 'section', text: { type: 'mrkdwn', text } },
-    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plain(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
+    { type: 'actions', elements: commands.map((command, index) => ({ type: 'button', action_id: `${COMMAND_ACTION}_${index}`, value: command, text: plainText(command), ...(index === 0 ? { style: 'primary' } : {}) })) },
   ];
 }
 
@@ -661,6 +659,8 @@ function parts(text: string): string[] {
 
 const USER_CACHE_TTL_MS = 15 * 60_000;
 const USER_CACHE_MAX = 500;
+const VISIBILITY_CACHE_TTL_MS = 60_000;
+const VISIBILITY_CACHE_MAX = 500;
 const MEMBER_CACHE_TTL_MS = 60_000;
 const MEMBER_CACHE_MAX = 500;
 const MEMBER_CHECK_CONCURRENCY = 5;
@@ -673,6 +673,7 @@ const USER_CONVERSATIONS_FALLBACK_ERRORS = new Set([
   'slack_access_denied',
 ]);
 const SLACK_READ_MAX = 200;
+const THREAD_PAGES_MAX = 10;
 const ALLOWED_CHANNEL_TYPES = new Set(['public_channel', 'private_channel', 'im', 'mpim']);
 
 function profileDisplayName(profile: unknown): string | undefined {
@@ -695,6 +696,7 @@ export class SlackPoster {
   private lastSeen = 0;
   private silence: NodeJS.Timeout | undefined;
   private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
+  private readonly visibilityCache = new Map<string, { visible: boolean; expiresAt: number }>();
   private readonly memberCache = new Map<string, { member: boolean; expiresAt: number }>();
   constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; now?: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
@@ -808,7 +810,7 @@ export class SlackPoster {
     if (!sections.length || sections.length > 48) throw new OutboxRefused('draft_preview_too_long');
     const blocks = [
       { type: 'section', text: { type: 'mrkdwn', text: `Revise este rascunho. Prazo: <!date^${Math.floor(expiresAt / 1000)}^{date_short} {time}|${new Date(expiresAt).toISOString()}>` } },
-      ...sections.map(text => ({ type: 'section', text: plain(text) })),
+      ...sections.map(text => ({ type: 'section', text: plainText(text) })),
       { type: 'actions', elements: [
         approvalButton('optchat_draft_approve', 'Aprovar', { value: id, style: 'primary' }),
         approvalButton('optchat_draft_edit', 'Editar', { value: id }),
@@ -850,10 +852,8 @@ export class SlackPoster {
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
     const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text);
-    const namedMarks = (value: string) => value.match(/\[segredo:(?!entropy\])/g)?.length ?? 0;
-    const leaks = bytes.includes(0) ? namedMarks(scrubbed) > namedMarks(text) : scrubbed !== text;
-    if (leaks) throw new OutboxRefused('file_has_secret');
+    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
+    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(target)) throw new OutboxRefused('unknown_channel');
@@ -994,9 +994,12 @@ export class SlackPoster {
     return { pins };
   }
 
-  /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */
+  /** Reads one message the operator linked (read-only) in a channel visible to the operator. */
   async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(ts)) throw new Error('invalid_ts');
+    if (!/^\d{1,12}\.\d{1,8}$/.test(thread)) throw new Error('invalid_thread_ts');
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
     const message = body.messages?.find(m => m.ts === ts);
@@ -1136,16 +1139,60 @@ export class SlackPoster {
 
   /** The bot token reads every conversation the bot is in, DMs of other people included: history is read only where the operator can see it too. */
   private async operatorSees(channel: string): Promise<boolean> {
+    const now = this.options.now();
+    const cached = this.visibilityCache.get(channel);
+    if (cached && cached.expiresAt > now) return cached.visible;
+    if (cached) this.visibilityCache.delete(channel);
+    let visible = false;
     const info = (await this.call(`${API}conversations.info`, { channel }, true)).channel as { is_im?: unknown; is_channel?: unknown; is_private?: unknown; user?: unknown } | undefined;
-    if (info?.is_im === true) return info.user === this.options.operator;
-    if (info?.is_channel === true && info.is_private === false) return true;
-    return this.fetchOperatorMembership(channel);
+    if (info?.is_im === true) visible = info.user === this.options.operator;
+    else if (info?.is_channel === true && info.is_private === false) visible = true;
+    else visible = await this.fetchOperatorMembership(channel);
+    if (this.visibilityCache.size >= VISIBILITY_CACHE_MAX) {
+      const oldest = this.visibilityCache.keys().next().value;
+      if (oldest !== undefined) this.visibilityCache.delete(oldest);
+    }
+    this.visibilityCache.set(channel, { visible, expiresAt: now + VISIBILITY_CACHE_TTL_MS });
+    return visible;
   }
 
   /** Reads replies in a Slack thread in chronological order with resolved author names. */
-  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
+  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string; tail?: boolean; excludeTs?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
     if (!/^[CDG][A-Z0-9]{2,20}$/.test(channel)) throw new Error('unknown_channel');
     if (!/^\d{1,12}\.\d{1,8}$/.test(threadTs)) throw new Error('invalid_thread_ts');
+    if (options.tail === true) {
+      if (options.before !== undefined || options.after !== undefined) throw new Error('invalid_tail_options');
+      if (options.excludeTs !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(options.excludeTs)) throw new Error('invalid_exclude_ts');
+      const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(options.limit ?? 20)));
+      if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
+      const isValidMessage = (m: Record<string, unknown>): m is Record<string, unknown> & { ts: string } => typeof m.ts === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
+      let body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, limit: SLACK_READ_MAX }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+      const firstPage = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage);
+      const root = firstPage.find(m => m.ts === threadTs) ?? firstPage[0];
+      const rootTs = root?.ts;
+      let tailReplies = firstPage.filter(m => m.ts !== rootTs && m.ts !== options.excludeTs).slice(-limit);
+      let lastTs = firstPage.at(-1)?.ts;
+      let nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+      let hasMore = body.has_more === true || Boolean(nextCursor);
+      // external: Slack pages a thread oldest first: scan raw pages server-side and normalize only the root and tail slice.
+      for (let page = 1; page < THREAD_PAGES_MAX && hasMore; page++) {
+        const params: Record<string, unknown> = nextCursor
+          ? { channel, ts: threadTs, limit: SLACK_READ_MAX, cursor: nextCursor }
+          : lastTs ? { channel, ts: threadTs, limit: SLACK_READ_MAX, oldest: lastTs, inclusive: false } : {};
+        if (!('channel' in params)) { hasMore = false; break; }
+        body = await this.call(`${API}conversations.replies`, params, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+        const rawMore = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage).filter(m => m.ts !== threadTs && m.ts !== rootTs);
+        if (!rawMore.length) { hasMore = false; break; }
+        lastTs = rawMore.at(-1)!.ts;
+        const kept = options.excludeTs ? rawMore.filter(m => m.ts !== options.excludeTs) : rawMore;
+        if (kept.length) tailReplies = [...tailReplies, ...kept].slice(-limit);
+        nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+        hasMore = body.has_more === true || Boolean(nextCursor);
+      }
+      const messages = await this.normalizeMessages(root ? [root, ...tailReplies] : tailReplies);
+      return { messages, hasMore };
+    }
+    if (options.excludeTs !== undefined) throw new Error('invalid_tail_options');
     const bounds = this.historyBounds(options, 20);
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };

@@ -6,6 +6,14 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
+import {
+  accountLabel,
+  activateLoggedInProvider,
+  formatLoginReply,
+  looksLikeOAuthCode,
+  type LoginCompletionEvent,
+  type RemoteLoginManager,
+} from './remote-login.ts';
 import { finalText } from './slack-bridge.ts';
 import { atomicWrite } from './store.ts';
 
@@ -29,6 +37,65 @@ export const WHATSAPP_CONFIG = join(process.env.PI_CODING_AGENT_DIR || join(home
 export const BOT_MARK = '\u{1f916} ';
 const CURSOR = 'whatsapp-cursor.json';
 const MAX_TEXT = 4000;
+const MAX_CHUNKS = 5;
+const TRUNCATION_NOTICE = '\n\n… (resposta truncada por limite do WhatsApp)';
+
+function safeCut(text: string, limit: number): number {
+  let cut = Math.min(limit, text.length);
+  if (cut > 1) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut--;
+  }
+  return cut;
+}
+
+function splitAtBoundary(remaining: string, limit: number): { head: string; tail: string } {
+  if (remaining.length <= limit) return { head: remaining, tail: '' };
+  const minCut = Math.floor(limit * 0.5);
+  const para = remaining.lastIndexOf('\n\n', limit);
+  if (para >= minCut) return { head: remaining.slice(0, para), tail: remaining.slice(para + 2) };
+  const line = remaining.lastIndexOf('\n', limit);
+  if (line >= minCut) return { head: remaining.slice(0, line), tail: remaining.slice(line + 1) };
+  const space = remaining.lastIndexOf(' ', limit);
+  if (space >= minCut) return { head: remaining.slice(0, space), tail: remaining.slice(space + 1) };
+  const cut = safeCut(remaining, limit);
+  return { head: remaining.slice(0, cut), tail: remaining.slice(cut) };
+}
+
+/** Splits an outgoing reply into BOT_MARK-prefixed chunks within `maxLength`, capped at `maxChunks`. */
+export function chunkWhatsAppText(text: string, maxLength = MAX_TEXT, maxChunks = MAX_CHUNKS): string[] {
+  const single = `${BOT_MARK}${text}`;
+  if (single.length <= maxLength) return [single];
+
+  const maxHeaderLen = `${BOT_MARK}(${maxChunks}/${maxChunks})\n`.length;
+  const budget = Math.max(1, maxLength - maxHeaderLen);
+  const finalBudget = Math.max(1, budget - TRUNCATION_NOTICE.length);
+  const parts: string[] = [];
+  let remaining = text;
+
+  while (remaining.length > 0) {
+    if (parts.length === maxChunks - 1) {
+      if (remaining.length <= budget) {
+        parts.push(remaining);
+      } else {
+        const { head } = splitAtBoundary(remaining, finalBudget);
+        parts.push(`${head.trimEnd()}${TRUNCATION_NOTICE}`);
+      }
+      break;
+    }
+    if (remaining.length <= budget) {
+      parts.push(remaining);
+      break;
+    }
+    const { head, tail } = splitAtBoundary(remaining, budget);
+    parts.push(head);
+    remaining = tail;
+  }
+
+  if (parts.length === 1) return [`${BOT_MARK}${parts[0]}`];
+  const total = parts.length;
+  return parts.map((part, i) => `${BOT_MARK}(${i + 1}/${total})\n${part}`);
+}
 
 export type WhatsAppConfig = { wacli: string; chat: string; operator: string; account?: string };
 type Message = { MsgID: string; ChatJID: string; SenderJID?: string; FromMe?: boolean; Text?: string; Timestamp: string };
@@ -51,7 +118,7 @@ export class WhatsAppBridge {
   private polling = false;
   private answering = false;
   private readonly pending = new Set<string>();
-  private readonly options: { intervalMs: number; run: Runner; now: () => number; warn: (text: string) => void; accepting: () => boolean };
+  private readonly options: { intervalMs: number; run: Runner; now: () => number; warn: (text: string) => void; accepting: () => boolean; remoteLogin?: RemoteLoginManager };
 
   constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'>, private readonly config: WhatsAppConfig, private readonly dir: () => string | undefined,
     private readonly state: () => CommandState, options: Partial<WhatsAppBridge['options']> = {}) {
@@ -102,15 +169,40 @@ export class WhatsAppBridge {
   }
 
   private async handle(text: string): Promise<void> {
-    const command = remoteCommand(text, this.state());
+    const state = this.state();
+    const command = remoteCommand(text, state);
     if (!command) {
+      const login = this.options.remoteLogin;
+      if (login) {
+        const loginStep = await login.tryConsumeInput(text);
+        if (loginStep) {
+          const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
+            ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
+          await this.send(formatLoginReply(loginStep.text, activeModel));
+          return;
+        }
+        if (login.activeProvider && looksLikeOAuthCode(text)) {
+          await this.send(`🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`);
+          return;
+        }
+      }
       const message = `${WHATSAPP_PREFIX}${text}`;
       this.pending.add(message);
       this.pi.sendUserMessage(message, { deliverAs: 'steer' });
       return;
     }
-    const result = await command.command.run(this.state(), command.arg);
+    const result = await command.command.run(state, command.arg);
     await this.send(result.confirm ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.` : result.text);
+  }
+
+  /** Sends a background device-code login completion or failure notice back to WhatsApp. */
+  async handleBackgroundLogin(event: LoginCompletionEvent): Promise<void> {
+    if (!this.dir()) return;
+    const activeModel = event.ok ? await activateLoggedInProvider(event.provider, this.state()) : undefined;
+    const text = formatLoginReply(event.text, activeModel);
+    await this.send(text).catch(error => {
+      this.options.warn(`WhatsApp login completion not sent: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   /** Called for every user message of a run; a `[WhatsApp]` one makes this run answer in the chat. */
@@ -125,8 +217,9 @@ export class WhatsAppBridge {
 
   /** Only ever to the configured chat. A send is not retried: WhatsApp may already have the message. */
   async send(text: string): Promise<void> {
-    const body = `${BOT_MARK}${text}`.slice(0, MAX_TEXT);
-    await this.options.run(this.config.wacli, this.args('send', 'text', '--to', this.config.chat, '--message', body, ...(this.config.operator === 'self' ? ['--allow-self'] : [])));
+    for (const body of chunkWhatsAppText(text)) {
+      await this.options.run(this.config.wacli, this.args('send', 'text', '--to', this.config.chat, '--message', body, ...(this.config.operator === 'self' ? ['--allow-self'] : [])));
+    }
   }
 
   private cursor(dir: string): { after: string; seen: string[] } | undefined {
@@ -139,11 +232,17 @@ export class WhatsAppBridge {
 }
 
 /** Wires the bridge into Pi when the config file exists; the Slack bridge's command state is shared. */
-export function registerWhatsAppBridge(pi: ExtensionAPI, dir: () => string | undefined, state: () => CommandState, accepting: () => boolean): WhatsAppBridge | undefined {
+export function registerWhatsAppBridge(
+  pi: ExtensionAPI,
+  dir: () => string | undefined,
+  state: () => CommandState,
+  accepting: () => boolean,
+  remoteLogin?: RemoteLoginManager,
+): WhatsAppBridge | undefined {
   const config = readWhatsAppConfig();
   if (!config) return undefined;
   let warn: (text: string) => void = () => {};
-  const bridge = new WhatsAppBridge(pi, config, dir, state, { warn: text => warn(text), accepting });
+  const bridge = new WhatsAppBridge(pi, config, dir, state, { warn: text => warn(text), accepting, ...(remoteLogin ? { remoteLogin } : {}) });
   pi.on('session_start', (_event, ctx) => { warn = text => ctx.ui.notify(text, 'warning'); bridge.start(); });
   pi.on('session_shutdown', () => bridge.stop());
   pi.on('message_end', ({ message }) => { const text = promptText(message); if (text !== undefined) bridge.sawUserMessage(text); });
