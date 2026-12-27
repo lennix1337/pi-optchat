@@ -1,5 +1,6 @@
 import { DUE_SLACK_MS, GLOBAL_PROJECT, OVERDUE_MS, inferProject, overdueDay, type ProjectPatterns } from './commitment-due.ts';
 import type { Commitment } from './commitments.ts';
+import { clipLine } from './text-clip.ts';
 
 /** Default minutes an operator message may go without an answer before becoming an urgent obligation. */
 export const DEFAULT_UNANSWERED_MINUTES = 15;
@@ -66,11 +67,6 @@ function formatSpan(ms: number): string {
   return h < 48 ? `${h}h${m % 60 ? `${m % 60}m` : ''}` : `${Math.floor(h / 24)}d`;
 }
 
-function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
-}
-
 function groupMessages(messages: readonly UnansweredMessage[]): UnansweredMessage[] {
   const by = new Map<string, UnansweredMessage>();
   for (const m of messages) {
@@ -114,7 +110,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
       const extra = [
         msg.count && msg.count > 1 ? `${msg.count} messages` : '',
         msg.nudge ? 'nudged' : '',
-        msg.text ? clip(msg.text, 80) : '',
+        msg.text ? clipLine(msg.text, 80, { trimEnd: true }) : '',
       ].filter(Boolean).join(' · ');
       items.push({
         key: `msg:${msg.channel ?? 'dm'}@${msg.at}`,
@@ -123,7 +119,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
         rank: 0,
         at: msg.at,
         project: msg.channel || GLOBAL_PROJECT,
-        summary: clip(`operator message unanswered ${formatSpan(now - msg.at)} in ${where}${extra ? `: ${extra}` : ''}`, MAX_LINE),
+        summary: clipLine(`operator message unanswered ${formatSpan(now - msg.at)} in ${where}${extra ? `: ${extra}` : ''}`, MAX_LINE, { trimEnd: true }),
         channel: msg.channel,
       });
     }
@@ -149,7 +145,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
         rank: 1,
         at: due,
         project,
-        summary: clip(`overdue ${formatSpan(now - due)} · ${c.id} ${c.text}${next}`, MAX_LINE),
+        summary: clipLine(`overdue ${formatSpan(now - due)} · ${c.id} ${c.text}${next}`, MAX_LINE, { trimEnd: true }),
         commitmentId: c.id,
       });
       continue;
@@ -163,7 +159,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
         rank: 5,
         at: baseAt,
         project,
-        summary: clip(`waiting on operator · ${c.id} ${c.text}${next}`, MAX_LINE),
+        summary: clipLine(`waiting on operator · ${c.id} ${c.text}${next}`, MAX_LINE, { trimEnd: true }),
         commitmentId: c.id,
       });
       continue;
@@ -178,7 +174,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
         rank: 2,
         at: progressAt,
         project,
-        summary: clip(`${c.status === 'blocked' ? 'blocked' : 'stale'} · ${c.id} ${c.text}${next}`, MAX_LINE),
+        summary: clipLine(`${c.status === 'blocked' ? 'blocked' : 'stale'} · ${c.id} ${c.text}${next}`, MAX_LINE, { trimEnd: true }),
         commitmentId: c.id,
       });
       continue;
@@ -192,7 +188,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
         rank: 3,
         at: due,
         project,
-        summary: clip(`due in ${formatSpan(due - now)} · ${c.id} ${c.text}${next}`, MAX_LINE),
+        summary: clipLine(`due in ${formatSpan(due - now)} · ${c.id} ${c.text}${next}`, MAX_LINE, { trimEnd: true }),
         commitmentId: c.id,
       });
       continue;
@@ -205,7 +201,7 @@ export function liveObligations(input: ObligationsInput): Obligation[] {
       rank: 4,
       at: baseAt,
       project,
-      summary: clip(`${c.id} ${c.text}${next}`, MAX_LINE),
+      summary: clipLine(`${c.id} ${c.text}${next}`, MAX_LINE, { trimEnd: true }),
       commitmentId: c.id,
     });
   }

@@ -2,13 +2,13 @@ import { closed, type Commitment } from './commitments.ts';
 import { brasiliaTime } from './heartbeat.ts';
 import { when } from './situation.ts';
 import type { HealthState } from './prod-health.ts';
+import { clipText } from './text-clip.ts';
 
 
 /** `updated`: GitHub's last activity (comments, reviews, pushes), so a discussed PR is not called stalled. */
 export interface PrOutlook { title: string; url: string; ci: string; since: number; flips: number; updated?: number }
 
-const HOUR = 3_600_000;
-const clip = (t: string, max = 140) => t.length > max ? `${t.slice(0, max - 1)}…` : t;
+const HOUR = 3_600_000, CLIP = 140;
 /** A PR whose state has not moved for this long is stuck, not just waiting. */
 export const STUCK_MS = 48 * HOUR;
 /** Checks pending this long are hung, not running. */
@@ -37,7 +37,7 @@ export function forecast({ commitments, prs, health, pc = {}, now }: { commitmen
   const due = commitments
     .filter(c => !closed(c.status) && c.due && Date.parse(c.due) > now && Date.parse(c.due) - now <= 24 * HOUR)
     .sort((a, b) => a.due!.localeCompare(b.due!))
-    .map(c => `⏰ vence às ${brasiliaTime(Date.parse(c.due!))}${c.status === 'waiting_operator' ? ' (aguarda você)' : ''}: ${clip(c.text)}${c.next ? ` → agora: ${clip(c.next)}` : ''}`);
+    .map(c => `⏰ vence às ${brasiliaTime(Date.parse(c.due!))}${c.status === 'waiting_operator' ? ' (aguarda você)' : ''}: ${clipText(c.text, CLIP)}${c.next ? ` → agora: ${clipText(c.next, CLIP)}` : ''}`);
   const pr = prs.map(p => prRisk(p, now)).filter((l): l is string => !!l);
   const down = Object.entries(health).filter(([, s]) => s.down)
     .map(([name, s]) => `🔴 ${name} fora desde ${when(s.since, now)} (${s.problem ?? 'sem resposta'}): investigar antes de qualquer deploy`);
