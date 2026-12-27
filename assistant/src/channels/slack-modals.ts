@@ -47,7 +47,7 @@ const PLAN_TITLE = /^[^\n\r]{1,80}$/;
 const ITEM_ID = /^[\w:-]{1,128}$/;
 const ALLOWED_METADATA_KEYS = new Set(['channel', 'ts', 'id', 'title']);
 
-type ModalKind = ParsedModalClose['kind'];
+export type ModalKind = ParsedModalClose['kind'];
 
 type SingleInputModalSpec = {
   callbackId: string;
@@ -232,9 +232,50 @@ export function buildHomeInstructionModal(input: { ts: string }): Record<string,
   });
 }
 
+export type ModalErrorReason = 'stale' | 'duplicate' | 'unavailable' | 'ignored';
+
 /** Builds the synchronous Slack modal validation error ack payload. */
 export function modalValidationAck(errors: Record<string, string>): Record<string, unknown> {
   return { response_action: 'errors', errors };
+}
+
+const MODAL_INPUT_BLOCKS: Record<ModalKind, string> = {
+  draft_edit: DRAFT_BODY_BLOCK,
+  draft_discard: DISCARD_REASON_BLOCK,
+  plan_adjust: PLAN_CHANGES_BLOCK,
+  home_instruction: HOME_INSTRUCTION_BLOCK,
+};
+
+const MODAL_ERROR_MESSAGES: Record<ModalKind, Record<ModalErrorReason, string>> = {
+  draft_edit: {
+    stale: 'Este rascunho expirou ou já foi tratado. Copie seu texto antes de fechar e gere um novo rascunho se precisar.',
+    duplicate: 'Esta edição já foi enviada. Copie seu texto antes de fechar se precisar ajustar novamente.',
+    unavailable: 'A revisão de rascunhos não está disponível agora. Copie seu texto antes de fechar e tente novamente mais tarde.',
+    ignored: 'Não foi possível salvar esta edição. Copie seu texto antes de fechar ou responda na thread do cartão.',
+  },
+  draft_discard: {
+    stale: 'Este rascunho expirou ou já foi tratado. Copie seu texto antes de fechar; nenhuma ação é necessária.',
+    duplicate: 'Este descarte já foi enviado. Copie seu texto antes de fechar; nenhuma ação é necessária.',
+    unavailable: 'A revisão de rascunhos não está disponível agora. Copie seu texto antes de fechar e tente novamente mais tarde.',
+    ignored: 'Não foi possível registrar o descarte. Copie seu texto antes de fechar ou responda na thread do cartão.',
+  },
+  plan_adjust: {
+    stale: 'Este plano não está mais disponível para ajuste. Copie seu texto antes de fechar e envie no DM se precisar.',
+    duplicate: 'Este ajuste já foi enviado. Copie seu texto se precisar enviar novas alterações e reabra o modal.',
+    unavailable: 'O canal do OptChat não está disponível agora. Copie seu texto antes de fechar e envie os ajustes direto no DM.',
+    ignored: 'Não foi possível enviar os ajustes agora. Copie seu texto antes de fechar e tente novamente no DM.',
+  },
+  home_instruction: {
+    stale: 'Esta solicitação expirou. Copie seu texto antes de fechar e envie a instrução direto no DM.',
+    duplicate: 'Esta instrução já foi enviada. Copie seu texto se precisar enviar outra e reabra o modal.',
+    unavailable: 'O canal do OptChat não está disponível agora. Copie seu texto antes de fechar e envie a instrução direto no DM.',
+    ignored: 'Não foi possível enviar a instrução agora. Copie seu texto antes de fechar e envie direto no DM.',
+  },
+};
+
+/** Builds a synchronous modal validation error ack targeted at the modal kind's input block. */
+export function modalSubmissionErrorAck(kind: ModalKind, reason: ModalErrorReason): Record<string, unknown> {
+  return modalValidationAck({ [MODAL_INPUT_BLOCKS[kind]]: MODAL_ERROR_MESSAGES[kind][reason] });
 }
 
 function readInput(view: Record<string, any>, blockId: string, actionId: string): unknown {

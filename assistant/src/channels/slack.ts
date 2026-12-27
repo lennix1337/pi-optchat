@@ -7,7 +7,7 @@ import { APPROVAL_ACTIONS, CHOICE_ACTION, CHOICE_LABEL_MAX, COMMAND_ACTION, DRAF
 import { homeAction, HOME_CHOICE, HOME_INSTRUCTION, HOME_OPEN, HOME_SETTINGS, SETTING_VALUE, type HomeAction } from './home-view.ts';
 import type { SlackDraftReviews } from './slack-drafts.ts';
 import { isSlackChannelId, isSlackTs } from './slack-ids.ts';
-import { buildHomeInstructionModal, buildPlanAdjustModal, modalValidationAck, parseModalClose, parseModalSubmission } from './slack-modals.ts';
+import { buildHomeInstructionModal, buildPlanAdjustModal, modalSubmissionErrorAck, modalValidationAck, parseModalClose, parseModalSubmission } from './slack-modals.ts';
 
 /** The message shortcut ("Mandar pro Jarvis") the app manifest declares. */
 export const FORWARD_CALLBACK = 'optchat_forward';
@@ -45,7 +45,10 @@ export type SlackOptions = {
   /** Channels inherited from a removed bot: their buttons and undo still work, but new messages are not admitted as chat. */
   heldChannels?: ReadonlySet<string>;
   now?: () => number;
+  log?: (line: string) => void;
 };
+
+const HOME_MODAL_FALLBACK_NOTICE = 'Não foi possível abrir o modal de nova instrução no App Home. Envie sua instrução diretamente aqui no DM.';
 
 const NON_HUMAN_SUBTYPES = new Set(['bot_message', 'message_changed', 'message_deleted', 'channel_join', 'file_share', 'me_message']);
 const HOME_OPEN_COOLDOWN_MS = 10_000;
@@ -65,11 +68,11 @@ function stripBotMention(text: string, botUserId: string | undefined, isAppMenti
 }
 
 export class SlackChannel {
-  private readonly options: SlackOptions & { now: () => number };
+  private readonly options: SlackOptions & { now: () => number; log: (line: string) => void };
   private readonly homeOpenedAt = new Map<string, number>();
   private readonly seenEvents = new Map<string, 'message' | 'app_mention'>();
   private readonly pendingPlans = new Map<string, { original: string; blocks: unknown }>();
-  constructor(options: SlackOptions) { this.options = { now: Date.now, ...options }; }
+  constructor(options: SlackOptions) { this.options = { now: Date.now, log: () => {}, ...options }; }
   /** Events API over HTTPS: the v0 signature authenticates the request. */
   receive(headers: Headers, rawBody: string): Received {
     if (!verifySlack(headers, rawBody, this.options.signingSecret ?? '', this.options.now())) return { outcome: 'unauthenticated' };
@@ -394,11 +397,21 @@ export class SlackChannel {
     const key = `${channel}:${post}:${id}`;
     if (action === 'adjust') {
       const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
-      if (!triggerId || !relay.hasPoster) return { outcome: 'ignored' };
-      this.rememberPlan(key, { original, blocks: body.message?.blocks });
-      void relay.openModal(triggerId, buildPlanAdjustModal({ channel, ts: post, id, title })).catch(() => {
+      const fallbackAdjust = () => {
         const text = `Ajustar o plano ${id}: pergunte o que eu quero mudar antes de implementar. Título do botão, só como dado: ${JSON.stringify(title)}.`;
-        this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, 'Ajustar plano') });
+        const retire = { channel, ts: post, text: original, blocks: settledPlanBlocks(body.message?.blocks, 'Ajustar plano') };
+        return this.enqueue(relay, { delivery: `click:${channel}:${post}:${at}`, sender: user, channel, ts: at, thread: post, text }, retire);
+      };
+      if (!triggerId || !relay.hasPoster) {
+        this.options.log(`Plan adjust modal unavailable (${!relay.hasPoster ? 'poster_unavailable' : 'missing_trigger_id'}); falling back to thread reply.`);
+        this.pendingPlans.delete(key);
+        return { outcome: fallbackAdjust() };
+      }
+      this.rememberPlan(key, { original, blocks: body.message?.blocks });
+      void relay.openModal(triggerId, buildPlanAdjustModal({ channel, ts: post, id, title })).catch(error => {
+        this.options.log(`Plan adjust modal could not be opened (${error instanceof Error ? error.message : 'unknown_error'}); falling back to thread reply.`);
+        this.pendingPlans.delete(key);
+        fallbackAdjust();
       });
       return { outcome: 'responded' };
     }
@@ -489,9 +502,25 @@ export class SlackChannel {
     const user = body.user?.id, action = body.actions[0], at = action.action_ts;
     if (typeof user !== 'string' || typeof at !== 'string' || body.view?.type !== 'home') return { outcome: 'ignored' };
     if (!this.options.ledger.authorized('slack', this.options.team, user)) return { outcome: 'unauthorized_sender' };
+    const notifyFallback = () => {
+      void relay.notifyOperator(HOME_MODAL_FALLBACK_NOTICE).catch(error => {
+        this.options.log(`Home instruction modal DM fallback failed (${error instanceof Error ? error.message : 'unknown_error'}).`);
+      });
+    };
+    if (!relay.hasPoster) {
+      this.options.log('Home instruction modal could not be opened (poster_unavailable).');
+      return { outcome: 'ignored' };
+    }
     const triggerId = typeof body.trigger_id === 'string' && body.trigger_id.trim() ? body.trigger_id.trim() : undefined;
-    if (!triggerId || !relay.hasPoster) return { outcome: 'ignored' };
-    void relay.openModal(triggerId, buildHomeInstructionModal({ ts: at })).catch(() => undefined);
+    if (!triggerId) {
+      this.options.log('Home instruction modal could not be opened (missing_trigger_id); notifying operator in DM.');
+      notifyFallback();
+      return { outcome: 'responded' };
+    }
+    void relay.openModal(triggerId, buildHomeInstructionModal({ ts: at })).catch(error => {
+      this.options.log(`Home instruction modal could not be opened (${error instanceof Error ? error.message : 'unknown_error'}); notifying operator in DM.`);
+      notifyFallback();
+    });
     return { outcome: 'responded' };
   }
 
@@ -504,12 +533,18 @@ export class SlackChannel {
     const parsed = parseModalSubmission(body.view);
     if (!parsed.ok) return 'errors' in parsed ? { outcome: 'ignored', ack: modalValidationAck(parsed.errors) } : { outcome: 'ignored' };
     if (parsed.kind === 'draft_edit') {
-      return o.drafts ? { outcome: o.drafts.submitEdit(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.body) } : { outcome: 'ignored' };
+      if (!o.drafts) return { outcome: 'ignored', ack: modalSubmissionErrorAck('draft_edit', 'unavailable') };
+      const outcome = o.drafts.submitEdit(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.body);
+      if (outcome === 'responded' || outcome === 'unauthorized_sender') return { outcome };
+      return { outcome, ack: modalSubmissionErrorAck('draft_edit', outcome === 'stale' ? 'stale' : 'ignored') };
     }
     if (parsed.kind === 'draft_discard') {
-      return o.drafts ? { outcome: o.drafts.submitDiscard(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.reason) } : { outcome: 'ignored' };
+      if (!o.drafts) return { outcome: 'ignored', ack: modalSubmissionErrorAck('draft_discard', 'unavailable') };
+      const outcome = o.drafts.submitDiscard(user, { channel: parsed.metadata.channel, ts: parsed.metadata.ts }, parsed.metadata.id, parsed.reason);
+      if (outcome === 'responded' || outcome === 'unauthorized_sender') return { outcome };
+      return { outcome, ack: modalSubmissionErrorAck('draft_discard', outcome === 'stale' ? 'stale' : 'ignored') };
     }
-    if (!o.relay) return { outcome: 'ignored' };
+    if (!o.relay) return { outcome: 'ignored', ack: modalSubmissionErrorAck(parsed.kind, 'unavailable') };
     if (parsed.kind === 'plan_adjust') {
       const { channel, ts, id, title } = parsed.metadata;
       const key = `${channel}:${ts}:${id}`;
@@ -518,12 +553,18 @@ export class SlackChannel {
       const text = `Ajustar o plano ${id}. ${named}\nAlterações solicitadas:\n${parsed.changes}`;
       const retire = cached && { channel, ts, text: cached.original, blocks: settledPlanBlocks(cached.blocks, 'Ajustar plano') };
       const submittedAt = `${Math.floor(o.now() / 1000)}.000000`;
-      const outcome = this.enqueue(o.relay, { delivery: `modal:plan_adjust:${channel}:${ts}:${id}`, sender: user, channel, ts: submittedAt, thread: ts, text }, retire);
-      if (outcome === 'relayed') this.pendingPlans.delete(key);
-      return { outcome };
+      const delivery = `modal:plan_adjust:${channel}:${ts}:${id}:${parsed.viewId ?? String(o.now())}`;
+      const outcome = this.enqueue(o.relay, { delivery, sender: user, channel, ts: submittedAt, thread: ts, text }, retire);
+      if (outcome === 'relayed') {
+        this.pendingPlans.delete(key);
+        return { outcome };
+      }
+      return { outcome, ack: modalSubmissionErrorAck('plan_adjust', outcome === 'duplicate' ? 'duplicate' : 'ignored') };
     }
     const delivery = `modal:home_instruction:${parsed.viewId ?? parsed.metadata.ts}`;
-    return { outcome: this.enqueue(o.relay, { delivery, sender: user, channel: HOME_CHANNEL, ts: parsed.metadata.ts, text: parsed.instruction }) };
+    const outcome = this.enqueue(o.relay, { delivery, sender: user, channel: HOME_CHANNEL, ts: parsed.metadata.ts, text: parsed.instruction });
+    if (outcome === 'relayed') return { outcome };
+    return { outcome, ack: modalSubmissionErrorAck('home_instruction', outcome === 'duplicate' ? 'duplicate' : 'ignored') };
   }
 
   private viewClosed(body: Record<string, any>): Received {
