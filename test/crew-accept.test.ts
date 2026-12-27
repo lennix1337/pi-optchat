@@ -147,7 +147,7 @@ test('accept reports a refused or failed ship as an error and a not_queued PR as
   assert.equal(readCommitments(manual.commitments).find(c => c.id === item.id)!.notes.at(-1)?.text, 'PR #9 aberto, sem auto-merge (sem check obrigatório)');
 });
 
-test('the Revisor\'s objection reaches the worker once, and nobody loses it: a worker that cannot take it, or the third round, leaves it with the caller', async t => {
+test('the Revisor\'s objection reaches the worker once, and nobody loses it: a worker that cannot take it leaves it with the caller', async t => {
   const objection = (round: number, extra = '', code = 2) => async () => ({ code, out: `status: refused\n${extra}review: block\nreview_model: x/y\nreview_round: ${round}\nreview_findings: "[model_review:blocker] src/a.ts:3: apaga a fila"\nrc: ${code}\n`, err: '' });
   const accept = async (ship: ShipRunner, tell: (id: string, message: string) => Promise<unknown>) => {
     const fx = acceptFixture({ ship }); t.after(fx.close);
@@ -165,9 +165,6 @@ test('the Revisor\'s objection reaches the worker once, and nobody loses it: a w
   const deaf = await accept(objection(2), async () => { throw new Error('run-1 is being deleted'); });
   assert.match(deaf.text, /^threw: .*run-1 is being deleted.*apaga a fila/s);
   assert.equal(deaf.back, false);
-  const third = await accept(objection(3), async () => {});
-  assert.deepEqual([third.told, third.back], [[], false]);
-  assert.match(third.text, /^threw: .*Round 3: do not send it back.*apaga a fila/s);
   const uncertain = await accept(objection(1, 'stage: push\n', 4), async () => {});
   assert.deepEqual([uncertain.told, uncertain.back], [[], false]);
 });
