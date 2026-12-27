@@ -186,7 +186,8 @@ function commandsOf(line: string): string[][] | string {
     if (ch === '>' || ch === '<') return 'a redirection';
     if (ch === '\\' && i + 1 < line.length) { word += line[++i]; open = true; continue; }
     if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') { end(); if (commands.at(-1)!.length) commands.push([]); continue; }
-    if (/\s/.test(ch)) { end(); continue; }
+    // external: bash splits words only on space, tab and newline; any other space character is part of the word, so a # after it is no comment.
+    if (ch === ' ' || ch === '\t') { end(); continue; }
     word += ch; open = true;
   }
   if (quote) return 'an unclosed quote';

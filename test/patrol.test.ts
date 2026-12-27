@@ -236,6 +236,8 @@ test('patrol bash: ANSI-C quoting, locale quoting, and comment-hidden quotes are
     'git status;# comment\ntouch /tmp/canary',
     'echo "a\\\\" ; touch /tmp/canary',
     "echo 'a # b",
+    'echo a\u00a0# ; touch /tmp/canary',
+    'echo a\r# ; touch /tmp/canary',
   ];
   for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
 });
