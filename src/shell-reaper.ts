@@ -55,7 +55,7 @@ const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32',
 const killTrees = (pids: number[]) => run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
 
 // external: `taskkill /T` prints one line per killed process, in the system's language, with its pid and then its parent's.
-async function killTree(root: number): Promise<Map<number, number>> {
+async function killedParents(root: number): Promise<Map<number, number>> {
   return new Map([...(await killTrees([root])).matchAll(/^[^\d\r\n]*(\d+)[^\d\r\n]+(\d+)/gm)].map(m => [Number(m[1]), Number(m[2])]));
 }
 
@@ -79,7 +79,7 @@ async function msysProcesses(shell: string): Promise<MsysProcess[]> {
  */
 export async function reapShellTree(root: number, shell: string): Promise<void> {
   const msys = await msysProcesses(shell);
-  const killed = await killTree(root);
+  const killed = await killedParents(root);
   const owned = ownedWindowsPids(root, killed.size ? killed : await windowsParents(), msys);
   const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
   const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
