@@ -167,11 +167,18 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
   await poster.upload(file('ilustrado.pdf', Buffer.concat([Buffer.alloc(9000), Buffer.from('Zq8XvB3kLmN0pR7tYw2HcJ5sDf9GaE4uQi6KoT1x')])));
   assert.equal(sent.at(-1), 'ilustrado.pdf', 'random bytes in a binary (compressed images) are not a secret');
+  const binaryWithUrls = Buffer.concat([
+    Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00]),
+    Buffer.from('https://api.example.com/v2?k=9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA /var/log/app/run.log Zq8XvB3kLmN0pR7tYw2HcJ5sDf9GaE4uQi6KoT1x\n'.repeat(2000)),
+  ]);
+  await poster.upload(file('grande-binario.pdf', binaryWithUrls));
+  assert.equal(sent.at(-1), 'grande-binario.pdf', 'binary buffers with null bytes skip entropy scrubbing');
+  await assert.rejects(poster.upload(file('grande-binario-vazou.pdf', Buffer.concat([binaryWithUrls, Buffer.from(token)]))), /file_has_secret/, 'binary buffers with null bytes still reject named secrets');
   await poster.upload(file('manual.pdf', Buffer.concat([Buffer.alloc(9000), Buffer.from('exemplo: [segredo:github]')])));
   assert.equal(sent.at(-1), 'manual.pdf', 'a literal redaction marker in a binary is not a secret');
   const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
   await assert.rejects(poster.upload(big), /file_size_not_allowed/);
-  assert.equal(sent.length, 8, 'a refused file never reaches Slack');
+  assert.equal(sent.length, 9, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {
