@@ -63,7 +63,8 @@ import { retargetTool } from './retarget-tool.ts';
 import { selfModelTool } from './self-model-tool.ts';
 import { isActiveRun, type RunInfo } from './runs.ts';
 import { exportBrowser } from './browser.ts';
-import { registerWhatsAppBridge } from './whatsapp-bridge.ts';
+import { registerWhatsAppBridge, type WhatsAppBridge } from './whatsapp-bridge.ts';
+import { RemoteLoginManager, type AuthStorageLike } from './remote-login.ts';
 import { Inbox } from './inbox.ts';
 import { activeRefusals } from './wake-refusal.ts';
 import { OperationJournal, registerOperationSafety } from './operations.ts';
@@ -1086,11 +1087,27 @@ export default function optchat(host: ExtensionAPI) {
     view = undefined; focusView = undefined; viewEpoch++;
     return active.memory;
   });
+  let loginAuthStorage: AuthStorageLike | undefined;
+  let whatsapp: WhatsAppBridge | undefined;
+  const remoteLogin = new RemoteLoginManager({
+    authStorage: () => loginAuthStorage,
+    onUpdated: (provider, meta) => pi.events?.emit?.('pi:auth:updated:v1', { provider, activate: true, skipPendingResume: meta.skipPendingResume }),
+    onBackgroundComplete: event => {
+      if (event.channel === 'whatsapp' && whatsapp) void whatsapp.handleBackgroundLogin(event);
+      else void slack.handleBackgroundLogin(event);
+    },
+  });
+  pi.on('session_start', (_event, ctx) => {
+    loginAuthStorage = (ctx.modelRegistry as { authStorage?: AuthStorageLike } | undefined)?.authStorage;
+  });
+  pi.on('session_shutdown', () => { remoteLogin.stop(); loginAuthStorage = undefined; });
+
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, remoteLogin, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
+      eventsPolicy: () => active?.config.slack?.events,
       agents: () => active?.children.ids.flatMap(id => { const run = active?.children.live(id); return run?.info.state === 'running' ? [{ info: run.info, tool: run.lastTool }] : []; }) ?? [],
 
       items: () => {
@@ -1114,7 +1131,7 @@ export default function optchat(host: ExtensionAPI) {
 
   slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
-  registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState(), () => inPhase('open'));
+  whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin);
 
   registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0,
     registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) }, prs => slack.merged(prs));

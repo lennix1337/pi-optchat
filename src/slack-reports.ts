@@ -24,6 +24,7 @@ import { accountLines, weeklyLines } from './quota-format.ts';
 import { createSessionTally } from './machine-turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import type { MergedPr } from './orders.ts';
+import { cleanText } from './text-clip.ts';
 
 /**
  * What the operator hears on Slack without asking, each in its area's channel: his PRs changing (CI green or red,
@@ -35,17 +36,11 @@ import type { MergedPr } from './orders.ts';
 export type Post = (text: string, channel: string | null, topic?: string, choices?: readonly string[]) => Promise<unknown>;
 export type ReportOwner = { dir: string; name: string; bot?: boolean };
 
-const one = (s: string, max: number) => {
-  const t = s.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};
-
-
 const DAY = 'slack-day.jsonl';
 type DayEntry = { at: number; channel: string | null; line: string };
 export function logSent(dir: string, channel: string | null, text: string, now = Date.now()): void {
   if (/^(?:⏸|☀️)/u.test(text)) return;
-  appendRecent<DayEntry>(join(dir, DAY), { at: now, channel, line: one(text.replace(/^\*Wake\* · /, ''), 200) }, 256 * 1024, 3 * 86_400_000);
+  appendRecent<DayEntry>(join(dir, DAY), { at: now, channel, line: cleanText(text.replace(/^\*Wake\* · /, ''), 200) }, 256 * 1024, 3 * 86_400_000);
 }
 export const readDay = (dir: string, since: number): DayEntry[] => readJsonl<DayEntry>(join(dir, DAY), e => e.at >= since);
 
@@ -248,14 +243,14 @@ export class PrWatch {
         const sig = `${pr.state}:${ci}`;
         const change = known && prChange(known[key]?.sig, { state: pr.state, ci, createdAt: Date.parse(pr.createdAt) }, now);
         next[key] = {
-          sig, seen: now, title: one(pr.title, 120), url: pr.url, channel,
+          sig, seen: now, title: cleanText(pr.title, 120), url: pr.url, channel,
           ...nextSeen(known?.[key], sig, now),
           ...(pr.updatedAt ? { updated: Date.parse(pr.updatedAt) } : {}),
           ...(oid && (cached || !needsCheck || answered.has(pr.id ?? '')) ? { oid } : {}),
           ...(checkedAt !== undefined ? { checkedAt } : {}),
         };
         if (!change) continue;
-        changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${one(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
+        changes.push({ channel, key, change, line: `${change} · <${pr.url}|${pr.repository.name}#${pr.number}> ${cleanText(pr.title, 120)}${pr.isDraft && pr.state === 'OPEN' ? ' (draft)' : ''}` });
       }
       const topics = readTopics(owner.dir);
       for (const [channel, line, topic] of coalescePrChanges(changes, key => `${PR_TOPIC}${key}` in topics)) {
@@ -291,27 +286,27 @@ export type SummaryInputs = { day: DayEntry[]; waiting: string[]; prs: PrSeen[];
 export function composeSummary({ day, waiting, prs, briefing, approvals, autonomyProposals, commitments, health, pc, quota, accounts, risks, fixes, github, cost, weekly, opusMachineShare, wakeWithoutDelivery, interventionScoreboard }: SummaryInputs): string {
   const lines = ['☀️ *Bom dia! Resumo das últimas 24h*'];
   const act = github ? activityLines(github) : { needs: [], closed: [] };
-  const wait = [...(approvals ? [`${approvals} aprovação(ões) pendente(s) no terminal/Slack`] : []), ...waiting.map(t => `Pergunta minha: ${one(t, 140)}`),
-    ...(autonomyProposals ?? []).map(p => one(p, 220)),
-    ...(commitments?.waiting ?? []).map(t => `Pendência: ${one(t, 160)}`), ...act.needs.map(n => one(n, 260))];
+  const wait = [...(approvals ? [`${approvals} aprovação(ões) pendente(s) no terminal/Slack`] : []), ...waiting.map(t => `Pergunta minha: ${cleanText(t, 140)}`),
+    ...(autonomyProposals ?? []).map(p => cleanText(p, 220)),
+    ...(commitments?.waiting ?? []).map(t => `Pendência: ${cleanText(t, 160)}`), ...act.needs.map(n => cleanText(n, 260))];
   lines.push('', '*Precisa de você hoje*', ...(wait.length ? wait.map(w => `• ${w}`) : ['• Nada.']));
   const plan = [...wait.slice(0, 3), ...(risks ?? []).slice(0, Math.max(0, 3 - wait.length))];
-  if (plan.length) lines.push('', '*Plano do dia*', ...plan.map((p, i) => `${i + 1}. ${one(p.replace(/<([^|>]+)\|([^>]+)>/g, '$2'), 160)}`));
+  if (plan.length) lines.push('', '*Plano do dia*', ...plan.map((p, i) => `${i + 1}. ${cleanText(p.replace(/<([^|>]+)\|([^>]+)>/g, '$2'), 160)}`));
   if (act.closed.length) lines.push('', '*Fechado nas últimas 24h*', ...act.closed);
-  if (fixes?.length) lines.push('', '*Resolvi sozinho*', ...fixes.slice(-8).map(f => `• ${one(f, 200)}`));
+  if (fixes?.length) lines.push('', '*Resolvi sozinho*', ...fixes.slice(-8).map(f => `• ${cleanText(f, 200)}`));
   const byChannel = new Map<string, string[]>();
   for (const e of latestPerLink(day)) if (e.channel) byChannel.set(e.channel, [...byChannel.get(e.channel) ?? [], e.line]);
   lines.push('', '*Feito*');
   if (!byChannel.size) lines.push('• Nada reportado nos canais.');
   for (const [channel, entries] of byChannel) {
     lines.push(`• #${channel} (${entries.length}):`);
-    for (const line of entries.slice(-4)) lines.push(`   – ${one(line, 160)}`);
+    for (const line of entries.slice(-4)) lines.push(`   – ${cleanText(line, 160)}`);
   }
-  if (risks) lines.push('', '*Pode dar problema hoje*', ...(risks.length ? risks.slice(0, 10).map(r => `• ${one(r, 220)}`) : ['• Nada previsto.']));
+  if (risks) lines.push('', '*Pode dar problema hoje*', ...(risks.length ? risks.slice(0, 10).map(r => `• ${cleanText(r, 220)}`) : ['• Nada previsto.']));
   if (health?.length) lines.push('', '*Produção agora*', ...health.map(h => `\u2022 ${h}`));
   if (pc?.length) lines.push('', '*Este PC*', ...pc.map(h => `\u2022 ${h}`));
-  if (quota?.length || accounts?.length) lines.push('', '*Cotas dos modelos*', ...quota?.map(h => `\u2022 ${one(h, 450)}`) ?? [], ...accounts?.map(h => one(h, 450)) ?? []);
-  if (commitments?.attention.length) lines.push('', `*Compromissos meus atrasados ou parados (${commitments.attention.length})*`, ...commitments.attention.slice(0, 8).map(t => `• ${one(t, 160)}`));
+  if (quota?.length || accounts?.length) lines.push('', '*Cotas dos modelos*', ...quota?.map(h => `\u2022 ${cleanText(h, 450)}`) ?? [], ...accounts?.map(h => cleanText(h, 450)) ?? []);
+  if (commitments?.attention.length) lines.push('', `*Compromissos meus atrasados ou parados (${commitments.attention.length})*`, ...commitments.attention.slice(0, 8).map(t => `• ${cleanText(t, 160)}`));
   if (prs.length) {
     lines.push('', `*PRs abertos (${prs.length})*`);
     const ci: Record<string, string> = { SUCCESS: '✅', FAILURE: '❌', ERROR: '❌', PENDING: '⏳', EXPECTED: '⏳', NONE: '·' };
@@ -320,14 +315,14 @@ export function composeSummary({ day, waiting, prs, briefing, approvals, autonom
   if (briefing) {
     const agenda = briefing.items.filter(i => i.section === 'agenda').slice(0, 8);
     const mail = briefing.items.filter(i => i.section === 'messages' && (i.urgency === 'urgent' || i.urgency === 'high')).slice(0, 5);
-    lines.push('', '*Agenda de hoje*', ...(agenda.length ? agenda.map(i => `• ${one(i.title, 140)}`) : ['• Nada na agenda.']));
+    lines.push('', '*Agenda de hoje*', ...(agenda.length ? agenda.map(i => `• ${cleanText(i.title, 140)}`) : ['• Nada na agenda.']));
     const bills = briefing.items.filter(i => i.section === 'bills').slice(0, 8);
-    if (bills.length) lines.push('', '*Contas a pagar*', ...bills.map(i => `• ${i.urgency === 'urgent' ? '⚠️ ' : ''}${one(i.title, 140)}${i.reason === 'bill_overdue' ? ' (vencida)' : ''}`));
-    if (mail.length) lines.push('', '*E-mails que parecem urgentes*', ...mail.map(i => `• ${one(i.title, 140)}`));
+    if (bills.length) lines.push('', '*Contas a pagar*', ...bills.map(i => `• ${i.urgency === 'urgent' ? '⚠️ ' : ''}${cleanText(i.title, 140)}${i.reason === 'bill_overdue' ? ' (vencida)' : ''}`));
+    if (mail.length) lines.push('', '*E-mails que parecem urgentes*', ...mail.map(i => `• ${cleanText(i.title, 140)}`));
     const off = briefing.sources.filter(s => s.state !== 'ok').map(s => `${s.sourceId} ${s.state}`);
     if (off.length) lines.push(`_Fontes incompletas: ${off.join(', ')}_`);
   } else lines.push('', '_Briefing do Google indisponível agora._');
-  if (cost || weekly?.length || opusMachineShare || wakeWithoutDelivery) lines.push('', '*Custo do harness*', ...cost ? [`• ${cost}`] : [], ...weekly?.map(h => `• ${one(h, 450)}`) ?? [], ...opusMachineShare ? [`• ${opusMachineShare}`] : [], ...wakeWithoutDelivery ? [`• ${wakeWithoutDelivery}`] : []);
+  if (cost || weekly?.length || opusMachineShare || wakeWithoutDelivery) lines.push('', '*Custo do harness*', ...cost ? [`• ${cost}`] : [], ...weekly?.map(h => `• ${cleanText(h, 450)}`) ?? [], ...opusMachineShare ? [`• ${opusMachineShare}`] : [], ...wakeWithoutDelivery ? [`• ${wakeWithoutDelivery}`] : []);
   if (interventionScoreboard) lines.push('', `• ${interventionScoreboard}`);
   if (github?.failed.length) lines.push(`_Fontes incompletas: ${github.failed.join(', ')}_`);
   return lines.join('\n');
@@ -492,7 +487,7 @@ export class BackgroundFailures {
       logBackgroundFailure(this.dir(), label, error);
       if (this.warned.has(label)) return;
       this.warned.add(label);
-      this.pending.push(`OptChat ${label} failed (later failures of this job go only to exec-log.jsonl): ${one(error instanceof Error ? error.message : String(error), 600)}`);
+      this.pending.push(`OptChat ${label} failed (later failures of this job go only to exec-log.jsonl): ${cleanText(error instanceof Error ? error.message : String(error), 600)}`);
     });
   }
   take() {

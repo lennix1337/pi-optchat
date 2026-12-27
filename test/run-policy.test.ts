@@ -65,7 +65,7 @@ const act = derive({ source: 'handoff', delivered: true, ref: 'a', routineAccess
 const allowed = (ctx: RunContext, tool: string, input?: unknown) => toolVerdict(ctx, tool, input).allow;
 
 test('one table: reads and passes everywhere, internal writes only for routine/act in scope, nothing else without a person', () => {
-  for (const ctx of [person, read, act, wake]) for (const tool of ['read', 'grep', 'zoom', 'output_read', 'specialist_memory', 'tell_parent', 'bot_handoff', 'hand_off'])
+  for (const ctx of [person, read, act, wake]) for (const tool of ['read', 'grep', 'zoom', 'output_read', 'specialist_memory', 'tell_parent', 'bot_handoff', 'hand_off', 'slack_read', 'slack_channels', 'slack_download'])
     assert.equal(allowed(ctx, tool), true, `${ctx.kind} ${tool}`);
   for (const input of [{ append: '- a fact' }, { edits: [{ oldText: 'a', newText: '' }] }]) {
     assert.equal(allowed(person, 'specialist_memory', input), true);
@@ -81,7 +81,7 @@ test('one table: reads and passes everywhere, internal writes only for routine/a
   assert.equal(allowed(act, 'write', { path: '/work/other/a.md' }), false);
   assert.equal(allowed(act, 'write'), true, 'exposure: the path is checked at execution');
   assert.equal(allowed(read, 'write'), false);
-  for (const ctx of [read, act, wake]) for (const tool of ['spawn', 'tell', 'crew', 'slack_send', 'shell_start'])
+  for (const ctx of [read, act, wake]) for (const tool of ['spawn', 'tell', 'crew', 'slack_send', 'slack_action', 'shell_start'])
     assert.equal(allowed(ctx, tool), false, `${ctx.kind} ${tool}`);
   for (const tool of ['spawn', 'slack_send', 'write', 'bash', 'anything_else']) assert.equal(allowed(person, tool, tool === 'bash' ? { command: 'git push' } : undefined), true, `person ${tool}`);
 });

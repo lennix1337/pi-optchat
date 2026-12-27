@@ -6,6 +6,7 @@ import { scrubSecrets } from './secret-scrub.ts';
 import { record } from './record.ts';
 
 export type OAuthFamily = 'anthropic' | 'openai-codex';
+export type LoginChannel = 'slack' | 'whatsapp';
 
 export interface StoredCredential {
   type?: string;
@@ -51,6 +52,7 @@ export interface LoginStepResult {
 export interface LoginCompletionEvent {
   ok: boolean;
   provider: string;
+  channel: LoginChannel;
   text: string;
   resumePrompt?: ResumePrompt;
 }
@@ -271,9 +273,38 @@ export function authFailureFromMessages(
   };
 }
 
+export async function activateLoggedInProvider(
+  provider: string,
+  state: {
+    model(): string | undefined;
+    models(): readonly { provider: string; id: string }[];
+    select(model: { provider: string; id: string }): Promise<boolean>;
+  },
+): Promise<string | undefined> {
+  const current = state.model();
+  if (current?.split('/')[0] === provider) return current;
+  const pool = state.models().filter(m => m.provider === provider);
+  if (!pool.length) return state.model();
+  const currentId = current?.includes('/') ? current.slice(current.indexOf('/') + 1) : undefined;
+  const target =
+    (currentId ? pool.find(m => m.id === currentId) : undefined)
+    ?? pool.find(m => /opus/i.test(m.id))
+    ?? pool.find(m => /sonnet|gpt-6\.2-sol|gpt-6\.1-sol/i.test(m.id))
+    ?? pool[0]!;
+  const ok = await state.select(target).catch(() => false);
+  return ok ? `${target.provider}/${target.id}` : state.model();
+}
+
+export function formatLoginReply(text: string, activeModel: string | undefined): string {
+  return activeModel
+    ? `${text.replace(/ Conta pronta para uso\.$/, '')} Cérebro ativo em *${activeModel}*.`
+    : text;
+}
+
 interface PendingLogin {
   provider: string;
   family: OAuthFamily;
+  channel: LoginChannel;
   mode: 'copy_code' | 'device_code';
   startedAt: number;
   expiresAt: number;
@@ -342,9 +373,10 @@ export class RemoteLoginManager {
 
   async start(
     provider: string,
-    options: { reason?: 'expired' | 'manual'; resumePrompt?: ResumePrompt } = {},
+    options: { reason?: 'expired' | 'manual'; resumePrompt?: ResumePrompt; channel?: LoginChannel } = {},
   ): Promise<LoginStepResult> {
     this.expireIfStale();
+    const channel: LoginChannel = options.channel ?? 'slack';
     const family = oauthFamilyFor(provider);
     const label = accountLabel(provider);
     if (!family) {
@@ -424,6 +456,7 @@ export class RemoteLoginManager {
     const pending: PendingLogin = {
       provider,
       family,
+      channel,
       mode: info.mode,
       startedAt,
       expiresAt: startedAt + this.ttlMs,
@@ -450,6 +483,7 @@ export class RemoteLoginManager {
         this.onBackgroundComplete({
           ok: true,
           provider,
+          channel: pending.channel,
           text: `✅ *Login concluído em ${label}* (\`${provider}\`).${resumePrompt ? ' Retomando sua última mensagem.' : ' Conta pronta para uso.'}`,
           resumePrompt,
         });
@@ -461,6 +495,7 @@ export class RemoteLoginManager {
         this.onBackgroundComplete({
           ok: false,
           provider,
+          channel: pending.channel,
           text: `❌ Login de *${label}* (\`${provider}\`) falhou ou expirou (${why}). Mande *login ${provider}* para tentar de novo.`,
         });
       });
@@ -470,13 +505,14 @@ export class RemoteLoginManager {
       ? `🔐 *Sessão expirada em ${label}* (\`${provider}\`).`
       : `🔐 *Reconectar ${label}* (\`${provider}\`).`;
     if (info.mode === 'copy_code') {
+      const pasteTarget = channel === 'whatsapp' ? 'cole aqui neste chat' : 'cole aqui nesta DM';
       return {
         provider,
         text: [
           head,
           '',
           `1. Abra este link e faça login na conta certa:\n${info.url}`,
-          '2. Copie o código exibido pela Anthropic (`código#estado`) e *cole aqui nesta DM* (ou mande *cancelar*).',
+          `2. Copie o código exibido pela Anthropic (\`código#estado\`) e *${pasteTarget}* (ou mande *cancelar*).`,
           options.resumePrompt ? '\n_Assim que você colar o código, salvo o login e retomo sua última mensagem._' : '',
         ].filter(Boolean).join('\n'),
       };
@@ -539,6 +575,7 @@ export class RemoteLoginManager {
     provider: string | undefined,
     errorMessage: string,
     resumePrompt?: ResumePrompt,
+    channel: LoginChannel = 'slack',
   ): Promise<LoginStepResult> {
     if (provider && oauthFamilyFor(provider) && !isRealApiKeySlot(provider, this.agentDir)) {
       if (this.pending?.provider === provider && this.pending.url && this.now() < this.pending.expiresAt) {
@@ -551,15 +588,16 @@ export class RemoteLoginManager {
             : `🔐 *${label}* (\`${provider}\`) ainda aguarda autorização em ${this.pending.url} com o código \`${this.pending.userCode}\`.`,
         };
       }
-      return this.start(provider, { reason: 'expired', resumePrompt });
+      return this.start(provider, { reason: 'expired', resumePrompt, channel });
     }
     const label = provider ? `*${accountLabel(provider)}* (\`${provider}\`)` : 'a conta atual';
     const isKey = /x-api-key|api[- ]key/i.test(errorMessage) || (provider ? isRealApiKeySlot(provider, this.agentDir) : false);
+    const where = channel === 'whatsapp' ? 'aqui neste chat' : 'aqui na DM';
     return {
       ...(provider ? { provider } : {}),
       text: isKey
         ? `🔐 *Autenticação recusada em ${label}* (chave de API inválida). Atualize a chave no terminal com \`/login\` ou troque de conta com *modelo*.`
-        : `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`,
+        : `🔐 *Sessão expirada em ${label}.* Mande *login* ${where} ou rode \`/login\` no terminal para reconectar.`,
     };
   }
 }

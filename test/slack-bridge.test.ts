@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { HomeBody } from '../assistant/src/channels/home-view.ts';
+import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
+import { kindOf } from '../src/message-kind.ts';
 import { HttpError } from '../src/assistant-client.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, selfRestartPending, finalText, memoryShapedFinal, registerSlackBridge, sameAnswer, wakeChannel } from '../src/slack-bridge.ts';
@@ -25,7 +27,7 @@ import { ACCEPT_CALL, acceptResult, FAILED, SHIPPED, UNCERTAIN } from './accept-
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão' }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
+function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
@@ -2651,7 +2653,7 @@ test('registerSlackBridge exposes deferred read-only tools slack_read and slack_
     assert.match(histOut.content[0].text, /hasMore=true; oldest=1793000001\.000000/);
 
     const threadOut = await readTool.execute('3', { channel: 'C0PROJ', thread_ts: '1793000001.000000', limit: 50 });
-    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt\]/);
+    assert.match(threadOut.content[0].text, /\[1793000001\.000000\] Alice: root \[files: log\.txt \(id=F1, text\/plain\)\]/);
 
     assert.deepEqual(requests, [
       { path: '/v1/slack/channels', body: { limit: 10 } },
@@ -2806,3 +2808,311 @@ test('slack_action supports all eight operations, translates missing_scope on pi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('hydrated thread replies and quoted messages surface file IDs and MIME types', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-file-meta-'));
+  const sent: string[] = [];
+  let inbox = [
+    {
+      seq: 1,
+      ts: '1793000000.000200',
+      thread: '1793000000.000100',
+      channel: 'C0PROJ',
+      channelName: 'proj',
+      text: 'olha isso https://workspace.slack.com/archives/C0OTHER/p1793000000000050',
+    },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
+    request: async (_o, path) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/thread') {
+        return {
+          messages: [
+            { ts: '1793000000.000100', user: 'U0ALICE', author: 'Alice', text: 'abertura', files: [] },
+            {
+              ts: '1793000000.000150',
+              user: 'U0BOB',
+              author: 'Bob',
+              text: 'segue o print e o audio',
+              files: [
+                { id: 'F0SCRN', name: 'erro.png', mimetype: 'image/png', url: 'https://files.slack.com/files-pri/T1-F0SCRN/erro.png' },
+                { id: 'F0VOZ', name: 'nota.ogg', mimetype: 'audio/ogg', url: 'https://files.slack.com/files-pri/T1-F0VOZ/nota.ogg' },
+              ],
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      if (path === '/v1/slack/fetch') {
+        return {
+          user: 'U0CAROL',
+          text: 'relatorio anexo',
+          files: [{ id: 'F0PDF', name: 'report.pdf', mimetype: 'application/pdf', url: 'https://files.slack.com/files-pri/T1-F0PDF/report.pdf' }],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    await bridge.poll();
+    const prompt = sent[0]!;
+    assert.match(prompt, /- Bob: segue o print e o audio \[anexos: erro\.png \(id=F0SCRN, image\/png\), nota\.ogg \(id=F0VOZ, audio\/ogg\)\]/);
+    assert.match(prompt, /Mensagem linkada \(<@U0CAROL> em <#C0OTHER>\):\n> relatorio anexo\nAnexos: report\.pdf \(id=F0PDF, application\/pdf\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('slack_download is deferred read-only, saves attachments without base64, supports optional audio transcription, and maps errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-download-tool-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  const transcribed: string[] = [];
+  let failTranscribe = false;
+  let failWith: Error | undefined;
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    transcribe: async (audioPath) => {
+      transcribed.push(audioPath);
+      if (failTranscribe) throw new Error('whisper missing');
+      return 'deploy aprovado';
+    },
+    request: async (_o, path, body: any) => {
+      requests.push({ path, body });
+      if (failWith) throw failWith;
+      if (path === '/v1/slack/download') {
+        if (body.fileId === 'F0IMG1') return { id: 'F0IMG1', name: 'screen.png', mimetype: 'image/png', path: '/tmp/slack-files/1-screen.png', bytes: 4096 };
+        if (body.fileId === 'F0DOC1') return { id: 'F0DOC1', name: 'report.pdf', mimetype: 'application/pdf', path: '/tmp/slack-files/2-report.pdf', bytes: 2048 };
+        if (body.fileId === 'F0AUD1') return { id: 'F0AUD1', name: 'voice.ogg', mimetype: 'audio/ogg', path: '/tmp/slack-files/3-voice.ogg', bytes: 1024 };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const downloadTool = registered.get('slack_download');
+    assert.equal(downloadTool?.exposure, 'deferred');
+    assert.equal(downloadTool?.defaultActive, false);
+
+    const img = await downloadTool.execute('1', { file_id: 'F0IMG1', channel: 'C0PROJ' });
+    assert.equal(img.content.length, 1);
+    assert.equal(img.content[0].type, 'text', 'never returns inline base64 image payloads');
+    assert.match(img.content[0].text, /Downloaded screen\.png \(F0IMG1, image\/png, 4096 bytes\)/);
+    assert.match(img.content[0].text, /Path: \/tmp\/slack-files\/1-screen\.png/);
+    assert.match(img.content[0].text, /inspect this image with the read tool/);
+    assert.deepEqual(img.details, { fileId: 'F0IMG1', name: 'screen.png', mimetype: 'image/png', path: '/tmp/slack-files/1-screen.png', bytes: 4096 });
+
+    const doc = await downloadTool.execute('2', { file_id: 'F0DOC1' });
+    assert.match(doc.content[0].text, /Downloaded report\.pdf \(F0DOC1, application\/pdf, 2048 bytes\)/);
+    assert.doesNotMatch(doc.content[0].text, /inspect this image/);
+
+    const aud = await downloadTool.execute('3', { file_id: 'F0AUD1' });
+    assert.match(aud.content[0].text, /Transcript: "deploy aprovado"/);
+    assert.equal(aud.details.transcript, 'deploy aprovado');
+    assert.deepEqual(transcribed, ['/tmp/slack-files/3-voice.ogg']);
+
+    const audNoTx = await downloadTool.execute('4', { file_id: 'F0AUD1', transcribe: false });
+    assert.doesNotMatch(audNoTx.content[0].text, /Transcript:/);
+    assert.equal(transcribed.length, 1, 'transcribe=false skips local transcription');
+
+    failTranscribe = true;
+    const audErrTx = await downloadTool.execute('5', { file_id: 'F0AUD1', transcribe: true });
+    assert.match(audErrTx.content[0].text, /Audio note: local transcription failed: whisper missing/);
+    failTranscribe = false;
+
+    assert.deepEqual(requests.slice(0, 2), [
+      { path: '/v1/slack/download', body: { fileId: 'F0IMG1', channel: 'C0PROJ' } },
+      { path: '/v1/slack/download', body: { fileId: 'F0DOC1' } },
+    ]);
+
+    failWith = new HttpError(403, 'channel_not_visible');
+    await assert.rejects(downloadTool.execute('6', { file_id: 'F0DENY' }), /Access denied: the operator cannot see/);
+
+    failWith = new HttpError(403, 'slack_file_forbidden');
+    await assert.rejects(downloadTool.execute('7', { file_id: 'F0PERM' }), /missing files:read permission/);
+
+    failWith = new HttpError(404, 'slack_file_not_found');
+    await assert.rejects(downloadTool.execute('8', { file_id: 'F0MISS' }), /not found or has been deleted/);
+
+    failWith = new HttpError(413, 'file_too_large');
+    await assert.rejects(downloadTool.execute('9', { file_id: 'F0HUGE' }), /exceeds the 50 MB download size limit/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('SlackBridge.poll delivers edits as actionable Slack updates, passive lifecycle events as machine notices, honors slack.events policy, and skips reactions/approvals/commands', async t => {
+  let decided = false;
+  let undoCalled = false;
+  let eventsPolicy: Record<string, boolean> | undefined;
+  const inbox: Parameters<typeof fixture>[0] = [
+    {
+      seq: 1, ts: '1793000000.000100', thread: '1793000000.000050', channel: 'D0OWNER', text: 'aprovar',
+      lifecycleEvent: { kind: 'message_changed', targetTs: '1793000000.000100', threadTs: '1793000000.000050', previousText: 'status', text: 'aprovar', user: 'U0OWNER' },
+    },
+    {
+      seq: 2, ts: '1793000001.000200', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'message_deleted', targetTs: '1793000000.000100', previousText: 'mensagem errada', user: 'U0OWNER' },
+    },
+    {
+      seq: 3, ts: '1793000001.000300', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'reaction_added', emoji: 'thumbsup', targetTs: '1793000000.000100', user: 'U0OWNER', itemUser: 'U0BOT' },
+    },
+    {
+      seq: 4, ts: '1793000001.000400', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'pin_added', targetTs: '1793000000.000100', user: 'U0OWNER', text: 'Checklist' },
+    },
+    {
+      seq: 5, ts: '1793000001.000500', thread: null, channel: 'C0DENTAI', channelName: 'dentai', text: '',
+      lifecycleEvent: { kind: 'channel_rename', name: 'dentai-v2' },
+    },
+  ];
+  const f = fixture(inbox, {
+    eventsPolicy: () => eventsPolicy,
+    everyAnswer: () => true,
+    memoryUndo: () => { undoCalled = true; return 'undone'; },
+  });
+  t.after(() => f.close());
+
+  await f.bridge.askApproval({
+    token: 'tok-1', summary: 'deploy', label: 'deploy', expires: Date.now() + 60_000,
+    decide: () => { decided = true; return true; },
+  });
+  eventsPolicy = { pins: false };
+
+  const delivered = await f.bridge.poll();
+  assert.equal(delivered, 4, 'pin_added is skipped by policy while the other 4 events deliver');
+  assert.equal(readSlackCursor(f.dir), 5);
+  assert.equal(decided, false, 'lifecycle edit with "aprovar" never decides a pending approval');
+  assert.equal(undoCalled, false, 'lifecycle events never trigger memoryUndo');
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/react'), [], 'lifecycle events never post :eyes: reactions');
+
+  assert.equal(f.sent.length, 4);
+  assert.equal(kindOf(f.sent[0]!.text), 'slack');
+  assert.match(f.sent[0]!.text, /Mensagem editada · ts 1793000000\.000100 · thread 1793000000\.000050/);
+  assert.match(f.sent[0]!.text, /Antes: status/);
+  assert.match(f.sent[0]!.text, /Agora: aprovar/);
+
+  for (const notice of f.sent.slice(1)) {
+    assert.equal(kindOf(notice.text), 'machine', 'passive lifecycle events are classified as machine notices');
+    assert.match(notice.text, /^\[OptChat Slack event\] /);
+  }
+  assert.match(f.sent[1]!.text, /message_deleted in #dentai/);
+  assert.match(f.sent[1]!.text, /Previous text: mensagem errada/);
+  assert.match(f.sent[2]!.text, /reaction_added in #dentai: <@U0OWNER> added :thumbsup: on message ts=1793000000\.000100/);
+  assert.match(f.sent[3]!.text, /channel_rename in #dentai: channel was renamed to #dentai-v2/);
+
+  const passiveBridge = fixture([inbox[2]!], { everyAnswer: () => true });
+  t.after(() => passiveBridge.close());
+  assert.equal(await passiveBridge.bridge.poll(), 1);
+  const passiveMsg: AgentMessage = { role: 'user', content: passiveBridge.sent[0]!.text, timestamp: Date.now() };
+  passiveBridge.bridge.sawUserMessage(passiveBridge.sent[0]!.text, passiveMsg);
+  const passiveReply = { ...replies('Noted.')[0]!, stopReason: 'stop' } as AgentMessage;
+  await passiveBridge.bridge.runEnded([passiveMsg, passiveReply]);
+  assert.deepEqual(passiveBridge.requests.filter(r => r.path === '/v1/slack/send'), [], 'passive lifecycle notice never forces a Slack reply');
+
+  saveConfig(f.dir, { ...defaults, slack: { events: { pins: false, reaction_removed: false } } });
+  assert.deepEqual(loadConfig(f.dir).slack?.events, { pins: false, reaction_removed: false });
+  saveConfig(f.dir, { ...defaults, slack: { events: { nope: false } as never } });
+  assert.throws(() => loadConfig(f.dir), /slack\.events\.nope/);
+});
+
+test('multi-page thread hydration uses 1 tail loopback request with identical prompt text, falls back on HTTP 400/404, and preserves readHistory paging', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-thread-tail-'));
+  const rootTs = '1793000000.000100';
+  const currentTs = '1793000000.000600';
+  const root = { ts: rootTs, user: 'U0ALICE', author: 'Alice Silva', text: 'Plano do release v2', files: [] };
+  const page1 = [
+    root,
+    ...Array.from({ length: 199 }, (_, i) => ({
+      ts: `1793000000.${String(101 + i).padStart(6, '0')}`,
+      user: 'U0P1',
+      author: 'OldOne',
+      text: `p1-${i + 1}`,
+      files: [],
+    })),
+  ];
+  const page2 = [
+    root,
+    ...Array.from({ length: 200 }, (_, i) => ({
+      ts: `1793000000.${String(300 + i).padStart(6, '0')}`,
+      user: 'U0P2',
+      author: 'MidTwo',
+      text: `p2-${i + 1}`,
+      files: [],
+    })),
+  ];
+  const page3 = [
+    root,
+    ...Array.from({ length: 15 }, (_, i) => ({
+      ts: `1793000000.${String(500 + i).padStart(6, '0')}`,
+      user: 'U0TAIL',
+      author: 'Carol',
+      text: `tail-${i + 1}`,
+      files: [],
+    })),
+    { ts: currentTs, user: 'U0OWNER', author: 'Lucas', text: 'podemos publicar?', files: [] },
+  ];
+  const allReplies = [...page1.slice(1), ...page2.slice(1), ...page3.slice(1)];
+
+  const runWithMode = async (mode: 'tail' | 'legacy-400' | 'legacy-404') => {
+    const sent: string[] = [];
+    const threadRequests: Record<string, unknown>[] = [];
+    const fetchRequests: Record<string, unknown>[] = [];
+    let inbox = [
+      { seq: 1, ts: currentTs, thread: rootTs, channel: 'C0PROJ', channelName: 'proj', text: 'podemos publicar?' },
+    ];
+    const subDir = mkdtempSync(join(dir, `${mode}-`));
+    const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir: subDir, name: 'p' }), {
+      request: async (_o, path, body: any) => {
+        if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+        if (path === '/v1/slack/thread') {
+          threadRequests.push(body);
+          if (mode === 'legacy-404') throw new HttpError(404, 'Not found');
+          if (mode === 'legacy-400' && body.tail) throw new HttpError(400, 'Bad request');
+          if (body.tail === true) {
+            const kept = allReplies.filter(m => m.ts !== body.excludeTs).slice(-(body.limit ?? 20));
+            return { messages: [root, ...kept], hasMore: false };
+          }
+          if (!body.after) return { messages: page1, hasMore: true };
+          if (body.after === page1.at(-1)!.ts) return { messages: page2, hasMore: true };
+          return { messages: page3, hasMore: false };
+        }
+        if (path === '/v1/slack/fetch') {
+          fetchRequests.push(body);
+          return root;
+        }
+        return { ok: true };
+      },
+    });
+    await bridge.poll();
+    return { prompt: sent[0]!, threadRequests, fetchRequests, bridge };
+  };
+
+  try {
+    const tailRun = await runWithMode('tail');
+    const legacy400Run = await runWithMode('legacy-400');
+    const legacy404Run = await runWithMode('legacy-404');
+
+    assert.equal(tailRun.threadRequests.length, 1, 'tail mode issues exactly 1 /v1/slack/thread loopback request');
+    assert.deepEqual(tailRun.threadRequests[0], {
+      channel: 'C0PROJ',
+      thread: rootTs,
+      limit: 20,
+      tail: true,
+      excludeTs: currentTs,
+    });
+    assert.equal(legacy400Run.threadRequests.length, 4, 'legacy 400 fallback retries without tail and pages all 3 pages');
+    assert.equal(tailRun.prompt, legacy400Run.prompt, 'tail hydration produces identical prompt text as legacy multi-page hydration');
+    assert.match(tailRun.prompt, /Mensagens recentes da thread \(20\):/);
+    assert.match(tailRun.prompt, /- MidTwo: p2-196/);
+    assert.match(tailRun.prompt, /- Carol: tail-15/);
+    assert.doesNotMatch(tailRun.prompt, /podemos publicar\?\n- Lucas:/);
+
+    assert.equal(legacy404Run.fetchRequests.length, 1, 'HTTP 404 on /v1/slack/thread falls back to /v1/slack/fetch');
+    assert.match(legacy404Run.prompt, /Plano do release v2/);
+
+    const readRes = await tailRun.bridge.readHistory({ channel: 'C0PROJ', thread_ts: rootTs, limit: 50 });
+    assert.equal(readRes.hasMore, true, 'readHistory keeps forward pagination and hasMore unchanged');
+    assert.equal(readRes.messages.length, page1.length);
+    assert.deepEqual(tailRun.threadRequests[1], { channel: 'C0PROJ', thread: rootTs, limit: 50 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

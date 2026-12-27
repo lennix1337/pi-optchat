@@ -48,3 +48,26 @@ test('inbound history limits and beforeQuotes strip hydrated thread context clea
   assert.equal(policy.beforeQuotes('oi\n\nContexto da thread:\n- Alice: oi'), 'oi');
 });
 
+test('slack.events policy validates group and per-event toggles and defaults to all enabled', () => {
+  assert.equal(policy.invalidSlackEventsPolicy(undefined), undefined);
+  assert.equal(policy.invalidSlackEventsPolicy({ edits: true, deletes: false, reactions: true, pins: false, membership: false }), undefined);
+  assert.equal(policy.invalidSlackEventsPolicy({ reaction_added: true, reaction_removed: false, channel_rename: false }), undefined);
+  assert.match(policy.invalidSlackEventsPolicy('edits') ?? '', /must be an object/);
+  assert.match(policy.invalidSlackEventsPolicy(['edits']) ?? '', /must be an object/);
+  assert.match(policy.invalidSlackEventsPolicy({ bogus: true }) ?? '', /slack\.events\.bogus/);
+  assert.match(policy.invalidSlackEventsPolicy({ edits: 'yes' }) ?? '', /must be a boolean/);
+
+  for (const kind of policy.SLACK_LIFECYCLE_EVENT_KINDS) {
+    assert.equal(policy.isSlackEventAllowed(kind), true, `${kind} enabled by default`);
+  }
+  assert.equal(policy.isSlackEventAllowed('message_changed', { edits: false }), false);
+  assert.equal(policy.isSlackEventAllowed('message_deleted', { deletes: false }), false);
+  assert.equal(policy.isSlackEventAllowed('reaction_added', { reactions: false }), false);
+  assert.equal(policy.isSlackEventAllowed('reaction_removed', { reactions: false, reaction_removed: true }), true);
+  assert.equal(policy.isSlackEventAllowed('pin_added', { pins: false }), false);
+  assert.equal(policy.isSlackEventAllowed('pin_removed', { pins: false, pin_removed: true }), true);
+  assert.equal(policy.isSlackEventAllowed('member_joined_channel', { membership: false }), false);
+  assert.equal(policy.isSlackEventAllowed('member_left_channel', { membership: false }), false);
+  assert.equal(policy.isSlackEventAllowed('channel_rename', { membership: false, channel_rename: true }), true);
+});
+
