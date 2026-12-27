@@ -51,6 +51,14 @@ async function windowsParents(): Promise<Map<number, number>> {
   return parents;
 }
 
+const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+const killTrees = (pids: number[]) => run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
+
+// external: `taskkill /T` prints one line per killed process, in the system's language, with its pid and then its parent's.
+async function killedParents(root: number): Promise<Map<number, number>> {
+  return new Map([...(await killTrees([root])).matchAll(/^[^\d\r\n]*(\d+)[^\d\r\n]+(\d+)/gm)].map(m => [Number(m[1]), Number(m[2])]));
+}
+
 // external: Git Bash locates MSYS ps in usr/bin alongside its bin/bash wrapper.
 function msysPs(shell: string): string | undefined {
   return [join(dirname(shell), 'ps.exe'), join(dirname(shell), '..', 'usr', 'bin', 'ps.exe')].find(existsSync);
@@ -64,20 +72,20 @@ async function msysProcesses(shell: string): Promise<MsysProcess[]> {
     .map(m => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), winpid: Number(m[4]) }));
 }
 
-const taskkill = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-
 /**
- * Kills the shell started as `root` with every process it left, then resolves. Both snapshots come before any kill, while the
- * tree is whole. A stage forked between them and the kill is in neither, but keeps the shell's process group: a second look kills it.
+ * Kills the shell started as `root` with every process it left, then resolves. MSYS is read while the tree is whole, and the
+ * first kill names the Windows tree itself, because the process listing can exceed its limit and come back empty. Only a shell
+ * that had already exited needs the listing. The second MSYS look finds stages forked meanwhile, by process group.
  */
 export async function reapShellTree(root: number, shell: string): Promise<void> {
-  const parents = await windowsParents(), msys = await msysProcesses(shell);
-  const kill = (pids: number[]) => run(taskkill(), ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])]);
-  const owned = ownedWindowsPids(root, parents, msys);
-  await kill([...owned]);
+  const msys = await msysProcesses(shell);
+  const killed = await killedParents(root);
+  const owned = ownedWindowsPids(root, killed.size ? killed : await windowsParents(), msys);
   const groups = new Set(msys.filter(p => owned.has(p.winpid) && p.pgid === p.pid).map(p => p.pid));
   const late = (await msysProcesses(shell)).filter(p => groups.has(p.pgid)).map(p => p.winpid);
-  if (late.length) await kill(late);
+  // external: Windows reuses a pid as soon as its process ends.
+  const left = new Set([...[...owned].filter(pid => !killed.has(pid)), ...late]);
+  if (left.size) await killTrees([...left]);
 }
 
 const EXIT_STDIO_GRACE_MS = 100;
