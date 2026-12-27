@@ -11,10 +11,10 @@ import type { Patrol, PatrolPlan } from './patrol-divert.ts';
 import { isActiveRun, type RunInfo } from './runs.ts';
 import { describe, overdueRefusal, readCommitments, updateCommitment, type Commitment } from './commitments.ts';
 import { stringEnum } from './string-enum.ts';
+import { clipText } from './text-clip.ts';
 import { result } from './tools.ts';
 
 const MAX_ITEMS = 25, CLIP = 400;
-const clip = (text: string) => text.length > CLIP ? `${text.slice(0, CLIP - 1)}…` : text;
 
 /** The open items a specialist owns that a patrol may work on: ours, not closed, and not already a question waiting for the operator. */
 export const patrolItems = (items: readonly Commitment[], project: string) => items.filter(item => item.project === project && item.owner === 'optchat'
@@ -37,7 +37,7 @@ export function patrolContract(project: string, items: readonly Commitment[], no
     `Authority: read-only. You may read files and run git and gh reads (status, log, diff, show, pr view/list/checks, run view/list), and use the commitments tool, which touches only the ${project} items listed here. You may not write or edit files, commit, push, merge, deploy, spawn or message anyone.`,
     '',
     `Open ${project} commitments (${mine.length}${mine.length > shown.length ? `, first ${shown.length} shown` : ''}):`,
-    ...shown.map(item => `- ${clip(describe(item, now))}${linkText(item)}`),
+    ...shown.map(item => `- ${clipText(describe(item, now), CLIP)}${linkText(item)}`),
   ].join('\n');
 }
 
@@ -85,7 +85,7 @@ export function patrolTool(o: { dir: string; project: string; run: string; escal
 }
 
 /** The wake line for an item a patrol asked the operator about. */
-export const escalationNote = (item: Pick<Commitment, 'id' | 'text'>, project: string) => `patrol of ${project} escalated ${item.id} to the operator (waiting_operator with choices): ${clip(item.text)}`;
+export const escalationNote = (item: Pick<Commitment, 'id' | 'text'>, project: string) => `patrol of ${project} escalated ${item.id} to the operator (waiting_operator with choices): ${clipText(item.text, CLIP)}`;
 
 const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'grep', 'name-rev', 'merge-base', 'for-each-ref', 'show-ref', 'reflog', 'diff-tree', 'count-objects']);
 const GIT_READ_UNSAFE_FLAGS = new Set(['--output', '--ext-diff', '--textconv', '--open-files-in-pager']);

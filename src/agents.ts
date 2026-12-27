@@ -784,9 +784,10 @@ export class Children {
           } catch (error) { fail(error); break; }
         }
       }));
+      let previousStart = 0;
       for (const live of opened) {
         if (!live) continue;
-        live.info.started = Date.now();
+        previousStart = live.info.started = Math.max(Date.now(), previousStart + 1);
         this.running.set(live.info.id, live);
         this.launching--; reserved--;
         this.save(live.info);

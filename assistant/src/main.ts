@@ -428,7 +428,7 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     const channelIds = slackChannelIds(settings.channels);
     const relayChannels = new Set(Object.values(channelIds ?? {}));
     const mentionChannels = slackMentionChannels(settings.channels);
-    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, ...(bridge ? { relay: bridge.relay, relayChannels, ...(mentionChannels.size ? { mentionChannels } : {}), heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
+    const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, log: line => console.log(line), ...(bridge ? { relay: bridge.relay, relayChannels, ...(mentionChannels.size ? { mentionChannels } : {}), heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
     const socket = new SlackSocket({ appToken: settings.appToken, accept: (payload, type) => channel.accept(payload, type), log: line => console.log(line) });
     socket.start();
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];

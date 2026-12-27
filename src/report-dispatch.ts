@@ -1,6 +1,6 @@
 /** How long a report sent to an idle Pi may take to start its turn before the send counts as lost. */
 export const REPORT_START_WAIT_MS = 15_000;
-/** Reports that arrive while a turn runs wait this long for company before they steer into it as one message. */
+/** Reports that arrive while a turn runs wait this long for company, or until its tools end, before they steer into it as one message. */
 export const REPORT_GATHER_MS = 1_500;
 /** Starts of one report tried before it is left journaled for the next startup. */
 export const REPORT_START_ATTEMPTS = 3;
@@ -51,6 +51,9 @@ export class ReportDispatcher<R> {
     if (this.starting) this.settle();
     this.pump(true);
   }
+
+  /** The turn's tools ended: what is gathering goes out now, packed, or the next model request would leave without it. */
+  toolsEnded() { this.pump(true); }
 
   /** Profile closed: nothing waits for a turn any more. */
   close() {

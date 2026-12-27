@@ -4,6 +4,7 @@ import { LAST_WORDS, NO_REPORT, NOT_BACK, type JobTalk, type RunInfo } from './r
 import { scrubSecrets } from './secret-scrub.ts';
 import { slackSafe, shellOutcome } from './shell-digest.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
+import { clipLine } from './text-clip.ts';
 import { phaseOf } from './waiting-board.ts';
 
 /** The profile file with what he is still owed: the jobs his Slack orders started, the cards still open and the order a self reload interrupted. */
@@ -46,7 +47,7 @@ export function readReport({ text, runIds = [] }: Reported): ReportPart[] {
 }
 
 const spoken = (ran: string) => ran.replace(/(\d+)m/, '$1 min').replace(/(\d+)(?:\.\d+)?s/, '$1 s');
-const oneLine = (text: string, max: number) => { const flat = text.replace(/\s+/g, ' ').trim(); return slackSafe(flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat); };
+const oneLine = (text: string, max: number) => slackSafe(clipLine(text, max, { trimEnd: true }));
 const titled = (label: string | undefined) => label ? `*${oneLine(scrubSecrets(label), 80)}*` : 'o que rodava em segundo plano';
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const quoted = (order: Order) => order.about ? ` (pedido: “${order.about}”)` : '';

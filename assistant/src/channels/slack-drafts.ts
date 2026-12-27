@@ -4,6 +4,7 @@ import type { DraftSink, GoogleConnections, MessageDraft } from '../connectors/g
 import type { WriteContext } from '../connectors/mcp.ts';
 import { isReviewedDispatchRefusal, type Gateway } from '../policy/gateway.ts';
 import type { Outcome } from './inbound.ts';
+import { buildDraftDiscardModal, buildDraftEditModal, DISCARD_REASON_MAX, MODAL_INPUT_MAX } from './slack-modals.ts';
 import type { DraftAction, SlackPoster } from './slack-relay.ts';
 
 export type DraftReviewOptions = {
@@ -92,26 +93,97 @@ export class SlackDraftReviews {
     }
   }
 
-  tap(user: string, post: Post, id: string, action: DraftAction): Outcome {
+  private resolveActiveEntry(user: string, post: Post, id: string): Entry | 'unauthorized_sender' | 'stale' {
     if (user !== this.options.poster.operator) return 'unauthorized_sender';
     const entry = this.entries.get(id);
     if (!entry || entry.post?.channel !== post.channel || entry.post.ts !== post.ts) return 'stale';
     if (entry.write.expiresAt <= this.now()) { this.expire(id); return 'stale'; }
+    return entry;
+  }
+
+  private openModalOrFallback(
+    id: string,
+    entry: Entry,
+    triggerId: string | undefined,
+    buildView: () => Record<string, unknown>,
+    logMessage: string,
+    fallback: () => void,
+  ): void {
+    if (!triggerId) {
+      fallback();
+      return;
+    }
+    void this.options.poster.openModal(triggerId, buildView()).catch(() => {
+      if (this.entries.get(id) !== entry || entry.state !== 'pending' || entry.write.expiresAt <= this.now()) return;
+      this.options.log(logMessage);
+      fallback();
+    });
+  }
+
+  tap(user: string, post: Post, id: string, action: DraftAction, triggerId?: string): Outcome {
+    const entry = this.resolveActiveEntry(user, post, id);
+    if (typeof entry === 'string') return entry;
     if (action === 'edit' && entry.replacement !== undefined) return this.replace(entry, post, entry.replacement);
     if (entry.state !== 'pending') return 'stale';
     if (action === 'approve') {
       entry.state = 'sending';
       void this.send(id, entry, post);
     } else if (action === 'edit') {
-      entry.state = 'edit';
-      this.update(post, 'Rascunho em edição. Responda nesta thread com o novo corpo do e-mail para gerar outro cartão.', true);
+      const canOpenModal = Boolean(entry.draft && entry.draft.body.length <= MODAL_INPUT_MAX);
+      this.openModalOrFallback(
+        id,
+        entry,
+        canOpenModal ? triggerId : undefined,
+        () => buildDraftEditModal({ channel: post.channel, ts: post.ts, id, body: entry.draft!.body }),
+        'Draft edit modal could not be opened; falling back to thread reply.',
+        () => this.beginThreadEdit(entry, post),
+      );
     } else {
-      entry.state = 'reason';
-      delete entry.draft;
-      this.revoke(entry.reviewId);
-      this.update(post, 'Rascunho descartado. Responda nesta thread com o motivo.');
+      this.openModalOrFallback(
+        id,
+        entry,
+        triggerId,
+        () => buildDraftDiscardModal({ channel: post.channel, ts: post.ts, id }),
+        'Draft discard modal could not be opened; falling back to thread reply.',
+        () => this.beginThreadDiscard(entry, post),
+      );
     }
     return 'responded';
+  }
+
+  /** Applies an edited email body submitted from the draft edit modal, staging a replacement card. */
+  submitEdit(user: string, post: Post, id: string, body: string): Outcome {
+    const entry = this.resolveActiveEntry(user, post, id);
+    if (typeof entry === 'string') return entry;
+    if (entry.state !== 'pending' && entry.state !== 'edit') return 'stale';
+    if (!entry.draft || !body.trim() || !body.isWellFormed() || body.length > MODAL_INPUT_MAX) return 'ignored';
+    entry.state = 'edit';
+    return this.replace(entry, post, body);
+  }
+
+  /** Confirms a draft discard submitted from the discard modal, revoking the draft and recording feedback. */
+  submitDiscard(user: string, post: Post, id: string, reason: string): Outcome {
+    const entry = this.resolveActiveEntry(user, post, id);
+    if (typeof entry === 'string') return entry;
+    if (entry.state !== 'pending' && entry.state !== 'reason') return 'stale';
+    if (!reason.trim() || !reason.isWellFormed() || reason.length > DISCARD_REASON_MAX) return 'ignored';
+    entry.state = 'reason';
+    delete entry.draft;
+    this.revoke(entry.reviewId);
+    this.recordFeedback(id, entry, post, reason.trim());
+    return 'responded';
+  }
+
+  private beginThreadEdit(entry: Entry, post: Post): void {
+    entry.state = 'edit';
+    this.update(post, 'Rascunho em edição. Responda nesta thread com o novo corpo do e-mail para gerar outro cartão.', true);
+  }
+
+  private beginThreadDiscard(entry: Entry, post: Post): void {
+    entry.state = 'reason';
+    delete entry.draft;
+    this.revoke(entry.reviewId);
+    this.update(post, 'Rascunho descartado. Responda nesta thread com o motivo.');
   }
 
   reply(user: string, post: Post, text: string): Outcome | undefined {
@@ -121,7 +193,7 @@ export class SlackDraftReviews {
       if (entry.write.expiresAt <= this.now()) { this.expire(id); return 'stale'; }
       if (entry.state === 'replacing') return 'stale';
       if (entry.state !== 'edit' && entry.state !== 'reason') return 'review_required';
-      if (!text.trim() || !text.isWellFormed() || text.length > (entry.state === 'reason' ? 2_000 : 30_000)) return 'ignored';
+      if (!text.trim() || !text.isWellFormed() || text.length > (entry.state === 'reason' ? DISCARD_REASON_MAX : 30_000)) return 'ignored';
       if (entry.state === 'edit') return this.replace(entry, post, text);
       this.recordFeedback(id, entry, post, text.trim());
       return 'responded';
