@@ -86,11 +86,11 @@ export function deriveRunContext(identity: Identity, seen: Observed): RunContext
 type ToolClass = 'read' | 'pass' | 'bash' | 'delegate' | 'external' | 'internal-write' | 'path-write';
 const CLASSES: Record<ToolClass, readonly string[]> = {
   read: ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'search', 'specialist_memory', 'project_evidence', 'context_metrics', 'heap_report', 'catchup_report', 'shell_status', 'tool_inventory', 'ripwire', 'date', 'skills_on_disk', 'lsp',
-    'web_search', 'source_check', 'fetch_content', 'get_search_content', 'slack_read', 'slack_channels'],
+    'web_search', 'source_check', 'fetch_content', 'get_search_content', 'slack_read', 'slack_channels', 'slack_download'],
   pass: ['tell_parent', 'bot_handoff', 'hand_off', 'pass', 'self_reload'],
   bash: ['bash'],
   delegate: ['spawn', 'tell', 'crew', 'retarget'],
-  external: ['slack_send', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],
+  external: ['slack_send', 'slack_action', 'shell_start', 'shell_stop', 'project_checks', 'machine', 'web_enable'],
   'internal-write': ['commitments', 'operational_state', 'operation_state', 'memory_write_page'],
   'path-write': ['write', 'edit'],
 };

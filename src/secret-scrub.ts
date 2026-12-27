@@ -69,47 +69,81 @@ function collectSpans(text: string, regex: RegExp, spans: Array<[number, number]
   }
 }
 
-function insideAnySpan(start: number, end: number, spans: readonly [number, number][]): boolean {
-  for (const [s, e] of spans) {
-    if (start >= s && end <= e) return true;
+/** Sorts spans by start ascending, end descending, and prunes dominated spans without merging overlaps. */
+export function normalizeSpans(spans: readonly [number, number][]): Array<[number, number]> {
+  if (spans.length <= 1) return spans.slice();
+  const sorted = spans.slice().sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const kept: Array<[number, number]> = [];
+  let maxEnd = -1;
+  for (const span of sorted) {
+    if (span[1] > maxEnd) {
+      kept.push(span);
+      maxEnd = span[1];
+    }
   }
-  return false;
+  return kept;
 }
 
-function isHighEntropySecret(token: string): boolean {
+function isEntropyCandidate(token: string): boolean {
+  return token.length >= 32 && token.length <= 512 && !/[/_-]/.test(token);
+}
 
-  if (token.length < 32 || token.length > 512 || /[/_-]/.test(token)) return false;
-  if (PURE_HEX_RE.test(token) || UUID_RE.test(token) || /^(?:[A-Z][a-z]{2,}|\d+)+$/.test(token)) return false;
+function secretCharClasses(token: string): number {
+  if (!isEntropyCandidate(token)) return 0;
+  if (PURE_HEX_RE.test(token) || UUID_RE.test(token) || /^(?:[A-Z][a-z]{2,}|\d+)+$/.test(token)) return 0;
   const hasLower = /[a-z]/.test(token);
   const hasUpper = /[A-Z]/.test(token);
   const hasDigit = /\d/.test(token);
-  if (!hasDigit || !(hasLower || hasUpper)) return false;
-
-  const classes = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0);
-  if (classes < 3 && token.length < 32) return false;
-  const threshold = classes >= 3 ? 3.8 : 4.1;
-  return shannonEntropy(token) >= threshold;
+  if (!hasDigit || !(hasLower || hasUpper)) return 0;
+  return (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0);
 }
 
 function scrubEntropy(text: string): string {
-  const excluded: Array<[number, number]> = [];
-  if (text.includes('://')) collectSpans(text, URL_SPAN_RE, excluded);
-  if (text.includes('/') || text.includes('\\')) collectSpans(text, PATH_SPAN_RE, excluded);
+  let excluded: Array<[number, number]> | null = null;
+  let spanCursor = 0;
+  let out = '';
+  let lastIndex = 0;
 
-  return text.replace(ENTROPY_TOKEN_RE, (token, offset: number) => {
+  ENTROPY_TOKEN_RE.lastIndex = 0;
+  for (let match: RegExpExecArray | null; (match = ENTROPY_TOKEN_RE.exec(text)) !== null;) {
+    const token = match[0];
+    if (!isEntropyCandidate(token)) continue;
+    const offset = match.index;
     const end = offset + token.length;
     const prev = offset > 0 ? text[offset - 1] : '';
     const next = end < text.length ? text[end] : '';
-    if (prev === '/' || prev === '\\' || prev === '.' || prev === '@') return token;
-    if (next === '/' || next === '\\') return token;
-    if (next === '.' && FILE_EXT_RE.test(text.slice(end, end + 12))) return token;
-    if (excluded.length && insideAnySpan(offset, end, excluded)) return token;
-    return isHighEntropySecret(token) ? '[segredo:entropy]' : token;
-  });
+    if (prev === '/' || prev === '\\' || prev === '.' || prev === '@') continue;
+    if (next === '/' || next === '\\') continue;
+    if (next === '.' && FILE_EXT_RE.test(text.slice(end, end + 12))) continue;
+    const classes = secretCharClasses(token);
+    if (!classes) continue;
+    if (excluded === null) {
+      const rawExcluded: Array<[number, number]> = [];
+      if (text.includes('://')) collectSpans(text, URL_SPAN_RE, rawExcluded);
+      if (text.includes('/') || text.includes('\\')) collectSpans(text, PATH_SPAN_RE, rawExcluded);
+      excluded = normalizeSpans(rawExcluded);
+    }
+    if (excluded.length) {
+      while (spanCursor < excluded.length && excluded[spanCursor]![1] < end) spanCursor++;
+      if (spanCursor < excluded.length && excluded[spanCursor]![0] <= offset) continue;
+    }
+    const threshold = classes >= 3 ? 3.8 : 4.1;
+    if (shannonEntropy(token) < threshold) continue;
+    out += text.slice(lastIndex, offset) + '[segredo:entropy]';
+    lastIndex = end;
+  }
+
+  return lastIndex === 0 ? text : out + text.slice(lastIndex);
+}
+
+/** Options for `scrubSecrets`. */
+export interface ScrubSecretsOptions {
+  /** Skip the high-entropy token pass while keeping all named secret patterns. */
+  skipEntropy?: boolean;
 }
 
 /** Scrubs secrets from `text`, replacing each match with `[segredo:<tipo>]`. */
-export function scrubSecrets(text: string): string {
+export function scrubSecrets(text: string, options?: ScrubSecretsOptions): string {
   if (!text) return text;
   let out = text;
   if (out.includes('-----BEGIN')) out = out.replace(PRIVATE_KEY_RE, '[segredo:private_key]');
@@ -145,5 +179,5 @@ export function scrubSecrets(text: string): string {
     if (val.startsWith('[segredo:') || UUID_RE.test(val) || PLACEHOLDER_VALUE_RE.test(val)) return full;
     return `${prefix}[segredo:api_key]${suffix}`;
   });
-  return scrubEntropy(out);
+  return options?.skipEntropy ? out : scrubEntropy(out);
 }

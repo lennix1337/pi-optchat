@@ -553,3 +553,186 @@ test('SlackBridge.send falls back cleanly to plain text without commands when an
   assert.equal(attempts[1].commands, undefined);
   assert.equal(attempts[1].text, attempts[0].text);
 });
+
+test('slash /optchat login routes multi-account buttons and copy_code prompts to DM with ephemeral channel redirects, and skips redirects in DM', async t => {
+  const agentDir = tempDir('remote-login-slash-agent-');
+  const profileDir = tempDir('remote-login-slash-profile-');
+  let manager: RemoteLoginManager | undefined;
+  t.after(() => {
+    manager?.stop();
+    removeDir(agentDir);
+    removeDir(profileDir);
+  });
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
+    'openai-codex-account-2': { type: 'api_key', key: CODEX_PLACEHOLDER_JWT },
+  }));
+  let stateCounter = 0;
+  const fakeAnthropic: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'auth_url', url: `https://claude.ai/oauth/authorize?code=true&state=slash-${++stateCounter}` });
+      await interaction.prompt({ type: 'manual_code', message: 'paste' });
+      return { type: 'oauth', access: 'fresh-acc', refresh: 'fresh-ref', expires: NOW + 28_800_000 };
+    },
+  };
+  manager = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'anthropic' ? fakeAnthropic : undefined,
+  });
+
+  const inbox: any[] = [];
+  const sends: any[] = [];
+  const ephemerals: any[] = [];
+  const bridge = new SlackBridge(
+    { sendUserMessage: (() => {}) as never },
+    () => ({ dir: profileDir, name: 'swlucas05' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => ({}),
+      models: () => [
+        { provider: 'anthropic-account-2', id: 'claude-sonnet-5-5' },
+        { provider: 'openai-codex-account-2', id: 'gpt-6.2-sol' },
+      ],
+      remoteLogin: manager,
+      schedule: () => {},
+      request: async (_owner, path, body) => {
+        if (path.startsWith('/v1/slack/inbox')) {
+          const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
+          return { messages: inbox.filter(m => m.seq > after) };
+        }
+        if (path === '/v1/slack/send') {
+          sends.push(body);
+          return { parts: 1, ts: `10.${sends.length}`, channel: 'D0OWNER' };
+        }
+        if (path === '/v1/slack/ephemeral') {
+          ephemerals.push(body);
+          return { parts: 1, via: 'response_url' };
+        }
+        return { ok: true };
+      },
+    },
+  );
+
+  inbox.push({
+    seq: 1, ts: '1.0', thread: null, text: 'login',
+    channel: 'C0SHARED', channelName: 'shared', sender: 'U0OWNER',
+    slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/multi',
+  });
+  await bridge.poll();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].channel, undefined, 'multi-account picker buttons go to operator DM');
+  assert.deepEqual(sends[0].commands, ['login anthropic-account-2', 'login openai-codex-account-2']);
+  assert.equal(ephemerals.length, 1, 'invoking shared channel gets an ephemeral DM redirect notice');
+  assert.equal(ephemerals[0].channel, 'C0SHARED');
+  assert.equal(ephemerals[0].responseUrl, 'https://hooks.slack.com/commands/T0/1/multi');
+  assert.match(ephemerals[0].text, /DM/);
+
+  inbox.push({
+    seq: 2, ts: '2.0', thread: null, text: 'login anthropic-account-2',
+    channel: 'C0SHARED', channelName: 'shared', sender: 'U0OWNER',
+    slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/oauth',
+  });
+  await bridge.poll();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].channel, undefined, 'copy_code OAuth prompt goes to operator DM');
+  assert.match(sends[1].text, /https:\/\/claude\.ai\/oauth\/authorize\?code=true&state=slash-1/);
+  assert.match(sends[1].text, /cole aqui nesta DM/i);
+  assert.equal(ephemerals.length, 2, 'invoking shared channel gets an ephemeral DM redirect notice');
+  assert.equal(ephemerals[1].channel, 'C0SHARED');
+  assert.equal(ephemerals[1].responseUrl, 'https://hooks.slack.com/commands/T0/1/oauth');
+  assert.match(ephemerals[1].text, /DM/);
+  assert.doesNotMatch(ephemerals[1].text, /oauth\/authorize|cole aqui nesta DM/i, 'shared channel ephemeral never exposes copy_code instructions');
+
+  inbox.push({
+    seq: 3, ts: '3.0', thread: null, text: 'login anthropic-account-2',
+    channel: 'D0OWNER', channelName: null, sender: 'U0OWNER',
+    slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/dm-oauth',
+  });
+  await bridge.poll();
+  assert.equal(sends.length, 3);
+  assert.equal(sends[2].channel, undefined);
+  assert.match(sends[2].text, /https:\/\/claude\.ai\/oauth\/authorize\?code=true&state=slash-2/);
+  assert.equal(ephemerals.length, 2, 'slash login inside operator DM does not send a redundant redirect notice');
+
+  inbox.push({
+    seq: 4, ts: '4.0', thread: null, text: 'login',
+    channel: 'D0OWNER', channelName: null, sender: 'U0OWNER',
+    slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/dm-multi',
+  });
+  await bridge.poll();
+  assert.equal(sends.length, 4);
+  assert.deepEqual(sends[3].commands, ['login anthropic-account-2', 'login openai-codex-account-2']);
+  assert.equal(ephemerals.length, 2, 'multi-account slash login inside operator DM does not send a redundant redirect notice');
+});
+
+test('RemoteLoginManager tracks originating channel for copy-code wording and device-code completion events', async t => {
+  const agentDir = tempDir('remote-login-channel-');
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
+    'openai-codex': { type: 'oauth', access: 'old', refresh: 'old-ref', expires: NOW - 10_000 },
+  }));
+
+  let resolveDevice!: (cred: StoredCredential) => void;
+  let rejectDevice!: (error: Error) => void;
+  const events: { ok: boolean; provider: string; channel: string; text: string }[] = [];
+  const fakeAnthropic: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'auth_url', url: 'https://claude.ai/oauth/authorize?code=true&state=wa-chan' });
+      await interaction.prompt({ type: 'manual_code', message: 'paste' });
+      return { type: 'oauth', access: 'fresh-acc', refresh: 'fresh-ref', expires: NOW + 28_800_000 };
+    },
+  };
+  const fakeCodex: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'device_code', verificationUri: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-9999' });
+      return new Promise<StoredCredential>((resolve, reject) => {
+        resolveDevice = resolve;
+        rejectDevice = reject;
+      });
+    },
+  };
+  const manager = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'anthropic' ? fakeAnthropic : family === 'openai-codex' ? fakeCodex : undefined,
+    onBackgroundComplete: event => events.push({ ok: event.ok, provider: event.provider, channel: event.channel, text: event.text }),
+  });
+  t.after(() => manager.stop());
+
+  const waCopy = await manager.start('anthropic-account-2', { reason: 'manual', channel: 'whatsapp' });
+  assert.match(waCopy.text, /cole aqui neste chat/i);
+  assert.doesNotMatch(waCopy.text, /\bDM\b/);
+
+  const slackCopy = await manager.start('anthropic-account-2', { reason: 'manual', channel: 'slack' });
+  assert.match(slackCopy.text, /cole aqui nesta DM/i);
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'whatsapp' });
+  resolveDevice({ type: 'oauth', access: 'wa-codex', refresh: 'wa-ref', expires: NOW + 3_600_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.ok, true);
+  assert.equal(events[0]!.channel, 'whatsapp');
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'whatsapp' });
+  rejectDevice(new Error('device code expired'));
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 2);
+  assert.equal(events[1]!.ok, false);
+  assert.equal(events[1]!.channel, 'whatsapp');
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'slack' });
+  resolveDevice({ type: 'oauth', access: 'slack-codex', refresh: 'slack-ref', expires: NOW + 3_600_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 3);
+  assert.equal(events[2]!.ok, true);
+  assert.equal(events[2]!.channel, 'slack');
+});

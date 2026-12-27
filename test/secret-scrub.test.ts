@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scrubSecrets } from '../src/secret-scrub.ts';
+import { performance } from 'node:perf_hooks';
+import { normalizeSpans, scrubSecrets } from '../src/secret-scrub.ts';
 import { Memory, type Compression } from '../src/memory.ts';
 import { FileStore } from '../src/store.ts';
 import { Crew } from '../src/crew.ts';
@@ -174,4 +175,45 @@ test('identifiers memory needs verbatim are not taken for secrets', () => {
 
 test('a Sentry user token is scrubbed', () => {
   assert.equal(scrubSecrets('--access-token sntryu_9f3a7c2e1b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8 x'), '--access-token [segredo:api_key] x');
+});
+
+test('normalizeSpans sorts, prunes dominated spans, and keeps partial overlaps unmerged', () => {
+  assert.deepEqual(
+    normalizeSpans([[9, 30], [3, 10], [3, 14], [10, 20], [35, 40]]),
+    [[3, 14], [9, 30], [35, 40]],
+  );
+  const token = '9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA';
+  const insideUrlWithOverlap = `p=/a/b/https://example.com?k=${token}`;
+  assert.equal(scrubSecrets(insideUrlWithOverlap), insideUrlWithOverlap);
+  const insidePathWithOverlap = `p=/a/b/${token}/https://example.com`;
+  assert.equal(scrubSecrets(insidePathWithOverlap), insidePathWithOverlap);
+  const outsideAfterOverlap = `p=/a/b/https://example.com/c ${token}`;
+  assert.equal(scrubSecrets(outsideAfterOverlap), 'p=/a/b/https://example.com/c [segredo:entropy]');
+});
+
+test('scrubSecrets skipEntropy option skips high-entropy pass while keeping named secret detection', () => {
+  const entropy = '9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA';
+  const ghp = 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD';
+  assert.equal(scrubSecrets(`raw ${entropy}`, { skipEntropy: true }), `raw ${entropy}`);
+  assert.equal(scrubSecrets(`raw ${entropy} ${ghp}`, { skipEntropy: true }), `raw ${entropy} [segredo:github]`);
+});
+
+test('scrubSecrets scales linearly on multi-MB logs with many URL/path spans and high-entropy tokens', () => {
+  const line = '2026-04-01T12:00:00Z INFO https://api.example.com/v2?k=9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA /var/log/app/run.log\n';
+  const lineBytes = Buffer.byteLength(line, 'utf8');
+  scrubSecrets(line.repeat(64));
+
+  const measure = (mb: number) => {
+    const payload = line.repeat(Math.ceil((mb * 1024 * 1024) / lineBytes));
+    const t0 = performance.now();
+    const out = scrubSecrets(payload);
+    const ms = performance.now() - t0;
+    assert.equal(out, payload);
+    return ms;
+  };
+
+  const t1 = measure(1);
+  const t2 = measure(2);
+  assert.ok(t2 < 2000, `expected 2 MB log scrub under 2000 ms, took ${t2.toFixed(1)} ms`);
+  assert.ok(t2 / Math.max(t1, 1) < 3.0, `expected near-linear scaling (2 MB / 1 MB < 3.0x), got ${(t2 / Math.max(t1, 1)).toFixed(2)}x (${t1.toFixed(1)} ms -> ${t2.toFixed(1)} ms)`);
 });

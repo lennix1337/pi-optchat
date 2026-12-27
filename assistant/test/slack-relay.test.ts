@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SlackChannel } from '../src/channels/slack.ts';
 import type { HomeBody } from '../src/channels/home-view.ts';
-import { reconcileSlackInbox, SlackPoster, SlackRelay, slackText } from '../src/channels/slack-relay.ts';
+import { MAX_TEXT, reconcileSlackInbox, SlackPoster, SlackRelay, slackText, type SlackLifecycleEvent } from '../src/channels/slack-relay.ts';
 import { createAssistantServer } from '../src/http/server.ts';
 import { channelFixture, PROFILE, slackEnvelope } from './channel-support.ts';
 
@@ -167,11 +167,18 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   await assert.rejects(poster.upload(file('dump.bin', Buffer.concat([Buffer.alloc(9000), Buffer.from(token)]))), /file_has_secret/, 'a binary is scanned too');
   await poster.upload(file('ilustrado.pdf', Buffer.concat([Buffer.alloc(9000), Buffer.from('Zq8XvB3kLmN0pR7tYw2HcJ5sDf9GaE4uQi6KoT1x')])));
   assert.equal(sent.at(-1), 'ilustrado.pdf', 'random bytes in a binary (compressed images) are not a secret');
+  const binaryWithUrls = Buffer.concat([
+    Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00]),
+    Buffer.from('https://api.example.com/v2?k=9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA /var/log/app/run.log Zq8XvB3kLmN0pR7tYw2HcJ5sDf9GaE4uQi6KoT1x\n'.repeat(2000)),
+  ]);
+  await poster.upload(file('grande-binario.pdf', binaryWithUrls));
+  assert.equal(sent.at(-1), 'grande-binario.pdf', 'binary buffers with null bytes skip entropy scrubbing');
+  await assert.rejects(poster.upload(file('grande-binario-vazou.pdf', Buffer.concat([binaryWithUrls, Buffer.from(token)]))), /file_has_secret/, 'binary buffers with null bytes still reject named secrets');
   await poster.upload(file('manual.pdf', Buffer.concat([Buffer.alloc(9000), Buffer.from('exemplo: [segredo:github]')])));
   assert.equal(sent.at(-1), 'manual.pdf', 'a literal redaction marker in a binary is not a secret');
   const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
   await assert.rejects(poster.upload(big), /file_size_not_allowed/);
-  assert.equal(sent.length, 8, 'a refused file never reaches Slack');
+  assert.equal(sent.length, 9, 'a refused file never reaches Slack');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {
@@ -419,14 +426,14 @@ const buttons = (blocks: any[]) => blocks.filter(b => b.type === 'actions').flat
 test('HTTP: the Home carries Atualizar, Parar (with confirm) while working, and each item with its own buttons under it', () => homeService(async (publish, r) => {
   const free = await publish(HOME);
   assert.equal(free.status, 200);
-  assert.deepEqual(buttons(free.blocks).map(e => e.action_id), ['optchat_home_refresh']);
+  assert.deepEqual(buttons(free.blocks).map(e => e.action_id), ['optchat_home_refresh', 'optchat_home_instruction']);
   const items = [{ title: 'Aprovar: git push', approval: POST_TS }, { title: 'Comprar <um> teste', text: 'Pelo celular.', url: 'https://loja.example/x', choices: ['Já comprei', 'Depois'] }];
   const { blocks } = await publish({ ...HOME, working: true, items });
   assert.deepEqual(blocks.map(b => b.type), ['header', 'section', 'actions', 'section', 'actions', 'header', 'section', 'context', 'actions']);
   assert.equal(blocks[0].text.text, 'Precisa de você (2)');
   assert.equal(blocks[3].text.text, '*Comprar &lt;um&gt; teste*\nPelo celular.');
   assert.deepEqual(buttons(blocks).map(e => [e.text.text, e.url ?? e.value]), [['Aprovar', POST_TS], ['Negar', POST_TS], ['Abrir', 'https://loja.example/x'],
-    ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Parar', 'optchat_home_stop']]);
+    ['Já comprei', 'Sobre "Comprar <um> teste": Já comprei'], ['Depois', 'Sobre "Comprar <um> teste": Depois'], ['Atualizar', 'optchat_home_refresh'], ['Nova instrução', 'optchat_home_instruction'], ['Parar', 'optchat_home_stop']]);
   assert.ok(buttons(blocks).at(-1).confirm, 'Parar asks before stopping');
   const choiceButton = buttons(blocks).find(e => e.text.text === 'Já comprei')!;
   assert.equal(r.channel.accept(homeClick(choiceButton.action_id, '1793000003.000100', {}, choiceButton.value)).outcome, 'relayed', 'the service reads back the answer it wrote');
@@ -684,7 +691,12 @@ test('slack-manifest.json declares /optchat slash command, app_mentions:read sco
   };
   assert.ok(manifest.features.slash_commands?.some(cmd => cmd.command === '/optchat'));
   assert.ok(manifest.oauth_config.scopes.bot.includes('app_mentions:read'));
+  assert.ok(manifest.oauth_config.scopes.bot.includes('pins:read'));
+  assert.ok(manifest.oauth_config.scopes.bot.includes('pins:write'));
   assert.ok(manifest.settings.event_subscriptions.bot_events.includes('app_mention'));
+  for (const eventName of ['reaction_removed', 'pin_added', 'pin_removed', 'member_joined_channel', 'member_left_channel', 'channel_rename']) {
+    assert.ok(manifest.settings.event_subscriptions.bot_events.includes(eventName), `manifest subscribes to ${eventName}`);
+  }
 });
 
 test('slash_commands /optchat authenticates, authorizes, validates response_url, and enqueues without offline receipt', async () => {
@@ -784,4 +796,861 @@ test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and
     assert.equal(outbox[0]!.kind, 'ephemeral');
     assert.ok(!JSON.stringify(outbox[0]!.payload).includes(secretToken), 'outbox log scrubs secrets');
   } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('SlackPoster message delete, reactions, and pins enforce channel boundaries, handle idempotency, and translate missing_scope', async () => {
+  const calls: { method: string; body: Record<string, unknown> | string }[] = [];
+  let mode: 'ok' | 'idempotent' | 'missing_scope' = 'ok';
+  const fetch = (async (url: string, init: RequestInit) => {
+    const method = url.split('/').pop() ?? url;
+    const raw = String(init.body ?? '');
+    calls.push({ method, body: raw.startsWith('{') ? JSON.parse(raw) : raw });
+    if (method === 'conversations.info') {
+      const ch = new URLSearchParams(raw).get('channel');
+      return new Response(JSON.stringify({ ok: true, channel: ch === 'D0OWNER' ? { is_im: true, user: 'U0OWNER' } : { is_channel: false, is_private: true } }));
+    }
+    if (method === 'conversations.members') return new Response(JSON.stringify({ ok: true, members: new URLSearchParams(raw).get('channel') === 'C0DENTAI' ? ['U0OWNER'] : [] }));
+    if (mode === 'missing_scope' && method.startsWith('pins.')) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (mode === 'idempotent' && method === 'pins.add') return new Response(JSON.stringify({ ok: false, error: 'already_pinned' }));
+    if (mode === 'idempotent' && method === 'pins.remove') return new Response(JSON.stringify({ ok: false, error: 'no_pin' }));
+    if (mode === 'idempotent' && method === 'reactions.add') return new Response(JSON.stringify({ ok: false, error: 'already_reacted' }));
+    if (mode === 'idempotent' && method === 'reactions.remove') return new Response(JSON.stringify({ ok: false, error: 'no_reaction' }));
+    if (method === 'reactions.get') {
+      return new Response(JSON.stringify({ ok: true, message: { reactions: [{ name: 'thumbsup', count: 2, users: ['U0OWNER', 'U0BOT'] }] } }));
+    }
+    if (method === 'pins.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        items: [
+          { type: 'message', channel: 'C0DENTAI', created: 1793000000, created_by: 'U0OWNER', message: { ts: '1793000000.000100', text: 'Release v2', user: 'U0BOT', permalink: 'https://x.slack.com/p1' } },
+          { type: 'file', file: { id: 'F1' } },
+        ],
+      }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const ts = '1793000000.000100';
+
+  await poster.deleteMessage('C0DENTAI', ts);
+  await poster.deleteMessage('D0OWNER', ts);
+  await assert.rejects(poster.deleteMessage('C0UNCONFIGURED', ts), /unknown_channel/);
+  await assert.rejects(poster.pin('C0UNCONFIGURED', ts), /unknown_channel/);
+  await assert.rejects(poster.unpin('C0UNCONFIGURED', ts), /unknown_channel/);
+
+  const reactions = await poster.getReactions('C0DENTAI', ts);
+  assert.deepEqual(reactions, { reactions: [{ name: 'thumbsup', count: 2, users: ['U0OWNER', 'U0BOT'] }] });
+  await assert.rejects(poster.getReactions('C0HIDDEN', ts), /channel_not_visible/);
+
+  await poster.pin('C0DENTAI', ts);
+  await poster.unpin('C0DENTAI', ts);
+  const pins = await poster.listPins('C0DENTAI');
+  assert.deepEqual(pins, {
+    pins: [{ ts, channel: 'C0DENTAI', text: 'Release v2', user: 'U0BOT', createdBy: 'U0OWNER', created: 1793000000, permalink: 'https://x.slack.com/p1' }],
+  });
+  await assert.rejects(poster.listPins('C0HIDDEN'), /channel_not_visible/);
+
+  mode = 'idempotent';
+  await poster.pin('C0DENTAI', ts);
+  await poster.unpin('C0DENTAI', ts);
+  await poster.react('C0DENTAI', ts, 'thumbsup', false);
+  await poster.react('C0DENTAI', ts, 'thumbsup', true);
+
+  mode = 'missing_scope';
+  await assert.rejects(poster.pin('C0DENTAI', ts), /slack_missing_pin_scope/);
+  await assert.rejects(poster.unpin('C0DENTAI', ts), /slack_missing_pin_scope/);
+  await assert.rejects(poster.listPins('C0DENTAI'), /slack_missing_pin_scope/);
+  await poster.deleteMessage('C0DENTAI', ts);
+
+  const methods = calls.map(c => c.method);
+  assert.ok(methods.includes('chat.delete'));
+  assert.ok(methods.includes('reactions.get'));
+  assert.ok(methods.includes('pins.add'));
+  assert.ok(methods.includes('pins.remove'));
+  assert.ok(methods.includes('pins.list'));
+});
+
+test('HTTP Slack action routes scrub secrets on update, record mutating calls in outbox, and return actionable pin scope errors', async () => {
+  const slackCalls: { url: string; body: string }[] = [];
+  let missingPinScope = false;
+  const fetchMock = (async (url: string, init: RequestInit) => {
+    const raw = String(init.body ?? '');
+    slackCalls.push({ url, body: raw });
+    if (missingPinScope && url.includes('/pins.')) {
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (url.endsWith('conversations.info')) return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: false } }));
+    if (url.endsWith('reactions.get')) {
+      return new Response(JSON.stringify({ ok: true, message: { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] } }));
+    }
+    if (url.endsWith('pins.list')) {
+      return new Response(JSON.stringify({ ok: true, items: [{ type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', text: 'pinned note', user: 'U0BOT' } }] }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+  const r = relayFixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const secretToken = 'ghp_' + 'b'.repeat(36);
+    const ts = '1793000000.000100';
+
+    const up = await post('/v1/slack/update', { channel: 'C0DENTAI', ts, text: `fixed token=${secretToken}` });
+    assert.equal(up.status, 200);
+    assert.ok(!slackCalls.at(-1)!.body.includes(secretToken), 'edited text sent to Slack is scrubbed');
+
+    assert.equal((await post('/v1/slack/delete', { channel: 'C0DENTAI', ts })).status, 200);
+    assert.equal((await post('/v1/slack/react', { channel: 'C0DENTAI', ts, name: 'eyes', remove: false })).status, 200);
+    const rx = await post('/v1/slack/reactions', { channel: 'C0DENTAI', ts });
+    assert.equal(rx.status, 200);
+    assert.deepEqual(await rx.json(), { reactions: [{ name: 'eyes', count: 1, users: ['U0OWNER'] }] });
+
+    assert.equal((await post('/v1/slack/pin', { channel: 'C0DENTAI', ts })).status, 200);
+    assert.equal((await post('/v1/slack/unpin', { channel: 'C0DENTAI', ts })).status, 200);
+    const pins = await post('/v1/slack/pins', { channel: 'C0DENTAI' });
+    assert.equal(pins.status, 200);
+    assert.deepEqual(await pins.json(), { pins: [{ ts, channel: 'C0DENTAI', text: 'pinned note', user: 'U0BOT' }] });
+
+    const outbox = r.relay.outbox.list('sent');
+    assert.deepEqual(outbox.map(row => row.kind).sort(), ['delete', 'pin', 'react', 'unpin', 'update']);
+    const updateRow = outbox.find(row => row.kind === 'update')!;
+    assert.ok(!JSON.stringify(updateRow.payload).includes(secretToken), 'outbox update payload scrubs secrets');
+
+    missingPinScope = true;
+    const pinFail = await post('/v1/slack/pin', { channel: 'C0DENTAI', ts });
+    assert.equal(pinFail.status, 502);
+    const pinFailBody = await pinFail.json() as { error?: string; message?: string };
+    assert.equal(pinFailBody.error, 'slack_missing_pin_scope');
+    assert.match(pinFailBody.message ?? '', /pins:read.*pins:write/);
+
+    const listFail = await post('/v1/slack/pins', { channel: 'C0DENTAI' });
+    assert.equal(listFail.status, 502);
+    assert.equal((await listFail.json()).error, 'slack_missing_pin_scope');
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('mention-gated active threads survive restart, refresh on unmentioned replies, enforce auth, and prune after 30 days', () => {
+  const f = channelFixture();
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.UTC(2026, 0, 1, 0, 0, 0);
+  const databasePath = join(f.dir, 'active-threads.sqlite');
+  const open = () => {
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0SHARED']),
+      mentionChannels: new Set(['C0SHARED']),
+      botUserId: 'U0BOT',
+      now: () => now,
+    });
+    return { relay, channel };
+  };
+  try {
+    f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+    const first = open();
+    try {
+      assert.equal(first.channel.accept(slackEnvelope('EvMent1', '<@U0BOT> thread ativa', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000010.000100' })).outcome, 'relayed');
+      assert.equal(first.channel.accept(slackEnvelope('EvMent2', '<@U0BOT> thread parada', { type: 'app_mention', channel: 'C0SHARED', ts: '1793000020.000100' })).outcome, 'relayed');
+    } finally { first.relay.close(); }
+
+    now += 20 * day;
+    const second = open();
+    try {
+      assert.equal(second.channel.accept(slackEnvelope('EvReplyAfterRestart', 'continua sem mencao', { type: 'message', channel: 'C0SHARED', ts: '1793000010.000200', thread_ts: '1793000010.000100' })).outcome, 'relayed');
+      assert.equal(second.channel.accept(slackEnvelope('EvStrangerInThread', 'intruso', { type: 'message', channel: 'C0SHARED', user: 'U0STRANGER', ts: '1793000010.000300', thread_ts: '1793000010.000100' })).outcome, 'unauthorized_sender');
+      assert.equal(second.channel.accept(slackEnvelope('EvUnrelated', 'outra thread', { type: 'message', channel: 'C0SHARED', ts: '1793000099.000200', thread_ts: '1793000099.000100' })).outcome, 'ignored');
+      assert.equal(second.channel.accept(slackEnvelope('EvTopUnm', 'solto', { type: 'message', channel: 'C0SHARED', ts: '1793000099.000300' })).outcome, 'ignored');
+    } finally { second.relay.close(); }
+
+    now += 15 * day;
+    const third = open();
+    try {
+      assert.equal(third.channel.accept(slackEnvelope('EvRefreshedStillAlive', 'ainda ativa', { type: 'message', channel: 'C0SHARED', ts: '1793000010.000400', thread_ts: '1793000010.000100' })).outcome, 'relayed', 'refreshed thread survives past initial 30 days');
+      assert.equal(third.channel.accept(slackEnvelope('EvExpiredThread', 'tarde demais', { type: 'message', channel: 'C0SHARED', ts: '1793000020.000200', thread_ts: '1793000020.000100' })).outcome, 'ignored', 'inactive thread older than 30 days is pruned');
+      const db = new DatabaseSync(databasePath);
+      try {
+        const rows = db.prepare('SELECT channel, thread FROM slack_active_threads ORDER BY thread').all() as { channel: string; thread: string }[];
+        assert.deepEqual(rows.map(r => [r.channel, r.thread]), [['C0SHARED', '1793000010.000100']]);
+        const kept = db.prepare('SELECT COUNT(*) AS n FROM slack_kept').get() as { n: number };
+        assert.equal(kept.n, 0, 'mention-gated active threads never write into slack_kept');
+      } finally { db.close(); }
+    } finally { third.relay.close(); }
+  } finally { f.close(); }
+});
+
+test('upgrading a pre-existing database backfills recent slack_relay thread roots into slack_active_threads', () => {
+  const f = channelFixture();
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 2, 1, 0, 0, 0);
+  const databasePath = join(f.dir, 'upgrade-backfill.sqlite');
+  try {
+    f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+    const oldDb = new DatabaseSync(databasePath);
+    try {
+      oldDb.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, approval_action TEXT, slash INTEGER, response_url TEXT, UNIQUE(profile, channel, delivery));`);
+      const insert = oldDb.prepare('INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, undo_ts, slash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      insert.run(PROFILE, 'EvRecentTop', 'U0OWNER', 'C0SHARED', '1793000100.000100', null, 'oi', new Date(now - 5 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvRecentReply', 'U0OWNER', 'G0PRIV', '1793000200.000200', '1793000200.000100', 'reply', new Date(now - 2 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvTooOld', 'U0OWNER', 'C0SHARED', '1793000300.000100', null, 'velho', new Date(now - 35 * day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvDm', 'U0OWNER', 'D0OWNER', '1793000400.000100', null, 'dm', new Date(now - day).toISOString(), null, null);
+      insert.run(PROFILE, 'EvSlash', 'U0OWNER', 'C0SHARED', '1793000500.000100', null, 'status', new Date(now - day).toISOString(), null, 1);
+      insert.run(PROFILE, 'EvUndo', 'U0OWNER', 'C0SHARED', '1793000600.000100', null, '', new Date(now - day).toISOString(), '1793000600.000100', null);
+    } finally { oldDb.close(); }
+
+    const relay = new SlackRelay({ databasePath, profileId: PROFILE, now: () => now });
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0SHARED', 'G0PRIV']),
+      mentionChannels: new Set(['C0SHARED', 'G0PRIV']),
+      botUserId: 'U0BOT',
+      now: () => now,
+    });
+    try {
+      assert.equal(channel.accept(slackEnvelope('EvAfterUp1', 'seguindo', { channel: 'C0SHARED', ts: '1793000100.000200', thread_ts: '1793000100.000100' })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUp2', 'seguindo priv', { channel: 'G0PRIV', ts: '1793000200.000300', thread_ts: '1793000200.000100' })).outcome, 'relayed');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpOld', 'expirada', { channel: 'C0SHARED', ts: '1793000300.000200', thread_ts: '1793000300.000100' })).outcome, 'ignored');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpSlash', 'slash', { channel: 'C0SHARED', ts: '1793000500.000200', thread_ts: '1793000500.000100' })).outcome, 'ignored');
+      assert.equal(channel.accept(slackEnvelope('EvAfterUpUndo', 'undo', { channel: 'C0SHARED', ts: '1793000600.000200', thread_ts: '1793000600.000100' })).outcome, 'ignored');
+    } finally { relay.close(); }
+  } finally { f.close(); }
+});
+
+test('POST /v1/slack/send from main profile to its own mention-gated channel registers active thread roots across restarts', async () => {
+  const f = channelFixture();
+  const databasePath = join(f.dir, 'send-active.sqlite');
+  const channels = { shared: 'C0SHARED' };
+  const slack = fakeSlack();
+  const poster = new SlackPoster({ botToken: 'xoxb-disposable', operator: 'U0OWNER', channels, fetch: slack.fetch });
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const relay = new SlackRelay({ databasePath, profileId: PROFILE });
+  const server = createAssistantServer({ store: f.store, token: TOKEN, profileId: PROFILE, slack: { relay, poster, channels } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  let postedTs = '';
+  try {
+    const res = await fetch(`${base}/v1/slack/send`, { method: 'POST', headers, body: JSON.stringify({ text: 'alerta no canal', channel: 'shared', threadTs: null }) });
+    assert.equal(res.status, 200);
+    postedTs = ((await res.json()) as { ts: string }).ts;
+    assert.ok(postedTs);
+  } finally {
+    await new Promise(done => server.close(done));
+    relay.close();
+  }
+
+  const reopened = new SlackRelay({ databasePath, profileId: PROFILE });
+  const channel = new SlackChannel({
+    store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay: reopened,
+    relayChannels: new Set(['C0SHARED']),
+    mentionChannels: new Set(['C0SHARED']),
+    botUserId: 'U0BOT',
+  });
+  try {
+    assert.equal(channel.accept(slackEnvelope('EvReplyToBotPost', 'entendido', { channel: 'C0SHARED', ts: '1793000999.000100', thread_ts: postedTs })).outcome, 'relayed');
+    assert.deepEqual(reopened.after(0, 10).map(m => [m.channel, m.thread, m.text]), [['C0SHARED', postedTs, 'entendido']]);
+    const db = new DatabaseSync(databasePath);
+    try {
+      const kept = db.prepare('SELECT COUNT(*) AS n FROM slack_kept').get() as { n: number };
+      assert.equal(kept.n, 0, 'main profile posting to its own channel does not write slack_kept');
+    } finally { db.close(); }
+  } finally {
+    reopened.close();
+    f.close();
+  }
+});
+
+test('slash_commands /optchat returns ephemeral acks when unauthorized or offline, and stays silent when online', async () => {
+  let now = 1_793_000_000_000;
+  const slack = fakeSlack();
+  const r = relayFixture(() => now);
+  try {
+    r.relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    const base = {
+      team_id: TEAM, api_app_id: APP, command: '/optchat', text: 'status',
+      user_id: 'U0OWNER', channel_id: 'C0DENTAI', trigger_id: 'trig-online',
+      response_url: 'https://hooks.slack.com/commands/T0TEST/1/secret',
+    };
+
+    const unauth = r.channel.accept({ ...base, user_id: 'U0STRANGER', trigger_id: 'trig-unauth' }, 'slash_commands');
+    assert.equal(unauth.outcome, 'unauthorized_sender');
+    assert.equal(unauth.ack?.response_type, 'ephemeral');
+    assert.match(String(unauth.ack?.text), /autoriza/i);
+
+    r.relay.after(0, 10);
+    const online = r.channel.accept(base, 'slash_commands');
+    assert.equal(online.outcome, 'relayed');
+    assert.equal(online.ack, undefined, 'online slash command keeps Socket Mode ack silent');
+
+    now += 3 * 60_000;
+    const offline = r.channel.accept({ ...base, trigger_id: 'trig-offline' }, 'slash_commands');
+    assert.equal(offline.outcome, 'relayed');
+    assert.equal(offline.ack?.response_type, 'ephemeral');
+    assert.match(String(offline.ack?.text), /fila/i);
+    assert.match(String(offline.ack?.text), /voltar/i);
+
+    const dupOffline = r.channel.accept({ ...base, trigger_id: 'trig-offline' }, 'slash_commands');
+    assert.equal(dupOffline.outcome, 'duplicate');
+    assert.equal(dupOffline.ack, undefined);
+
+    await r.relay.idle();
+    assert.equal(slack.calls.length, 0, 'offline slash commands never post public receipts to shared channels');
+  } finally { r.close(); }
+});
+
+test('SlackPoster.fetchThread tail mode caches private-channel visibility, skips intermediate users.info, and beats legacy paging', async () => {
+  let clock = 1_793_000_000_000;
+  let memberAllowed = true;
+  const rootTs = '1793000000.000100';
+  const currentTs = '1793000000.000600';
+  const makeMsg = (idx: number, user: string, text: string) => ({
+    ts: `1793000000.${String(100 + idx).padStart(6, '0')}`,
+    user,
+    text,
+  });
+  const page1 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 199 }, (_, i) => makeMsg(i + 1, `U0P1A${i}`, `p1-${i + 1}`)),
+  ];
+  const page2 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 200 }, (_, i) => makeMsg(200 + i, `U0P2A${i}`, `p2-${i + 1}`)),
+  ];
+  const page3 = [
+    { ts: rootTs, user: 'U0ROOT', text: 'root message' },
+    ...Array.from({ length: 15 }, (_, i) => makeMsg(400 + i, `U0TAIL${i}`, `tail-${i + 1}`)),
+    { ts: currentTs, user: 'U0CURR', text: 'triggering reply' },
+  ];
+  const allPages = [page1, page2, page3];
+  const shortPage = [
+    { ts: rootTs, user: 'U0ROOT', text: 'short root' },
+    { ts: '1793000000.000101', user: 'U0TAIL0', text: 'short reply' },
+  ];
+
+  const makeMockSlack = () => {
+    const counts = { info: 0, members: 0, replies: 0, users: 0 };
+    const lookedUpUsers = new Set<string>();
+    const fetch = (async (url: string, init: RequestInit) => {
+      const u = new URL(url);
+      const body = Object.fromEntries(new URLSearchParams(String(init.body ?? '')).entries());
+      if (u.pathname.endsWith('conversations.info')) {
+        counts.info++;
+        return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: true } }), { status: 200 });
+      }
+      if (u.pathname.endsWith('conversations.members')) {
+        counts.members++;
+        return new Response(JSON.stringify({ ok: true, members: memberAllowed ? ['U0OWNER'] : ['U0OTHER'] }), { status: 200 });
+      }
+      if (u.pathname.endsWith('users.info')) {
+        counts.users++;
+        lookedUpUsers.add(body.user ?? '');
+        return new Response(JSON.stringify({ ok: true, user: { id: body.user, profile: { display_name_normalized: `Name-${body.user}` } } }), { status: 200 });
+      }
+      if (u.pathname.endsWith('conversations.replies')) {
+        counts.replies++;
+        if (body.ts === '1793000001.000100') {
+          return new Response(JSON.stringify({ ok: true, has_more: false, messages: shortPage }), { status: 200 });
+        }
+        const pageIdx = body.cursor === 'c2' ? 1 : body.cursor === 'c3' ? 2
+          : body.oldest === page1.at(-1)!.ts ? 1
+            : body.oldest === page2.at(-1)!.ts ? 2
+              : 0;
+        const nextCursor = pageIdx === 0 ? 'c2' : pageIdx === 1 ? 'c3' : '';
+        return new Response(JSON.stringify({
+          ok: true,
+          has_more: pageIdx < 2,
+          ...(nextCursor ? { response_metadata: { next_cursor: nextCursor } } : {}),
+          messages: allPages[pageIdx],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    return { counts, lookedUpUsers, fetch };
+  };
+
+  const tailSlack = makeMockSlack();
+  const tailPoster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: tailSlack.fetch, now: () => clock });
+  const tailResult = await tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true, excludeTs: currentTs });
+
+  assert.equal(tailResult.hasMore, false);
+  assert.equal(tailResult.messages.length, 21, 'root + 20 kept tail replies');
+  assert.equal(tailResult.messages[0]!.ts, rootTs);
+  assert.equal(tailResult.messages[0]!.author, 'Name-U0ROOT');
+  assert.equal(tailResult.messages[1]!.text, 'p2-196');
+  assert.equal(tailResult.messages.at(-1)!.text, 'tail-15');
+  assert.equal(tailResult.messages.some(m => m.ts === currentTs), false, 'excludeTs is omitted');
+
+  assert.equal(tailSlack.counts.info, 1, 'conversations.info runs once for 3-page thread');
+  assert.equal(tailSlack.counts.members, 1, 'conversations.members runs once for 3-page thread');
+  assert.equal(tailSlack.counts.replies, 3, 'raw conversations.replies scans all 3 pages server-side');
+  assert.equal(tailSlack.counts.users, 21, 'users.info runs only for root + 20 kept tail replies');
+  assert.equal(tailSlack.lookedUpUsers.has('U0P1A0'), false, 'discarded page-1 author never triggers users.info');
+  assert.equal(tailSlack.lookedUpUsers.has('U0P2A0'), false, 'discarded page-2 author never triggers users.info');
+  assert.equal(tailSlack.lookedUpUsers.has('U0CURR'), false, 'excluded triggering message author never triggers users.info');
+
+  await tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true, excludeTs: currentTs });
+  assert.equal(tailSlack.counts.info, 1, 'repeated reply within 60s TTL reuses cached visibility');
+  assert.equal(tailSlack.counts.members, 1, 'repeated reply within 60s TTL skips conversations.members');
+
+  const shortBefore = tailSlack.counts.replies;
+  const shortRes = await tailPoster.fetchThread('G0PRIV', '1793000001.000100', { limit: 20, tail: true });
+  assert.equal(tailSlack.counts.replies - shortBefore, 1, 'short thread runs a single conversations.replies call');
+  assert.equal(shortRes.messages.length, 2);
+
+  clock += 61_000;
+  memberAllowed = false;
+  await assert.rejects(tailPoster.fetchThread('G0PRIV', rootTs, { limit: 20, tail: true }), /channel_not_visible/);
+  assert.equal(tailSlack.counts.info, 2, 'visibility cache expires after 60s TTL and detects revoked access');
+  assert.equal(tailSlack.counts.members, 2);
+
+  memberAllowed = true;
+  const legacySlack = makeMockSlack();
+  const legacyPoster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: legacySlack.fetch, now: () => clock });
+  const p1 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200 });
+  assert.equal(p1.hasMore, true, 'non-tail fetchThread preserves forward pagination and hasMore');
+  const p2 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200, after: p1.messages.at(-1)!.ts });
+  const p3 = await legacyPoster.fetchThread('G0PRIV', rootTs, { limit: 200, after: p2.messages.at(-1)!.ts });
+  assert.equal(p3.hasMore, false);
+  const legacyCombined = [
+    p1.messages[0]!,
+    ...[...p1.messages.slice(1), ...p2.messages.filter(m => m.ts !== rootTs), ...p3.messages.filter(m => m.ts !== rootTs)]
+      .filter(m => m.ts !== currentTs)
+      .slice(-20),
+  ];
+  assert.deepEqual(tailResult.messages, legacyCombined, 'tail mode returns identical normalized messages as legacy forward paging');
+  assert.ok(tailSlack.counts.users < legacySlack.counts.users, `tail users.info (${tailSlack.counts.users}) < legacy (${legacySlack.counts.users})`);
+});
+
+test('HTTP /v1/slack/thread supports tail hydration, validates tail options, and preserves forward pagination', async () => {
+  const r = relayFixture();
+  const rootTs = '1793000000.000100';
+  const fetch = (async (url: string, init: RequestInit) => {
+    const u = new URL(url);
+    const body = Object.fromEntries(new URLSearchParams(String(init.body ?? '')).entries());
+    if (u.pathname.endsWith('conversations.info')) {
+      const ch = body.channel;
+      return new Response(JSON.stringify({ ok: true, channel: { is_channel: true, is_private: ch !== 'C0PUB' } }), { status: 200 });
+    }
+    if (u.pathname.endsWith('conversations.members')) {
+      return new Response(JSON.stringify({ ok: true, members: ['U0OTHER'] }), { status: 200 });
+    }
+    if (u.pathname.endsWith('users.info')) {
+      const user = body.user;
+      return new Response(JSON.stringify({ ok: true, user: { id: user, profile: { display_name: `User-${user}` } } }), { status: 200 });
+    }
+    if (u.pathname.endsWith('conversations.replies')) {
+      const page2 = body.cursor === 'next';
+      return new Response(JSON.stringify(page2
+        ? { ok: true, has_more: false, messages: [{ ts: rootTs, user: 'U0ROOT', text: 'root' }, { ts: '1793000000.000200', user: 'U0B', text: 'r2' }, { ts: '1793000000.000300', user: 'U0C', text: 'curr' }] }
+        : { ok: true, has_more: true, response_metadata: { next_cursor: 'next' }, messages: [{ ts: rootTs, user: 'U0ROOT', text: 'root' }, { ts: '1793000000.000150', user: 'U0A', text: 'r1' }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof globalThis.fetch;
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch });
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (body: unknown) => globalThis.fetch(`${base}/v1/slack/thread`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const tailRes = await post({ channel: 'C0PUB', thread: rootTs, limit: 1, tail: true, excludeTs: '1793000000.000300' });
+    assert.equal(tailRes.status, 200);
+    const tailJson = await tailRes.json() as { messages: { ts: string; author: string; text: string }[]; hasMore: boolean };
+    assert.equal(tailJson.hasMore, false);
+    assert.deepEqual(tailJson.messages.map(m => [m.ts, m.author, m.text]), [
+      [rootTs, 'User-U0ROOT', 'root'],
+      ['1793000000.000200', 'User-U0B', 'r2'],
+    ]);
+
+    const fwdRes = await post({ channel: 'C0PUB', thread: rootTs, limit: 20 });
+    assert.equal(fwdRes.status, 200);
+    const fwdJson = await fwdRes.json() as { messages: { ts: string }[]; hasMore: boolean };
+    assert.equal(fwdJson.hasMore, true);
+    assert.deepEqual(fwdJson.messages.map(m => m.ts), [rootTs, '1793000000.000150']);
+
+    assert.equal((await post({ channel: 'G0HIDDEN', thread: rootTs, limit: 20, tail: true })).status, 403);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: true, after: '1793000000.000150' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: true, before: '1793000000.000200' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, excludeTs: '1793000000.000300' })).status, 400);
+    assert.equal((await post({ channel: 'C0PUB', thread: rootTs, tail: 'yes' })).status, 400);
+  } finally {
+    await new Promise(done => server.close(done));
+    r.close();
+  }
+});
+
+test('SlackPoster.listChannels uses paginated users.conversations for 50 private channels and preserves visibility and onlyIds filters', async () => {
+  const privateCount = 50;
+  const visiblePrivateIds = new Set<string>();
+  const listChannelsPayload: Record<string, unknown>[] = [
+    { id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true, topic: { value: 'Public' } },
+    { id: 'D0OWNER1', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+    { id: 'D0OTHER1', is_private: false, is_im: true, is_member: true, user: 'U0STRANGER' },
+  ];
+  for (let i = 0; i < privateCount; i++) {
+    const id = `G0PRIV${String(i).padStart(2, '0')}`;
+    listChannelsPayload.push({ id, name: `priv-${i}`, is_private: true, is_im: false, is_member: true, purpose: { value: `Private ${i}` } });
+    if (i % 2 === 0) visiblePrivateIds.add(id);
+  }
+  const visibleList = [...visiblePrivateIds];
+  const page1 = visibleList.slice(0, 15).map(id => ({ id }));
+  const page2 = visibleList.slice(15).map(id => ({ id }));
+
+  const calls: { method: string; params: Record<string, string> }[] = [];
+  const simulatedRttMs = 5;
+  const fetchMock = (async (url: string, init?: RequestInit) => {
+    await new Promise(resolve => setTimeout(resolve, simulatedRttMs));
+    const method = url.split('/').pop() ?? '';
+    const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')).entries());
+    calls.push({ method, params });
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({ ok: true, channels: listChannelsPayload }));
+    }
+    if (method === 'users.conversations') {
+      if (!params.cursor) {
+        return new Response(JSON.stringify({ ok: true, channels: page1, response_metadata: { next_cursor: 'cursor-page-2' } }));
+      }
+      if (params.cursor === 'cursor-page-2') {
+        return new Response(JSON.stringify({ ok: true, channels: page2, response_metadata: { next_cursor: '' } }));
+      }
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock });
+  const startedAt = performance.now();
+  const res = await poster.listChannels();
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.equal(calls.filter(c => c.method === 'conversations.list').length, 1);
+  const userConvCalls = calls.filter(c => c.method === 'users.conversations');
+  assert.equal(userConvCalls.length, 2, 'paginates users.conversations across next_cursor');
+  assert.equal(userConvCalls[0]!.params.user, 'U0OWNER');
+  assert.equal(userConvCalls[0]!.params.exclude_archived, 'true');
+  assert.equal(userConvCalls[0]!.params.types, 'private_channel');
+  assert.equal(userConvCalls[1]!.params.cursor, 'cursor-page-2');
+  assert.equal(calls.filter(c => c.method === 'conversations.info').length, 0, 'never calls conversations.info');
+  assert.equal(calls.filter(c => c.method === 'conversations.members').length, 0, 'never falls back to per-channel conversations.members');
+  assert.equal(calls.length, 3, 'cold 50-private-channel listChannels uses 3 calls instead of 101');
+  assert.ok(elapsedMs < 5_000, `cold 50-private-channel listChannels completed in ${elapsedMs.toFixed(1)} ms, well below 20000 ms`);
+
+  const returnedIds = res.channels.map(c => c.id);
+  assert.deepEqual(returnedIds, ['C0PUB001', 'D0OWNER1', ...visibleList]);
+  assert.ok(!returnedIds.includes('D0OTHER1'), 'excludes other users DMs');
+  assert.ok(!returnedIds.includes('G0PRIV01'), 'excludes private channels where operator is not a member');
+  assert.equal(res.channels[0]!.topic, 'Public');
+  assert.equal(res.channels[2]!.purpose, 'Private 0');
+
+  const scoped = await poster.listChannels({ onlyIds: new Set(['C0PUB001', 'G0PRIV00', 'G0PRIV01']) });
+  assert.deepEqual(scoped.channels.map(c => c.id), ['C0PUB001', 'G0PRIV00'], 'onlyIds keeps bot ownership and excludes non-member private channels');
+});
+
+test('SlackPoster.listChannels falls back to bounded parallel cached conversations.members on missing_scope without conversations.info', async () => {
+  let clock = 1_000_000;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const counts: Record<string, number> = {};
+  const privateChannels = Array.from({ length: 12 }, (_, i) => ({
+    id: `G0FALL${String(i).padStart(2, '0')}`,
+    name: `fall-${i}`,
+    is_private: true,
+    is_im: false,
+    is_member: true,
+  }));
+  const visibleIds = new Set(privateChannels.filter((_, i) => i % 2 === 0).map(c => c.id));
+  const userConvTypesSeen: string[] = [];
+
+  const fetchMock = (async (url: string, init?: RequestInit) => {
+    const method = url.split('/').pop() ?? '';
+    counts[method] = (counts[method] ?? 0) + 1;
+    const params = Object.fromEntries(new URLSearchParams(String(init?.body ?? '')).entries());
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        channels: [
+          { id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true },
+          { id: 'D0OWNER1', is_private: false, is_im: true, is_member: true, user: 'U0OWNER' },
+          { id: 'D0OTHER1', is_private: false, is_im: true, is_member: true, user: 'U0STRANGER' },
+          ...privateChannels,
+        ],
+      }));
+    }
+    if (method === 'users.conversations') {
+      userConvTypesSeen.push(params.types ?? '');
+      return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+    }
+    if (method === 'conversations.members') {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return new Response(JSON.stringify({ ok: true, members: visibleIds.has(params.channel ?? '') ? ['U0OWNER'] : ['U0STRANGER'] }));
+      } finally {
+        inFlight--;
+      }
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock, now: () => clock });
+  const first = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(userConvTypesSeen, ['private_channel,mpim']);
+  assert.equal(counts['conversations.info'] ?? 0, 0, 'fallback never calls conversations.info');
+  assert.equal(counts['conversations.members'], 12, 'cold fallback checks each private channel once');
+  assert.ok(maxInFlight > 1, `fallback runs in parallel (observed maxInFlight=${maxInFlight})`);
+  assert.ok(maxInFlight <= 5, `fallback concurrency stays bounded to <= 5 (observed maxInFlight=${maxInFlight})`);
+  assert.deepEqual(first.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+
+  const warm = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(warm.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+  assert.equal(counts['conversations.members'], 12, 'warm fallback reuses short-TTL membership cache');
+
+  clock += 61_000;
+  const expired = await poster.listChannels({ types: 'public_channel,private_channel,im,mpim' });
+  assert.deepEqual(expired.channels.map(c => c.id), ['C0PUB001', 'D0OWNER1', ...visibleIds]);
+  assert.equal(counts['conversations.members'], 24, 'expired membership cache refreshes via conversations.members');
+});
+
+test('SlackPoster.listChannels skips users.conversations when no private channels exist and propagates transient rate-limit errors', async () => {
+  let mode: 'public_only' | 'ratelimited' = 'public_only';
+  const methods: string[] = [];
+  const fetchMock = (async (url: string) => {
+    const method = url.split('/').pop() ?? '';
+    methods.push(method);
+    if (method === 'conversations.list') {
+      return new Response(JSON.stringify({
+        ok: true,
+        channels: mode === 'public_only'
+          ? [{ id: 'C0PUB001', name: 'general', is_private: false, is_im: false, is_member: true }]
+          : [{ id: 'G0PRIV01', name: 'secret', is_private: true, is_im: false, is_member: true }],
+      }));
+    }
+    if (method === 'users.conversations' && mode === 'ratelimited') {
+      return new Response(JSON.stringify({ ok: false, error: 'ratelimited' }));
+    }
+    throw new Error(`unexpected_slack_call:${method}`);
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', fetch: fetchMock });
+  const pub = await poster.listChannels({ types: 'public_channel' });
+  assert.deepEqual(pub.channels.map(c => c.id), ['C0PUB001']);
+  assert.deepEqual(methods, ['conversations.list']);
+
+  mode = 'ratelimited';
+  await assert.rejects(poster.listChannels(), /slack_ratelimited/);
+  assert.ok(!methods.includes('conversations.members'), 'rate-limit error does not fan out into conversations.members');
+});
+
+test('SlackChannel routes message_changed, message_deleted, reactions, pins, membership, and channel_rename as typed lifecycle events', () => {
+  const r = relayFixture();
+  try {
+    const wrap = (event_id: string, event: Record<string, unknown>) => ({ type: 'event_callback', team_id: TEAM, api_app_id: APP, event_id, event });
+    const edit = wrap('EvEdit1', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000100',
+      message: { type: 'message', user: 'U0OWNER', text: 'corrigido: deploy agora', ts: '1793000000.000100', thread_ts: '1793000000.000050' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'typo: deply agora', ts: '1793000000.000100' },
+    });
+    assert.equal(r.channel.accept(edit).outcome, 'relayed');
+    assert.equal(r.channel.accept(edit).outcome, 'duplicate');
+    assert.equal(r.channel.accept(wrap('EvEditUnfurl', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000110',
+      message: { type: 'message', user: 'U0OWNER', text: 'same text', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'same text', ts: '1793000000.000100' },
+    })).outcome, 'ignored');
+    assert.equal(r.channel.accept(wrap('EvEditBot', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000120',
+      message: { type: 'message', bot_id: 'B0BOT', user: 'U0OWNER', text: 'bot edit', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'ignored_not_human');
+    assert.equal(r.channel.accept(wrap('EvEditStranger', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000130',
+      message: { type: 'message', user: 'U0STRANGER', text: 'new', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0STRANGER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'unauthorized_sender');
+    assert.equal(r.channel.accept(wrap('EvEditNonRelay', {
+      type: 'message', subtype: 'message_changed', channel: 'C0RANDOM', ts: '1793000001.000140',
+      message: { type: 'message', user: 'U0OWNER', text: 'new', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'old', ts: '1793000000.000100' },
+    })).outcome, 'ignored_not_human');
+
+    assert.equal(r.channel.accept(wrap('EvDel1', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000200',
+      deleted_ts: '1793000000.000100',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'mensagem errada', ts: '1793000000.000100', thread_ts: '1793000000.000050' },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvDelStranger', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000210',
+      deleted_ts: '1793000000.000101',
+      previous_message: { type: 'message', user: 'U0STRANGER', text: 'nope', ts: '1793000000.000101' },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvReactAdd1', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' }, event_ts: '1793000001.000300',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvReactRem1', {
+      type: 'reaction_removed', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' }, event_ts: '1793000001.000310',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvReactStranger', {
+      type: 'reaction_added', user: 'U0STRANGER', item_user: 'U0BOT', reaction: 'thumbsup',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000100' },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvPinAdd1', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI', event_ts: '1793000001.000400',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', user: 'U0BOT', text: 'Checklist' } },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvPinRem1', {
+      type: 'pin_removed', user: 'U0OWNER', channel_id: 'C0DENTAI', event_ts: '1793000001.000410',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100', user: 'U0BOT', text: 'Checklist' } },
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvPinStranger', {
+      type: 'pin_added', user: 'U0STRANGER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000100' } },
+    })).outcome, 'unauthorized_sender');
+
+    assert.equal(r.channel.accept(wrap('EvJoin1', {
+      type: 'member_joined_channel', user: 'U0TEAMMATE', inviter: 'U0OWNER', channel: 'C0DENTAI', event_ts: '1793000001.000500',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvLeft1', {
+      type: 'member_left_channel', user: 'U0TEAMMATE', channel: 'C0DENTAI', event_ts: '1793000001.000510',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvRenameOk', {
+      type: 'channel_rename', channel: { id: 'C0DENTAI', name: 'dentai-v2' }, event_ts: '1793000001.000600',
+    })).outcome, 'relayed');
+    assert.equal(r.channel.accept(wrap('EvRenameForeign', {
+      type: 'channel_rename', channel: { id: 'C0RANDOM', name: 'other' }, event_ts: '1793000001.000610',
+    })).outcome, 'ignored');
+
+    const rows = r.relay.after(0, 20);
+    assert.deepEqual(rows.map(m => m.lifecycleEvent?.kind), [
+      'message_changed', 'message_deleted', 'reaction_added', 'reaction_removed',
+      'pin_added', 'pin_removed', 'member_joined_channel', 'member_left_channel', 'channel_rename',
+    ]);
+    assert.deepEqual(rows[0]!.lifecycleEvent, {
+      kind: 'message_changed', targetTs: '1793000000.000100', text: 'corrigido: deploy agora',
+      previousText: 'typo: deply agora', user: 'U0OWNER', threadTs: '1793000000.000050',
+    });
+    assert.equal(rows[0]!.thread, '1793000000.000050');
+    assert.deepEqual(rows[1]!.lifecycleEvent, {
+      kind: 'message_deleted', targetTs: '1793000000.000100', previousText: 'mensagem errada',
+      user: 'U0OWNER', threadTs: '1793000000.000050',
+    });
+    assert.deepEqual(rows[2]!.lifecycleEvent, {
+      kind: 'reaction_added', emoji: 'thumbsup', targetTs: '1793000000.000100', user: 'U0OWNER', itemUser: 'U0BOT',
+    });
+    assert.deepEqual(rows[8]!.lifecycleEvent, { kind: 'channel_rename', name: 'dentai-v2' });
+  } finally { r.close(); }
+});
+
+test('mention-gated channels scope edits, deletes, reactions, and pins to active threads or kept bot posts', () => {
+  const f = channelFixture();
+  f.ledger.authorize('slack', TEAM, 'U0OWNER', 'operador', f.authority);
+  const relay = new SlackRelay({ databasePath: join(f.dir, 'relay.sqlite'), profileId: PROFILE });
+  try {
+    const channel = new SlackChannel({
+      store: f.store, ledger: f.ledger, profileId: PROFILE, team: TEAM, appId: APP, relay,
+      relayChannels: new Set(['C0DENTAI']), mentionChannels: new Set(['C0DENTAI']), botUserId: 'U0BOT',
+    });
+    const wrap = (event_id: string, event: Record<string, unknown>) => ({ type: 'event_callback', team_id: TEAM, api_app_id: APP, event_id, event });
+    assert.equal(channel.accept(wrap('EvEditUnrelated', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000100',
+      message: { type: 'message', user: 'U0OWNER', text: 'edited', ts: '1793000000.000999' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'orig', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvDelUnrelated', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000101',
+      deleted_ts: '1793000000.000999',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'orig', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvReactUnrelated', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'eyes',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000999' },
+    })).outcome, 'ignored');
+    assert.equal(channel.accept(wrap('EvPinUnrelated', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000999', text: 'note' } },
+    })).outcome, 'ignored');
+
+    relay.rememberThread('C0DENTAI', '1793000000.000100');
+    relay.opened('C0DENTAI', ['1793000000.000200']);
+
+    assert.equal(channel.accept(wrap('EvEditActive', {
+      type: 'message', subtype: 'message_changed', channel: 'C0DENTAI', ts: '1793000001.000200',
+      message: { type: 'message', user: 'U0OWNER', text: '<@U0BOT> corrigido', ts: '1793000000.000100' },
+      previous_message: { type: 'message', user: 'U0OWNER', text: '<@U0BOT> errado', ts: '1793000000.000100' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvDelActive', {
+      type: 'message', subtype: 'message_deleted', channel: 'C0DENTAI', ts: '1793000001.000201',
+      deleted_ts: '1793000000.000150',
+      previous_message: { type: 'message', user: 'U0OWNER', text: 'reply', ts: '1793000000.000150', thread_ts: '1793000000.000100' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvReactKept', {
+      type: 'reaction_added', user: 'U0OWNER', item_user: 'U0BOT', reaction: 'white_check_mark',
+      item: { type: 'message', channel: 'C0DENTAI', ts: '1793000000.000200' },
+    })).outcome, 'relayed');
+    assert.equal(channel.accept(wrap('EvPinKept', {
+      type: 'pin_added', user: 'U0OWNER', channel_id: 'C0DENTAI',
+      item: { type: 'message', channel: 'C0DENTAI', message: { ts: '1793000000.000200', text: 'pinned bot post' } },
+    })).outcome, 'relayed');
+
+    const rows = relay.after(0, 10);
+    assert.deepEqual(rows.map(m => m.lifecycleEvent?.kind), ['message_changed', 'message_deleted', 'reaction_added', 'pin_added']);
+    assert.equal(rows[0]!.text, 'corrigido');
+  } finally { relay.close(); f.close(); }
+});
+
+test('SlackRelay migrates lifecycle_event, bounds payloads to MAX_TEXT, preserves across reconcileSlackInbox, and never stages offline receipts', async () => {
+  let now = 1_793_000_000_000;
+  const f = channelFixture();
+  const dbPath = join(f.dir, 'legacy-lifecycle.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`CREATE TABLE slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));`);
+  legacy.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(PROFILE, 'EvLegacy', 'U0OWNER', 'C0DENTAI', '1793000000.000010', null, 'oi', new Date(now).toISOString());
+  legacy.close();
+
+  const slack = fakeSlack();
+  const relay = new SlackRelay({ databasePath: dbPath, profileId: PROFILE, now: () => now });
+  try {
+    relay.attach(new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: slack.fetch }));
+    now += 10 * 60_000;
+    const huge = 'x'.repeat(MAX_TEXT + 500);
+    const ev: SlackLifecycleEvent = { kind: 'message_changed', targetTs: '1793000000.000010', text: huge, previousText: huge, user: 'U0OWNER' };
+    assert.equal(relay.enqueue({ delivery: 'EvHugeEdit', sender: 'U0OWNER', channel: 'C0DENTAI', ts: '1793000000.000010', text: huge, silent: true, lifecycleEvent: ev }), 'relayed');
+    await relay.idle();
+    assert.equal(slack.calls.length, 0, 'lifecycle events never stage offline receipts');
+    const rows = relay.after(0, 10);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1]!.lifecycleEvent?.kind, 'message_changed');
+    if (rows[1]!.lifecycleEvent?.kind === 'message_changed') {
+      assert.equal(rows[1]!.lifecycleEvent.text.length, MAX_TEXT);
+      assert.equal(rows[1]!.lifecycleEvent.previousText?.length, MAX_TEXT);
+    }
+  } finally { relay.close(); }
+
+  reconcileSlackInbox(dbPath, PROFILE, new Map([['C0DENTAI', 'bot-dentai']]), new Set(['bot-dentai']), () => 0);
+  const botRelay = new SlackRelay({ databasePath: dbPath, profileId: 'bot-dentai', now: () => now });
+  try {
+    const moved = botRelay.after(0, 10);
+    assert.equal(moved.length, 2);
+    assert.equal(moved[1]!.lifecycleEvent?.kind, 'message_changed');
+    if (moved[1]!.lifecycleEvent?.kind === 'message_changed') {
+      assert.equal(moved[1]!.lifecycleEvent.targetTs, '1793000000.000010');
+      assert.equal(moved[1]!.lifecycleEvent.text.length, MAX_TEXT);
+    }
+  } finally { botRelay.close(); f.close(); }
 });
