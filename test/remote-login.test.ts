@@ -667,3 +667,72 @@ test('slash /optchat login routes multi-account buttons and copy_code prompts to
   assert.deepEqual(sends[3].commands, ['login anthropic-account-2', 'login openai-codex-account-2']);
   assert.equal(ephemerals.length, 2, 'multi-account slash login inside operator DM does not send a redundant redirect notice');
 });
+
+test('RemoteLoginManager tracks originating channel for copy-code wording and device-code completion events', async t => {
+  const agentDir = tempDir('remote-login-channel-');
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'api_key', key: ANTHROPIC_PLACEHOLDER },
+    'openai-codex': { type: 'oauth', access: 'old', refresh: 'old-ref', expires: NOW - 10_000 },
+  }));
+
+  let resolveDevice!: (cred: StoredCredential) => void;
+  let rejectDevice!: (error: Error) => void;
+  const events: { ok: boolean; provider: string; channel: string; text: string }[] = [];
+  const fakeAnthropic: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'auth_url', url: 'https://claude.ai/oauth/authorize?code=true&state=wa-chan' });
+      await interaction.prompt({ type: 'manual_code', message: 'paste' });
+      return { type: 'oauth', access: 'fresh-acc', refresh: 'fresh-ref', expires: NOW + 28_800_000 };
+    },
+  };
+  const fakeCodex: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'device_code', verificationUri: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-9999' });
+      return new Promise<StoredCredential>((resolve, reject) => {
+        resolveDevice = resolve;
+        rejectDevice = reject;
+      });
+    },
+  };
+  const manager = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'anthropic' ? fakeAnthropic : family === 'openai-codex' ? fakeCodex : undefined,
+    onBackgroundComplete: event => events.push({ ok: event.ok, provider: event.provider, channel: event.channel, text: event.text }),
+  });
+  t.after(() => manager.stop());
+
+  const waCopy = await manager.start('anthropic-account-2', { reason: 'manual', channel: 'whatsapp' });
+  assert.match(waCopy.text, /cole aqui neste chat/i);
+  assert.doesNotMatch(waCopy.text, /\bDM\b/);
+
+  const slackCopy = await manager.start('anthropic-account-2', { reason: 'manual', channel: 'slack' });
+  assert.match(slackCopy.text, /cole aqui nesta DM/i);
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'whatsapp' });
+  resolveDevice({ type: 'oauth', access: 'wa-codex', refresh: 'wa-ref', expires: NOW + 3_600_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.ok, true);
+  assert.equal(events[0]!.channel, 'whatsapp');
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'whatsapp' });
+  rejectDevice(new Error('device code expired'));
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 2);
+  assert.equal(events[1]!.ok, false);
+  assert.equal(events[1]!.channel, 'whatsapp');
+
+  await manager.start('openai-codex', { reason: 'manual', channel: 'slack' });
+  resolveDevice({ type: 'oauth', access: 'slack-codex', refresh: 'slack-ref', expires: NOW + 3_600_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.length, 3);
+  assert.equal(events[2]!.ok, true);
+  assert.equal(events[2]!.channel, 'slack');
+});

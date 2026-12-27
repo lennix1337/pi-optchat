@@ -80,3 +80,56 @@ export function isSlackActionAllowed(action: SlackActionName, policy?: SlackActi
   return true;
 }
 
+/** Lifecycle event groups that can be toggled in `slack.events` configuration (all enabled by default). */
+export const SLACK_EVENT_GROUPS = ['edits', 'deletes', 'reactions', 'pins', 'membership'] as const;
+export type SlackEventGroup = typeof SLACK_EVENT_GROUPS[number];
+/** All Slack lifecycle event kinds routed through the typed lifecycle pipeline. */
+export const SLACK_LIFECYCLE_EVENT_KINDS = [
+  'message_changed', 'message_deleted',
+  'reaction_added', 'reaction_removed',
+  'pin_added', 'pin_removed',
+  'member_joined_channel', 'member_left_channel', 'channel_rename',
+] as const;
+export type SlackLifecycleEventKind = typeof SLACK_LIFECYCLE_EVENT_KINDS[number];
+/** Optional per-group or per-event policy gates for Slack lifecycle events (all enabled by default when omitted). */
+export type SlackEventsPolicy = Partial<Record<SlackEventGroup | SlackLifecycleEventKind, boolean>>;
+
+const EVENT_GROUP: Record<SlackLifecycleEventKind, SlackEventGroup> = {
+  message_changed: 'edits',
+  message_deleted: 'deletes',
+  reaction_added: 'reactions',
+  reaction_removed: 'reactions',
+  pin_added: 'pins',
+  pin_removed: 'pins',
+  member_joined_channel: 'membership',
+  member_left_channel: 'membership',
+  channel_rename: 'membership',
+};
+const VALID_EVENT_KINDS = new Set<string>(SLACK_LIFECYCLE_EVENT_KINDS);
+const VALID_EVENT_POLICY_KEYS = new Set<string>([...SLACK_EVENT_GROUPS, ...SLACK_LIFECYCLE_EVENT_KINDS]);
+
+/** Whether `value` is a recognized Slack lifecycle event kind. */
+export function isSlackLifecycleEventKind(value: unknown): value is SlackLifecycleEventKind {
+  return typeof value === 'string' && VALID_EVENT_KINDS.has(value);
+}
+
+/** Returns an error string if `value` is not a valid `slack.events` policy object, or undefined if valid. */
+export function invalidSlackEventsPolicy(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'slack.events must be an object mapping event or group names to booleans';
+  for (const [key, entry] of Object.entries(value)) {
+    if (!VALID_EVENT_POLICY_KEYS.has(key)) return `slack.events.${key} is not a supported Slack event or group`;
+    if (typeof entry !== 'boolean') return `slack.events.${key} must be a boolean`;
+  }
+  return undefined;
+}
+
+/** Whether lifecycle event `kind` is enabled under `policy` (all events are enabled by default; explicit event keys override group keys). */
+export function isSlackEventAllowed(kind: SlackLifecycleEventKind, policy?: SlackEventsPolicy): boolean {
+  if (!policy) return true;
+  if (typeof policy[kind] === 'boolean') return policy[kind];
+  const group = EVENT_GROUP[kind];
+  if (typeof policy[group] === 'boolean') return policy[group];
+  return true;
+}
+

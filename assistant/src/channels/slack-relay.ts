@@ -21,6 +21,8 @@ import { isSlackChannelId, isSlackDmId, isSlackTs } from './slack-ids.ts';
 
 /** A Slack file the operator sent: only Slack's own file host is a trusted download. */
 export type SlackFile = { id: string; name: string; mimetype: string; url: string };
+/** A Slack file downloaded to disk under `<dir>/slack-files`. */
+export type SlackDownloadedFile = { id: string; name: string; mimetype: string; path: string; bytes: number };
 /** A normalized message returned by Slack thread or channel history reads. */
 export type SlackHistoryMessage = { ts: string; user: string; author: string; username?: string; text: string; threadTs?: string; replyCount?: number; files: SlackFile[] };
 /** A Slack channel or conversation returned by channel listing. */
@@ -38,8 +40,18 @@ export function parseSlackTimestamp(value: string): string | undefined {
   const ms = Date.parse(trimmed);
   return Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(6) : undefined;
 }
-export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; approvalAction?: ApprovalAnswer; slash?: true; responseUrl?: string };
-export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; approvalAction?: ApprovalAnswer; silent?: boolean; slash?: boolean; responseUrl?: string };
+/** Structured Slack lifecycle event persisted alongside a relayed inbox row. */
+export type SlackLifecycleEvent =
+  | { kind: 'message_changed'; targetTs: string; text: string; previousText?: string; user: string; threadTs?: string }
+  | { kind: 'message_deleted'; targetTs: string; previousText?: string; user?: string; threadTs?: string }
+  | { kind: 'reaction_added' | 'reaction_removed'; emoji: string; targetTs: string; user: string; itemUser?: string }
+  | { kind: 'pin_added' | 'pin_removed'; targetTs: string; user: string; text?: string; itemUser?: string; threadTs?: string }
+  | { kind: 'member_joined_channel'; user: string; inviter?: string }
+  | { kind: 'member_left_channel'; user: string }
+  | { kind: 'channel_rename'; name: string };
+
+export type RelayMessage = { seq: number; sender: string; channel: string; ts: string; thread: string | null; text: string; receivedAt: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; approvalAction?: ApprovalAnswer; slash?: true; responseUrl?: string; lifecycleEvent?: SlackLifecycleEvent };
+export type QueuedMessage = { delivery: string; sender: string; channel: string; ts: string; thread?: string; text: string; files?: SlackFile[]; operatorText?: string; undoTs?: string; approvalAction?: ApprovalAnswer; silent?: boolean; slash?: boolean; responseUrl?: string; lifecycleEvent?: SlackLifecycleEvent };
 export type RelayChannelScope = { only: readonly string[] } | { except: readonly string[] };
 /** The relay's channel for a message the operator forwarded with the shortcut: answered in the DM, never in the source channel. */
 export const FORWARD_CHANNEL = 'forward';
@@ -53,6 +65,26 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
+const FILE_ID = /^F[A-Z0-9]{2,20}$/;
+
+function fileChannels(file: Record<string, unknown>): Set<string> {
+  const channels = new Set<string>();
+  const addList = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) if (isSlackChannelId(item)) channels.add(item);
+  };
+  addList(file.channels);
+  addList(file.groups);
+  addList(file.ims);
+  const shares = file.shares as { public?: unknown; private?: unknown } | undefined;
+  for (const bucket of [shares?.public, shares?.private]) {
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const key of Object.keys(bucket as Record<string, unknown>)) {
+      if (isSlackChannelId(key)) channels.add(key);
+    }
+  }
+  return channels;
+}
 /** Trusted Slack webhook host for slash-command `response_url` ephemeral replies. */
 export const RESPONSE_URL_HOST = /^https:\/\/hooks\.slack\.com\//;
 
@@ -66,7 +98,31 @@ export function slackFiles(value: unknown): SlackFile[] {
   }).slice(0, 10);
 }
 
-const MAX_TEXT = 8000;
+export const MAX_TEXT = 8000;
+
+function boundLifecycleEvent(event: SlackLifecycleEvent): SlackLifecycleEvent {
+  switch (event.kind) {
+    case 'message_changed':
+      return {
+        ...event,
+        text: event.text.slice(0, MAX_TEXT),
+        ...(event.previousText !== undefined ? { previousText: event.previousText.slice(0, MAX_TEXT) } : {}),
+      };
+    case 'message_deleted':
+      return {
+        ...event,
+        ...(event.previousText !== undefined ? { previousText: event.previousText.slice(0, MAX_TEXT) } : {}),
+      };
+    case 'pin_added':
+    case 'pin_removed':
+      return {
+        ...event,
+        ...(event.text !== undefined ? { text: event.text.slice(0, MAX_TEXT) } : {}),
+      };
+    default:
+      return event;
+  }
+}
 
 const READER_GRACE_MS = 2 * 60_000;
 const OFFLINE_RECEIPT = 'Recebi. O OptChat não está aberto agora; sua mensagem ficou na fila e eu respondo assim que ele voltar.';
@@ -99,7 +155,7 @@ function ensureActiveThreads(db: DatabaseSync, now: number): void {
     db.prepare(`INSERT OR IGNORE INTO slack_active_threads (channel, thread, at)
       SELECT channel, COALESCE(thread, ts), MAX(CAST(ROUND((julianday(received_at) - 2440587.5) * 86400000) AS INTEGER))
       FROM slack_relay
-      WHERE (channel LIKE 'C%' OR channel LIKE 'G%') AND COALESCE(thread, ts) <> '' AND slash IS NULL AND undo_ts IS NULL AND julianday(received_at) >= julianday(?)
+      WHERE (channel LIKE 'C%' OR channel LIKE 'G%') AND COALESCE(thread, ts) <> '' AND slash IS NULL AND undo_ts IS NULL AND lifecycle_event IS NULL AND julianday(received_at) >= julianday(?)
       GROUP BY channel, COALESCE(thread, ts)`).run(cutoff);
   }
 }
@@ -115,13 +171,13 @@ function pruneRelay(db: DatabaseSync, now: number): void {
   db.prepare('DELETE FROM slack_active_threads WHERE at < ?').run(now - SEEN_RETENTION_MS);
 }
 
-const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts, approval_action, slash, response_url';
+const IDENTICAL_ROW = 'profile, channel, delivery, sender, ts, thread, text, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event';
 
-const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url';
+const RELAY_COLUMNS = 'seq, profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event';
 
 function addRelayColumns(db: DatabaseSync): void {
   const columns = db.prepare('PRAGMA table_info(slack_relay)').all() as { name: string }[];
-  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT'], ['approval_action', 'TEXT'], ['slash', 'INTEGER'], ['response_url', 'TEXT']]) {
+  for (const [name, type] of [['files', 'TEXT'], ['operator_text', 'TEXT'], ['undo_ts', 'TEXT'], ['approval_action', 'TEXT'], ['slash', 'INTEGER'], ['response_url', 'TEXT'], ['lifecycle_event', 'TEXT']]) {
     if (!columns.some(c => c.name === name)) db.exec(`ALTER TABLE slack_relay ADD COLUMN ${name} ${type}`);
   }
 }
@@ -143,8 +199,8 @@ function rebuildRelayWithChannelKey(db: DatabaseSync): Migrated {
     .filter(index => index.name !== 'slack_relay_delivery' && index.name !== 'slack_relay_profile_seq' && !dropped.has(index.name));
   const counter = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'slack_relay'").get() as { seq: number } | undefined;
   db.exec(`DROP TABLE IF EXISTS slack_relay_next;
-    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, approval_action TEXT, slash INTEGER, response_url TEXT, UNIQUE(profile, channel, delivery));
-    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url
+    CREATE TABLE slack_relay_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, files TEXT, operator_text TEXT, undo_ts TEXT, approval_action TEXT, slash INTEGER, response_url TEXT, lifecycle_event TEXT, UNIQUE(profile, channel, delivery));
+    INSERT INTO slack_relay_next (${RELAY_COLUMNS}) SELECT seq, profile, CASE WHEN n = 1 THEN delivery ELSE delivery || '~' || seq END, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event
       FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY profile, channel, delivery ORDER BY seq) AS n FROM slack_relay WHERE seq IN (SELECT MIN(seq) FROM slack_relay GROUP BY ${IDENTICAL_ROW})) ORDER BY seq;
     DROP TABLE slack_relay;
     ALTER TABLE slack_relay_next RENAME TO slack_relay;`);
@@ -205,8 +261,8 @@ export function reconcileSlackInbox(databasePath: string, main: string, owners: 
     const cursors = JSON.stringify(Object.fromEntries(sources.map(({ profile }) => [profile, Math.max(checkpoint(profile), (db.prepare('SELECT seq FROM slack_acked WHERE profile = ?').get(profile) as { seq: number } | undefined)?.seq ?? 0)])));
     const pending = `${moved} AND r.seq > (SELECT value FROM json_each(?) WHERE key = r.profile)`;
     const args = [...targetArgs, cursors];
-    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url)
-      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts, r.approval_action, r.slash, r.response_url
+    const inserted = db.prepare(`INSERT INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event)
+      SELECT ${target}, r.delivery, r.sender, r.channel, r.ts, r.thread, r.text, r.received_at, r.files, r.operator_text, r.undo_ts, r.approval_action, r.slash, r.response_url, r.lifecycle_event
       ${pending} AND NOT EXISTS (SELECT 1 FROM slack_seen AS s WHERE s.profile = ${target} AND s.delivery = r.delivery AND s.channel = r.channel) ORDER BY r.seq ON CONFLICT(profile, channel, delivery) DO NOTHING`).run(...targetArgs, ...args, ...targetArgs);
     copySeen();
     db.prepare(`DELETE FROM slack_seen WHERE (profile, delivery, channel) IN (SELECT r.profile, r.delivery, r.channel ${pending} AND EXISTS (SELECT 1 FROM slack_relay AS t WHERE t.profile = ${target} AND t.delivery = r.delivery AND t.channel = r.channel))`).run(...args, ...targetArgs);
@@ -305,9 +361,14 @@ export class SlackRelay {
   /** Remembers what the main profile posted in a bot's channel, and the thread it posted in, so what answers it comes back to the main profile. */
   opened(channel: string, posts: readonly string[]): void { for (const ts of posts) this.keep(channel, ts); }
 
+  /** Whether a post or delivery id is kept by this relay without mutating `slack_kept`. */
+  isKept(channel: string, post: string | undefined): boolean {
+    return !!post && !!this.db.prepare('SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?').get(channel, post);
+  }
+
   /** Whether an inbound message answers such a post (a reply in its thread, a tap on its buttons, an undo of such an answer); it is then kept from the bot. */
   keeps(message: Pick<QueuedMessage, 'channel' | 'delivery' | 'ts'>, post: string | undefined): boolean {
-    if (!post || !this.db.prepare('SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?').get(message.channel, post)) return false;
+    if (!this.isKept(message.channel, post)) return false;
     for (const id of [message.delivery, message.ts]) this.keep(message.channel, id);
     return true;
   }
@@ -334,11 +395,12 @@ export class SlackRelay {
   enqueue(message: QueuedMessage, retire?: RetireRequest): 'relayed' | 'duplicate' {
     if (message.channel === HANDOFF_CHANNEL && Buffer.byteLength(message.text, 'utf8') > HANDOFF_MAX_BYTES) throw new Error(`A handoff cannot be larger than ${HANDOFF_MAX_BYTES} bytes.`);
     const files = message.files?.length ? JSON.stringify(message.files) : null;
+    const lifecycleEvent = message.lifecycleEvent ? JSON.stringify(boundLifecycleEvent(message.lifecycleEvent)) : null;
     const relayed = immediate(this.db, () => {
       const handoff = message.channel === HANDOFF_CHANNEL;
       if (this.db.prepare('SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?').get(this.profileId, message.delivery, message.channel)) return false;
-      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null, message.approvalAction ?? null, message.slash ? 1 : null, message.responseUrl ?? null);
+      const result = this.db.prepare('INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(this.profileId, message.delivery, message.sender, message.channel, message.ts, message.thread ?? null, message.channel === HANDOFF_CHANNEL ? message.text : message.text.slice(0, MAX_TEXT), new Date(this.now()).toISOString(), files, message.operatorText ?? null, message.undoTs ?? null, message.approvalAction ?? null, message.slash ? 1 : null, message.responseUrl ?? null, lifecycleEvent);
       if (!result.changes) return false;
       this.db.prepare('INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)').run(this.profileId, message.delivery, message.channel, this.now());
       this.stageReceipt(message);
@@ -385,7 +447,7 @@ export class SlackRelay {
   /** Stages the automatic receipt for a DM or project-channel message when no reader has been present for a while. */
   private stageReceipt(message: QueuedMessage): void {
     const poster = this.poster;
-    if (this.readerActive() || message.silent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster) return;
+    if (this.readerActive() || message.silent || message.lifecycleEvent || message.channel === HANDOFF_CHANNEL || message.undoTs || !poster) return;
     const destination = this.receiptDestination(poster, message.channel);
     if (destination === null) return;
     const thread = message.thread ?? (isSlackChannelId(message.channel) ? message.ts : undefined);
@@ -459,8 +521,8 @@ export class SlackRelay {
   after(seq: number, limit: number, scope?: RelayChannelScope): RelayMessage[] {
     this.lastRead = this.now();
     const [filter, args] = inboxFilter(scope);
-    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
-    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.approval_action ? { approvalAction: String(row.approval_action) as ApprovalAnswer } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}), ...(row.slash ? { slash: true as const } : {}), ...(row.response_url ? { responseUrl: String(row.response_url) } : {}) }));
+    const rows = this.db.prepare(`SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event FROM slack_relay WHERE profile = ? AND seq > ?${filter} ORDER BY seq LIMIT ?`).all(this.profileId, seq, ...args, limit) as Record<string, string | number | null>[];
+    return rows.map(row => ({ seq: Number(row.seq), sender: String(row.sender), channel: String(row.channel), ts: String(row.ts), thread: row.thread === null ? null : String(row.thread), text: String(row.text), receivedAt: String(row.received_at), ...(row.undo_ts ? { undoTs: String(row.undo_ts) } : {}), ...(row.approval_action ? { approvalAction: String(row.approval_action) as ApprovalAnswer } : {}), ...(row.files ? { files: JSON.parse(String(row.files)) as SlackFile[] } : {}), ...(row.operator_text !== null ? { operatorText: { text: String(row.operator_text), ts: String(row.ts) } } : {}), ...(row.slash ? { slash: true as const } : {}), ...(row.response_url ? { responseUrl: String(row.response_url) } : {}), ...(row.lifecycle_event ? { lifecycleEvent: JSON.parse(String(row.lifecycle_event)) as SlackLifecycleEvent } : {}) }));
   }
 
   /** Settles the running dispatch pass (tests, shutdown). */
@@ -620,6 +682,8 @@ function parts(text: string): string[] {
 
 const USER_CACHE_TTL_MS = 15 * 60_000;
 const USER_CACHE_MAX = 500;
+const VISIBILITY_CACHE_TTL_MS = 60_000;
+const VISIBILITY_CACHE_MAX = 500;
 const MEMBER_CACHE_TTL_MS = 60_000;
 const MEMBER_CACHE_MAX = 500;
 const MEMBER_CHECK_CONCURRENCY = 5;
@@ -632,6 +696,7 @@ const USER_CONVERSATIONS_FALLBACK_ERRORS = new Set([
   'slack_access_denied',
 ]);
 const SLACK_READ_MAX = 200;
+const THREAD_PAGES_MAX = 10;
 const ALLOWED_CHANNEL_TYPES = new Set(['public_channel', 'private_channel', 'im', 'mpim']);
 
 function profileDisplayName(profile: unknown): string | undefined {
@@ -654,6 +719,7 @@ export class SlackPoster {
   private lastSeen = 0;
   private silence: NodeJS.Timeout | undefined;
   private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
+  private readonly visibilityCache = new Map<string, { visible: boolean; expiresAt: number }>();
   private readonly memberCache = new Map<string, { member: boolean; expiresAt: number }>();
   constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; now?: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
@@ -809,10 +875,8 @@ export class SlackPoster {
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
     const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text);
-    const namedMarks = (value: string) => value.match(/\[segredo:(?!entropy\])/g)?.length ?? 0;
-    const leaks = bytes.includes(0) ? namedMarks(scrubbed) > namedMarks(text) : scrubbed !== text;
-    if (leaks) throw new OutboxRefused('file_has_secret');
+    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
+    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!isSlackChannelId(target)) throw new OutboxRefused('unknown_channel');
@@ -953,9 +1017,12 @@ export class SlackPoster {
     return { pins };
   }
 
-  /** Reads one message the operator linked (read-only); the bot sees only conversations it is in. */
+  /** Reads one message the operator linked (read-only) in a channel visible to the operator. */
   async fetchMessage(channel: string, ts: string, thread = ts): Promise<{ user: string; username?: string; text: string; files: SlackFile[] }> {
     if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
+    if (!isSlackTs(ts)) throw new Error('invalid_ts');
+    if (!isSlackTs(thread)) throw new Error('invalid_thread_ts');
+    if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
 
     const body = await this.call(`${API}conversations.replies`, { channel, ts: thread, oldest: ts, latest: ts, inclusive: true, limit: 2 }, true) as { messages?: Record<string, unknown>[] };
     const message = body.messages?.find(m => m.ts === ts);
@@ -1095,16 +1162,60 @@ export class SlackPoster {
 
   /** The bot token reads every conversation the bot is in, DMs of other people included: history is read only where the operator can see it too. */
   private async operatorSees(channel: string): Promise<boolean> {
+    const now = this.options.now();
+    const cached = this.visibilityCache.get(channel);
+    if (cached && cached.expiresAt > now) return cached.visible;
+    if (cached) this.visibilityCache.delete(channel);
+    let visible = false;
     const info = (await this.call(`${API}conversations.info`, { channel }, true)).channel as { is_im?: unknown; is_channel?: unknown; is_private?: unknown; user?: unknown } | undefined;
-    if (info?.is_im === true) return info.user === this.options.operator;
-    if (info?.is_channel === true && info.is_private === false) return true;
-    return this.fetchOperatorMembership(channel);
+    if (info?.is_im === true) visible = info.user === this.options.operator;
+    else if (info?.is_channel === true && info.is_private === false) visible = true;
+    else visible = await this.fetchOperatorMembership(channel);
+    if (this.visibilityCache.size >= VISIBILITY_CACHE_MAX) {
+      const oldest = this.visibilityCache.keys().next().value;
+      if (oldest !== undefined) this.visibilityCache.delete(oldest);
+    }
+    this.visibilityCache.set(channel, { visible, expiresAt: now + VISIBILITY_CACHE_TTL_MS });
+    return visible;
   }
 
   /** Reads replies in a Slack thread in chronological order with resolved author names. */
-  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
+  async fetchThread(channel: string, threadTs: string, options: { limit?: number; before?: string; after?: string; tail?: boolean; excludeTs?: string } = {}): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
     if (!isSlackChannelId(channel)) throw new Error('unknown_channel');
     if (!isSlackTs(threadTs)) throw new Error('invalid_thread_ts');
+    if (options.tail === true) {
+      if (options.before !== undefined || options.after !== undefined) throw new Error('invalid_tail_options');
+      if (options.excludeTs !== undefined && !isSlackTs(options.excludeTs)) throw new Error('invalid_exclude_ts');
+      const limit = Math.max(1, Math.min(SLACK_READ_MAX, Math.trunc(options.limit ?? 20)));
+      if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
+      const isValidMessage = (m: Record<string, unknown>): m is Record<string, unknown> & { ts: string } => isSlackTs(m.ts);
+      let body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, limit: SLACK_READ_MAX }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+      const firstPage = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage);
+      const root = firstPage.find(m => m.ts === threadTs) ?? firstPage[0];
+      const rootTs = root?.ts;
+      let tailReplies = firstPage.filter(m => m.ts !== rootTs && m.ts !== options.excludeTs).slice(-limit);
+      let lastTs = firstPage.at(-1)?.ts;
+      let nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+      let hasMore = body.has_more === true || Boolean(nextCursor);
+      // external: Slack pages a thread oldest first: scan raw pages server-side and normalize only the root and tail slice.
+      for (let page = 1; page < THREAD_PAGES_MAX && hasMore; page++) {
+        const params: Record<string, unknown> = nextCursor
+          ? { channel, ts: threadTs, limit: SLACK_READ_MAX, cursor: nextCursor }
+          : lastTs ? { channel, ts: threadTs, limit: SLACK_READ_MAX, oldest: lastTs, inclusive: false } : {};
+        if (!('channel' in params)) { hasMore = false; break; }
+        body = await this.call(`${API}conversations.replies`, params, true) as { messages?: Record<string, unknown>[]; has_more?: unknown; response_metadata?: { next_cursor?: unknown } };
+        const rawMore = (Array.isArray(body.messages) ? body.messages : []).filter(isValidMessage).filter(m => m.ts !== threadTs && m.ts !== rootTs);
+        if (!rawMore.length) { hasMore = false; break; }
+        lastTs = rawMore.at(-1)!.ts;
+        const kept = options.excludeTs ? rawMore.filter(m => m.ts !== options.excludeTs) : rawMore;
+        if (kept.length) tailReplies = [...tailReplies, ...kept].slice(-limit);
+        nextCursor = typeof body.response_metadata?.next_cursor === 'string' && body.response_metadata.next_cursor ? body.response_metadata.next_cursor : '';
+        hasMore = body.has_more === true || Boolean(nextCursor);
+      }
+      const messages = await this.normalizeMessages(root ? [root, ...tailReplies] : tailReplies);
+      return { messages, hasMore };
+    }
+    if (options.excludeTs !== undefined) throw new Error('invalid_tail_options');
     const bounds = this.historyBounds(options, 20);
     if (!await this.operatorSees(channel)) throw new Error('channel_not_visible');
     const body = await this.call(`${API}conversations.replies`, { channel, ts: threadTs, ...bounds }, true) as { messages?: Record<string, unknown>[]; has_more?: unknown };
@@ -1238,6 +1349,8 @@ export class SlackPoster {
     if (!response.ok) throw new Error(`slack_http_${response.status}`);
     // external: Slack may return an HTML login page without files:read.
     if (/^text\/html/.test(response.headers.get('content-type') ?? '')) throw new Error('slack_file_forbidden');
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_DOWNLOAD) throw new Error('file_too_large');
     const data = Buffer.from(await response.arrayBuffer());
     if (data.length > MAX_DOWNLOAD) throw new Error('file_too_large');
     const folder = join(dir, 'slack-files');
@@ -1246,6 +1359,52 @@ export class SlackPoster {
     const path = join(folder, `${Date.now()}-${safe}`);
     writeFileSync(path, data);
     return { path, bytes: data.length };
+  }
+
+  /** Resolves a Slack file ID via `files.info`, verifies operator visibility and optional bot channel ownership, and saves it under `<dir>/slack-files`. */
+  async downloadById(fileId: string, dir: string, options: { channel?: string; onlyChannels?: ReadonlySet<string> } = {}): Promise<SlackDownloadedFile> {
+    if (!FILE_ID.test(fileId)) throw new Error('invalid_file_id');
+    if (options.channel !== undefined) {
+      if (!isSlackChannelId(options.channel)) throw new Error('unknown_channel');
+      if (options.onlyChannels && !options.onlyChannels.has(options.channel)) throw new Error('channel_not_visible');
+    }
+    const body = await this.call(`${API}files.info`, { file: fileId }, true) as { file?: Record<string, unknown> };
+    const file = body.file;
+    if (!file || typeof file !== 'object') throw new Error('slack_file_not_found');
+    const shared = fileChannels(file);
+    let candidates: string[];
+    if (options.channel !== undefined) {
+      if (!shared.has(options.channel)) throw new Error('file_not_visible');
+      candidates = [options.channel];
+    } else {
+      candidates = [...shared];
+      if (options.onlyChannels) candidates = candidates.filter(ch => options.onlyChannels!.has(ch));
+    }
+    if (!candidates.length) throw new Error('file_not_visible');
+    let visible = false;
+    for (const ch of candidates) {
+      try {
+        if (await this.operatorSees(ch)) { visible = true; break; }
+      } catch {
+        // external: Slack conversations.info can fail for channels the bot cannot inspect; check remaining shared channels.
+      }
+    }
+    if (!visible) throw new Error('channel_not_visible');
+    if (typeof file.size === 'number' && Number.isFinite(file.size) && file.size > MAX_DOWNLOAD) throw new Error('file_too_large');
+    const url = typeof file.url_private_download === 'string' && file.url_private_download
+      ? file.url_private_download
+      : typeof file.url_private === 'string' ? file.url_private : '';
+    if (!url || !FILE_HOST.test(url)) throw new Error('invalid_file_url');
+    const name = typeof file.name === 'string' && file.name.trim()
+      ? file.name.trim().slice(0, 200)
+      : typeof file.title === 'string' && file.title.trim()
+        ? file.title.trim().slice(0, 200)
+        : fileId;
+    const mimetype = typeof file.mimetype === 'string' && file.mimetype.trim()
+      ? file.mimetype.trim()
+      : 'application/octet-stream';
+    const { path, bytes } = await this.download(url, name, dir);
+    return { id: fileId, name, mimetype, path, bytes };
   }
 
   private dm?: Promise<string>;
