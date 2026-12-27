@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { brasiliaDayTime, DISK_MIN_GB, MEMORY_MIN_FRACTION } from './pc-health.ts';
+import { clipText } from './text-clip.ts';
 
 
 
@@ -214,8 +215,7 @@ export function renderDigest(pieces: string[], cap = DIGEST_CAP): string {
   let kept = pieces.slice();
   const compose = () => `${HEAD}${kept.join(' · ')}${kept.length < pieces.length ? ` · +${pieces.length - kept.length}` : ''}`;
   while (kept.length > 1 && compose().length > cap) kept.pop();
-  const text = compose();
-  return text.length > cap ? `${text.slice(0, cap - 1)}…` : text;
+  return clipText(compose(), cap);
 }
 
 /** What to tell now, given what was said before; `next` is what was said once this is told. Pure. */

@@ -1,6 +1,7 @@
 import { acceptedPr } from './accepted-pr.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { readHeartbeat, type WakeRecord, type WakeSummary } from './heartbeat.ts';
+import { clipText } from './text-clip.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 import { blocks, clock, parseGitCommits, textOf, type WakeMessage } from './wake-report-helpers.ts';
 
@@ -105,18 +106,17 @@ export function silentWake(summary: WakeSummary): boolean {
 export interface ReportContext { now: number; cap: number; minutes: number; wakes?: number[]; proposals?: string[] }
 
 const DAY = 24 * 60 * 60_000, SHOWN_REPLY = 100;
-const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 function wakeLine(wake: WakeRecord) {
-  const trigger = wake.trigger === 'pre-triage' ? `pre-triage: ${cut(wake.reason, 80)}`
-    : wake.trigger === 'check' ? `check: ${cut(wake.reason, 80)}`
-    : wake.trigger === 'signal' ? cut(wake.reason, 80)
+  const trigger = wake.trigger === 'pre-triage' ? `pre-triage: ${clipText(wake.reason, 80)}`
+    : wake.trigger === 'check' ? `check: ${clipText(wake.reason, 80)}`
+    : wake.trigger === 'signal' ? clipText(wake.reason, 80)
     : wake.trigger === 'build' ? 'build' : 'fixed schedule';
   if (wake.outcome === 'dropped') return [`  ${clock(wake.at)} ${trigger} → dropped`];
   const took = wake.endedAt === undefined ? '' : ` after ${Math.round((wake.endedAt - wake.at) / 60_000)} min, ${plural(wake.tools ?? 0, 'tool')}`;
   const outcome = wake.outcome === 'running' ? 'still running' : wake.outcome === 'unsettled' ? 'never settled' : wake.outcome === 'error' ? `ended on an error${took}` : `${wake.outcome}${took}`;
-  const reply = wake.reply ? `: ${cut(wake.reply, SHOWN_REPLY)}` : '';
+  const reply = wake.reply ? `: ${clipText(wake.reply, SHOWN_REPLY)}` : '';
   return [`  ${clock(wake.at)} ${trigger} → ${outcome}${reply}`, ...wake.commits?.length ? [`    commits: ${wake.commits.join('; ')}`] : []];
 }
 

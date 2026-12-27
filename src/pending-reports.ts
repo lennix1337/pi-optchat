@@ -1,13 +1,12 @@
+import { clipText } from './text-clip.ts';
+
 /** A report sent this recently and not yet logged may still be on its way through Pi's queue. */
 export const REPORT_IN_FLIGHT_MS = 2 * 60_000;
 export const DELIVERY_BLOCK = 'still being delivered';
 
 export interface PendingReport { text: string; sentAt?: number; awaitingProcessing?: boolean; workerRecovery?: boolean }
 
-const firstLine = (text: string, max = 80) => {
-  const line = text.split('\n', 1)[0].trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
-};
+const firstLine = (text: string, max = 80) => clipText(text.split('\n', 1)[0].trim(), max);
 
 /** The first lines of the reports, so a refusal says which ones it waits for. */
 export function describeReports(reports: readonly PendingReport[], limit = 5): string {

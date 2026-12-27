@@ -8,6 +8,7 @@ import type { ShellJob } from './shells.ts';
 import { areaNamed, areaOfRun, areaOfWork, areasOf } from './projects.ts';
 import { FROM_SLACK, kindOf } from './message-kind.ts';
 import { BUDGET_NOTE } from './slack-policy.ts';
+import { cleanText } from './text-clip.ts';
 import { textContent } from './transcript.ts';
 
 /**
@@ -25,10 +26,7 @@ type Open = { id: string; channel: string; revision: number; status: string; are
 type Watched<T> = { subscribe(listener: () => void): () => void; snapshot(): T[] };
 
 const NOTE_MAX = 600;
-export const clean = (s: string, max: number) => {
-  const t = s.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};
+export const clean = cleanText;
 const defaultRequest: Request = (owner, path, body) => assistantRequest(assistantConfig(owner), path, body, 10_000);
 
 /** Which door a run came through, and the card title. */
