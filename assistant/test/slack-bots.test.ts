@@ -2154,6 +2154,12 @@ test('fleet bots can execute Slack actions on owned channels and receive 403 on 
     if (url.endsWith('pins.list')) {
       return Response.json({ ok: true, items: [{ type: 'message', channel: 'CATLAS', message: { ts: '1793000000.000100', text: 'pinned', user: 'U0BOT' } }] });
     }
+    if (url.endsWith('users.info')) {
+      return Response.json({ ok: true, user: { id: 'U0OWNER', name: 'lucas', real_name: 'Lucas', profile: { display_name: 'lucas' } } });
+    }
+    if (url.endsWith('emoji.list')) {
+      return Response.json({ ok: true, emoji: { shipit: 'https://emoji.slack-edge.com/shipit.png' } });
+    }
     return Response.json({ ok: true });
   };
   const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fakeFetch });
@@ -2187,6 +2193,14 @@ test('fleet bots can execute Slack actions on owned channels and receive 403 on 
       assert.equal((await botPost(path, makeBody(forbidden))).status, 403, `${path} forbidden on ${forbidden}`);
     }
   }
+  const memberRes = await botPost('/v1/slack/member', { user: 'U0OWNER' });
+  assert.equal(memberRes.status, 200, '/v1/slack/member allowed for fleet bots');
+  assert.equal((await memberRes.json()).member.id, 'U0OWNER');
+
+  const emojisRes = await botPost('/v1/slack/emojis', {});
+  assert.equal(emojisRes.status, 200, '/v1/slack/emojis allowed for fleet bots');
+  assert.deepEqual(await emojisRes.json(), { emojis: { shipit: 'https://emoji.slack-edge.com/shipit.png' } });
+
   const outboxKinds = atlas.relay.outbox.list('sent').map(row => row.kind);
   assert.deepEqual(outboxKinds.sort(), ['delete', 'pin', 'react', 'unpin', 'update']);
 });

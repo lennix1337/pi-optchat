@@ -40,10 +40,10 @@ export const beforeQuotes = (text: string): string => text.split(/\n\n(?:Mensage
 export const words = (text: string): number => text.match(/\S+/g)?.length ?? 0;
 
 /** All actions supported by the unified `slack_action` tool. */
-export const SLACK_ACTION_NAMES = ['edit', 'delete', 'react', 'unreact', 'reactions', 'pin', 'unpin', 'list_pins'] as const;
+export const SLACK_ACTION_NAMES = ['edit', 'delete', 'react', 'unreact', 'reactions', 'pin', 'unpin', 'list_pins', 'member_info', 'emoji_list'] as const;
 export type SlackActionName = typeof SLACK_ACTION_NAMES[number];
 /** Action groups that can be toggled in `slack.actions` configuration (all enabled by default). */
-export const SLACK_ACTION_GROUPS = ['messages', 'reactions', 'pins'] as const;
+export const SLACK_ACTION_GROUPS = ['messages', 'reactions', 'pins', 'members', 'emojis'] as const;
 export type SlackActionGroup = typeof SLACK_ACTION_GROUPS[number];
 /** Optional per-group or per-action policy gates (all enabled by default when omitted). */
 export type SlackActionsPolicy = Partial<Record<SlackActionGroup | SlackActionName, boolean>>;
@@ -57,6 +57,8 @@ const ACTION_GROUP: Record<SlackActionName, SlackActionGroup> = {
   pin: 'pins',
   unpin: 'pins',
   list_pins: 'pins',
+  member_info: 'members',
+  emoji_list: 'emojis',
 };
 const VALID_ACTION_POLICY_KEYS = new Set<string>([...SLACK_ACTION_GROUPS, ...SLACK_ACTION_NAMES]);
 

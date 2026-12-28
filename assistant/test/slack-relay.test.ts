@@ -940,6 +940,141 @@ test('HTTP Slack action routes scrub secrets on update, record mutating calls in
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
+test('SlackPoster getMemberInfo and listEmojis normalize payloads, validate user IDs, and map missing_scope', async () => {
+  let missingEmojiScope = false;
+  const fetchMock = (async (url: string, init: RequestInit) => {
+    const method = url.split('/').pop() ?? url;
+    const params = new URLSearchParams(String(init.body ?? ''));
+    if (method === 'users.info') {
+      const userId = params.get('user');
+      if (userId === 'U0MISSING') return new Response(JSON.stringify({ ok: false, error: 'user_not_found' }));
+      return new Response(JSON.stringify({
+        ok: true,
+        user: {
+          id: userId,
+          name: 'alice',
+          real_name: 'Alice Smith',
+          tz: 'America/Sao_Paulo',
+          is_bot: false,
+          is_admin: true,
+          is_owner: false,
+          deleted: false,
+          profile: {
+            display_name_normalized: 'alice.s',
+            real_name_normalized: 'Alice Smith',
+            title: 'Staff Engineer',
+            status_text: 'Focusing',
+            status_emoji: ':coffee:',
+          },
+        },
+      }));
+    }
+    if (method === 'emoji.list') {
+      if (missingEmojiScope) return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+      return new Response(JSON.stringify({
+        ok: true,
+        emoji: {
+          shipit: 'https://emoji.slack-edge.com/shipit.png',
+          lgtm: 'alias:shipit',
+          ignored: 123,
+        },
+      }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+
+  const info = await poster.getMemberInfo('U0ALICE');
+  assert.deepEqual(info, {
+    member: {
+      id: 'U0ALICE',
+      name: 'alice',
+      realName: 'Alice Smith',
+      displayName: 'alice.s',
+      title: 'Staff Engineer',
+      statusText: 'Focusing',
+      statusEmoji: ':coffee:',
+      tz: 'America/Sao_Paulo',
+      isBot: false,
+      isAdmin: true,
+      isOwner: false,
+      deleted: false,
+    },
+  });
+  await assert.rejects(poster.getMemberInfo('not-a-user'), /invalid_user_id/);
+  await assert.rejects(poster.getMemberInfo('U0MISSING'), /slack_user_not_found/);
+
+  const emojis = await poster.listEmojis();
+  assert.deepEqual(emojis, {
+    emojis: {
+      shipit: 'https://emoji.slack-edge.com/shipit.png',
+      lgtm: 'alias:shipit',
+    },
+  });
+
+  missingEmojiScope = true;
+  await assert.rejects(poster.listEmojis(), /slack_missing_emoji_scope/);
+});
+
+test('HTTP /v1/slack/member and /v1/slack/emojis routes are read-only and map errors cleanly', async () => {
+  let missingEmojiScope = false;
+  const fetchMock = (async (url: string, init: RequestInit) => {
+    const method = url.split('/').pop() ?? url;
+    const params = new URLSearchParams(String(init.body ?? ''));
+    if (method === 'users.info') {
+      if (params.get('user') === 'U0MISSING') return new Response(JSON.stringify({ ok: false, error: 'user_not_found' }));
+      return new Response(JSON.stringify({
+        ok: true,
+        user: { id: 'U0OWNER', name: 'lucas', real_name: 'Lucas', is_owner: true, profile: { display_name: 'lucas' } },
+      }));
+    }
+    if (method === 'emoji.list') {
+      if (missingEmojiScope) return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+      return new Response(JSON.stringify({ ok: true, emoji: { parrot: 'https://emoji.slack-edge.com/parrot.gif' } }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+  const r = relayFixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const memberOk = await post('/v1/slack/member', { user: 'U0OWNER' });
+    assert.equal(memberOk.status, 200);
+    assert.deepEqual(await memberOk.json(), {
+      member: { id: 'U0OWNER', name: 'lucas', realName: 'Lucas', displayName: 'lucas', isBot: false, isAdmin: false, isOwner: true, deleted: false },
+    });
+
+    const memberBad = await post('/v1/slack/member', { user: 'bad-id' });
+    assert.equal(memberBad.status, 400);
+
+    const memberMissing = await post('/v1/slack/member', { user: 'U0MISSING' });
+    assert.equal(memberMissing.status, 404);
+    assert.equal((await memberMissing.json()).error, 'slack_user_not_found');
+
+    const emojisOk = await post('/v1/slack/emojis', {});
+    assert.equal(emojisOk.status, 200);
+    assert.deepEqual(await emojisOk.json(), { emojis: { parrot: 'https://emoji.slack-edge.com/parrot.gif' } });
+
+    missingEmojiScope = true;
+    const emojisFail = await post('/v1/slack/emojis', {});
+    assert.equal(emojisFail.status, 502);
+    const emojisFailBody = await emojisFail.json() as { error?: string; message?: string };
+    assert.equal(emojisFailBody.error, 'slack_missing_emoji_scope');
+    assert.match(emojisFailBody.message ?? '', /emoji:read/);
+
+    assert.equal(r.relay.outbox.list('sent').length, 0, 'read-only member and emoji lookups are not recorded in outbox');
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
 test('mention-gated active threads survive restart, refresh on unmentioned replies, enforce auth, and prune after 30 days', () => {
   const f = channelFixture();
   const day = 24 * 60 * 60 * 1000;
