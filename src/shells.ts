@@ -478,6 +478,7 @@ export function registerShellTools(pi: ExtensionAPI, jobs: ShellJobs, canStart: 
     async execute(_id, args) {
       const job = findMine(args.id);
       if (!job) throw unknownShell(args.id, listMine());
+      if (job.state !== 'running') return { content: [{ type: 'text', text: `Shell ${job.id} is already ${job.state}; nothing to stop.` }], details: {} };
       if (!jobs.stop(job.id)) throw new Error('Shell is not a running managed background job');
       return { content: [{ type: 'text', text: 'Stop requested; check shell_status for completion.' }], details: {} };
     },

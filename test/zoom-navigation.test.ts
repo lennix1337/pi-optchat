@@ -99,7 +99,7 @@ test('bad or conflicting findText parameters fail explicitly and report no read'
   await bad({ agent: 'run', findText: 'alpha' }, /not an agent transcript/);
   await bad({ id: 0, agent: 'run', findText: 'alpha' }, /either id or agent/);
 
-  for (const [id, n] of [[1, 2], [0, 3], [0, 8], [4, 1], [0, 0], [-1, 1]]) {
+  for (const [id, n] of [[4, 1], [0, 0], [-1, 1]]) {
     const expected = (() => { try { memory.zoom(id, n); } catch (error) { return (error as Error).message; } })();
     assert.ok(expected, `${id}+${n} is invalid for zoom`);
     await bad({ id, n, findText: 'alpha' }, new RegExp(expected.replace(/[+]/g, '\\+')));

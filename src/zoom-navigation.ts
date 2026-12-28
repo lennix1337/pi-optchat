@@ -50,7 +50,7 @@ interface Scan { hits: Hit[]; searched: number; examined: number; skipped: numbe
 
 
 function checkRange(memory: Memory, id: number, n: number) {
-  if (!Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(n) || n < 1 || !Number.isInteger(Math.log2(n)) || id % n || id + n > memory.root.length)
+  if (!Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(n) || n < 1 || id >= memory.root.length)
     throw noLine(id, n, memory.root.length);
 }
 
@@ -149,6 +149,7 @@ function render(memory: Memory, scan: Scan, args: FindArgs) {
  */
 export async function findInRange(memory: Memory, args: FindArgs): Promise<{ text: string; reads: MemoryRead[] }> {
   checkFind(memory, args);
+  args = { ...args, n: Math.min(args.n, memory.root.length - args.id) };
   const scan = await scanRange(memory, args);
   return { text: render(memory, scan, args), reads: scan.hits.map(hit => ({ id: hit.id, n: 1, offset: hit.from, limit: hit.to - hit.from })) };
 }

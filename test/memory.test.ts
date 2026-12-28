@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Memory, noLine, cap, CAP, start, end, bytes, mostDue, COLD_LONG_MS, COLD_MS, HOT_TEXTS, type Compression, type Part } from '../src/memory.ts';
+import { Memory, cap, CAP, start, end, bytes, mostDue, COLD_LONG_MS, COLD_MS, HOT_TEXTS, type Compression, type Part } from '../src/memory.ts';
 import { appendJson, FileStore, localDay } from '../src/store.ts';
 import { lockProfile } from '../src/profiles.ts';
 import { splitView, cachePayload, coldAfter, prefixRetention, ViewEntries } from '../src/cache.ts';
@@ -113,7 +113,10 @@ test('tree covers all history, fits incrementally, and exact originals survive r
     await memory.settle(AbortSignal.timeout(5000), 'tree');
     assert.deepEqual(memory.root.slice(0, 48).map(e => e.text), originals);
     assert.match(memory.zoom(17, 1), /valuable detail/);
-    assert.throws(() => memory.zoom(3, 4), /No line/);
+    assert.match(memory.zoom(3, 4), /^3\+1\|[^\n]*\n4\+1\|[^\n]*\n5\+1\|[^\n]*\n6\+1\|/);
+    assert.equal(memory.zoom(memory.root.length - 2, 64).split('\n').length, 2, 'a range past the end stops at the last message');
+    assert.match(memory.zoom(memory.root.length - 1, 2), new RegExp(`^${memory.root.length - 1}\\+1\\|\\w+: `), 'one message left after the cut opens whole');
+    assert.throws(() => memory.zoom(memory.root.length, 1), /No line/);
   } finally { await memory.close(); removeDir(dir); }
 });
 
@@ -1520,19 +1523,6 @@ test('old summaries stay on disk, not in RAM, and still read whole, revised ones
     assert.equal(memory.node({ l: 0, i: 5 })?.text, 'user: revisado', 'the latest revision is the one read back');
     assert.equal(memory.node({ l: 0, i: 7 })?.size, Buffer.byteLength(`user: ${text(7)}`));
   } finally { await memory.close(); removeDir(dir); }
-});
-
-test('a zoom range that is not aligned names the aligned lines that read the same messages', () => {
-
-  assert.match(noLine(122912, 64, 123461).message, /To read messages 122912-122975 zoom: 122912\+32, 122944\+32\./);
-  assert.match(noLine(125177, 6, 128426).message, /To read messages 125177-125182 zoom: 125177\+1, 125178\+2, 125180\+2, 125182\+1\./);
-  assert.match(noLine(8, 8, 11).message, /To read messages 8-10 zoom: 8\+2, 10\+1\./);
-
-  assert.doesNotMatch(noLine(3, 1, 3).message, /To read/);
-  assert.doesNotMatch(noLine(1.5, 2, 9).message, /To read/);
-  assert.doesNotMatch(noLine(-1, 2, 9).message, /To read/);
-
-  assert.ok(noLine(1, 1000, 5000).message.length < 400);
 });
 
 test('a turn waits for a slow summary of a recent message only for its grace, then shows it as not summarized yet', async () => {

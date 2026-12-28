@@ -3,7 +3,8 @@ import { commandWords, segments, unquote } from './effect-classifier.ts';
 
 const OWN_JOBS = /\$\(\s*jobs\s+-p[rs]?\s*\)/gu;
 const ownJob = (arg: string) => /^(?:%(?:\d+|[%+-])?|"?\$!"?)\)*$/u.test(arg);
-const refusal = 'Não executado: não foi possível comprovar que todos os processos foram iniciados por este Pi. Parar processo de outra pessoa é decisão do operador.';
+const refusal = 'Não executado: não foi possível comprovar que todos os processos foram iniciados por este Pi. Parar processo de outra pessoa é decisão do operador. '
+  + 'Aceitos: shell_stop com o ID de um shell em segundo plano; kill "$!" ou kill %1 para o que este mesmo comando iniciou; kill com o número de um processo filho deste Pi. pkill, killall e kill com outra variável ou $(...) são sempre recusados.';
 
 function parentOf(pid: number): number | undefined {
   try {

@@ -146,9 +146,13 @@ function dueAt(input: { due?: string; dueInMinutes?: number }, now: number): str
     return iso(now + input.dueInMinutes * 60_000);
   }
   if (input.due === undefined) return undefined;
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(input.due)?.[0] ?? '';
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  const realDay = Number.isFinite(midnight) && iso(midnight).startsWith(day);
+  const due = input.due === day ? `${day}T23:59:59.999` : input.due;
   // external: Date.parse accepts ambiguous non-ISO date strings.
-  const at = /^\d{4}-\d{2}-\d{2}T/.test(input.due) ? Date.parse(input.due) : NaN;
-  if (!Number.isFinite(at)) throw new Error('due must be an ISO timestamp (e.g. 2026-10-30T22:00:00-03:00)');
+  const at = realDay && /^\d{4}-\d{2}-\d{2}T/.test(due) ? Date.parse(due) : NaN;
+  if (!Number.isFinite(at)) throw new Error('due must be an ISO timestamp (e.g. 2026-10-30T22:00:00-03:00) or a date (2026-10-30: the end of that day, in this machine\'s time zone)');
   return iso(at);
 }
 
