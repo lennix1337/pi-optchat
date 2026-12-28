@@ -101,6 +101,7 @@
       display: none !important;
     }
     main {
+      position: relative;
       flex: 1 1 auto;
       display: flex;
       flex-direction: column;
@@ -112,6 +113,94 @@
       flex: 1 1 auto;
       min-width: 0;
       min-height: 15rem;
+    }
+    #screen-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      background: rgba(24, 24, 24, 0.92);
+    }
+    .overlay-card {
+      width: 100%;
+      max-width: 28rem;
+      padding: 1.75rem 1.75rem 2rem;
+      text-align: center;
+      background: #222222;
+      border: 1px solid #3f3f46;
+      border-radius: 8px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .overlay-icon {
+      width: 2.5rem;
+      height: 2.5rem;
+      margin: 0 auto 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 9999px;
+      background: #27272a;
+      border: 1px solid #3f3f46;
+      color: #a1a1aa;
+    }
+    .overlay-spinner {
+      animation: takeover-spin 1s linear infinite;
+    }
+    @keyframes takeover-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .overlay-spinner {
+        animation: none;
+      }
+    }
+    #overlay-heading {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #ffffff;
+      letter-spacing: -0.01em;
+    }
+    #overlay-message {
+      margin: 0;
+      font-size: 0.875rem;
+      color: #a1a1aa;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    #overlay-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1.5rem;
+      min-height: 2.25rem;
+      padding: 0.5rem 1.25rem;
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: #ffffff;
+      background: #2c5282;
+      border: 1px solid #63b3ed;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    #overlay-action:hover:not(:disabled) {
+      background: #346199;
+    }
+    #overlay-action:active:not(:disabled) {
+      background: #25456e;
+    }
+    #overlay-action:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    #overlay-action:focus-visible {
+      outline: 2px solid #7cc4ff;
+      outline-offset: 2px;
     }
     #screen:focus-within {
       outline: 2px solid #7cc4ff;
@@ -146,22 +235,49 @@
       .header-actions {
         margin-inline-start: 0;
       }
+      #screen-overlay {
+        padding: 1rem;
+      }
+      .overlay-card {
+        padding: 1.25rem;
+      }
     }
   </style>
 </head>
 <body>
   <header>
     <h1>Isolated computer</h1>
-    <p id="status" role="status" aria-live="polite">Isolated computer — human control</p>
+    <p id="status" role="status" aria-live="polite">Connecting to isolated computer...</p>
     <div id="live-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <p id="escape-hint">Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Escape</kbd> or <kbd>Shift</kbd>+<kbd>Escape</kbd> to leave the remote display.</p>
     <div class="header-actions">
       <button type="button" id="reconnect" hidden>Reconnect</button>
-      <button type="button" id="release-focus">Release keyboard focus</button>
+      <button type="button" id="release-focus" disabled>Release keyboard focus</button>
     </div>
   </header>
   <main>
     <div id="screen" role="region" aria-label="Isolated computer remote display" aria-describedby="escape-hint"></div>
+    <div id="screen-overlay">
+      <section class="overlay-card" aria-labelledby="overlay-heading">
+        <div class="overlay-icon">
+          <svg id="overlay-icon-connecting" class="overlay-spinner" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
+          </svg>
+          <svg id="overlay-icon-lock" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <svg id="overlay-icon-disconnected" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 8v4"></path>
+            <path d="M12 16h.01"></path>
+          </svg>
+        </div>
+        <h2 id="overlay-heading">Connecting to isolated computer...</h2>
+        <p id="overlay-message">Establishing a secure display session for this isolated computer.</p>
+        <button type="button" id="overlay-action" hidden>Check again</button>
+      </section>
+    </div>
   </main>
   <script src="/takeover-client.js"></script>
 </body>

@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { ComputerManager } from '../src/computer/manager.ts';
 import { beginGraphicalTakeover } from '../src/computer/graphical-takeover.ts';
+import type { Environment } from '../src/environment/local.ts';
 
 function takeoverAssetPath(name: string): string {
   const local = fileURLToPath(new URL(`../computer/${name}`, import.meta.url));
@@ -58,11 +61,11 @@ test('takeover.html provides viewport meta, landmarks, heading, accessible #scre
   const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
   assert.match(html, /Isolated computer/);
   assert.match(html, /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1">/);
-  assert.match(html, /<header>[\s\S]*<h1>Isolated computer<\/h1>[\s\S]*<p\s+id="status"\s+role="status"\s+aria-live="polite">/);
+  assert.match(html, /<header>[\s\S]*<h1>Isolated computer<\/h1>[\s\S]*<p\s+id="status"\s+role="status"\s+aria-live="polite">Connecting to isolated computer\.\.\.<\/p>/);
   assert.match(html, /<p\s+id="escape-hint">[\s\S]*Ctrl[\s\S]*Alt[\s\S]*Escape[\s\S]*Shift[\s\S]*Escape[\s\S]*<\/p>/);
   assert.match(html, /<button\s+type="button"\s+id="reconnect"\s+hidden>Reconnect<\/button>/);
-  assert.match(html, /<button\s+type="button"\s+id="release-focus">/);
-  assert.match(html, /<main>[\s\S]*<div\s+id="screen"\s+role="region"\s+aria-label="Isolated computer remote display"\s+aria-describedby="escape-hint"><\/div>[\s\S]*<\/main>/);
+  assert.match(html, /<button\s+type="button"\s+id="release-focus"\s+disabled>Release keyboard focus<\/button>/);
+  assert.match(html, /<main>[\s\S]*<div\s+id="screen"\s+role="region"\s+aria-label="Isolated computer remote display"\s+aria-describedby="escape-hint"><\/div>[\s\S]*<div\s+id="screen-overlay">[\s\S]*<h2\s+id="overlay-heading">Connecting to isolated computer\.\.\.<\/h2>[\s\S]*<p\s+id="overlay-message">[\s\S]*<button\s+type="button"\s+id="overlay-action"\s+hidden>Check again<\/button>[\s\S]*<\/main>/);
   assert.match(html, /min-height:\s*100vh/);
   assert.match(html, /min-height:\s*100dvh/);
   assert.match(html, /display:\s*flex/);
@@ -138,6 +141,11 @@ class RFB {
       res.end(servedClient);
       return;
     }
+    if (req.url === '/takeover-status') {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ activeController: false }));
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
@@ -188,7 +196,16 @@ class RFB {
 
     const evaluation = await cdp.send('Runtime.evaluate', {
       returnByValue: true,
-      expression: `(() => {
+      awaitPromise: true,
+      expression: `(async () => {
+        const waitFor = async (predicate, timeoutMs = 2000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          }
+          throw new Error('Timed out waiting for condition');
+        };
         const header = document.querySelector('header');
         const main = document.querySelector('main');
         const h1s = Array.from(document.querySelectorAll('h1'));
@@ -197,6 +214,9 @@ class RFB {
         const button = document.getElementById('release-focus');
         const reconnect = document.getElementById('reconnect');
         const screen = document.getElementById('screen');
+        const overlay = document.getElementById('screen-overlay');
+        const overlayHeading = document.getElementById('overlay-heading');
+        const overlayAction = document.getElementById('overlay-action');
         const visibleOutsideLandmarks = Array.from(document.body.children).filter(el => {
           if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return false;
           return !['HEADER', 'MAIN', 'NAV', 'FOOTER', 'ASIDE'].includes(el.tagName);
@@ -207,6 +227,25 @@ class RFB {
         const hintRect = hint.getBoundingClientRect();
         const buttonRect = button.getBoundingClientRect();
         const screenRect = screen.getBoundingClientRect();
+
+        button.click();
+        const initialConnecting = {
+          statusText: status.textContent,
+          buttonDisabled: button.disabled,
+          reconnectHidden: reconnect.hidden,
+          overlayHidden: overlay.hidden,
+          overlayHeadingText: overlayHeading.textContent,
+          overlayActionHidden: overlayAction.hidden,
+          scrollWidth: document.documentElement.scrollWidth,
+        };
+
+        window.__mockRfb.emit('connect');
+        const afterInitialConnect = {
+          statusText: status.textContent,
+          buttonDisabled: button.disabled,
+          reconnectHidden: reconnect.hidden,
+          overlayHidden: overlay.hidden,
+        };
 
         const readScreenFocus = () => {
           const style = getComputedStyle(screen);
@@ -264,21 +303,27 @@ class RFB {
         button.click();
         const firstRfb = window.__mockRfb;
         firstRfb.emit('disconnect', { detail: { clean: false } });
+        await waitFor(() => !reconnect.hidden && /unexpectedly/i.test(status.textContent ?? ''));
         const afterUnexpectedDisconnect = {
           statusText: status.textContent,
           buttonDisabled: button.disabled,
           reconnectHidden: reconnect.hidden,
           reconnectDisabled: reconnect.disabled,
+          overlayHidden: overlay.hidden,
+          overlayActionHidden: overlayAction.hidden,
+          overlayActionText: overlayAction.textContent,
           scrollWidth: document.documentElement.scrollWidth,
         };
 
         reconnect.click();
+        await waitFor(() => window.__mockRfbs.length === 2);
         const secondRfb = window.__mockRfb;
         const whileReconnecting = {
           rfbCount: window.__mockRfbs.length,
           reconnectUrl: secondRfb.url,
           buttonDisabled: button.disabled,
           reconnectDisabled: reconnect.disabled,
+          overlayHidden: overlay.hidden,
           oldListenersRemaining: (firstRfb.listeners.get('disconnect')?.length ?? 0) + (firstRfb.listeners.get('connect')?.length ?? 0),
           statusText: status.textContent,
         };
@@ -289,6 +334,7 @@ class RFB {
           statusText: status.textContent,
           buttonDisabled: button.disabled,
           reconnectHidden: reconnect.hidden,
+          overlayHidden: overlay.hidden,
           focusCalls: secondRfb.focusCalls,
           screenFocus: readScreenFocus(),
         };
@@ -300,10 +346,12 @@ class RFB {
         };
 
         secondRfb.emit('disconnect', { detail: { clean: true } });
+        await waitFor(() => !reconnect.hidden && /cleanly/i.test(status.textContent ?? ''));
         const afterCleanDisconnect = {
           statusText: status.textContent,
           buttonDisabled: button.disabled,
           reconnectHidden: reconnect.hidden,
+          overlayHidden: overlay.hidden,
         };
 
         return {
@@ -328,6 +376,8 @@ class RFB {
             button: { right: buttonRect.right, height: buttonRect.height },
             screen: { right: screenRect.right, height: screenRect.height },
           },
+          initialConnecting,
+          afterInitialConnect,
           focusedCanvasBefore,
           focusIndicatorWhenCanvasFocused,
           plainEscapeReachedCanvas,
@@ -375,17 +425,19 @@ class RFB {
       headerBottom: number;
       mainTop: number;
       rects: Record<string, { right: number; height: number }>;
+      initialConnecting: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; overlayHidden: boolean; overlayHeadingText: string; overlayActionHidden: boolean; scrollWidth: number };
+      afterInitialConnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; overlayHidden: boolean };
       focusedCanvasBefore: boolean;
       focusIndicatorWhenCanvasFocused: ScreenFocusState;
       plainEscapeReachedCanvas: boolean;
       afterCtrlAltEscape: { activeId: string | null; blurCalls: number; statusText: string; buttonText: string; leakedChord: boolean; screenFocus: ScreenFocusState };
       afterRestoreClick: { activeTag: string | null; focusCalls: number; statusText: string; buttonText: string; screenFocus: ScreenFocusState };
       afterShiftEscape: { activeId: string | null; blurCalls: number; leakedChord: boolean; screenFocus: ScreenFocusState };
-      afterUnexpectedDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; reconnectDisabled: boolean; scrollWidth: number };
-      whileReconnecting: { rfbCount: number; reconnectUrl: string; buttonDisabled: boolean; reconnectDisabled: boolean; oldListenersRemaining: number; statusText: string };
-      afterReconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; focusCalls: number; screenFocus: ScreenFocusState };
+      afterUnexpectedDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; reconnectDisabled: boolean; overlayHidden: boolean; overlayActionHidden: boolean; overlayActionText: string; scrollWidth: number };
+      whileReconnecting: { rfbCount: number; reconnectUrl: string; buttonDisabled: boolean; reconnectDisabled: boolean; overlayHidden: boolean; oldListenersRemaining: number; statusText: string };
+      afterReconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; overlayHidden: boolean; focusCalls: number; screenFocus: ScreenFocusState };
       escapeAfterReconnect: { activeId: string | null; blurCalls: number };
-      afterCleanDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean };
+      afterCleanDisconnect: { statusText: string; buttonDisabled: boolean; reconnectHidden: boolean; overlayHidden: boolean };
     };
 
     assert.equal(report.mainCount, 1);
@@ -423,6 +475,18 @@ class RFB {
       assert.equal(state.afterContent, 'none', `${label}: expected #screen::after overlay to be cleared`);
     };
 
+    assert.equal(report.initialConnecting.statusText, 'Connecting to isolated computer...');
+    assert.equal(report.initialConnecting.buttonDisabled, true);
+    assert.equal(report.initialConnecting.reconnectHidden, true);
+    assert.equal(report.initialConnecting.overlayHidden, false);
+    assert.equal(report.initialConnecting.overlayHeadingText, 'Connecting to isolated computer...');
+    assert.equal(report.initialConnecting.overlayActionHidden, true);
+    assert.ok(report.initialConnecting.scrollWidth <= report.innerWidth, 'No horizontal overflow at 320px during initial connecting state');
+    assert.equal(report.afterInitialConnect.statusText, 'Isolated computer — human control');
+    assert.equal(report.afterInitialConnect.buttonDisabled, false);
+    assert.equal(report.afterInitialConnect.reconnectHidden, true);
+    assert.equal(report.afterInitialConnect.overlayHidden, true);
+
     assert.equal(report.focusedCanvasBefore, true);
     assertScreenFocusActive(report.focusIndicatorWhenCanvasFocused, 'initial canvas focus');
     assert.equal(report.plainEscapeReachedCanvas, true);
@@ -445,16 +509,21 @@ class RFB {
     assert.equal(report.afterUnexpectedDisconnect.buttonDisabled, true);
     assert.equal(report.afterUnexpectedDisconnect.reconnectHidden, false);
     assert.equal(report.afterUnexpectedDisconnect.reconnectDisabled, false);
+    assert.equal(report.afterUnexpectedDisconnect.overlayHidden, false);
+    assert.equal(report.afterUnexpectedDisconnect.overlayActionHidden, false);
+    assert.equal(report.afterUnexpectedDisconnect.overlayActionText, 'Reconnect');
     assert.ok(report.afterUnexpectedDisconnect.scrollWidth <= report.innerWidth, 'No horizontal overflow at 320px when Reconnect is shown');
     assert.equal(report.whileReconnecting.rfbCount, 2);
     assert.match(report.whileReconnecting.reconnectUrl, /\/websockify$/);
     assert.equal(report.whileReconnecting.buttonDisabled, true);
     assert.equal(report.whileReconnecting.reconnectDisabled, true);
+    assert.equal(report.whileReconnecting.overlayHidden, false);
     assert.equal(report.whileReconnecting.oldListenersRemaining, 0);
     assert.match(report.whileReconnecting.statusText, /Reconnecting/i);
     assert.match(report.afterReconnect.statusText, /Isolated computer/);
     assert.equal(report.afterReconnect.buttonDisabled, false);
     assert.equal(report.afterReconnect.reconnectHidden, true);
+    assert.equal(report.afterReconnect.overlayHidden, true);
     assert.equal(report.afterReconnect.focusCalls, 1);
     assertScreenFocusActive(report.afterReconnect.screenFocus, 'after reconnect');
     assert.equal(report.escapeAfterReconnect.activeId, 'release-focus');
@@ -462,6 +531,7 @@ class RFB {
     assert.match(report.afterCleanDisconnect.statusText, /cleanly/i);
     assert.equal(report.afterCleanDisconnect.buttonDisabled, true);
     assert.equal(report.afterCleanDisconnect.reconnectHidden, false);
+    assert.equal(report.afterCleanDisconnect.overlayHidden, false);
   } finally {
     cdp?.close();
     const exited = chrome.exitCode !== null
@@ -474,6 +544,347 @@ class RFB {
     await exited;
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('takeover viewer shows contention overlay when another tab holds control and recovers on Check again', async t => {
+  const chromeBinary = findChromeBinary();
+  if (!chromeBinary) {
+    t.skip('No headless Chromium binary available');
+    return;
+  }
+  const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
+  const clientSource = readFileSync(takeoverAssetPath('takeover-client.js'), 'utf8');
+  const mockRfbPrefix = `window.__mockRfbs = [];
+class RFB {
+  constructor(target, url) {
+    this.target = target;
+    this.url = url;
+    this.scaleViewport = false;
+    this.resizeSession = true;
+    this.listeners = new Map();
+    this.canvas = document.createElement('canvas');
+    this.canvas.tabIndex = -1;
+    target.appendChild(this.canvas);
+    window.__mockRfb = this;
+    window.__mockRfbs.push(this);
+  }
+  focus() { this.canvas.focus(); }
+  blur() { this.canvas.blur(); }
+  addEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    this.listeners.set(type, list.filter(item => item !== fn));
+  }
+  emit(type, event) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+  }
+}
+`;
+  const servedClient = clientSource.replace(/^import RFB from '@novnc\/novnc\/lib\/rfb\.js';\r?\n/, mockRfbPrefix);
+  let statusQueue: boolean[] = [true, false, true, false];
+  let statusCalls = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/' || req.url === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+    if (req.url === '/takeover-client.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(servedClient);
+      return;
+    }
+    if (req.url === '/takeover-status') {
+      statusCalls += 1;
+      const activeController = statusQueue.length > 1 ? statusQueue.shift()! : statusQueue[0]!;
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ activeController }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}/`;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'takeover-contention-chrome-'));
+  const chrome = spawn(chromeBinary, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let cdp: Awaited<ReturnType<typeof createCdpClient>> | undefined;
+  try {
+    const debugPort = await new Promise<number>((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools port: ${stderr}`)), 15_000);
+      chrome.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match) {
+          clearTimeout(timer);
+          resolve(Number(match[1]));
+        }
+      });
+      chrome.once('exit', code => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early with code ${code}: ${stderr}`));
+      });
+    });
+    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+    const pageTarget = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    assert.ok(pageTarget?.webSocketDebuggerUrl);
+    cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true });
+    await cdp.send('Page.navigate', { url: baseUrl });
+
+    const evaluation = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `(async () => {
+        const waitFor = async (predicate, timeoutMs = 2000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          }
+          throw new Error('Timed out waiting for contention condition');
+        };
+        await waitFor(() => document.getElementById('status')?.textContent === 'Controlled in another browser tab');
+        await waitFor(() => /Controlled in another browser tab/i.test(document.getElementById('live-alert')?.textContent ?? ''));
+
+        const status = document.getElementById('status');
+        const liveAlert = document.getElementById('live-alert');
+        const releaseButton = document.getElementById('release-focus');
+        const reconnectButton = document.getElementById('reconnect');
+        const overlay = document.getElementById('screen-overlay');
+        const overlayHeading = document.getElementById('overlay-heading');
+        const overlayMessage = document.getElementById('overlay-message');
+        const overlayAction = document.getElementById('overlay-action');
+        const lockIcon = document.getElementById('overlay-icon-lock');
+        const connectingIcon = document.getElementById('overlay-icon-connecting');
+
+        const initialContention = {
+          rfbCount: window.__mockRfbs.length,
+          statusText: status.textContent,
+          liveAlertText: liveAlert.textContent,
+          releaseDisabled: releaseButton.disabled,
+          reconnectHidden: reconnectButton.hidden,
+          overlayHidden: overlay.hidden,
+          lockIconHidden: lockIcon.hasAttribute('hidden'),
+          connectingIconHidden: connectingIcon.hasAttribute('hidden'),
+          overlayHeadingText: overlayHeading.textContent,
+          overlayMessageText: overlayMessage.textContent,
+          overlayActionHidden: overlayAction.hidden,
+          overlayActionText: overlayAction.textContent,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        };
+
+        overlayAction.click();
+        await waitFor(() => window.__mockRfbs.length === 1);
+        window.__mockRfb.emit('disconnect', { detail: { clean: false } });
+        await waitFor(() => status.textContent === 'Controlled in another browser tab' && !overlayAction.hidden);
+
+        const afterRaceContention = {
+          statusText: status.textContent,
+          releaseDisabled: releaseButton.disabled,
+          reconnectHidden: reconnectButton.hidden,
+          overlayHidden: overlay.hidden,
+          overlayHeadingText: overlayHeading.textContent,
+          overlayActionText: overlayAction.textContent,
+        };
+
+        overlayAction.click();
+        await waitFor(() => window.__mockRfbs.length === 2);
+        window.__mockRfb.emit('connect');
+
+        const afterRecovery = {
+          statusText: status.textContent,
+          releaseDisabled: releaseButton.disabled,
+          reconnectHidden: reconnectButton.hidden,
+          overlayHidden: overlay.hidden,
+        };
+
+        return { initialContention, afterRaceContention, afterRecovery };
+      })()`,
+    }) as { result: { value: Record<string, Record<string, unknown>> }; exceptionDetails?: { text?: string } };
+
+    assert.equal(evaluation.exceptionDetails, undefined, JSON.stringify(evaluation.exceptionDetails));
+    const { initialContention, afterRaceContention, afterRecovery } = evaluation.result.value;
+    assert.equal(statusCalls, 4);
+    assert.equal(initialContention.rfbCount, 0);
+    assert.equal(initialContention.statusText, 'Controlled in another browser tab');
+    assert.match(String(initialContention.liveAlertText), /another browser tab/i);
+    assert.equal(initialContention.releaseDisabled, true);
+    assert.equal(initialContention.reconnectHidden, true);
+    assert.equal(initialContention.overlayHidden, false);
+    assert.equal(initialContention.lockIconHidden, false);
+    assert.equal(initialContention.connectingIconHidden, true);
+    assert.equal(initialContention.overlayHeadingText, 'Controlled in another browser tab');
+    assert.match(String(initialContention.overlayMessageText), /Close the other tab/i);
+    assert.equal(initialContention.overlayActionHidden, false);
+    assert.equal(initialContention.overlayActionText, 'Check again');
+    assert.ok(Number(initialContention.scrollWidth) <= Number(initialContention.innerWidth));
+
+    assert.equal(afterRaceContention.statusText, 'Controlled in another browser tab');
+    assert.equal(afterRaceContention.releaseDisabled, true);
+    assert.equal(afterRaceContention.reconnectHidden, true);
+    assert.equal(afterRaceContention.overlayHidden, false);
+    assert.equal(afterRaceContention.overlayHeadingText, 'Controlled in another browser tab');
+    assert.equal(afterRaceContention.overlayActionText, 'Check again');
+
+    assert.equal(afterRecovery.statusText, 'Isolated computer — human control');
+    assert.equal(afterRecovery.releaseDisabled, false);
+    assert.equal(afterRecovery.reconnectHidden, true);
+    assert.equal(afterRecovery.overlayHidden, true);
+  } finally {
+    cdp?.close();
+    const exited = chrome.exitCode !== null
+      ? Promise.resolve()
+      : new Promise<void>(resolve => {
+          chrome.once('close', () => resolve());
+          setTimeout(resolve, 2000);
+        });
+    chrome.kill('SIGKILL');
+    await exited;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('beginGraphicalTakeover exposes /takeover-status and returns HTTP 409 Conflict on a second authorized upgrade', async () => {
+  const authority = {};
+  const fakeManager = {
+    async beginGraphical() {
+      return { generation: 1, target: 'mock-container' };
+    },
+    async endGraphical() {
+      return undefined;
+    },
+  } as unknown as ComputerManager;
+  const fakeEnvironment: Environment = {
+    async run() {
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    open() {
+      const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let closed = false;
+      const closeChild = () => {
+        if (closed) return;
+        closed = true;
+        stdin.end();
+        stdout.end();
+        stderr.end();
+        child.emit('close', 0, null);
+      };
+      let handshakeSent = false;
+      stdin.on('data', (chunk: Buffer) => {
+        if (!handshakeSent && chunk.toString('latin1').includes('GET /websockify')) {
+          handshakeSent = true;
+          stdout.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+        }
+      });
+      stdin.once('end', closeChild);
+      child.stdin = stdin;
+      child.stdout = stdout;
+      child.stderr = stderr;
+      child.kill = (() => {
+        closeChild();
+        return true;
+      }) as ChildProcessWithoutNullStreams['kill'];
+      return child;
+    },
+  };
+  const revocation = new AbortController();
+  const session = await beginGraphicalTakeover({
+    computers: fakeManager,
+    id: 'mock-id',
+    authority,
+    revocation: revocation.signal,
+    authorizeOwner: req => req.headers['x-fixture-owner'] === 'yes',
+    environment: fakeEnvironment,
+  });
+  const baseUrl = `http://127.0.0.1:${session.port}`;
+  try {
+    const unauthorizedStatus = await fetch(`${baseUrl}/takeover-status`);
+    assert.equal(unauthorizedStatus.status, 403);
+
+    const wrongHostStatus = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(`${baseUrl}/takeover-status`, { headers: { 'x-fixture-owner': 'yes', host: 'localhost' } }, res => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(wrongHostStatus, 403);
+
+    const idleStatus = await fetch(`${baseUrl}/takeover-status`, { headers: { 'x-fixture-owner': 'yes' } });
+    assert.equal(idleStatus.status, 200);
+    assert.equal(idleStatus.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await idleStatus.json(), { activeController: false });
+
+    const firstSocket = connect(session.port, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => { firstSocket.once('connect', resolve); firstSocket.once('error', reject); });
+    const firstHandshake = new Promise<string>((resolve, reject) => {
+      firstSocket.once('data', data => resolve(data.toString()));
+      firstSocket.once('error', reject);
+    });
+    firstSocket.write(`GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:${session.port}\r\nOrigin: http://127.0.0.1:${session.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Fixture-Owner: yes\r\n\r\n`);
+    assert.match(await firstHandshake, /^HTTP\/1\.1 101/);
+
+    const busyStatus = await fetch(`${baseUrl}/takeover-status`, { headers: { 'x-fixture-owner': 'yes' } });
+    assert.equal(busyStatus.status, 200);
+    assert.equal(busyStatus.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await busyStatus.json(), { activeController: true });
+
+    const secondSocket = connect(session.port, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => { secondSocket.once('connect', resolve); secondSocket.once('error', reject); });
+    const conflictResponse = await new Promise<string>((resolve, reject) => {
+      let data = '';
+      secondSocket.on('data', chunk => { data += chunk.toString(); });
+      secondSocket.once('end', () => resolve(data));
+      secondSocket.once('close', () => resolve(data));
+      secondSocket.once('error', reject);
+      secondSocket.write(`GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:${session.port}\r\nOrigin: http://127.0.0.1:${session.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Fixture-Owner: yes\r\n\r\n`);
+    });
+    assert.match(conflictResponse, /^HTTP\/1\.1 409 Conflict\r\n/);
+    assert.match(conflictResponse, /Cache-Control: no-store/i);
+
+    const unauthorizedUpgrade = connect(session.port, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => { unauthorizedUpgrade.once('connect', resolve); unauthorizedUpgrade.once('error', reject); });
+    const rejectedUpgrade = await new Promise<string>(resolve => {
+      unauthorizedUpgrade.once('data', chunk => { resolve(chunk.toString()); unauthorizedUpgrade.destroy(); });
+      unauthorizedUpgrade.once('close', () => resolve(''));
+      unauthorizedUpgrade.write(`GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:${session.port}\r\nOrigin: http://127.0.0.1:${session.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    });
+    assert.equal(rejectedUpgrade, '');
+
+    const firstClosed = new Promise<void>(resolve => firstSocket.once('close', () => resolve()));
+    firstSocket.destroy();
+    await firstClosed;
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const releasedStatus = await fetch(`${baseUrl}/takeover-status`, { headers: { 'x-fixture-owner': 'yes' } });
+    assert.equal(releasedStatus.status, 200);
+    assert.deepEqual(await releasedStatus.json(), { activeController: false });
+  } finally {
+    await session.handBack(authority);
   }
 });
 

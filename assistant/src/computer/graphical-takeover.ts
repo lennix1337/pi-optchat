@@ -58,7 +58,15 @@ export async function beginGraphicalTakeover(options: GraphicalTakeoverOptions):
 
   server.removeAllListeners('request');
   server.on('request', (request, response) => {
-    if (closing || request.headers.host !== `127.0.0.1:${port}` || (request.headers.origin !== undefined && request.headers.origin !== `http://127.0.0.1:${port}`) || !authorizeOwner(request) || request.method !== 'GET' || !['/', '/index.html', '/takeover-client.js'].includes(request.url ?? '')) {
+    if (closing || request.headers.host !== `127.0.0.1:${port}` || (request.headers.origin !== undefined && request.headers.origin !== `http://127.0.0.1:${port}`) || !authorizeOwner(request) || request.method !== 'GET') {
+      response.writeHead(403); response.end(); return;
+    }
+    if (request.url === '/takeover-status') {
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      response.end(JSON.stringify({ activeController: Boolean(controller) }));
+      return;
+    }
+    if (!['/', '/index.html', '/takeover-client.js'].includes(request.url ?? '')) {
       response.writeHead(403); response.end(); return;
     }
     const child = environment.open({ action: 'docker_stream', container: target, program: 'socat-viewer' });
@@ -81,7 +89,12 @@ export async function beginGraphicalTakeover(options: GraphicalTakeoverOptions):
   });
   server.on('upgrade', (request, socket, head) => {
     const origin = `http://127.0.0.1:${port}`;
-    if (closing || request.headers.host !== `127.0.0.1:${port}` || !authorizeOwner(request) || request.url !== '/websockify' || request.headers.origin !== origin || controller) { socket.destroy(); return; }
+    if (closing || request.headers.host !== `127.0.0.1:${port}` || !authorizeOwner(request) || request.url !== '/websockify' || request.headers.origin !== origin) { socket.destroy(); return; }
+    if (controller) {
+      const body = 'Another browser tab currently holds control';
+      socket.end(`HTTP/1.1 409 Conflict\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      return;
+    }
     controller = socket;
     socket.once('close', () => { if (controller === socket) controller = undefined; });
     const child = environment.open({ action: 'docker_stream', container: target, program: 'socat-viewer' });
