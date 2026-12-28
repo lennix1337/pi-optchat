@@ -568,7 +568,8 @@ export default function optchat(host: ExtensionAPI) {
     catch (error) { ctx.ui.notify(`Could not read the nightly dream summary: ${errorText(error)}`, 'warning'); return undefined; }
   };
   /** A wake runs on the profile's wakeModel (a routine idle turn needs no main-model price); the main model comes back when it settles. */
-  const wakeHost = (ctx: ExtensionContext): WakeHost<Model<Api>> => ({
+  const wakeHost = (ctx: ExtensionContext, profile = active?.name): WakeHost<Model<Api>> => ({
+    switching: (model, switching) => pi.events.emit('optchat:wake-model', { profile, provider: model.provider, model: model.id, active: switching }),
     current: () => ctx.model, find: (provider, model) => ctx.modelRegistry.find(provider, model), setModel: model => pi.setModel(model),
     thinking: () => pi.getThinkingLevel(), setThinking: level => pi.setThinkingLevel(level), notify: (text, level) => ctx.ui.notify(text, level) });
   let wakeReloadTimer: ReturnType<typeof setTimeout> | undefined;

@@ -15,6 +15,7 @@ export interface WakeHost<M> {
   current(): (M & { provider: string; id: string }) | undefined;
   find(provider: string, model: string): M | undefined;
   setModel(model: M): Promise<boolean>;
+  switching?(model: M, active: boolean): void;
   thinking(): ThinkingLevel;
   setThinking(level: ThinkingLevel): void;
   notify(text: string, level: 'warning' | 'error'): void;
@@ -27,6 +28,17 @@ const saved = (dir: string): Restore | undefined => {
   return typeof value.provider === 'string' && typeof value.model === 'string' && typeof value.thinking === 'string' ? value as Restore : undefined;
 };
 
+async function switchModel<M>(host: WakeHost<M>, model: M, thinking: ThinkingLevel) {
+  host.switching?.(model, true);
+  try {
+    if (!await host.setModel(model)) return false;
+    host.setThinking(thinking);
+    return true;
+  } finally {
+    host.switching?.(model, false);
+  }
+}
+
 /** Switches to `choice` for a wake, recording the main model first; a wake while already switched keeps the first record. */
 export async function wakeOn<M>(dir: string, choice: ModelChoice | undefined, host: WakeHost<M>) {
   const current = host.current();
@@ -35,7 +47,7 @@ export async function wakeOn<M>(dir: string, choice: ModelChoice | undefined, ho
   const first = !saved(dir);
   if (first) atomicWrite(join(dir, WAKE_RESTORE_FILE), JSON.stringify({ provider: current.provider, model: current.id, thinking: host.thinking(),
     wake: { provider: choice.provider, model: choice.model } } satisfies Restore));
-  if (model && await host.setModel(model)) { host.setThinking(choice.thinking); return; }
+  if (model && await switchModel(host, model, choice.thinking)) return;
   if (first) rmSync(join(dir, WAKE_RESTORE_FILE), { force: true });
   host.notify(`Wake model ${choice.provider}/${choice.model} is unavailable; this wake runs on ${current.provider}/${current.id}.`, 'warning');
 }
@@ -57,11 +69,10 @@ export async function wakeOff<M>(dir: string, host: WakeHost<M>) {
   const back = afterWake(dir, host.current());
   if (!back) return drop();
   const model = host.find(back.provider, back.model);
-  if (!model || !await host.setModel(model)) {
+  if (!model || !await switchModel(host, model, back.thinking)) {
     host.notify(`Could not switch back to ${back.provider}/${back.model} after the wake; choose it with /model.`, 'error');
     return;
   }
-  host.setThinking(back.thinking);
   drop();
 }
 
