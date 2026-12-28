@@ -1,7 +1,7 @@
 import type { HomeBody } from '../src/channels/home-view.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SlackChannel } from '../src/channels/slack.ts';
 import { FORWARD_CHANNEL, SlackPoster, SlackRelay } from '../src/channels/slack-relay.ts';
@@ -461,4 +461,68 @@ test('loopback API: /v1/slack/fetch enforces operator visibility and blocks invi
     assert.deepEqual(repliesChannels, ['C0PUBLIC01', 'D0OWNER', 'G0PRIV']);
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
+
+test('poster.download streams chunked responses, aborts over 50 MiB without Content-Length, handles null body, and cleans up partial files', async () => {
+  const r = fixture();
+  const filesDir = join(r.f.dir, 'slack-files');
+  try {
+    let chunksSent = 0;
+    let cancelled = false;
+    const oneMiB = new Uint8Array(1024 * 1024);
+    const oversizedFetch: typeof fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunksSent >= 60) {
+            controller.close();
+            return;
+          }
+          chunksSent++;
+          controller.enqueue(oneMiB);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    };
+    const oversizedPoster = new SlackPoster({ botToken: 'xoxb-test', operator: 'U0OWNER', fetch: oversizedFetch });
+    await assert.rejects(oversizedPoster.download(FILE.url_private_download, 'huge.bin', r.f.dir), /file_too_large/);
+    assert.equal(cancelled, true, 'oversized stream is cancelled when limit is exceeded');
+    assert.ok(chunksSent <= 52, `download stops streaming once over 50 MiB (sent ${chunksSent} MiB)`);
+    assert.deepEqual(readdirSync(filesDir), [], 'partial file is removed after file_too_large');
+
+    const nullBodyPoster = new SlackPoster({
+      botToken: 'xoxb-test',
+      operator: 'U0OWNER',
+      fetch: async () => new Response(null, { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
+    });
+    const empty = await nullBodyPoster.download(FILE.url_private_download, 'empty.txt', r.f.dir);
+    assert.equal(empty.bytes, 0);
+    assert.ok(existsSync(empty.path));
+    assert.equal(readFileSync(empty.path).length, 0);
+
+    const beforeErrorFiles = readdirSync(filesDir);
+    const dropPoster = new SlackPoster({
+      botToken: 'xoxb-test',
+      operator: 'U0OWNER',
+      fetch: async () => {
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+              return;
+            }
+            controller.error(new Error('connection_reset'));
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+      },
+    });
+    await assert.rejects(dropPoster.download(FILE.url_private_download, 'dropped.bin', r.f.dir), /connection_reset/);
+    assert.deepEqual(readdirSync(filesDir), beforeErrorFiles, 'partial temp file is removed after mid-transfer stream error');
+  } finally { r.close(); }
+});
+
 
