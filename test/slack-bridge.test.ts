@@ -15,7 +15,7 @@ import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readDay } from '../src/home-day.ts';
 import { clipWords } from '../src/home-items.ts';
-import { REPORT_TYPE } from '../src/transcript.ts';
+import { REPORT_TYPE, SLACK_EVENT_TYPE } from '../src/transcript.ts';
 import type { RunInfo } from '../src/runs.ts';
 import { AREAS, hookedPi, writeAreas } from './support.ts';
 import { DEFAULT_HEARTBEAT, wakeText } from '../src/heartbeat.ts';
@@ -32,11 +32,15 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
   const sent: { text: string; options: unknown }[] = [];
+  const customMessages: { message: { customType: string; content: string; display: boolean }; options: { triggerTurn?: boolean; deliverAs?: string } }[] = [];
   const requests: { path: string; body?: unknown }[] = [], homes: HomeBody[] = [];
   let now = 1_000_000;
   let fail: Error | undefined;
   const timers: { run: () => void; ms: number }[] = [];
-  const bridge = new SlackBridge({ sendUserMessage: ((text: string, options: unknown) => { sent.push({ text, options }); }) as never }, () => owner, {
+  const bridge = new SlackBridge({
+    sendUserMessage: ((text: string, options: unknown) => { sent.push({ text, options }); }) as never,
+    sendMessage: ((message: { customType: string; content: string; display: boolean }, options: { triggerTurn?: boolean; deliverAs?: string }) => { customMessages.push({ message, options }); }) as never,
+  }, () => owner, {
     now: () => now,
     request: async (_owner, path, body) => {
       if (path === '/v1/slack/home') { homes.push(body as HomeBody); return { ok: true }; }
@@ -53,7 +57,7 @@ function fixture(inbox: { seq: number; ts: string; thread: string | null; text: 
     schedule: (run, ms) => { timers.push({ run, ms }); },
     ...extra,
   });
-  return { dir, owner, bridge, timers, sent, requests, homes, inbox, advance: (ms: number) => { now += ms; }, fail: (error?: Error) => { fail = error; }, close: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, owner, bridge, timers, sent, customMessages, requests, homes, inbox, advance: (ms: number) => { now += ms; }, fail: (error?: Error) => { fail = error; }, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const replies = (...texts: string[]) => texts.map(text => ({ role: 'assistant', content: [{ type: 'text', text }] }) as unknown as AgentMessage);
@@ -2939,7 +2943,7 @@ test('slack_download is deferred read-only, saves attachments without base64, su
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('SlackBridge.poll delivers edits as actionable Slack updates, passive lifecycle events as machine notices, honors slack.events policy, and skips reactions/approvals/commands', async t => {
+test('SlackBridge.poll delivers edits interactively, records opt-in passive lifecycle events silently via sendMessage(triggerTurn: false), honors slack.events policy, and skips reactions/approvals/commands', async t => {
   let decided = false;
   let undoCalled = false;
   let eventsPolicy: Record<string, boolean> | undefined;
@@ -2976,7 +2980,7 @@ test('SlackBridge.poll delivers edits as actionable Slack updates, passive lifec
     token: 'tok-1', summary: 'deploy', label: 'deploy', expires: Date.now() + 60_000,
     decide: () => { decided = true; return true; },
   });
-  eventsPolicy = { pins: false };
+  eventsPolicy = { deletes: true, reactions: true, membership: true, pins: false };
 
   const delivered = await f.bridge.poll();
   assert.equal(delivered, 4, 'pin_added is skipped by policy while the other 4 events deliver');
@@ -2985,29 +2989,68 @@ test('SlackBridge.poll delivers edits as actionable Slack updates, passive lifec
   assert.equal(undoCalled, false, 'lifecycle events never trigger memoryUndo');
   assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/react'), [], 'lifecycle events never post :eyes: reactions');
 
-  assert.equal(f.sent.length, 4);
+  assert.equal(f.sent.length, 1, 'only message_changed uses sendUserMessage');
+  assert.deepEqual(f.sent[0]!.options, { deliverAs: 'steer' });
   assert.equal(kindOf(f.sent[0]!.text), 'slack');
   assert.match(f.sent[0]!.text, /Mensagem editada · ts 1793000000\.000100 · thread 1793000000\.000050/);
   assert.match(f.sent[0]!.text, /Antes: status/);
   assert.match(f.sent[0]!.text, /Agora: aprovar/);
 
-  for (const notice of f.sent.slice(1)) {
-    assert.equal(kindOf(notice.text), 'machine', 'passive lifecycle events are classified as machine notices');
-    assert.match(notice.text, /^\[OptChat Slack event\] /);
+  assert.equal(f.customMessages.length, 3, 'passive lifecycle events are delivered via sendMessage');
+  for (const entry of f.customMessages) {
+    assert.equal(entry.message.customType, SLACK_EVENT_TYPE);
+    assert.equal(entry.message.display, true);
+    assert.deepEqual(entry.options, { triggerTurn: false });
+    assert.equal(kindOf(entry.message.content), 'machine', 'passive lifecycle events are classified as machine notices');
+    assert.match(entry.message.content, /^\[OptChat Slack event\] /);
   }
-  assert.match(f.sent[1]!.text, /message_deleted in #dentai/);
-  assert.match(f.sent[1]!.text, /Previous text: mensagem errada/);
-  assert.match(f.sent[2]!.text, /reaction_added in #dentai: <@U0OWNER> added :thumbsup: on message ts=1793000000\.000100/);
-  assert.match(f.sent[3]!.text, /channel_rename in #dentai: channel was renamed to #dentai-v2/);
+  assert.match(f.customMessages[0]!.message.content, /message_deleted in #dentai/);
+  assert.match(f.customMessages[0]!.message.content, /Previous text: mensagem errada/);
+  assert.match(f.customMessages[1]!.message.content, /reaction_added in #dentai: <@U0OWNER> added :thumbsup: on message ts=1793000000\.000100/);
+  assert.match(f.customMessages[2]!.message.content, /channel_rename in #dentai: channel was renamed to #dentai-v2/);
 
-  const passiveBridge = fixture([inbox[2]!], { everyAnswer: () => true });
-  t.after(() => passiveBridge.close());
-  assert.equal(await passiveBridge.bridge.poll(), 1);
-  const passiveMsg: AgentMessage = { role: 'user', content: passiveBridge.sent[0]!.text, timestamp: Date.now() };
-  passiveBridge.bridge.sawUserMessage(passiveBridge.sent[0]!.text, passiveMsg);
-  const passiveReply = { ...replies('Noted.')[0]!, stopReason: 'stop' } as AgentMessage;
-  await passiveBridge.bridge.runEnded([passiveMsg, passiveReply]);
-  assert.deepEqual(passiveBridge.requests.filter(r => r.path === '/v1/slack/send'), [], 'passive lifecycle notice never forces a Slack reply');
+  const defaultPolicyBridge = fixture(inbox);
+  t.after(() => defaultPolicyBridge.close());
+  assert.equal(await defaultPolicyBridge.bridge.poll(), 1, 'with slack.events omitted, only message_changed is delivered');
+  assert.equal(readSlackCursor(defaultPolicyBridge.dir), 5, 'skipped passive events still advance the Slack cursor');
+  assert.equal(defaultPolicyBridge.sent.length, 1);
+  assert.equal(defaultPolicyBridge.customMessages.length, 0);
+
+  const activeInbox: Parameters<typeof fixture>[0] = [];
+  const activeRunBridge = fixture(activeInbox, {
+    eventsPolicy: () => ({ reactions: true }),
+    idle: () => false,
+  });
+  t.after(() => activeRunBridge.close());
+  await activeRunBridge.bridge.poll();
+  await settle();
+  activeRunBridge.bridge.runStarted();
+  const homesBefore = activeRunBridge.homes.length;
+  activeInbox.push(inbox[2]!);
+  assert.equal(await activeRunBridge.bridge.poll(), 1);
+  assert.equal(activeRunBridge.sent.length, 0, 'passive event during an active run never calls sendUserMessage/steer');
+  assert.equal(activeRunBridge.customMessages.length, 1);
+  assert.deepEqual(activeRunBridge.customMessages[0]!.options, { triggerTurn: false });
+  assert.equal(readSlackCursor(activeRunBridge.dir), 3);
+  await settle();
+  assert.equal(activeRunBridge.homes.length, homesBefore, 'passive event during an active run does not trigger App Home refresh');
+
+  const passiveDir = mkdtempSync(join(tmpdir(), 'slack-passive-home-'));
+  t.after(() => rmSync(passiveDir, { recursive: true, force: true }));
+  writeAreas(passiveDir);
+  const homes: HomeBody[] = [];
+  const hooked = hookedPi();
+  registerSlackBridge(hooked.pi, () => ({ dir: passiveDir, name: 'p', bot: false }), undefined, {
+    request: async (_owner, path, body) => {
+      if (path === '/v1/slack/home') { homes.push(body as HomeBody); return { ok: true }; }
+      return { messages: [] };
+    },
+  });
+  hooked.fire('message_end', {
+    message: { role: 'custom', customType: SLACK_EVENT_TYPE, content: f.customMessages[1]!.message.content, display: true, timestamp: Date.now() },
+  });
+  await settle();
+  assert.equal(homes.length, 0, 'passive Slack event custom message leaves App Home idle');
 
   saveConfig(f.dir, { ...defaults, slack: { events: { pins: false, reaction_removed: false } } });
   assert.deepEqual(loadConfig(f.dir).slack?.events, { pins: false, reaction_removed: false });

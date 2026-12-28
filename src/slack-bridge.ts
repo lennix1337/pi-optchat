@@ -30,7 +30,7 @@ import { QUOTA_FILE } from './quota-health.ts';
 import { quotaResumeArmed, quotaStopText } from './quota-hold.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
-import { REPORT_TYPE, textContent } from './transcript.ts';
+import { REPORT_TYPE, SLACK_EVENT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
 import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, isSlackEventAllowed, isSlackLifecycleEventKind, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type SlackEventsPolicy, type WordBudgets } from './slack-policy.ts';
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
@@ -436,6 +436,8 @@ export class SlackBridge {
     restarting?: () => boolean;
     /** Notifies listeners when an inbound operator message is recorded, so timers can adjust without polling. */
     onInbound?: (channel: string | null, at: number) => void;
+    /** Records an enabled passive Slack lifecycle notice into session memory without starting a turn. */
+    onPassiveEvent?: (text: string, at: number) => void;
     /** A voice note he sent, as text (src/transcribe.ts). */
     transcribe: (path: string) => Promise<string>;
     /** Remote OAuth login coordinator for headless re-authentication via Slack DM. */
@@ -455,7 +457,7 @@ export class SlackBridge {
   private waiting: () => readonly WaitingItem[] = () => [];
   private readonly loginNotices = new Map<string, { at: number; notifiedAt: number }>();
 
-  constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'>, private readonly owner: () => SlackOwner | undefined,
+  constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'> & Partial<Pick<ExtensionAPI, 'sendMessage'>>, private readonly owner: () => SlackOwner | undefined,
     options: Partial<SlackBridge['options']> = {}) {
     this.options = { intervalMs: 3000, waitMs: LONG_POLL_MS, heldMs: HELD_MS, now: Date.now, request: defaultRequest, warn: () => {}, sent: () => {}, schedule: (run, ms) => { setTimeout(run, ms).unref?.(); }, wordBudgets: {}, items: () => NO_WORK, accepting: () => true, model: () => undefined, failover: failoverReader(QUOTA_FILE),
       models: () => [], select: async () => false, abort: () => false, idle: () => false, pending: () => [], transcribe: transcribeAudio, ...options };
@@ -675,7 +677,8 @@ export class SlackBridge {
             continue;
           }
           const notice = formatLifecycleNotice(event, channel, id);
-          this.pi.sendUserMessage(notice, { deliverAs: 'steer' });
+          this.options.onPassiveEvent?.(notice, this.options.now());
+          this.pi.sendMessage?.({ customType: SLACK_EVENT_TYPE, content: notice, display: true }, { triggerTurn: false });
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           delivered++;
           continue;
@@ -2169,7 +2172,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
@@ -2213,6 +2216,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   pi.on('message_end', ({ message }) => {
     const text = promptText(message);
     if (text !== undefined) bridge.sawUserMessage(text, message);
+    else if (message.role === 'custom' && message.customType === SLACK_EVENT_TYPE) return;
     else if (message.role === 'custom' && message.customType === REPORT_TYPE) bridge.sawReportNotice(textContent(message.content, false));
     else if (message.role === 'custom' && message.customType === RELOAD_RESUME) bridge.reloadResumed();
     else if (message.role === 'custom' && kindOf('', message.customType) === 'machine') void bridge.deliverReady('machine');
