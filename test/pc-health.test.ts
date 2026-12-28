@@ -67,10 +67,44 @@ test('registered: every monitor runs each round, one failing does not stop the o
 });
 
 test('the GitHub route probe fails only when the route is down, not when the PC is unreachable', async () => {
-  const verdict = (code: string, line: string) => () => ({ code, exit: 1, line }) as ReturnType<typeof import('../scripts/pc-github-probe.mjs').probeGithub>;
+  type ProbeVerdict = Awaited<ReturnType<typeof import('../scripts/pc-github-probe.mjs').probeGithub>>;
+  const verdict = (code: ProbeVerdict['code'], line: string) => async (): Promise<ProbeVerdict> => ({ code, exit: 1, line });
   assert.equal((await githubRouteProbe('pc', verdict('ok', 'GitHub 3/3 reachable')).check()).ok, true);
   assert.deepEqual(await githubRouteProbe('pc', verdict('github-unreachable', 'GitHub 0/3 reachable')).check(), { ok: false, ms: 0, detail: 'GitHub 0/3 reachable', problem: 'GitHub 0/3 reachable' });
   assert.equal((await githubRouteProbe('pc', verdict('ssh-failed', 'ssh to the PC failed')).check()).ok, true);
   assert.equal(pcProbes({ drive: '/', reportDir: undefined, githubHost: 'pc' }).some(p => p.name === 'PC: rota até o GitHub'), true);
   assert.equal(pcProbes({ drive: '/', reportDir: undefined }).some(p => p.name === 'PC: rota até o GitHub'), process.env.OPTCHAT_PC_SSH_HOST !== undefined);
+});
+
+test('a pending GitHub route probe does not block timers or sibling probes in the same round', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pc-async-'));
+  try {
+    const order: string[] = [];
+    let ticks = 0;
+    const delayedGithub = githubRouteProbe('pc', async () => {
+      await new Promise(resolve => setTimeout(resolve, 120));
+      order.push('github');
+      return { code: 'ok', exit: 0, line: 'GitHub 3/3 reachable' };
+    });
+    const sibling = {
+      name: 'PC: sibling',
+      async check() {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        order.push('sibling');
+        return { ok: true, ms: 15, detail: 'fast' };
+      },
+    };
+    const timer = setInterval(() => { ticks++; }, 20);
+    try {
+      const health = new ProdHealth({ probes: [delayedGithub, sibling], file: PC_FILE, now: () => T0 });
+      await health.round(dir);
+    } finally {
+      clearInterval(timer);
+    }
+    assert.deepEqual(order, ['sibling', 'github']);
+    assert.ok(ticks >= 2, `expected interval ticks while githubRouteProbe was pending, got ${ticks}`);
+    assert.equal(readHealth(dir, PC_FILE)['PC: rota até o GitHub']?.detail, 'GitHub 3/3 reachable');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

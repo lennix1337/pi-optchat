@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const GITHUB = ['140.82.112.3', '140.82.113.3', '185.199.108.153'];
@@ -30,13 +30,31 @@ function remoteScript() {
   return `${probe('github', GITHUB)}; ${probe('control', CONTROL)}`;
 }
 
-export function probeGithub(host = 'pc', run = spawnSync) {
-  const r = run('ssh', ['-o', 'ConnectTimeout=10', host, `pwsh -NoProfile -EncodedCommand ${Buffer.from(remoteScript(), 'utf16le').toString('base64')}`], { encoding: 'utf8', timeout: 120_000 });
-  return r.error || r.status ? { code: 'ssh-failed', exit: 2, line: `ssh to the PC failed: ${r.error?.message ?? (r.stderr || '').trim().slice(0, 200)}` } : judge(parseProbe(r.stdout));
+function runExecFile(cmd, args, opts) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, opts, (error, stdout, stderr) => {
+      resolve({
+        status: error ? (!error.killed && typeof error.code === 'number' ? error.code : null) : 0,
+        stdout: String(stdout ?? ''),
+        stderr: String(stderr ?? ''),
+        ...(error ? { error } : {}),
+      });
+    });
+  });
+}
+
+export async function probeGithub(host = 'pc', run = runExecFile) {
+  const r = await run('ssh', ['-o', 'ConnectTimeout=10', host, `pwsh -NoProfile -EncodedCommand ${Buffer.from(remoteScript(), 'utf16le').toString('base64')}`], { encoding: 'utf8', timeout: 120_000, windowsHide: true });
+  if (r.error || r.status) {
+    const stderr = (r.stderr || '').trim().slice(0, 200);
+    const detail = r.status && stderr ? stderr : r.error?.message ?? stderr;
+    return { code: 'ssh-failed', exit: 2, line: `ssh to the PC failed: ${detail}` };
+  }
+  return judge(parseProbe(r.stdout));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const v = probeGithub(process.argv[2]);
+  const v = await probeGithub(process.argv[2]);
   console.log(`${v.code}: ${v.line}`);
   process.exit(v.exit);
 }
