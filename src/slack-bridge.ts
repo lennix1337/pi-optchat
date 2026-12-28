@@ -321,7 +321,7 @@ export class SlackBridge {
   private machineOnly: boolean | undefined;
   private continuationOnly: boolean | undefined;
   private lastAnswerAt = 0;
-  private lastPublished = '';
+  private lastFailure = '';
   /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat, and goes back to its Slack origin when it had one. */
   private owed: Origin | 'terminal' | undefined;
   /** The current run re-bound a pending Slack owed origin via a provider resume. */
@@ -1722,6 +1722,7 @@ export class SlackBridge {
     const held = last || hushed ? '' : heldText(messages, [delivered, handed]), whole = (text: string) => [held, text].filter(Boolean).join('\n\n');
     this.refreshHome();
     if (answering) {
+      this.lastFailure = '';
       const said = abortCause ? '' : last || ready, broke = this.failureText(messages, held);
       if (broke === RESTARTING) order.orders = [];
       const how = await this.give(order, said, posted);
@@ -1749,7 +1750,7 @@ export class SlackBridge {
         return failed || broke ? 'failed' : how ?? 'done';
       }
       if (!notice && (held || spoken || !(machineOnly && how))) notice = broke || (machineOnly || how ? '' : EMPTY_RUN);
-      if (notice) { this.owed = orderOf(answering); await this.answer(answering, whole(notice), true, posted); return 'failed'; }
+      if (notice) { this.owed = orderOf(answering); this.lastFailure = notice; await this.answer(answering, whole(notice), true, posted); return 'failed'; }
       return how ?? 'done';
     }
     if (!waking) {
@@ -1764,10 +1765,11 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
-      if (machineOnly && text === this.lastPublished) text = '';
+      if (machineOnly && text === this.lastFailure) text = '';
+      else this.lastFailure = text;
       if (text && !machineOnly) this.owed = text !== last ? 'terminal' : undefined;
-      if (text) try { await this.publish(whole(text), null, null); this.lastPublished = text; this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
-      catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
+      if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
+      catch (error) { this.lastFailure = ''; this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
     }
     const text = last;
