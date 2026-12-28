@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { HomeBody } from '../assistant/src/channels/home-view.ts';
+import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS } from '../assistant/src/channels/slack-ids.ts';
 import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
 import { kindOf } from '../src/message-kind.ts';
 import { HttpError } from '../src/assistant-client.ts';
@@ -3256,5 +3257,59 @@ test('multi-page thread hydration uses 1 tail loopback request with identical pr
     assert.equal(readRes.hasMore, true, 'readHistory keeps forward pagination and hasMore unchanged');
     assert.equal(readRes.messages.length, page1.length);
     assert.deepEqual(tailRun.threadRequests[1], { channel: 'C0PROJ', thread: rootTs, limit: 50 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('bridge tool schemas and runtime paths share canonical slack-ids validators and 9-digit timestamp parity', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-ids-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  const undoCalls: unknown[] = [];
+  const ts9 = '1793000000.123456789';
+  const ts10 = '1793000000.1234567890';
+  let inbox: any[] = [
+    { seq: 1, ts: ts9, thread: null, channel: 'D0OWNER', text: '', undoTs: ts9 },
+    { seq: 2, ts: ts9, thread: null, channel: 'D0OWNER', text: '', undoTs: ts10 },
+  ];
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  const bridge = registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    memoryUndo: req => { undoCalls.push(req); return 'undone'; },
+    request: async (_o, path, body) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      requests.push({ path, body });
+      return { ok: true };
+    },
+  });
+  try {
+    const actionTool = registered.get('slack_action');
+    const readTool = registered.get('slack_read');
+    const downloadTool = registered.get('slack_download');
+
+    assert.equal(actionTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);
+    assert.equal(actionTool.parameters.properties.ts.pattern, SLACK_TS.source);
+    assert.equal(readTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);
+    assert.equal(readTool.parameters.properties.thread_ts.pattern, SLACK_TS.source);
+    assert.equal(downloadTool.parameters.properties.file_id.pattern, SLACK_FILE_ID.source);
+    assert.equal(downloadTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);
+
+    const tsPattern = new RegExp(actionTool.parameters.properties.ts.pattern);
+    assert.equal(tsPattern.test(ts9), true);
+    assert.equal(tsPattern.test(ts10), false);
+
+    const edited = await actionTool.execute('1', { action: 'edit', channel: 'C0DENTAI', ts: ts9, text: 'Nine digits' });
+    assert.equal(edited.details.ts, ts9);
+    assert.equal(requests.at(-1)?.body.ts, ts9);
+    await assert.rejects(
+      actionTool.execute('2', { action: 'edit', channel: 'C0DENTAI', ts: ts10, text: 'Ten digits' }),
+      /requires a valid message ts/,
+    );
+
+    await bridge.poll();
+    assert.equal(undoCalls.length, 1);
+    assert.deepEqual(undoCalls[0], { action: 'undo', arg: '', slack: `slack:D0OWNER:${ts9}`, seq: 1 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

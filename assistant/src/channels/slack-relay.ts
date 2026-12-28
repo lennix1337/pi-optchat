@@ -13,7 +13,7 @@ import { renderCard } from './home-card.ts';
 import { homeBlocks, plainText, type HomeBody } from './home-view.ts';
 import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
-import { isSlackChannelId, isSlackDmId, isSlackTs, isSlackUserId } from './slack-ids.ts';
+import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs, isSlackUserId } from './slack-ids.ts';
 
 
 
@@ -69,7 +69,6 @@ export function freeChannelKey(channels: Readonly<Record<string, string>>, base:
 
 export const HANDOFF_CHANNEL = 'optchat-handoff';
 const FILE_HOST = /^https:\/\/files\.slack\.com\//;
-const FILE_ID = /^F[A-Z0-9]{2,20}$/;
 
 function fileChannels(file: Record<string, unknown>): Set<string> {
   const channels = new Set<string>();
@@ -925,7 +924,7 @@ export class SlackPoster {
 
   private async uploadBytes(bytes: Buffer, name: string, target?: string, threadTs?: string): Promise<string> {
     const slot = await this.call(`${API}files.getUploadURLExternal`, { filename: name, length: bytes.length }, true) as { upload_url?: unknown; file_id?: unknown };
-    if (typeof slot.upload_url !== 'string' || typeof slot.file_id !== 'string' || !/^F[A-Z0-9]+$/.test(slot.file_id) || !FILE_HOST.test(slot.upload_url)) throw new OutboxRefused('slack_upload_slot');
+    if (typeof slot.upload_url !== 'string' || !isSlackFileId(slot.file_id) || !FILE_HOST.test(slot.upload_url)) throw new OutboxRefused('slack_upload_slot');
     const put = await this.options.fetch(slot.upload_url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000), body: new Uint8Array(bytes) });
     if (!put.ok) throw new Error('slack_upload_failed');
     await this.call(`${API}files.completeUploadExternal`, { files: [{ id: slot.file_id, title: name }], ...(target ? { channel_id: target } : {}), ...(threadTs ? { thread_ts: threadTs } : {}) });
@@ -1472,7 +1471,7 @@ export class SlackPoster {
 
   /** Resolves a Slack file ID via `files.info`, verifies operator visibility and optional bot channel ownership, and saves it under `<dir>/slack-files`. */
   async downloadById(fileId: string, dir: string, options: { channel?: string; onlyChannels?: ReadonlySet<string> } = {}): Promise<SlackDownloadedFile> {
-    if (!FILE_ID.test(fileId)) throw new Error('invalid_file_id');
+    if (!isSlackFileId(fileId)) throw new Error('invalid_file_id');
     if (options.channel !== undefined) {
       if (!isSlackChannelId(options.channel)) throw new Error('unknown_channel');
       if (options.onlyChannels && !options.onlyChannels.has(options.channel)) throw new Error('channel_not_visible');

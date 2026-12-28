@@ -43,6 +43,7 @@ import { screenTap } from './pending-screen.ts';
 import { LiveFile, nextStep, type LiveScreen, type LiveStep } from './live-screen.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
+import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, SLACK_USER_ID, isSlackChannelId, isSlackTs, isSlackUserId } from '../assistant/src/channels/slack-ids.ts';
 import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
 import {
   RemoteLoginManager,
@@ -79,7 +80,6 @@ type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string }
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
-const REAL_CHANNEL = /^[CDG][A-Z0-9]{2,20}$/;
 const FOR_JARVIS = /^\W*jarvis\b/i;
 const jobOfThread = (dir: string, thread: string) => Object.entries(readTopics(dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0].slice(JOB_TOPIC.length);
 
@@ -662,7 +662,7 @@ export class SlackBridge {
             continue;
           }
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-          const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
+          const id = isSlackChannelId(m.channel) ? m.channel : undefined;
           if (event.kind === 'message_changed') {
             const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: false };
             this.follow(origin);
@@ -724,8 +724,7 @@ export class SlackBridge {
         if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
           if (this.running || delivered) return delivered;
-          const reaction = typeof m.undoTs === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.undoTs)
-            && typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel);
+          const reaction = isSlackTs(m.undoTs) && isSlackChannelId(m.channel);
           const request: UndoCommand | undefined = reaction ? { action: 'undo', arg: '', slack: slackMemoryKey(m.channel!, m.undoTs!), seq: m.seq }
             : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
@@ -760,7 +759,7 @@ export class SlackBridge {
         }
         if (command || isSlash) {
           const ephemeral: EphemeralTarget | undefined = isSlash ? {
-            ...(typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? { channel: m.channel } : {}),
+            ...(isSlackChannelId(m.channel) ? { channel: m.channel } : {}),
             ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
             ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
           } : undefined;
@@ -784,7 +783,7 @@ export class SlackBridge {
           this.measure(dir => recordInbound(dir, null, m.text, this.options.now()));
           continue;
         }
-        const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
+        const id = isSlackChannelId(m.channel) ? m.channel : undefined;
         if (id && typeof m.thread === 'string' && typeof m.operatorText?.text === 'string' && m.operatorText.ts === m.ts) {
           try { recordRefusal(owner.dir, id, m.thread, m.operatorText, this.options.now()); }
           catch (error) { this.options.warn(`Wake refusal not recorded: ${error instanceof Error ? error.message : String(error)}`); }
@@ -817,7 +816,7 @@ export class SlackBridge {
 
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
     const thread = typeof m.thread === 'string' ? m.thread : null;
-    const startsTask = !this.midTurn && !channel && !thread && id?.startsWith('D') && /^\d{1,12}\.\d{1,8}$/.test(m.ts);
+    const startsTask = !this.midTurn && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
     return { thread, channel, about: orderText(m.text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}) };
   }
 
@@ -1454,7 +1453,7 @@ export class SlackBridge {
    * The card goes where he wrote; an order from a button or a screen (`tap`) has no such place, and its card goes to the DM.
    */
   private follow(order: Origin): void {
-    if (order.chase || this.owner()?.bot || !order.id && !order.tap || !/^\d{1,12}\.\d{1,8}$/.test(order.ts ?? '')) return;
+    if (order.chase || this.owner()?.bot || !order.id && !order.tap || !isSlackTs(order.ts)) return;
     if (this.card) {
       const about = order.about || 'um anexo';
       if (sameOrder(this.card.order, order)) this.card.order = order;
@@ -2099,11 +2098,11 @@ export class SlackBridge {
     const isPinAction = action === 'pin' || action === 'unpin' || action === 'list_pins';
     const isEmojiAction = action === 'emoji_list';
     const requireChannel = (): string => {
-      if (!params.channel || !/^[CDG][A-Z0-9]{2,20}$/.test(params.channel)) throw new Error(`Slack action "${action}" requires a valid Slack channel ID.`);
+      if (!isSlackChannelId(params.channel)) throw new Error(`Slack action "${action}" requires a valid Slack channel ID.`);
       return params.channel;
     };
     const requireTs = (): string => {
-      if (!params.ts || !/^\d{1,12}\.\d{1,8}$/.test(params.ts)) throw new Error(`Slack action "${action}" requires a valid message ts.`);
+      if (!isSlackTs(params.ts)) throw new Error(`Slack action "${action}" requires a valid message ts.`);
       return params.ts;
     };
     const requireEmoji = (): string => {
@@ -2112,7 +2111,7 @@ export class SlackBridge {
       return normalized;
     };
     const requireUser = (): string => {
-      if (!params.user || !/^[UW][A-Z0-9]{2,20}$/.test(params.user)) throw new Error(`Slack action "${action}" requires a valid Slack user ID (e.g. U01234567).`);
+      if (!isSlackUserId(params.user)) throw new Error(`Slack action "${action}" requires a valid Slack user ID (e.g. U01234567).`);
       return params.user;
     };
     try {
@@ -2298,11 +2297,11 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
         Type.Literal('pin'), Type.Literal('unpin'), Type.Literal('list_pins'),
         Type.Literal('member_info'), Type.Literal('emoji_list'),
       ], { description: 'Slack action to perform.' }),
-      channel: Type.Optional(Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567). Required for all actions except member_info and emoji_list.' })),
-      ts: Type.Optional(Type.String({ pattern: '^\\d{1,12}\\.\\d{1,8}$', description: 'Target Slack message timestamp (required for edit, delete, react, unreact, reactions, pin, and unpin).' })),
+      channel: Type.Optional(Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567). Required for all actions except member_info and emoji_list.' })),
+      ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Target Slack message timestamp (required for edit, delete, react, unreact, reactions, pin, and unpin).' })),
       text: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: 'Replacement message text (required for edit).' })),
       emoji: Type.Optional(Type.String({ pattern: '^:?[a-zA-Z0-9_+-]{1,40}:?$', description: 'Emoji name (required for react and unreact).' })),
-      user: Type.Optional(Type.String({ pattern: '^[UW][A-Z0-9]{2,20}$', description: 'Slack user ID (e.g. U01234567). Required for member_info.' })),
+      user: Type.Optional(Type.String({ pattern: SLACK_USER_ID.source, description: 'Slack user ID (e.g. U01234567). Required for member_info.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {
       const result = await bridge.slackAction(params);
@@ -2361,8 +2360,8 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     name: 'slack_read', label: 'Read Slack channel or thread history', exposure: 'deferred', defaultActive: false,
     description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (Slack channel ID such as C0123..., G0123..., or D0123...; use slack_channels to discover IDs). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
     parameters: Type.Object({
-      channel: Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
-      thread_ts: Type.Optional(Type.String({ pattern: '^\\d{1,12}\\.\\d{1,8}$', description: 'Thread root timestamp to read replies in a thread; omit for channel history.' })),
+      channel: Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
+      thread_ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Thread root timestamp to read replies in a thread; omit for channel history.' })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_HISTORY_MAX, description: 'Maximum messages to return (1-200; default 50 for channel, 20 for thread).' })),
       before: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages before this Slack ts or ISO-8601 timestamp.' })),
       after: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages after this Slack ts or ISO-8601 timestamp.' })),
@@ -2409,8 +2408,8 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     name: 'slack_download', label: 'Download a Slack file attachment', exposure: 'deferred', defaultActive: false,
     description: 'Download a Slack attachment by its file ID (read-only) to the local Slack files directory. Pass file_id (e.g. F01234567 from slack_read, hydrated thread replies, or quoted messages) and optionally channel (Slack channel ID where the file was shared). Returns the local file path, byte size, filename, and MIME type without inline base64 payloads; inspect downloaded images with the read tool. Audio files are transcribed locally unless transcribe is set to false.',
     parameters: Type.Object({
-      file_id: Type.String({ pattern: '^F[A-Z0-9]{2,20}$', description: 'Slack file ID (e.g. F01234567).' }),
-      channel: Type.Optional(Type.String({ pattern: '^[CDG][A-Z0-9]{2,20}$', description: 'Optional Slack channel ID where the file was shared (e.g. C01234567, G01234567, D01234567).' })),
+      file_id: Type.String({ pattern: SLACK_FILE_ID.source, description: 'Slack file ID (e.g. F01234567).' }),
+      channel: Type.Optional(Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Optional Slack channel ID where the file was shared (e.g. C01234567, G01234567, D01234567).' })),
       transcribe: Type.Optional(Type.Boolean({ description: 'For audio attachments, run local transcription when true or omitted; set false to skip.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {

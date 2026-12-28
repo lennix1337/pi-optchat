@@ -17,7 +17,7 @@ function slackHome(refuses: (types: string[]) => boolean = () => false, options:
   const fetcher: typeof fetch = async (url, init) => {
     const name = String(url).split('/').pop()!;
     calls.push(name);
-    if (name === 'files.getUploadURLExternal') return new Response(JSON.stringify({ ok: true, upload_url: 'https://files.slack.com/upload/test', file_id: `F${++uploads}` }));
+    if (name === 'files.getUploadURLExternal') return new Response(JSON.stringify({ ok: true, upload_url: 'https://files.slack.com/upload/test', file_id: `F0${++uploads}` }));
     if (name === 'files.delete') deleted.push(JSON.parse(String(init?.body)).file);
     if (name !== 'views.publish') return new Response(JSON.stringify({ ok: true }));
     const blocks = JSON.parse(String(init?.body)).view.blocks;
@@ -49,9 +49,9 @@ test('the picture is uploaded only when a number changes, and the old one is del
   await poster.publishHome({ ...HOME, card: CARD });
   await poster.publishHome({ ...HOME, card: CARD, status: 'outra hora' });
   assert.equal(calls.filter(c => c === 'files.getUploadURLExternal').length, 1);
-  assert.deepEqual(views.map(v => v[0]).map(b => [b.type, b.slack_file.id, b.alt_text]), Array(2).fill(['image', 'F1', cardText(CARD)]));
+  assert.deepEqual(views.map(v => v[0]).map(b => [b.type, b.slack_file.id, b.alt_text]), Array(2).fill(['image', 'F01', cardText(CARD)]));
   await poster.publishHome({ ...HOME, card: { ...CARD, title: 'Hoje, 23/12' } });
-  assert.deepEqual(deleted, ['F1']);
+  assert.deepEqual(deleted, ['F01']);
   assert.ok(calls.lastIndexOf('views.publish') < calls.indexOf('files.delete'));
 });
 

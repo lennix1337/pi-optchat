@@ -1,15 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SLACK_CHANNEL_ID,
   SLACK_DM_ID,
+  SLACK_FILE_ID,
   SLACK_TS,
   isSlackChannelId,
   isSlackDmId,
+  isSlackFileId,
   isSlackTs,
 } from '../src/channels/slack-ids.ts';
 import { homeShape } from '../src/channels/home-view.ts';
@@ -50,6 +52,23 @@ test('isSlackDmId accepts valid D channel IDs and rejects non-DM channels and in
   ];
   for (const value of invalid) {
     assert.equal(isSlackDmId(value), false, String(value));
+  }
+});
+
+test('isSlackFileId accepts valid F file IDs and rejects too-short, too-long, malformed, or non-string values', () => {
+  const valid = ['F01', 'F0123456789', 'F0SCRN', `F${'A'.repeat(20)}`];
+  for (const id of valid) {
+    assert.equal(isSlackFileId(id), true, id);
+    assert.equal(SLACK_FILE_ID.test(id), true, id);
+  }
+  const invalid: unknown[] = [
+    '', 'F', 'F1', `F${'A'.repeat(21)}`,
+    'C012345', 'D012345', 'G012345', 'U012345',
+    'f012345', 'F012-45', ' F012345', 'F012345 ', 'F012345\n',
+    null, undefined, 12345, {}, ['F012345'],
+  ];
+  for (const value of invalid) {
+    assert.equal(isSlackFileId(value), false, String(value));
   }
 });
 
@@ -153,6 +172,37 @@ test('assistant boundaries consistently accept 9-digit fractional timestamps and
     });
     assert.equal((await sendPost({ text: 'hello', threadTs: ts9 })).status, 200);
     assert.equal((await sendPost({ text: 'hello', threadTs: ts10 })).status, 400);
+
+    const downloadPost = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/v1/slack/download`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await downloadPost({ fileId: 'F1' })).status, 400);
+    assert.equal((await downloadPost({ fileId: `F${'A'.repeat(21)}` })).status, 400);
+    await assert.rejects(() => poster.downloadById('F1', httpDir), /invalid_file_id/);
+    await assert.rejects(() => poster.downloadById(`F${'A'.repeat(21)}`, httpDir), /invalid_file_id/);
+
+    const sampleFile = join(httpDir, 'sample.txt');
+    writeFileSync(sampleFile, 'hello');
+    let slotFileId = 'F01';
+    const uploadPoster = new SlackPoster({
+      botToken: 'xoxb-test-token',
+      operator: 'U0OWNER',
+      fetch: async url => {
+        const target = String(url);
+        if (target.endsWith('conversations.open')) return new Response(JSON.stringify({ ok: true, channel: { id: 'D0OWNER' } }));
+        if (target.endsWith('files.getUploadURLExternal')) return new Response(JSON.stringify({ ok: true, upload_url: 'https://files.slack.com/upload/v1/test', file_id: slotFileId }));
+        return new Response(JSON.stringify({ ok: true }));
+      },
+    });
+    assert.deepEqual(await uploadPoster.upload(sampleFile), { file: 'F01' });
+    slotFileId = `F${'A'.repeat(20)}`;
+    assert.deepEqual(await uploadPoster.upload(sampleFile), { file: slotFileId });
+    slotFileId = 'F1';
+    await assert.rejects(() => uploadPoster.upload(sampleFile), /slack_upload_slot/);
+    slotFileId = `F${'A'.repeat(21)}`;
+    await assert.rejects(() => uploadPoster.upload(sampleFile), /slack_upload_slot/);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     store.close();
