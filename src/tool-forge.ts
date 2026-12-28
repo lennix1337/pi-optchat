@@ -462,6 +462,8 @@ function skillProposal(kind: 'bash' | 'title', label: string, runs: number): Ski
   return { slug, runs, draft };
 }
 
+const PLUMBING_STEP = /^(?:cd|pwd|whoami|id|hostname|which|test|stat|find|du|df|ps|echo|printf|date|sleep|true|cat|ls|head|tail|grep|rg|cut|sed|wc|sort|uniq|jq|tee|python3 (?:-c?)(?= |$)|git (?:-C \S+ )?(?:status|log|diff|show|fetch)|gh (?:\S+ (?:view|list|status|checks|diff)|status|search|api(?:(?=.*\s(?:-X ?|--method[ =])GET\b)|(?!.*\s(?:-X|--method\b|-f\b|-F\b|--field\b|--raw-field\b|--input\b)))))(?= |$)/;
+
 /** Drafts use repeated observations, not proof that the enclosing task delivered. */
 export function proposeSkills(entries: readonly ExecEntry[], options: ProposeSkillsOptions = {}): SkillProposal[] {
   const now = options.now ?? Date.now();
@@ -472,7 +474,7 @@ export function proposeSkills(entries: readonly ExecEntry[], options: ProposeSki
   });
   const titles = repeatedTaskTitles(options.tasks ?? [], now);
   return [
-    ...commands.map(({ shape, runs }) => skillProposal('bash', shape, runs)),
+    ...commands.filter(({ shape }) => splitChain(shape).steps.filter(step => !PLUMBING_STEP.test(step)).length >= 2).map(({ shape, runs }) => skillProposal('bash', shape, runs)),
     ...[...titles].filter(([, ids]) => ids.size >= SKILL_MIN_RUNS).map(([title, ids]) => skillProposal('title', title, ids.size)),
   ].sort((a, b) => b.runs - a.runs || a.slug.localeCompare(b.slug));
 }
