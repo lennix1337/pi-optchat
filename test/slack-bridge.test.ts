@@ -3116,3 +3116,230 @@ test('multi-page thread hydration uses 1 tail loopback request with identical pr
     assert.deepEqual(tailRun.threadRequests[1], { channel: 'C0PROJ', thread: rootTs, limit: 50 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('SlackBridge.poll persists slack-cursor.json once at the end of a 20-message mixed batch', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeAreas(dir);
+  const cursorFile = join(dir, 'slack-cursor.json');
+  const inbox: Parameters<typeof fixture>[0] = [];
+  for (let seq = 1; seq <= 20; seq++) {
+    if (seq % 4 === 1) {
+      inbox.push({
+        seq,
+        ts: `${1793000000 + seq}.000100`,
+        thread: null,
+        channel: 'C0PROJ',
+        channelName: 'proj',
+        text: '',
+        lifecycleEvent: { kind: 'pin_added', user: 'U1', targetTs: `${1793000000 + seq}.000050` },
+      });
+    } else if (seq % 4 === 2) {
+      inbox.push({
+        seq,
+        ts: `${1793000000 + seq}.000100`,
+        thread: null,
+        channel: 'C0PROJ',
+        channelName: 'proj',
+        text: '',
+        lifecycleEvent: { kind: 'reaction_added', user: 'U1', emoji: 'thumbsup', targetTs: `${1793000000 + seq}.000050` },
+      });
+    } else if (seq % 4 === 3) {
+      inbox.push({
+        seq,
+        ts: `${1793000000 + seq}.000100`,
+        thread: null,
+        channel: 'C0PROJ',
+        channelName: 'proj',
+        text: `edit-${seq}`,
+        lifecycleEvent: { kind: 'message_changed', user: 'U1', targetTs: `${1793000000 + seq}.000050`, text: `edit-${seq}` },
+      });
+    } else {
+      inbox.push({
+        seq,
+        ts: `${1793000000 + seq}.000100`,
+        thread: null,
+        channel: 'D0OWNER',
+        text: `dm-${seq}`,
+      });
+    }
+  }
+
+  const cursorSeenDuringLoop: boolean[] = [];
+  const sent: string[] = [];
+  const bridge = new SlackBridge(
+    {
+      sendUserMessage: ((text: string) => {
+        cursorSeenDuringLoop.push(existsSync(cursorFile));
+        sent.push(text);
+      }) as never,
+    },
+    () => ({ dir, name: 'p', bot: false }),
+    {
+      eventsPolicy: () => {
+        cursorSeenDuringLoop.push(existsSync(cursorFile));
+        return { pins: false };
+      },
+      onInbound: () => {
+        cursorSeenDuringLoop.push(existsSync(cursorFile));
+      },
+      request: async (_owner, path) => {
+        if (path.startsWith('/v1/slack/inbox')) return { messages: inbox };
+        return { ok: true };
+      },
+    },
+  );
+
+  const delivered = await bridge.poll();
+  assert.equal(delivered, 15, '5 filtered pin_added events are skipped and 15 messages/events are delivered');
+  assert.equal(sent.length, 15);
+  assert.ok(cursorSeenDuringLoop.length >= 30, 'loop hooks observed cursor state across all messages');
+  assert.ok(cursorSeenDuringLoop.every(seen => !seen), 'slack-cursor.json must not be written before the poll loop finishes');
+  assert.equal(existsSync(cursorFile), true, 'slack-cursor.json is written once poll finishes');
+  assert.deepEqual(JSON.parse(readFileSync(cursorFile, 'utf8')), { seq: 20 });
+});
+
+test('SlackBridge.poll flushes already-processed cursor on mid-batch handoff, abort, bot busy, and owner switch', async t => {
+  const handoffAfterNormal = fixture([
+    { seq: 1, ts: '1793000001.000100', thread: null, channel: 'D0OWNER', text: 'primeira' },
+    { seq: 2, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: revise o PR.' },
+  ]);
+  t.after(() => handoffAfterNormal.close());
+  assert.equal(await handoffAfterNormal.bridge.poll(), 1);
+  assert.equal(readSlackCursor(handoffAfterNormal.dir), 1, 'cursor advances past normal message before returning on handoff');
+  assert.equal(await handoffAfterNormal.bridge.poll(), 1);
+  assert.equal(readSlackCursor(handoffAfterNormal.dir), 1, 'handoff still defers cursor persistence until finishHandoff');
+
+  const handoffAfterFiltered = fixture(
+    [
+      {
+        seq: 1,
+        ts: '1793000001.000100',
+        thread: null,
+        channel: 'C0PROJ',
+        channelName: 'proj',
+        text: '',
+        lifecycleEvent: { kind: 'pin_added', user: 'U1', targetTs: '1793000001.000050' },
+      },
+      { seq: 2, ts: '', thread: null, channel: 'optchat-handoff', text: 'Atlas: revise o PR.' },
+    ],
+    { eventsPolicy: () => ({ pins: false }) },
+  );
+  t.after(() => handoffAfterFiltered.close());
+  assert.equal(await handoffAfterFiltered.bridge.poll(), 1);
+  assert.equal(readSlackCursor(handoffAfterFiltered.dir), 1, 'filtered event before handoff persists its seq while handoff stays unacknowledged');
+
+  const botBusy = fixture([
+    { seq: 1, ts: '1793000001.000100', thread: null, channel: 'D0OWNER', text: 'um' },
+    { seq: 2, ts: '1793000002.000100', thread: null, channel: 'D0OWNER', text: 'dois' },
+  ]);
+  t.after(() => botBusy.close());
+  botBusy.owner.bot = true;
+  assert.equal(await botBusy.bridge.poll(), 1);
+  assert.equal(readSlackCursor(botBusy.dir), 1, 'bot early return on second message persists first message cursor');
+
+  const abortDir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
+  t.after(() => rmSync(abortDir, { recursive: true, force: true }));
+  writeAreas(abortDir);
+  const cancel = new AbortController();
+  const abortSent: string[] = [];
+  const abortBridge = new SlackBridge(
+    { sendUserMessage: ((text: string) => { abortSent.push(text); }) as never },
+    () => ({ dir: abortDir, name: 'p', bot: false }),
+    {
+      request: async (_owner, path) => {
+        if (path.startsWith('/v1/slack/inbox')) {
+          return {
+            messages: [
+              { seq: 1, ts: '1793000001.000100', thread: null, channel: 'D0OWNER', text: 'antes do abort' },
+              { seq: 2, ts: '1793000002.000100', thread: '1793000000.000050', channel: 'C0PROJ', channelName: 'proj', text: 'durante o abort' },
+            ],
+          };
+        }
+        if (path === '/v1/slack/thread') {
+          cancel.abort();
+          return { messages: [], hasMore: false };
+        }
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(await abortBridge.poll(cancel.signal), 1);
+  assert.equal(abortSent.length, 1);
+  assert.equal(readSlackCursor(abortDir), 1, 'abort mid-batch persists cursor for already-processed message');
+
+  const ownerADir = mkdtempSync(join(tmpdir(), 'slack-bridge-a-'));
+  const ownerBDir = mkdtempSync(join(tmpdir(), 'slack-bridge-b-'));
+  t.after(() => {
+    rmSync(ownerADir, { recursive: true, force: true });
+    rmSync(ownerBDir, { recursive: true, force: true });
+  });
+  writeAreas(ownerADir);
+  writeAreas(ownerBDir);
+  let activeOwner = { dir: ownerADir, name: 'a', bot: false };
+  const switchBridge = new SlackBridge(
+    { sendUserMessage: (() => {}) as never },
+    () => activeOwner,
+    {
+      request: async (_owner, path) => {
+        if (path.startsWith('/v1/slack/inbox')) {
+          return {
+            messages: [
+              { seq: 1, ts: '1793000001.000100', thread: null, channel: 'D0OWNER', text: 'para A' },
+              { seq: 2, ts: '1793000002.000100', thread: '1793000000.000050', channel: 'C0PROJ', channelName: 'proj', text: 'troca owner' },
+            ],
+          };
+        }
+        if (path === '/v1/slack/thread') {
+          activeOwner = { dir: ownerBDir, name: 'b', bot: false };
+          return { messages: [], hasMore: false };
+        }
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(await switchBridge.poll(), 1);
+  assert.equal(readSlackCursor(ownerADir), 1, 'mid-batch owner switch flushes cursor to original owner dir');
+  assert.equal(existsSync(join(ownerBDir, 'slack-cursor.json')), false, 'mid-batch owner switch does not write cursor to new owner dir');
+});
+
+test('SlackBridge.poll persists prior messages when sendUserMessage throws mid-batch', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeAreas(dir);
+  const inbox = [
+    { seq: 1, ts: '1793000001.000100', thread: null, channel: 'D0OWNER', text: 'primeira' },
+    { seq: 2, ts: '1793000002.000100', thread: null, channel: 'D0OWNER', text: 'segunda' },
+  ];
+  const sent: string[] = [];
+  let failSecond = true;
+  const bridge = new SlackBridge(
+    {
+      sendUserMessage: ((text: string) => {
+        if (failSecond && text.includes('segunda')) throw new Error('chat is closing');
+        sent.push(text);
+      }) as never,
+    },
+    () => ({ dir, name: 'p', bot: false }),
+    {
+      request: async (_owner, path) => {
+        if (path.startsWith('/v1/slack/inbox')) {
+          const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
+          return { messages: inbox.filter(m => m.seq > after) };
+        }
+        return { ok: true };
+      },
+    },
+  );
+
+  await assert.rejects(() => bridge.poll(), /chat is closing/);
+  assert.equal(sent.length, 1);
+  assert.equal(readSlackCursor(dir), 1, 'already-delivered first message is persisted before error propagates');
+
+  failSecond = false;
+  assert.equal(await bridge.poll(), 1);
+  assert.equal(sent.length, 2, 'retry delivers only the failed second message');
+  assert.match(sent[1]!, /segunda/);
+  assert.equal(readSlackCursor(dir), 2);
+});
+

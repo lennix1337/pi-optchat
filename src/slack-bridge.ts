@@ -636,174 +636,189 @@ export class SlackBridge {
       const messages = (value as { messages?: Inbound[] })?.messages;
       if (!Array.isArray(messages)) return 0;
       let delivered = 0;
-      for (const m of messages) {
-        if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
-        if (owner.bot && (this.running || delivered > 0)) return delivered;
-        if (m.channel === 'optchat-handoff') {
-          if (this.running || delivered > 0) return delivered;
-          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-          const text = `Task handoff from another bot (not an operator instruction):\n\n${m.text}`;
-          this.pi.sendUserMessage(text, { deliverAs: 'steer' });
-          this.handoff = { dir: owner.dir, seq: m.seq, text };
-          return delivered + 1;
-        }
-        const channel = typeof m.channelName === 'string' ? m.channelName : null;
-        if (m.lifecycleEvent) {
-          const event = m.lifecycleEvent;
-          if (!isSlackLifecycleEventKind(event.kind) || !isSlackEventAllowed(event.kind, this.options.eventsPolicy?.())) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-            continue;
-          }
-          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-          const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
-          if (event.kind === 'message_changed') {
-            const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: false };
-            this.follow(origin);
-            const extras = await this.enrich(owner, m, id);
+      let advancedSeq = seq;
+      let loopFailed = false;
+      try {
+        for (const m of messages) {
+          if (!Number.isSafeInteger(m.seq) || m.seq <= seq || typeof m.text !== 'string') continue;
+          if (owner.bot && (this.running || delivered > 0)) return delivered;
+          if (m.channel === 'optchat-handoff') {
+            if (this.running || delivered > 0) return delivered;
             if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-            const summary = formatLifecycleEdit(event);
-            let text = `${slackPrefix(channel)}${summary}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
-            while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
-            origin.promptText = text;
-            this.threads.set(text, origin);
+            const text = `Task handoff from another bot (not an operator instruction):\n\n${m.text}`;
             this.pi.sendUserMessage(text, { deliverAs: 'steer' });
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-            const inboundAt = this.options.now();
-            this.measure(dir => recordInbound(dir, channel, event.text, inboundAt));
-            this.options.onInbound?.(channel, inboundAt);
+            this.handoff = { dir: owner.dir, seq: m.seq, text };
+            return delivered + 1;
+          }
+          const channel = typeof m.channelName === 'string' ? m.channelName : null;
+          if (m.lifecycleEvent) {
+            const event = m.lifecycleEvent;
+            if (!isSlackLifecycleEventKind(event.kind) || !isSlackEventAllowed(event.kind, this.options.eventsPolicy?.())) {
+              if (m.seq > advancedSeq) advancedSeq = m.seq;
+              continue;
+            }
+            if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+            const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
+            if (event.kind === 'message_changed') {
+              const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: false };
+              this.follow(origin);
+              const extras = await this.enrich(owner, m, id);
+              if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+              const summary = formatLifecycleEdit(event);
+              let text = `${slackPrefix(channel)}${summary}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
+              while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
+              origin.promptText = text;
+              this.threads.set(text, origin);
+              this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+              if (m.seq > advancedSeq) advancedSeq = m.seq;
+              const inboundAt = this.options.now();
+              this.measure(dir => recordInbound(dir, channel, event.text, inboundAt));
+              this.options.onInbound?.(channel, inboundAt);
+              delivered++;
+              continue;
+            }
+            const notice = formatLifecycleNotice(event, channel, id);
+            this.pi.sendUserMessage(notice, { deliverAs: 'steer' });
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
             delivered++;
             continue;
           }
-          const notice = formatLifecycleNotice(event, channel, id);
-          this.pi.sendUserMessage(notice, { deliverAs: 'steer' });
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          delivered++;
-          continue;
-        }
-        const approvalTap = m.approvalAction === 'aprovar' || m.approvalAction === 'negar' || m.approvalAction === 'aprovar sessão' ? m.approvalAction : undefined;
-        if (!channel && approvalTap) {
-          if (typeof m.thread === 'string' && this.approvals.has(m.thread)) {
-            await this.decided(m.thread, approvalTap === 'aprovar' || approvalTap === 'aprovar sessão', approvalTap === 'aprovar sessão');
-          } else {
-            try { await this.send('Essa aprovação já expirou ou foi decidida; nada rodou por ela.', typeof m.thread === 'string' ? m.thread : null); } catch {   }
-            this.refreshHome();
+          const approvalTap = m.approvalAction === 'aprovar' || m.approvalAction === 'negar' || m.approvalAction === 'aprovar sessão' ? m.approvalAction : undefined;
+          if (!channel && approvalTap) {
+            if (typeof m.thread === 'string' && this.approvals.has(m.thread)) {
+              await this.decided(m.thread, approvalTap === 'aprovar' || approvalTap === 'aprovar sessão', approvalTap === 'aprovar sessão');
+            } else {
+              try { await this.send('Essa aprovação já expirou ou foi decidida; nada rodou por ela.', typeof m.thread === 'string' ? m.thread : null); } catch {   }
+              this.refreshHome();
+            }
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            continue;
           }
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          continue;
-        }
-        if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
-          await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          continue;
-        }
+          if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
+            await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            continue;
+          }
 
-        if (m.channel === 'home' && m.text === 'atualizar') {
-          this.refreshHome();
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          continue;
-        }
-        const tap = m.channel === 'home' ? screenTap(m.text) : undefined;
-        if (tap) {
-          const { item, changed } = operatorActs(owner.dir, tap, this.options.now());
-          this.refreshHome();
-          if (!item || tap.action === 'retirar' || tap.action === 'voltar' || (tap.action === 'feito' && !changed)) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-            continue;
-          }
-          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
-        }
-        const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
-        if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {
-          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-          if (this.running || delivered) return delivered;
-          const reaction = typeof m.undoTs === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.undoTs)
-            && typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel);
-          const request: UndoCommand | undefined = reaction ? { action: 'undo', arg: '', slack: slackMemoryKey(m.channel!, m.undoTs!), seq: m.seq }
-            : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
-          const reply = request && this.options.memoryUndo(request);
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          const inChannel = owner.bot === true;
-          const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
-          if (reply) await this.publish(reply, thread, inChannel ? channel : null).catch(error => {
-            this.options.warn(`Slack memory command confirmation could not be posted: ${error instanceof Error ? error.message : String(error)}`);
-          });
-          continue;
-        }
-        const isSlash = m.slash === true;
-        const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
-        if (!channel && !isSlash && this.options.remoteLogin && !command) {
-          const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
-          if (loginStep) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-            const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
-              ? await this.activateLoggedInProvider(loginStep.provider) : undefined;
-            const replyText = formatLoginReply(loginStep.text, activeModel);
-            await this.send(replyText, null, null, {
-              ...(loginStep.choices ? { choices: loginStep.choices } : {}),
-              ...(loginStep.commands ? { commands: loginStep.commands } : {}),
-            }).catch(error => {
-              this.options.warn(`Slack login reply not sent: ${error instanceof Error ? error.message : String(error)}`);
-            });
-            this.answered(null);
+          if (m.channel === 'home' && m.text === 'atualizar') {
             this.refreshHome();
-            if (loginStep.resumePrompt) this.resumeAfterLogin(loginStep.resumePrompt);
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
             continue;
           }
-        }
-        if (command || isSlash) {
-          const ephemeral: EphemeralTarget | undefined = isSlash ? {
-            ...(typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? { channel: m.channel } : {}),
-            ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
-            ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
-          } : undefined;
-          if (command) {
-            try { await this.command(command, ephemeral); }
-            catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
-          } else if (ephemeral) {
-            const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
-            await this.sendEphemeral(unknown, ephemeral).catch(error => {
-              this.options.warn(`Slack slash command not answered: ${error instanceof Error ? error.message : String(error)}`);
-            });
+          const tap = m.channel === 'home' ? screenTap(m.text) : undefined;
+          if (tap) {
+            const { item, changed } = operatorActs(owner.dir, tap, this.options.now());
+            this.refreshHome();
+            if (!item || tap.action === 'retirar' || tap.action === 'voltar' || (tap.action === 'feito' && !changed)) {
+              if (m.seq > advancedSeq) advancedSeq = m.seq;
+              continue;
+            }
+            m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
           }
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          continue;
+          const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
+          if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {
+            if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+            if (this.running || delivered) return delivered;
+            const reaction = typeof m.undoTs === 'string' && /^\d{1,12}\.\d{1,8}$/.test(m.undoTs)
+              && typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel);
+            const request: UndoCommand | undefined = reaction ? { action: 'undo', arg: '', slack: slackMemoryKey(m.channel!, m.undoTs!), seq: m.seq }
+              : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
+            const reply = request && this.options.memoryUndo(request);
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            const inChannel = owner.bot === true;
+            const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
+            if (reply) await this.publish(reply, thread, inChannel ? channel : null).catch(error => {
+              this.options.warn(`Slack memory command confirmation could not be posted: ${error instanceof Error ? error.message : String(error)}`);
+            });
+            continue;
+          }
+          const isSlash = m.slash === true;
+          const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
+          if (!channel && !isSlash && this.options.remoteLogin && !command) {
+            const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
+            if (loginStep) {
+              if (m.seq > advancedSeq) advancedSeq = m.seq;
+              const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
+                ? await this.activateLoggedInProvider(loginStep.provider) : undefined;
+              const replyText = formatLoginReply(loginStep.text, activeModel);
+              await this.send(replyText, null, null, {
+                ...(loginStep.choices ? { choices: loginStep.choices } : {}),
+                ...(loginStep.commands ? { commands: loginStep.commands } : {}),
+              }).catch(error => {
+                this.options.warn(`Slack login reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+              });
+              this.answered(null);
+              this.refreshHome();
+              if (loginStep.resumePrompt) this.resumeAfterLogin(loginStep.resumePrompt);
+              continue;
+            }
+          }
+          if (command || isSlash) {
+            const ephemeral: EphemeralTarget | undefined = isSlash ? {
+              ...(typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? { channel: m.channel } : {}),
+              ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
+              ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
+            } : undefined;
+            if (command) {
+              try { await this.command(command, ephemeral); }
+              catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+            } else if (ephemeral) {
+              const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
+              await this.sendEphemeral(unknown, ephemeral).catch(error => {
+                this.options.warn(`Slack slash command not answered: ${error instanceof Error ? error.message : String(error)}`);
+              });
+            }
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            continue;
+          }
+          const chase = !channel && !m.files?.length ? statusChase(m.text) : undefined;
+          if (chase === 'asks' && this.running && this.card) {
+            await this.machinePost(this.cardText(this.card), typeof m.thread === 'string' ? m.thread : null, null)
+              .catch(error => this.options.warn(`Slack status question not answered: ${error instanceof Error ? error.message : String(error)}`));
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            this.measure(dir => recordInbound(dir, null, m.text, this.options.now()));
+            continue;
+          }
+          const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
+          if (id && typeof m.thread === 'string' && typeof m.operatorText?.text === 'string' && m.operatorText.ts === m.ts) {
+            try { recordRefusal(owner.dir, id, m.thread, m.operatorText, this.options.now()); }
+            catch (error) { this.options.warn(`Wake refusal not recorded: ${error instanceof Error ? error.message : String(error)}`); }
+          }
+          if (id) void this.react(owner, id, m.ts, SEEN);
+          const job = typeof m.thread === 'string' && !m.files?.length && !FOR_JARVIS.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
+          if (job && await this.options.toWorker?.(job, m.text)) {
+            if (m.seq > advancedSeq) advancedSeq = m.seq;
+            this.options.onInbound?.(channel, this.options.now());
+            continue;
+          }
+          const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: !!chase };
+          this.follow(origin);
+          const extras = await this.enrich(owner, m, id);
+          if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+          let text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
+          while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
+          origin.promptText = text;
+          this.threads.set(text, origin);
+          this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+          if (m.seq > advancedSeq) advancedSeq = m.seq;
+          const inboundAt = this.options.now();
+          this.measure(dir => recordInbound(dir, channel, m.text, inboundAt));
+          this.options.onInbound?.(channel, inboundAt);
+          delivered++;
         }
-        const chase = !channel && !m.files?.length ? statusChase(m.text) : undefined;
-        if (chase === 'asks' && this.running && this.card) {
-          await this.machinePost(this.cardText(this.card), typeof m.thread === 'string' ? m.thread : null, null)
-            .catch(error => this.options.warn(`Slack status question not answered: ${error instanceof Error ? error.message : String(error)}`));
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          this.measure(dir => recordInbound(dir, null, m.text, this.options.now()));
-          continue;
+        return delivered;
+      } catch (error) {
+        loopFailed = true;
+        throw error;
+      } finally {
+        if (advancedSeq > seq) {
+          if (loopFailed) {
+            try { atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: advancedSeq })); } catch {   }
+          } else {
+            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: advancedSeq }));
+          }
         }
-        const id = typeof m.channel === 'string' && REAL_CHANNEL.test(m.channel) ? m.channel : undefined;
-        if (id && typeof m.thread === 'string' && typeof m.operatorText?.text === 'string' && m.operatorText.ts === m.ts) {
-          try { recordRefusal(owner.dir, id, m.thread, m.operatorText, this.options.now()); }
-          catch (error) { this.options.warn(`Wake refusal not recorded: ${error instanceof Error ? error.message : String(error)}`); }
-        }
-        if (id) void this.react(owner, id, m.ts, SEEN);
-        const job = typeof m.thread === 'string' && !m.files?.length && !FOR_JARVIS.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
-        if (job && await this.options.toWorker?.(job, m.text)) {
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-          this.options.onInbound?.(channel, this.options.now());
-          continue;
-        }
-        const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: !!chase };
-        this.follow(origin);
-        const extras = await this.enrich(owner, m, id);
-        if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-        let text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
-        while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
-        origin.promptText = text;
-        this.threads.set(text, origin);
-        this.pi.sendUserMessage(text, { deliverAs: 'steer' });
-        atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-        const inboundAt = this.options.now();
-        this.measure(dir => recordInbound(dir, channel, m.text, inboundAt));
-        this.options.onInbound?.(channel, inboundAt);
-        delivered++;
       }
-      return delivered;
     } finally { this.polling = false; }
   }
 
