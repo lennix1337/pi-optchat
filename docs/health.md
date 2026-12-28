@@ -9,6 +9,8 @@ Quota reads only `provider-failover-state.json` in `PI_CODING_AGENT_DIR` (defaul
 - Only exhaustion of every **monitored** account fails the probe. Two failed rounds produce one DM alert, without a model wake; recovery posts once.
 - Missing, malformed or expired readings mean availability is unknown, not that every account is available. Cached usage is an estimate, not a live request or proof that an unmetered provider works.
 
+`prodHealth.prometheusUrl` (optional) points to a Prometheus. Each of its alerting rules becomes one check: a rule that fires, or a Prometheus that does not answer, wakes the agent once, after two rounds. A recovery wakes nobody. Nothing goes to Slack; the state is in `prometheus-health.json`.
+
 Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; PC and quota route to the operator's DM. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
 
 Validation: inspect `.pi/checks.json`, then run the `quota-health` recipe. It uses disposable cache/profile files to verify boundary cases, registered routing, persistence, recovery and summary output without provider calls. Reload is needed to activate changed monitor registration; a passing offline check is not proof of live scheduling or Slack delivery.
