@@ -10,7 +10,7 @@ import { proposeSkills } from '../src/tool-forge.ts';
 const now = Date.parse('2026-11-22T22:00:00Z');
 const row = (day: number, run: string, extra: Partial<ExecEntry> = {}): ExecEntry => ({
   at: new Date(now - day * 86_400_000).toISOString(), source: 'tool', name: 'bash',
-  target: `git diff src/file${day}.ts | wc -l`, class: 'ok', run, ...extra,
+  target: `npm run build -- src/file${day}.ts && node scripts/check.mjs`, class: 'ok', run, ...extra,
 });
 
 function validateDraft(text: string): boolean {
@@ -27,7 +27,15 @@ test('proposes a draft only for three distinct successful runs in seven days', (
   assert.ok(validateDraft(proposals[0].draft));
   assert.match(proposals[0].slug, /^repeated-task-[0-9a-f]{12}$/);
   assert.equal(proposeSkills([...repeated].reverse(), { now })[0].slug, proposals[0].slug);
-  assert.match(proposals[0].draft, /git diff <path> \| wc -l/);
+  assert.match(proposals[0].draft, /npm run build -- <path> && node <path>/);
+  const plumbing = [row(1, 'a'), row(2, 'b'), row(3, 'c')].map(entry => ({ ...entry, target: 'cd /tmp/x && git status -sb | head -5; node scripts/check.mjs' }));
+  assert.deepEqual(proposeSkills(plumbing, { now }), []);
+  const of = (target: string) => proposeSkills(plumbing.map(entry => ({ ...entry, target })), { now }).length;
+  assert.equal(of('pwd && whoami'), 0);
+  assert.equal(of('npm run build && gh api repos/a/b/issues'), 0);
+  assert.equal(of('npm run build && gh api --method POST repos/a/b/issues'), 1);
+  assert.equal(of('npm run build && gh api --method GET repos/a/b/issues'), 0);
+  assert.equal(of('npm run build && gh pr status'), 0);
   assert.deepEqual(proposeSkills([row(1, 'a')], { now }), []);
   assert.deepEqual(proposeSkills([row(1, 'a'), row(2, 'a'), row(3, 'a')], { now }), []);
   assert.deepEqual(proposeSkills([row(1, 'a'), row(2, 'b'), row(3, 'c', { class: 'error' })], { now }), []);
@@ -54,7 +62,7 @@ test('uses a repeated task title across distinct completed runs, not duplicate o
 });
 
 test('drafts use normalized evidence without fixture addresses or live links', () => {
-  const rows = [row(1, 'a'), row(2, 'b'), row(3, 'c')].map(entry => ({ ...entry, target: 'printf fixture@example.invalid | wc -l' }));
+  const rows = [row(1, 'a'), row(2, 'b'), row(3, 'c')].map(entry => ({ ...entry, target: 'node send.mjs fixture@example.invalid && npm run deploy' }));
   const tasks = [task(1, 'a'), task(2, 'b'), task(3, 'c')].map(entry => ({ ...entry,
     title: 'Auditar fixture@example.invalid em https://example.invalid/privado',
   }));
