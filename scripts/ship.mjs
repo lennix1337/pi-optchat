@@ -601,10 +601,10 @@ async function reviewSnapshot(opts, ctx, { base, head, existing, metadata, local
   const [diff, pending, history, names, stagedNames, pastNames, messages] = await Promise.all([
     reviewGit(['diff', ...PATCH_FLAGS, mergeBase, tree, '--']),
     reviewGit(['diff', ...PATCH_FLAGS, head, tree, '--']),
-    reviewGit(['log', '--format=', '--diff-merges=first-parent', '-p', ...PATCH_FLAGS, range, '--']),
+    reviewGit(['log', '--format=', '--diff-merges=remerge', '-p', ...PATCH_FLAGS, range, '--']),
     reviewGit(['diff', ...status, mergeBase, tree, '--']),
     reviewGit(['diff', ...status, head, tree, '--']),
-    reviewGit(['log', '--format=', '--diff-merges=first-parent', '--no-renames', '--no-relative', '--name-only', '--diff-filter=ACMRTUXB', '-z', range, '--']),
+    reviewGit(['log', '--format=', '--diff-merges=remerge', '--no-renames', '--no-relative', '--name-only', '--diff-filter=ACMRTUXB', '-z', range, '--']),
     reviewGit(['log', '-z', '--format=%H%x00%B', range, '--']),
   ]);
   if ([diff, pending, history].some(hasBinaryPatch)) {
