@@ -53,7 +53,7 @@ import { machineWakeOn, wakeOff, wakeOn, type WakeHost } from './wake-model.ts';
 import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
-import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
+import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, SLACK_EVENT_TYPE, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
 import { assertContextFits, inputTokenBudget, priceTierBudget, recordContextFault } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
@@ -1104,7 +1104,7 @@ export default function optchat(host: ExtensionAPI) {
   pi.on('session_shutdown', () => { remoteLogin.stop(); loginAuthStorage = undefined; });
 
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, remoteLogin, onInbound: () => heartbeat?.notifyObligations(), deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, remoteLogin, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), mirrorJobs: () => true, toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
@@ -1303,7 +1303,9 @@ export default function optchat(host: ExtensionAPI) {
       try {
         const text = textContent(message.content);
 
-        if (bounded.role === 'custom' && bounded.customType === REPORT_TYPE || bundles.has(text) || reports.some(r => !r.batch && r.text === text)) {
+        if (bounded.role === 'custom' && bounded.customType === SLACK_EVENT_TYPE) {
+          receipts.set(message, reportReceipt(text));
+        } else if (bounded.role === 'custom' && bounded.customType === REPORT_TYPE || bundles.has(text) || reports.some(r => !r.batch && r.text === text)) {
           // external: Pi may retain a steer after abort, allowing a report to arrive twice.
 
           const receipt = reportReceipt(text), copies = run.slice(logged).filter(m => receipts.get(m) === receipt).length;

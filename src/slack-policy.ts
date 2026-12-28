@@ -82,7 +82,7 @@ export function isSlackActionAllowed(action: SlackActionName, policy?: SlackActi
   return true;
 }
 
-/** Lifecycle event groups that can be toggled in `slack.events` configuration (all enabled by default). */
+/** Lifecycle event groups that can be toggled in `slack.events` configuration (`edits` enabled by default; passive groups opt-in). */
 export const SLACK_EVENT_GROUPS = ['edits', 'deletes', 'reactions', 'pins', 'membership'] as const;
 export type SlackEventGroup = typeof SLACK_EVENT_GROUPS[number];
 /** All Slack lifecycle event kinds routed through the typed lifecycle pipeline. */
@@ -93,7 +93,7 @@ export const SLACK_LIFECYCLE_EVENT_KINDS = [
   'member_joined_channel', 'member_left_channel', 'channel_rename',
 ] as const;
 export type SlackLifecycleEventKind = typeof SLACK_LIFECYCLE_EVENT_KINDS[number];
-/** Optional per-group or per-event policy gates for Slack lifecycle events (all enabled by default when omitted). */
+/** Optional per-group or per-event policy gates for Slack lifecycle events (`edits` enabled by default; passive groups disabled when omitted). */
 export type SlackEventsPolicy = Partial<Record<SlackEventGroup | SlackLifecycleEventKind, boolean>>;
 
 const EVENT_GROUP: Record<SlackLifecycleEventKind, SlackEventGroup> = {
@@ -106,6 +106,13 @@ const EVENT_GROUP: Record<SlackLifecycleEventKind, SlackEventGroup> = {
   member_joined_channel: 'membership',
   member_left_channel: 'membership',
   channel_rename: 'membership',
+};
+const DEFAULT_EVENT_GROUP_ENABLED: Record<SlackEventGroup, boolean> = {
+  edits: true,
+  deletes: false,
+  reactions: false,
+  pins: false,
+  membership: false,
 };
 const VALID_EVENT_KINDS = new Set<string>(SLACK_LIFECYCLE_EVENT_KINDS);
 const VALID_EVENT_POLICY_KEYS = new Set<string>([...SLACK_EVENT_GROUPS, ...SLACK_LIFECYCLE_EVENT_KINDS]);
@@ -126,12 +133,12 @@ export function invalidSlackEventsPolicy(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Whether lifecycle event `kind` is enabled under `policy` (all events are enabled by default; explicit event keys override group keys). */
+/** Whether lifecycle event `kind` is enabled under `policy` (`edits` enabled by default; passive groups opt-in; explicit event keys override group keys). */
 export function isSlackEventAllowed(kind: SlackLifecycleEventKind, policy?: SlackEventsPolicy): boolean {
-  if (!policy) return true;
-  if (typeof policy[kind] === 'boolean') return policy[kind];
   const group = EVENT_GROUP[kind];
+  if (!policy) return DEFAULT_EVENT_GROUP_ENABLED[group];
+  if (typeof policy[kind] === 'boolean') return policy[kind];
   if (typeof policy[group] === 'boolean') return policy[group];
-  return true;
+  return DEFAULT_EVENT_GROUP_ENABLED[group];
 }
 

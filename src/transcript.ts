@@ -14,6 +14,8 @@ import { imageRef, isImage } from './images.ts';
 export const RUN_BOUNDARY = 'optchat.run';
 /** Subagent traffic to the main agent: a custom message on screen, a plain user message to the model, `work` in memory. */
 export const REPORT_TYPE = 'optchat-report';
+/** Passive Slack lifecycle notice recorded as non-triggering context, logged as `work` in memory. */
+export const SLACK_EVENT_TYPE = 'optchat-slack-event';
 export const REPORT_RECEIPT = 'report:';
 /** A report's receipt in memory: it marks the entry as `work` and keeps a restart from delivering the report twice. */
 export const reportReceipt = (text: string) => REPORT_RECEIPT + createHash('sha256').update(text).digest('hex');
@@ -42,7 +44,7 @@ export function typedText(content: unknown) {
 export function asUser(message: AgentMessage): AgentMessage {
   if (message.role !== 'custom' || !message.display) return message;
   const { content, customType, timestamp } = message;
-  if (customType === REPORT_TYPE) return { role: 'user', content, timestamp };
+  if (customType === REPORT_TYPE || customType === SLACK_EVENT_TYPE) return { role: 'user', content, timestamp };
   const tag = `[${customType}] `;
 
   const tagged = (text: string) => text.startsWith(tag) ? text : tag + text;
