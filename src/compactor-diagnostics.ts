@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Api, AssistantMessage, AssistantMessageEvent, Model, ProviderResponse } from '@earendil-works/pi-ai';
 import { record } from './cache.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
 import { bytes, start, type Compression } from './memory.ts';
+import { appendRotatedJsonl } from './store.ts';
 import type { UsageErrorCategory, UsageOutcome } from './usage.ts';
 
 export interface CompactorDiagnostic {
@@ -216,10 +216,7 @@ export function sanitizeRecoveryDiagnostic(value: unknown, date = new Date().toI
   };
 }
 function appendBoundedDiagnostic(directory: string, name: string, diagnostic: object) {
-  const file = join(directory, name);
-  const line = JSON.stringify(diagnostic) + '\n';
-  if (existsSync(file) && statSync(file).size + bytes(line) > 1_000_000) renameSync(file, `${file}.1`);
-  appendFileSync(file, line, { mode: 0o600 });
+  appendRotatedJsonl(join(directory, name), diagnostic, 1_000_000, { mode: 0o600 });
 }
 
 function writeProjectedDiagnostic<T>(directory: string, name: string, value: T, project: (value: T) => object | undefined) {

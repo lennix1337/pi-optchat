@@ -1,11 +1,11 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Memory, type Entry, type Summary } from '../src/memory.ts';
-import { appendRecent, atomicWrite, FileStore, localDay, readJsonl, type Lease, type Saved, type Store } from '../src/store.ts';
+import { appendRecent, appendRotatedJsonl, atomicWrite, FileStore, localDay, readJsonl, readRotatedJsonl, type Lease, type Saved, type Store } from '../src/store.ts';
 import { holdProfile, HEARTBEAT_MS, isWindows, ProfileBusyError, profileSocket } from '../src/profiles.ts';
 import { removeDir, withTempDir } from './support.ts';
 
@@ -224,5 +224,74 @@ test('atomicWrite targeting an existing directory fails immediately without bloc
     const elapsed = performance.now() - started;
     assert.ok(elapsed < 500, `atomicWrite over a directory took ${Math.round(elapsed)} ms instead of failing immediately`);
     assert.equal(existsSync(`${target}.${process.pid}.tmp`), false, 'temp file is removed after failure');
+  });
+});
+
+test('appendRotatedJsonl rotates single records to .1, creates parent directories when requested, and applies file mode', () => {
+  withTempDir('optchat-rot-single-', dir => {
+    const file = join(dir, 'nested', 'log.jsonl');
+    const first = { id: 1, text: 'a'.repeat(30) };
+    const second = { id: 2, text: 'b'.repeat(30) };
+    const third = { id: 3, text: 'c'.repeat(30) };
+    const maxBytes = Buffer.byteLength(JSON.stringify(first) + '\n') + 10;
+    appendRotatedJsonl(file, first, maxBytes, { mkdir: true, mode: 0o600 });
+    assert.equal(existsSync(`${file}.1`), false);
+    if (!isWindows) assert.equal(statSync(file).mode & 0o777, 0o600);
+    appendRotatedJsonl(file, second, maxBytes, { mkdir: true, mode: 0o600 });
+    assert.equal(existsSync(`${file}.1`), true);
+    assert.deepEqual(JSON.parse(readFileSync(`${file}.1`, 'utf8').trim()), first);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8').trim()), second);
+    appendRotatedJsonl(file, third, maxBytes, { mkdir: true, mode: 0o600 });
+    assert.deepEqual(JSON.parse(readFileSync(`${file}.1`, 'utf8').trim()), second);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8').trim()), third);
+  });
+});
+
+test('appendRotatedJsonl writes a multi-record batch under one rotation check and ignores empty batches', () => {
+  withTempDir('optchat-rot-batch-', dir => {
+    const file = join(dir, 'batch.jsonl');
+    appendRotatedJsonl(file, [], 100, { mkdir: true });
+    assert.equal(existsSync(file), false);
+    const batch1 = [{ id: 1, tag: 'x'.repeat(20) }, { id: 2, tag: 'y'.repeat(20) }];
+    const batch2 = [{ id: 3, tag: 'z'.repeat(20) }, { id: 4, tag: 'w'.repeat(20) }];
+    const maxBytes = Buffer.byteLength(batch1.map(r => JSON.stringify(r)).join('\n') + '\n') + 5;
+    appendRotatedJsonl(file, batch1, maxBytes);
+    assert.equal(existsSync(`${file}.1`), false);
+    appendRotatedJsonl(file, batch2, maxBytes);
+    assert.equal(existsSync(`${file}.1`), true);
+    assert.deepEqual(readFileSync(`${file}.1`, 'utf8').trim().split('\n').map(l => JSON.parse(l)), batch1);
+    assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)), batch2);
+  });
+});
+
+test('appendRotatedJsonl propagates filesystem errors to callers', () => {
+  withTempDir('optchat-rot-err-', dir => {
+    assert.throws(() => appendRotatedJsonl(join(dir, 'missing', 'log.jsonl'), { id: 1 }, 100));
+    const occupied = join(dir, 'as-dir');
+    mkdirSync(occupied);
+    assert.throws(() => appendRotatedJsonl(occupied, { id: 1 }, 1_000_000));
+  });
+});
+
+test('readRotatedJsonl reads .1 then live, handles missing files, skips malformed lines, filters records, and reports bytes', () => {
+  withTempDir('optchat-rot-read-', dir => {
+    const file = join(dir, 'stream.jsonl');
+    let totalBytes = 0;
+    assert.deepEqual(readRotatedJsonl(file, () => true, n => { totalBytes += n; }), []);
+    assert.equal(totalBytes, 0);
+
+    const rotatedContent = `${JSON.stringify({ id: 1, keep: true, text: 'café' })}\nnot-json\nnull\n${JSON.stringify({ id: 2, keep: false })}\n`;
+    const liveContent = `\n${JSON.stringify({ id: 3, keep: true })}\n{"torn":\n`;
+    writeFileSync(`${file}.1`, rotatedContent);
+    writeFileSync(file, liveContent);
+
+    const chunks: number[] = [];
+    const rows = readRotatedJsonl<{ id: number; keep: boolean; text?: string }>(
+      file,
+      row => Boolean(row) && row.keep === true,
+      n => chunks.push(n),
+    );
+    assert.deepEqual(rows, [{ id: 1, keep: true, text: 'café' }, { id: 3, keep: true }]);
+    assert.deepEqual(chunks, [Buffer.byteLength(rotatedContent), Buffer.byteLength(liveContent)]);
   });
 });

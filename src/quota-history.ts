@@ -1,8 +1,9 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { accounts, QUOTA_FILE, readQuotaState } from './quota-health.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
 import { asRecord } from './record.ts';
+import { appendRotatedJsonl, readRotatedJsonl } from './store.ts';
 
 /**
  * One row per account whenever pi-multi-account's cached reading of it changed (a new `fetchedAt`), so quota percentages can
@@ -51,18 +52,11 @@ const lastFetchedCache = new Map<string, { stamp: string; last: Map<string, numb
 
 /** Every row of the history, oldest first (the rotated file first); torn lines are skipped. */
 export function readQuotaHistory(dir: string, file = QUOTA_HISTORY_FILE): QuotaRow[] {
-  const rows: QuotaRow[] = [];
-  for (const path of [join(dir, `${file}.1`), join(dir, file)]) {
-    let text = '';
-    try { text = readFileSync(path, 'utf8'); quotaHistoryReadBytes += Buffer.byteLength(text); } catch { continue; }
-    for (const line of text.split('\n')) {
-      try {
-        const row = JSON.parse(line) as QuotaRow;
-        if (typeof row.provider === 'string' && nonnegative(row.fetchedAt) && nonnegative(row.at)) rows.push(row);
-      } catch {   }
-    }
-  }
-  return rows.sort((a, b) => a.fetchedAt - b.fetchedAt || a.at - b.at);
+  return readRotatedJsonl<QuotaRow>(
+    join(dir, file),
+    row => Boolean(row) && typeof row.provider === 'string' && nonnegative(row.fetchedAt) && nonnegative(row.at),
+    bytes => { quotaHistoryReadBytes += bytes; },
+  ).sort((a, b) => a.fetchedAt - b.fetchedAt || a.at - b.at);
 }
 
 /**
@@ -90,10 +84,7 @@ export function sampleQuota(dir: string, state: unknown, now: number, file = QUO
   }
   if (!rows.length) return rows;
   try {
-    mkdirSync(dir, { recursive: true });
-    const text = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
-    if (existsSync(key) && statSync(key).size + Buffer.byteLength(text) > maxBytes) renameSync(key, `${key}.1`);
-    appendFileSync(key, text);
+    appendRotatedJsonl(key, rows, maxBytes, { mkdir: true });
     for (const row of rows) last.set(row.provider, Math.max(last.get(row.provider) ?? 0, row.fetchedAt));
     lastFetchedCache.set(key, { stamp: historyStamp(dir, file), last });
   } catch { return []; }
