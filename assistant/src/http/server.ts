@@ -10,7 +10,7 @@ import { boundedText, oneOf, optionalFields, positive, text, version } from '../
 import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, parseSlackTimestamp, PLAN_MAX, RESPONSE_URL_HOST, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
-import { isSlackChannelId, isSlackDmId, isSlackTs } from '../channels/slack-ids.ts';
+import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs } from '../channels/slack-ids.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
@@ -216,7 +216,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 
 const MISSING_PIN_SCOPE_MESSAGE = 'Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions.';
 const channelId = isSlackChannelId;
-const fileId = (v: unknown) => typeof v === 'string' && /^F[A-Z0-9]{2,20}$/.test(v);
+const fileId = isSlackFileId;
 const messageTs = isSlackTs;
 const historyLimit = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 200;
 const slackBound = (v: unknown) => typeof v === 'string' && parseSlackTimestamp(v) !== undefined;
