@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWrite } from './store.ts';
 
 
 
@@ -23,15 +24,6 @@ export function steerRequestsDir(asyncDir: string) { return join(controlInboxDir
 export function interruptRequestPath(asyncDir: string) { return join(controlInboxDir(asyncDir), 'interrupt.json'); }
 export function stopInboxClosedPath(asyncDir: string) { return join(controlInboxDir(asyncDir), 'stop-inbox-closed.json'); }
 
-function writeAtomicJson(file: string, payload: object) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(payload, null, 2), { encoding: 'utf8', flag: 'wx' });
-    renameSync(temporary, file);
-  } finally { rmSync(temporary, { force: true }); }
-}
-
 /** Asks the runner to stop a run, or one step of it. */
 export function requestStop(asyncDir: string, options: ControlRequestOptions = {}): string {
   if (options.stepIndex !== undefined && (!Number.isInteger(options.stepIndex) || options.stepIndex < 0)) {
@@ -47,7 +39,7 @@ export function requestStop(asyncDir: string, options: ControlRequestOptions = {
     ...(options.stepIndex !== undefined ? { targetIndex: options.stepIndex } : {}),
   };
   const file = join(stopRequestsDir(asyncDir), `${String(ts).padStart(13, '0')}-${randomUUID()}.json`);
-  writeAtomicJson(file, request);
+  atomicWrite(file, JSON.stringify(request, null, 2));
   if (existsSync(stopInboxClosedPath(asyncDir))) {
     rmSync(file, { force: true });
     throw new Error('The runner closed its stop inbox, so this run can no longer be stopped.');
@@ -74,7 +66,7 @@ export function requestSteer(asyncDir: string, message: string, options: Control
     ...(options.source ? { source: options.source } : {}),
   };
   const file = join(steerRequestsDir(asyncDir), `${String(ts).padStart(13, '0')}-${Buffer.from(id).toString('base64url')}.json`);
-  writeAtomicJson(file, request);
+  atomicWrite(file, JSON.stringify(request, null, 2));
   return file;
 }
 
@@ -88,6 +80,6 @@ export function requestInterrupt(asyncDir: string, options: ControlRequestOption
     ...(options.reason ? { reason: options.reason } : {}),
   };
   const file = interruptRequestPath(asyncDir);
-  writeAtomicJson(file, request);
+  atomicWrite(file, JSON.stringify(request, null, 2));
   return file;
 }
