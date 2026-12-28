@@ -321,6 +321,7 @@ export class SlackBridge {
   private machineOnly: boolean | undefined;
   private continuationOnly: boolean | undefined;
   private lastAnswerAt = 0;
+  private lastPublished = '';
   /** A run ended telling him only why it stopped: the answer its continuation brings is news, not a repeat, and goes back to its Slack origin when it had one. */
   private owed: Origin | 'terminal' | undefined;
   /** The current run re-bound a pending Slack owed origin via a provider resume. */
@@ -1763,8 +1764,9 @@ export class SlackBridge {
           text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
         }
       }
+      if (machineOnly && text === this.lastPublished) text = '';
       if (text && !machineOnly) this.owed = text !== last ? 'terminal' : undefined;
-      if (text) try { await this.publish(whole(text), null, null); this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
+      if (text) try { await this.publish(whole(text), null, null); this.lastPublished = text; this.answered(null); this.carriedOn ||= !!last && !machineOnly; }
       catch (error) { this.options.warn(`Answer not sent to Slack: ${error instanceof Error ? error.message : String(error)}`); }
       return 'done';
     }

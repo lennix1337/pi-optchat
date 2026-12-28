@@ -861,7 +861,7 @@ export default function optchat(host: ExtensionAPI) {
           const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id }), own = active?.config;
           if (!model || !own) return undefined;
           const state = readQuotaState();
-          const routes = wakeRoutes({ ...own, wakeModel: undefined, wakeRouteAcrossFamilies: false }, model, knownProviders(state, learned), pi.getThinkingLevel());
+          const routes = wakeRoutes({ ...own, wakeRouteAcrossFamilies: true }, model, knownProviders(state, learned), pi.getThinkingLevel());
           const decision = pickWakeRoute(routes, state, learned, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
           return decision?.choice ? undefined : decision?.until;
         },
