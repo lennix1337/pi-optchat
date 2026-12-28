@@ -133,6 +133,7 @@ type SlackChannelEntry = { id: string; name: string; isPrivate: boolean; isIm: b
 type SlackReactionEntry = { name: string; count: number; users: string[] };
 type SlackPinEntry = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
 type SlackMemberEntry = { id: string; name?: string; realName?: string; displayName?: string; title?: string; statusText?: string; statusEmoji?: string; tz?: string; isBot: boolean; isAdmin: boolean; isOwner: boolean; deleted: boolean };
+type SlackEmojiEntry = { name: string; alias?: string };
 /** Parameters accepted by `SlackBridge.slackAction` and the `slack_action` tool. */
 export type SlackActionParams = { action: SlackActionName; channel?: string; ts?: string; text?: string; emoji?: string; user?: string };
 /** Structured result returned by `SlackBridge.slackAction`. */
@@ -142,7 +143,7 @@ export type SlackActionResult =
   | { ok: true; action: 'reactions'; channel: string; ts: string; reactions: SlackReactionEntry[] }
   | { ok: true; action: 'list_pins'; channel: string; pins: SlackPinEntry[] }
   | { ok: true; action: 'member_info'; member: SlackMemberEntry }
-  | { ok: true; action: 'emoji_list'; emojis: Record<string, string> };
+  | { ok: true; action: 'emoji_list'; emojis: SlackEmojiEntry[]; total: number; truncated: boolean };
 /** Structured result returned by `SlackBridge.downloadFile` and the `slack_download` tool. */
 export type SlackDownloadResult = {
   fileId: string;
@@ -2167,9 +2168,36 @@ export class SlackBridge {
           return { ok: true, action, member: res.member };
         }
         case 'emoji_list': {
-          const res = await this.options.request(owner, '/v1/slack/emojis', {}) as { emojis?: Record<string, string> };
-          const emojis = res?.emojis && typeof res.emojis === 'object' && !Array.isArray(res.emojis) ? res.emojis : {};
-          return { ok: true, action, emojis };
+          const res = await this.options.request(owner, '/v1/slack/emojis', { limit: EMOJI_LIST_MAX_LINES }) as { emojis?: unknown; total?: unknown; truncated?: unknown };
+          if (Array.isArray(res?.emojis)) {
+            const parsed: SlackEmojiEntry[] = [];
+            for (const item of res.emojis) {
+              if (!item || typeof item !== 'object') continue;
+              const entry = item as { name?: unknown; alias?: unknown };
+              if (typeof entry.name !== 'string' || !entry.name) continue;
+              parsed.push(typeof entry.alias === 'string' && entry.alias ? { name: entry.name, alias: entry.alias } : { name: entry.name });
+            }
+            const emojis = parsed.slice(0, EMOJI_LIST_MAX_LINES);
+            const total = typeof res.total === 'number' && Number.isSafeInteger(res.total) && res.total >= emojis.length ? res.total : parsed.length;
+            const truncated = typeof res.truncated === 'boolean' ? res.truncated || total > emojis.length : total > emojis.length;
+            return { ok: true, action, emojis, total, truncated };
+          }
+          if (res?.emojis && typeof res.emojis === 'object') {
+            const parsed: SlackEmojiEntry[] = [];
+            for (const [key, value] of Object.entries(res.emojis as Record<string, unknown>)) {
+              if (!key || typeof value !== 'string' || !value) continue;
+              if (value.startsWith('alias:')) {
+                const alias = value.slice(6);
+                parsed.push(alias ? { name: key, alias } : { name: key });
+              } else {
+                parsed.push({ name: key });
+              }
+            }
+            parsed.sort((a, b) => a.name.localeCompare(b.name));
+            const emojis = parsed.slice(0, EMOJI_LIST_MAX_LINES);
+            return { ok: true, action, emojis, total: parsed.length, truncated: parsed.length > emojis.length };
+          }
+          return { ok: true, action, emojis: [], total: 0, truncated: false };
         }
       }
     } catch (error) {
@@ -2339,14 +2367,14 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
           break;
         }
         case 'emoji_list': {
-          const entries = Object.entries(result.emojis).sort(([a], [b]) => a.localeCompare(b));
-          if (!entries.length) {
+          if (!result.emojis.length) {
             text = 'No custom emojis in this workspace.';
           } else {
-            const shown = entries.slice(0, EMOJI_LIST_MAX_LINES).map(([name, value]) =>
-              value.startsWith('alias:') ? `- :${name}: -> :${value.slice(6)}:` : `- :${name}:`);
-            if (entries.length > EMOJI_LIST_MAX_LINES) {
-              shown.push(`... and ${entries.length - EMOJI_LIST_MAX_LINES} more custom emojis (${entries.length} total; full list in details).`);
+            const shown = result.emojis.slice(0, EMOJI_LIST_MAX_LINES).map(entry =>
+              entry.alias ? `- :${entry.name}: -> :${entry.alias}:` : `- :${entry.name}:`);
+            const remaining = Math.max(0, result.total - shown.length);
+            if (remaining > 0) {
+              shown.push(`... and ${remaining} more custom emojis (${result.total} total; showing first ${shown.length}).`);
             }
             text = shown.join('\n');
           }
