@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { BOT_MARK, WHATSAPP_PREFIX, WhatsAppBridge, chunkWhatsAppText, readWhatsAppConfig, type WhatsAppConfig } from '../src/whatsapp-bridge.ts';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { BOT_MARK, WHATSAPP_PREFIX, WhatsAppBridge, chunkWhatsAppText, readWhatsAppConfig, registerWhatsAppBridge, validateOutboundFile, type WhatsAppConfig } from '../src/whatsapp-bridge.ts';
 import type { CommandState } from '../src/remote-commands.ts';
 import { RemoteLoginManager, type OAuthProviderDriver, type StoredCredential } from '../src/remote-login.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
@@ -455,4 +456,310 @@ test('WhatsAppBridge.send caps extreme replies at 5 chunks and appends a clear t
     const single = chunkWhatsAppText('curto');
     assert.deepEqual(single, [`${BOT_MARK}curto`]);
   } finally { f.close(); }
+});
+
+test('inbound voice note without caption is downloaded to whatsapp-files/, transcribed, and delivered to sendUserMessage', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-voice-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent: string[] = [];
+  const calls: string[][] = [];
+  const transcribedPaths: string[] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      transcribe: async audioPath => {
+        transcribedPaths.push(audioPath);
+        return 'rodar os testes do backend agora';
+      },
+      run: async (_file, args) => {
+        calls.push([...args]);
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('download')) {
+          const output = args[args.indexOf('--output') + 1]!;
+          writeFileSync(output, Buffer.from('OggS-fake-voice-note'));
+          return JSON.stringify({ success: true, data: { path: output, mime_type: 'audio/ogg; codecs=opus' } });
+        }
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [{ MsgID: 'voice-1', ChatJID: ME, FromMe: true, Text: '', MediaType: 'ptt', Timestamp: at(1) }];
+  assert.equal(await bridge.poll(), 1);
+  assert.equal(agent.length, 1);
+  assert.equal(transcribedPaths.length, 1);
+  assert.ok(transcribedPaths[0]!.startsWith(join(dir, 'whatsapp-files')));
+  assert.ok(existsSync(transcribedPaths[0]!));
+  assert.match(agent[0]!, /^\[WhatsApp\] \(sem texto: só anexo\)/);
+  assert.match(agent[0]!, /audio\/ogg; codecs=opus/);
+  assert.match(agent[0]!, /Transcrição: "rodar os testes do backend agora"/);
+  const downloadCall = calls.find(c => c.includes('download'));
+  assert.ok(downloadCall);
+  assert.ok(!downloadCall!.includes('--read-only'));
+  assert.equal(downloadCall![downloadCall!.indexOf('--chat') + 1], ME);
+  assert.equal(downloadCall![downloadCall!.indexOf('--id') + 1], 'voice-1');
+});
+
+test('inbound images, videos, stickers, and PDF documents without caption reach sendUserMessage with local path, MIME type, and inspection hints', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-media-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent: string[] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('download')) {
+          const output = args[args.indexOf('--output') + 1]!;
+          writeFileSync(output, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]));
+          return JSON.stringify({ success: true, data: { path: output } });
+        }
+        return JSON.stringify({ success: true });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'img-1', ChatJID: ME, FromMe: true, Text: '', MediaType: 'image', MimeType: 'image/png', Filename: 'erro.png', Timestamp: at(1) },
+    { MsgID: 'vid-1', ChatJID: ME, FromMe: true, Text: '', MediaType: 'video', MimeType: 'video/mp4', Timestamp: at(2) },
+    { MsgID: 'stk-1', ChatJID: ME, FromMe: true, Text: '', MediaType: 'sticker', Timestamp: at(3) },
+    { MsgID: 'doc-1', ChatJID: ME, FromMe: true, MediaCaption: 'confere esse PDF', MediaType: 'document', MimeType: 'application/pdf', Filename: 'fatura.pdf', Timestamp: at(4) },
+    { MsgID: 'echo-1', ChatJID: ME, FromMe: true, MediaCaption: `${BOT_MARK}grafico.png`, MediaType: 'image', MimeType: 'image/png', Timestamp: at(5) },
+  ];
+
+  assert.equal(await bridge.poll(), 4, 'bot media caption echo must be ignored while operator media is accepted');
+  assert.equal(agent.length, 4);
+  assert.match(agent[0]!, /erro\.png \[image\/png\]: .*whatsapp-files.* \(veja com read\)/);
+  assert.doesNotMatch(agent[0]!, /data:image\//);
+  assert.match(agent[1]!, /video\.mp4 \[video\/mp4\]: .*whatsapp-files.* \(vídeo: transcreva o áudio dele\)/);
+  assert.match(agent[2]!, /sticker\.webp \[image\/webp\]: .*whatsapp-files.* \(veja com read\)/);
+  assert.match(agent[3]!, /^\[WhatsApp\] confere esse PDF\n\nAnexos:\n- fatura\.pdf \[application\/pdf\]: .*whatsapp-files.* \(documento: leia com read\)/);
+});
+
+test('failed media download and failed transcription forward visible error notes instead of dropping messages', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-fail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent: string[] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      maxMediaBytes: 1024,
+      transcribe: async () => { throw new Error('whisper model missing'); },
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('download')) {
+          const id = args[args.indexOf('--id') + 1]!;
+          const output = args[args.indexOf('--output') + 1]!;
+          if (id === 'dl-fail') return JSON.stringify({ success: false, error: 'media expired on server' });
+          if (id === 'too-big') {
+            writeFileSync(output, Buffer.alloc(2048, 0x41));
+            return JSON.stringify({ success: true, data: { path: output } });
+          }
+          writeFileSync(output, Buffer.from('fake-audio'));
+          return JSON.stringify({ success: true, data: { path: output } });
+        }
+        return JSON.stringify({ success: true });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'dl-fail', ChatJID: ME, FromMe: true, Text: '', MediaType: 'image', Filename: 'print.png', Timestamp: at(1) },
+    { MsgID: 'tx-fail', ChatJID: ME, FromMe: true, Text: '', MediaType: 'audio', Filename: 'nota.ogg', Timestamp: at(2) },
+    { MsgID: 'too-big', ChatJID: ME, FromMe: true, Text: '', MediaType: 'document', Filename: 'huge.bin', Timestamp: at(3) },
+  ];
+
+  assert.equal(await bridge.poll(), 3);
+  assert.equal(agent.length, 3);
+  assert.match(agent[0]!, /print\.png \[image\/jpeg\]: não baixou \(wacli: media expired on server\)/);
+  assert.match(agent[1]!, /nota\.ogg \[audio\/ogg\]: .* \(transcrição local falhou: whisper model missing\)/);
+  assert.match(agent[2]!, /huge\.bin \[application\/octet-stream\]: não baixou \(file_too_large \(2048 bytes\)\)/);
+});
+
+test('registerWhatsAppBridge registers deferred whatsapp_send, delivers valid files with BOT_MARK and --allow-self, and suppresses duplicate runEnded reply', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-send-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'wa-out-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  });
+  const chartPath = join(workDir, 'chart.png');
+  const reportPath = join(workDir, 'report.txt');
+  writeFileSync(chartPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  writeFileSync(reportPath, 'Resumo limpo do deploy sem segredos.');
+
+  const calls: string[][] = [];
+  const tools = new Map<string, { exposure?: string; defaultActive?: boolean; execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { type: string; text: string }[]; details: unknown }> }>();
+  const handlers = new Map<string, ((event: any, ctx?: any) => any)[]>();
+  const pi = {
+    sendUserMessage: () => {},
+    on: (name: string, fn: (event: any, ctx?: any) => any) => {
+      handlers.set(name, [...(handlers.get(name) ?? []), fn]);
+    },
+    registerTool: (def: any) => { tools.set(def.name, def); },
+  } as unknown as ExtensionAPI;
+
+  const bridge = registerWhatsAppBridge(
+    pi,
+    () => dir,
+    () => STATE,
+    () => true,
+    undefined,
+    {
+      config: { wacli: 'wacli.exe', chat: ME, operator: 'self', account: 'pessoal' },
+      run: async (_file, args) => {
+        calls.push([...args]);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'S1' } });
+      },
+    },
+  );
+  assert.ok(bridge);
+  const sendTool = tools.get('whatsapp_send');
+  assert.ok(sendTool, 'whatsapp_send tool must be registered');
+  assert.equal(sendTool!.exposure, 'deferred');
+  assert.equal(sendTool!.defaultActive, false);
+
+  await bridge!.poll();
+  const prompt = `${WHATSAPP_PREFIX}manda o grafico`;
+  (bridge as any).pending.add(prompt);
+  bridge!.sawUserMessage(prompt);
+
+  const res = await sendTool!.execute('call-1', { text: 'Segue o gráfico e o relatório.', files: [chartPath, reportPath] });
+  assert.match(res.content[0]!.text, /Sent to the operator's WhatsApp with 2 file\(s\)/);
+  assert.equal(calls.length, 2);
+  const fileSends = calls.filter(c => c.includes('file'));
+  assert.equal(fileSends.length, 2);
+  assert.equal(fileSends[0]![fileSends[0]!.indexOf('--account') + 1], 'pessoal');
+  assert.equal(fileSends[0]![fileSends[0]!.indexOf('--to') + 1], ME);
+  assert.equal(fileSends[0]![fileSends[0]!.indexOf('--caption') + 1], `${BOT_MARK}Segue o gráfico e o relatório.`);
+  assert.ok(fileSends[0]!.includes('--allow-self'));
+  assert.equal(fileSends[1]![fileSends[1]!.indexOf('--caption') + 1], `${BOT_MARK}${basename(reportPath)}`);
+  assert.ok(fileSends[1]!.includes('--allow-self'));
+
+  await bridge!.runEnded([{ role: 'assistant', content: [{ type: 'text', text: 'Resposta final que não deve duplicar.' }] } as unknown as AgentMessage]);
+  assert.equal(calls.filter(c => c.includes('send')).length, 2, 'runEnded must not send a duplicate reply after whatsapp_send');
+});
+
+test('WhatsAppBridge.sendMessage omits --allow-self for non-self operator and chunks long text before attaching files', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-nonself-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'wa-out2-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  });
+  const docPath = join(workDir, 'summary.txt');
+  writeFileSync(docPath, 'Conteúdo seguro.');
+  const calls: string[][] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: (() => {}) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: ME },
+    () => dir,
+    () => STATE,
+    {
+      run: async (_file, args) => {
+        calls.push([...args]);
+        return JSON.stringify({ success: true });
+      },
+    },
+  );
+
+  const longText = 'Detalhes do relatório. '.repeat(80);
+  await bridge.sendMessage(longText, [docPath]);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]!.includes('text'));
+  assert.ok(!calls[0]!.includes('--allow-self'));
+  assert.ok(calls[1]!.includes('file'));
+  assert.ok(!calls[1]!.includes('--allow-self'));
+  assert.equal(calls[1]![calls[1]!.indexOf('--caption') + 1], `${BOT_MARK}summary.txt`);
+});
+
+test('outbound file validation refuses credentials, detected secrets, disallowed directories, empty/non-regular/oversized files before invoking wacli', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-sec-'));
+  const allowedDir = mkdtempSync(join(tmpdir(), 'wa-allowed-'));
+  const outsideDir = mkdtempSync(join(tmpdir(), 'wa-outside-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(allowedDir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  const envFile = join(allowedDir, '.env');
+  const authFile = join(allowedDir, 'auth.json');
+  const secretFile = join(allowedDir, 'notes.txt');
+  const emptyFile = join(allowedDir, 'empty.txt');
+  const bigFile = join(allowedDir, 'big.txt');
+  const subDir = join(allowedDir, 'subdir');
+  const outsideFile = join(outsideDir, 'report.txt');
+
+  writeFileSync(envFile, 'NORMAL_VAR=hello');
+  writeFileSync(authFile, '{"ok":true}');
+  writeFileSync(secretFile, 'token=ghp_1234567890abcdefghij1234567890');
+  writeFileSync(emptyFile, '');
+  writeFileSync(bigFile, Buffer.alloc(2048, 0x61));
+  mkdirSync(subDir);
+  writeFileSync(outsideFile, 'safe content outside allowed roots');
+
+  const calls: string[][] = [];
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: (() => {}) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      maxMediaBytes: 1024,
+      allowedRoots: [allowedDir],
+      run: async (_file, args) => {
+        calls.push([...args]);
+        return JSON.stringify({ success: true });
+      },
+    },
+  );
+
+  await assert.rejects(() => bridge.sendMessage('env', [envFile]), /file_is_credential/);
+  await assert.rejects(() => bridge.sendMessage('auth', [authFile]), /file_is_credential/);
+  await assert.rejects(() => bridge.sendMessage('secret', [secretFile]), /file_has_secret/);
+  await assert.rejects(() => bridge.sendMessage('outside', [outsideFile]), /file_outside_generated_folders/);
+  await assert.rejects(() => bridge.sendMessage('relative', ['relative.txt']), /file_path_not_absolute/);
+  await assert.rejects(() => bridge.sendMessage('missing', [join(allowedDir, 'nope.txt')]), /file_not_found/);
+  await assert.rejects(() => bridge.sendMessage('empty', [emptyFile]), /file_size_not_allowed/);
+  await assert.rejects(() => bridge.sendMessage('big', [bigFile]), /file_size_not_allowed/);
+  await assert.rejects(() => bridge.sendMessage('dir', [subDir]), /file_not_regular/);
+  assert.equal(calls.length, 0, 'wacli must never be invoked when any outbound file fails validation');
+
+  const okFile = join(allowedDir, 'clean.txt');
+  writeFileSync(okFile, 'clean report');
+  const validated = await validateOutboundFile(okFile, { allowedRoots: [allowedDir], maxBytes: 1024 });
+  assert.equal(validated.name, 'clean.txt');
+  assert.equal(validated.bytes, 12);
 });
