@@ -86,7 +86,7 @@ test('a session that stops reading its inbox turns its own Home red, once, and c
   await wait(120);
   assert.equal(views.length, 2);
   const red = JSON.stringify(views[1]);
-  assert.match(red, /🔴 \*Jarvis parou de responder\*, <!date\^\d+\^último sinal \{ago\}/);
+  assert.match(red, /🔴 \*Rika parou de responder\*, <!date\^\d+\^último sinal \{ago\}/);
   assert.doesNotMatch(red, /Livre|optchat_home_stop/);
   await poster.publishHome(HOME);
   assert.match(JSON.stringify(views[2]), /🟢 \*Livre\*/);
@@ -137,7 +137,7 @@ test('homeShape validates optional itemsTotal and homeBlocks renders true total 
   const blocks = homeBlocks(overflowBody, { flat: true, silentSince: Date.parse('2026-12-22T22:00:00Z') }) as any[];
   assert.ok(blocks.length <= 37 && blocks.length < 100, `expected <= 37 blocks, got ${blocks.length}`);
   const headerIdx = blocks.findIndex(b => b.type === 'header' && b.text?.text === 'Precisa de você (25)');
-  const jarvisIdx = blocks.findIndex(b => b.type === 'header' && b.text?.text === 'Jarvis');
+  const jarvisIdx = blocks.findIndex(b => b.type === 'header' && b.text?.text === 'Rika');
   assert.ok(headerIdx >= 0 && jarvisIdx > headerIdx);
   assert.deepEqual(blocks[jarvisIdx - 1], { type: 'context', elements: [{ type: 'mrkdwn', text: 'e mais 15' }] });
 });

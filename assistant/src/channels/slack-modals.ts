@@ -226,8 +226,8 @@ export function buildHomeInstructionModal(input: { ts: string }): Record<string,
     submit: 'Enviar',
     blockId: HOME_INSTRUCTION_BLOCK,
     actionId: HOME_INSTRUCTION_ACTION,
-    label: 'Instrução para o Jarvis',
-    placeholder: 'Digite o que você quer pedir ao Jarvis',
+    label: 'Instrução para a Rika',
+    placeholder: 'Digite o que você quer pedir à Rika',
     maxLength: MODAL_INPUT_MAX,
   });
 }

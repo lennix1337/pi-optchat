@@ -98,13 +98,13 @@ export function endedAs({ jobs }: Orders, order: Order): Outcome {
 
 const ORDER_CHARS = 700, TALK_CHARS = 3000, ERROR_CHARS = 300;
 const DETAILS = /^[\s#*_]*detalhes[*_ ]*(?::|$)/im;
-const MANAGER = 'o Jarvis';
+const MANAGER = 'a Rika';
 const KINDS: Record<string, string> = { code: 'código', mechanical: 'tarefa simples', hard: 'trabalho difícil', plan: 'plano' };
 type JobRun = Pick<RunInfo, 'kind' | 'model' | 'state'>;
 function reportWords({ state }: JobRun, report: string): string {
   if (state === 'completed') return report === NO_REPORT ? 'Terminei sem escrever um relatório.' : report;
   if (state === 'stopped') return ['Parei antes de terminar.', report.split(LAST_WORDS)[1]?.trim()].filter(Boolean).join('\n');
-  if (report.includes(NOT_BACK)) return 'A cota voltou, mas não consegui retomar o trabalho. O motivo está com o Jarvis.';
+  if (report.includes(NOT_BACK)) return 'A cota voltou, mas não consegui retomar o trabalho. O motivo está com a Rika.';
   return `Parei com erro: ${report.replace(/^(?:Task \w+|Launch failed|failed): /, '').replace(/\s+/g, ' ').slice(0, ERROR_CHARS)}`;
 }
 /** Words of an agent as a post: without secrets or mentions, without what comes under a line "Detalhes:", and cut at the end of a line or sentence when long. `reader`: who got them whole. */

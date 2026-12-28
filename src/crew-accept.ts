@@ -157,7 +157,7 @@ async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords
   const said = revisorText(words);
   try {
     if (!tell) throw new Error('it cannot be told from here');
-    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é o Jarvis. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship.mjs --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
+    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é a Rika. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship.mjs --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
     return { back: true, text: `voltou para ${runId} com os pontos do Revisor; nada a fazer até o relatório dele.` };
   } catch (error) { return { back: false, text: `Could not send it back to ${runId} (${oneLine(error instanceof Error ? error.message : String(error))}). The points are yours:\n${said}` }; }
 }

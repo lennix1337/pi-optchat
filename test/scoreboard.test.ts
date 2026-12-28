@@ -127,7 +127,7 @@ test('the scoreboard posts once a week to #harness, Monday morning only, saving 
   assert.equal(await board.maybePost(), false, 'once per week');
   assert.match(posts[0]!.text, /Regras violadas \(7d\): \*4\* candidatos/);
   assert.equal(posts[0]!.channel, 'harness');
-  assert.match(posts[0]!.text, /Placar Jarvis/);
+  assert.match(posts[0]!.text, /Placar Rika/);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'slack-scoreboard.json'), 'utf8')).routing, { since: 1, woke: 4, quiet: 1 });
   writeFileSync(gitwatch, JSON.stringify({ stats: { since: 1, woke: 5, quiet: 4 } }));
   now = monday + 7 * DAY;
@@ -146,7 +146,7 @@ test('a refused #harness post (channel owned by another bot) still reaches the o
   assert.equal(await board.maybePost(), true);
   assert.equal(posts.length, 1);
   assert.equal(posts[0]!.channel, null);
-  assert.match(posts[0]!.text, /Placar Jarvis/);
+  assert.match(posts[0]!.text, /Placar Rika/);
 }));
 
 test('the optional weekly cost summary goes in the scoreboard and a source failure is visible', withDir(async dir => {

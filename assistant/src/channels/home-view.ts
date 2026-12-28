@@ -30,7 +30,7 @@ export const SETTING_VALUE = /^[\w./:-]{1,80}$/;
 export type HomeSettings = { model?: string; models: { value: string; label: string }[]; level?: string; levels?: readonly string[] };
 /** One thing that waits on him: `title` is plain text, `text` what he needs to know to answer. */
 export type HomeItem = { title: string; text?: string; choices?: string[]; url?: string; approval?: string; sessionAllow?: string };
-/** The Home in the order he asks: is something down, did it sell, does something need him, what is Jarvis doing. Except for the titles, texts are Slack mrkdwn, already escaped. */
+/** The Home in the order he asks: is something down, did it sell, does something need him, what is Rika doing. Except for the titles, texts are Slack mrkdwn, already escaped. */
 export type HomeBody = { down: string[]; card?: HomeCard; caption?: string; items: HomeItem[]; itemsTotal?: number; jarvis: string; done?: string; status: string; details: string[]; working: boolean; settings?: HomeSettings };
 
 // external: Slack cuts a section at 3,000 characters and a button label at 75; a container takes 10 blocks.
@@ -92,7 +92,7 @@ const STOP = button('optchat_home_stop', 'Parar', { style: 'danger', confirm: { 
  */
 export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image?: string | undefined; flat?: boolean; silentSince?: number } = {}): unknown[] {
   const offline = Boolean(silentSince);
-  const { card, items } = body, total = Math.max(body.itemsTotal ?? items.length, items.length), down = [...silentSince ? [`🔴 *Jarvis parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
+  const { card, items } = body, total = Math.max(body.itemsTotal ?? items.length, items.length), down = [...silentSince ? [`🔴 *Rika parou de responder*, ${slackAgo(silentSince, 'último sinal')}`] : [], ...body.down];
   const details = [...body.details.map(section), ...!offline && body.settings ? settingBlocks(body.settings) : []];
   return [
     ...down.length ? [section(down.join('\n').slice(0, SECTION))] : [],
@@ -100,7 +100,7 @@ export function homeBlocks(body: HomeBody, { image, flat, silentSince }: { image
     ...body.caption ? [context(body.caption)] : [],
     header(total ? `Precisa de você (${total})` : 'Precisa de você'), ...items.length ? items.flatMap((item, at) => itemBlocks(item, at, offline)) : [section('Nada esperando você.')],
     ...total > items.length ? [context(`e mais ${total - items.length}`)] : [],
-    header('Jarvis'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
+    header('Rika'), section(silentSince ? '🔴 *Sem sinal*. O resto desta tela é de antes disso.' : body.jarvis), ...body.done ? [section(body.done)] : [],
     context(body.status),
     ...!details.length ? [] : flat ? [header(DETAILS), ...details] : [{ type: 'container', title: plainText(DETAILS), is_collapsible: true, default_collapsed: true, width: 'full', child_blocks: details }],
     { type: 'actions', elements: [button('optchat_home_refresh', 'Atualizar'), ...!silentSince ? [button(HOME_INSTRUCTION, 'Nova instrução')] : [], ...body.working && !silentSince ? [STOP] : []] },

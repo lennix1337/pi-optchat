@@ -60,7 +60,7 @@ test('the quota line names the fullest account and the one that will run out fir
   assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).status, /🟢 Cota: a mais usada é agy conta 1, 49% da semana, <!date/, 'an old reading foretells nothing');
 });
 
-test('Jarvis is free only when nothing of his runs; tests that never ran are not a failure', () => {
+test('Rika is free only when nothing of his runs; tests that never ran are not a failure', () => {
   const pr = { repo: 'o/site', number: 7, title: 'Troca o botão', url: 'https://github.com/o/site/pull/7' };
   const { jarvis } = home({ work: { prs: [{ ...pr, checks: 'pendentes' }], commitments: [], workers: [{ id: 'a', started: NOW - HOUR, repo: 'site' }, { id: 'b', started: NOW, shell: true }] } });
   assert.match(jarvis, /^⏳ \*Esperando\* 1 ajudante em site e 1 comando em segundo plano, <!date\^\d+\^o mais antigo começou \{ago\}[^\n]*\.$/);

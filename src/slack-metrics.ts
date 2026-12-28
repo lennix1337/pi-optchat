@@ -4,7 +4,7 @@ import type { UnansweredMessage } from './obligations.ts';
 import { appendRecent, readJsonl } from './store.ts';
 
 /**
- * What the operator's Slack conversation shows about Jarvis: how long his messages wait for a first answer, and how
+ * What the operator's Slack conversation shows about Rika: how long his messages wait for a first answer, and how
  * often he has to ask "e aí?" because nothing reached him. The bridge records each message as it arrives and each answer
  * it delivers (the run's final answer or a slack_send); automatic posts (PR watch, morning summary, approvals) are not
  * answers. Only times, channels and the nudge flag are stored, never message text. Read by the weekly scoreboard.
