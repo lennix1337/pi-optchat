@@ -84,7 +84,7 @@ function unbuiltHead(text: string) {
   return `${head} …${UNBUILT}`;
 }
 const messageScope = (count: number) => count === 0 ? 'Memory has no messages yet.' : `Messages run 0-${count - 1}`;
-/** The aligned blocks id+n (n a power of two, as zoom requires) that tile messages from..to-1, oldest first. */
+/** The aligned blocks id+n (n a power of two) that tile messages from..to-1, oldest first. */
 export function alignedBlocks(from: number, to: number) {
   const tiles: { id: number; n: number }[] = [];
   for (let at = from; at < to;) {
@@ -94,18 +94,8 @@ export function alignedBlocks(from: number, to: number) {
   }
   return tiles;
 }
-const HINT_BLOCKS = 6;
-
-function alignedHint(id: number, n: number, count: number) {
-  if (!Number.isSafeInteger(id) || !Number.isSafeInteger(n) || id < 0 || n < 1 || id >= count) return '';
-  const to = Math.min(id + n, count);
-  const tiles = alignedBlocks(id, to);
-  const shown = tiles.slice(0, HINT_BLOCKS).map(t => `${t.id}+${t.n}`).join(', ');
-  return ` To read messages ${id}-${to - 1} zoom: ${shown}${tiles.length > HINT_BLOCKS ? `, and ${tiles.length - HINT_BLOCKS} more` : ''}.`;
-}
-/** The error for a zoom range that does not exist, naming the ranges that do. */
-export const noLine = (id: number, n: number, count: number) => new Error(`No line ${id}+${n}. ${count === 0 ? messageScope(count)
-  : `${messageScope(count)}; n is a power of two, id a multiple of n, id+n at most ${count}.${alignedHint(id, n, count)}`}`);
+/** The error for a zoom range that does not exist, naming the messages that do. */
+export const noLine = (id: number, n: number, count: number) => new Error(`No line ${id}+${n}. ${messageScope(count)}${count ? '; id and n are whole numbers, n at least 1.' : ''}`);
 const lineBytes = (s: string) => bytes(flat(s));
 const notice = (omitted: number) => `\n[${omitted} characters omitted; head and tail retained. Zoom can recover the full output only when the original is durable.]\n`;
 const VIEW_OPEN = '<chat>\n';
@@ -1311,11 +1301,23 @@ export class Memory {
     for (let n = this.root.length; n > 0; n = Math.floor(n / 2)) count += n;
     return count;
   }
+  /** Messages id..to-1, which are no single line of the tree: the lines of the aligned blocks that cover them. */
+  private zoomUnaligned(id: number, to: number, offset?: number): string {
+    if (this.isHidden(id, to)) throw new Error('This range contains hidden messages.');
+    return alignedBlocks(id, to).map(block => {
+      if (block.n > 1 || offset !== undefined) return this.zoom(block.id, block.n, offset);
+      const node = this.node({ l: 0, i: block.id });
+      if (!node) throw new Error('This range is not summarized yet.');
+      return `${block.id}+1|${flat(node.text)}`;
+    }).join('\n');
+  }
   /** n = 1 gives the message whole, or, when it is longer than `limit` or `offset` is given, the page of up to `limit` characters from `offset`. */
   zoom(id: number, n: number, offset?: number, limit?: number) {
-    if (!Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(n) || n < 1 || !Number.isInteger(Math.log2(n)) || id % n || id + n > this.root.length)
-      throw noLine(id, n, this.root.length);
-    if (this.isHidden(id, id + n)) throw new Error('This range contains hidden messages.');
+    if (!Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(n) || n < 1 || id >= this.root.length) throw noLine(id, n, this.root.length);
+    const to = Math.min(id + n, this.root.length);
+    n = to - id;
+    if (id % n || !Number.isInteger(Math.log2(n))) return this.zoomUnaligned(id, to, offset);
+    if (this.isHidden(id, to)) throw new Error('This range contains hidden messages.');
     if (n === 1) {
       const { kind, text } = this.root[id], page = Math.min(limit ?? PAGE, PAGE);
       if (!Number.isSafeInteger(page) || page < 1) throw new Error('limit must be a positive integer.');

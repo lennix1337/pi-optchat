@@ -67,8 +67,8 @@ test('a write over its cap says its current and resulting bytes, how many to cut
   try {
     const crew = new Crew(dir);
     crew.write('dentai', 'memory', '- keep me');
-    const lines = Array.from({ length: 12 }, (_, index) => `- line ${index}: ${'a'.repeat(400 + index * 10)}`);
-    lines[3] = `- ação: ${'é'.repeat(300)}`;
+    const lines = Array.from({ length: 12 }, (_, index) => `- line ${index}: ${'a'.repeat(800 + index * 10)}`);
+    lines[3] = `- ação: ${'é'.repeat(500)}`;
     lines[11] = `- ${'z'.repeat(2000)}`;
     const text = lines.join('\n');
     const size = Buffer.byteLength(text);
@@ -97,7 +97,7 @@ test('the crew keeps charters and memories under their caps, and briefs workers 
     const crew = new Crew(dir);
     crew.write('dentai', 'charter', charterOf({ name: 'Dara', repos: ['dentai*'] }, 'DentAI: Next.js + Hono; deploy is the operator\'s.'));
     crew.write('dentai', 'memory', '- build: pnpm turbo build\n- trap: Stripe webhooks need the raw body');
-    assert.throws(() => crew.write('dentai', 'memory', 'x'.repeat(MEMORY_BYTES + 1)), /over its 6144 B cap.*Nothing was written/);
+    assert.throws(() => crew.write('dentai', 'memory', 'x'.repeat(MEMORY_BYTES + 1)), /over its 10240 B cap.*Nothing was written/);
     assert.match(crew.read('dentai', 'memory'), /raw body/, 'a refused write leaves the old memory');
     const brief = crew.brief('code', 'dentai');
     assert.match(brief, /\[Worker brief\] You are a worker of the manager[\s\S]*\[This run\] You are a code worker[^\n]*Your name is Dara/);
@@ -133,7 +133,7 @@ test('the crew tool lists, reads and replaces parts, and refuses a write without
     writeAreas(dir);
     const crew = new Crew(join(dir, 'crew')), tool = crewTool(() => crew);
     const text = async (args: Parameters<typeof tool.execute>[1]) => (await tool.execute('id', args)).content[0].text;
-    assert.equal(await text({ action: 'write', project: 'harness', part: 'memory', text: '- gates: npm run verify' }), 'Wrote harness memory: 23/6144 B.');
+    assert.equal(await text({ action: 'write', project: 'harness', part: 'memory', text: '- gates: npm run verify' }), 'Wrote harness memory: 23/10240 B.');
     assert.equal(await text({ action: 'read', project: 'harness' }), '- gates: npm run verify');
     assert.match(await text({ action: 'list' }), /harness \(Forja; pi-\*, dotfiles, ripwire; #harness\): charter \d+ B, memory 24 B, written 0\.0 d ago/);
     await assert.rejects(tool.execute('id', { action: 'write', part: 'memory', text: 'x' }), /needs project/);
@@ -325,7 +325,7 @@ test('runs of one area write its memory without losing each other\'s lines, the 
     assert.equal(crew.read('harness', 'memory'), learned);
     assert.equal(answers[1]!.content[0].text, `Wrote harness memory: ${learned.length - 1}/${MEMORY_BYTES} B.`);
     await assert.rejects(first!.execute('a', { edits: [{ oldText: 'npm test', newText: 'npm t' }] }), /oldText not found[\s\S]*Nothing was written[\s\S]*The memory now:\n- gate: npm run check\n/, 'its brief is older than the memory');
-    await assert.rejects(first!.execute('a', { append: `- ${'x'.repeat(MEMORY_BYTES)}` }), /over its 6144 B cap[\s\S]*The memory now:/);
+    await assert.rejects(first!.execute('a', { append: `- ${'x'.repeat(MEMORY_BYTES)}` }), /over its 10240 B cap[\s\S]*The memory now:/);
     await assert.rejects(first!.execute('a', { append: '- x', id: 0 }), /without id.*Nothing was written/);
     for (const edit of [{ oldText: '- pay (operator): only after his yes', newText: '' }, { oldText: ' only after his yes', newText: ' freely' }, { oldText: ' (operator)', newText: '' }])
       await assert.rejects(first!.execute('a', { edits: [edit] }), /Only the manager adds, changes or deletes a line marked \(operator\)[\s\S]*Nothing was written/);

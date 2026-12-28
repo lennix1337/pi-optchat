@@ -37,7 +37,7 @@ export const DEFAULT_ROUTES: Record<WorkerKind, ModelChoice[]> = {
   plan: [{ provider: 'anthropic', model: 'claude-opus-5-5', thinking: 'high' }, { provider: 'openai-codex', model: 'gpt-6.1-sol', thinking: 'high' }],
 };
 /** A specialist's memory stays small enough to load whole into every worker brief. */
-export const MEMORY_BYTES = 6 * 1024;
+export const MEMORY_BYTES = 10 * 1024;
 export const CHARTER_BYTES = 4 * 1024;
 const DAY_MS = 86_400_000;
 /** A specialist's memory tree (crew/<slug>/log) is a chat memory whose messages are its workers' finished runs and the main agent's own

@@ -59,8 +59,8 @@ test('an unavailable zoom range names the valid scope, and empty history says so
       await assert.rejects(zoom.execute('empty', { id: 0, n: 1 }), /^Error: No line 0\+1\. Memory has no messages yet\.$/);
       await assert.rejects(zoom.execute('empty-find', { id: 0, n: 1, findText: 'x' }), /No line 0\+1\. Memory has no messages yet\./);
       for (const text of ['a', 'b', 'c']) memory.append('user', text);
-      await assert.rejects(zoom.execute('past-end', { id: 3, n: 1 }), /^Error: No line 3\+1\. Messages run 0-2; n is a power of two, id a multiple of n, id\+n at most 3\.$/);
-      await assert.rejects(zoom.execute('unaligned', { id: 1, n: 2, findText: 'a' }), /No line 1\+2\. Messages run 0-2;/);
+      await assert.rejects(zoom.execute('past-end', { id: 3, n: 1 }), /^Error: No line 3\+1\. Messages run 0-2; id and n are whole numbers, n at least 1\.$/);
+      assert.match(JSON.stringify(await zoom.execute('unaligned', { id: 1, n: 2, findText: 'b' })), /1 match of/);
       assert.throws(() => memory.zoom(3, 1), /Messages run 0-2;/);
       const [, date] = memoryTools(() => memory);
       await assert.rejects(date.execute('past-end', { id: 3 }), /^Error: No message 3\. Messages run 0-2\.$/);

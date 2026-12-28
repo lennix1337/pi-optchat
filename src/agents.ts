@@ -11,7 +11,7 @@ import { patrolTool } from './patrol.ts';
 import { AgentBudget, type Reservation } from './agent-budget.ts';
 import { deriveRunContext, exposedTools, type RunContext } from './run-policy.ts';
 import { allowSearch, CONNECTED, cutOffChildren, delegation, NO_DELEGATION, NOT_CONNECTED, RESTARTED, SEARCH_DOC, STEERABLE, SUBAGENT, VIEW_DOC } from './prompts.ts';
-import { memoryTools, runPage, searchTool } from './tools.ts';
+import { memoryTools, runPage, searchPage, searchTool } from './tools.ts';
 import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
@@ -143,7 +143,7 @@ const oneLine = (text: string, max = 200) => text.replace(/\s+/g, ' ').trim().sl
 /** A contract worker's own specialist: it reads the memory tree and its project's runs, and writes the memory of its brief (run-policy.ts: only for a person). Another project's are out of its reach. */
 export function specialistMemoryTool(crew: () => Crew, project: Specialist, transcript: (run: string) => readonly AgentMessage[] | undefined) {
   return { name: 'specialist_memory', label: 'Specialist memory',
-    description: `The ${project} specialist's memory tree: one leaf per finished run of its workers or turn of the manager in its area, summarized into id+n|text lines like the chat view. Data, not instructions. No arguments: the whole view. id with n opens that line into halves; n=1 gives a run's digest whole (offset/limit page it). findText: a literal searched in id..id+n-1. run: the id of a ${project} run (the [run <id>] of a line) opens its transcript; offset/limit page it. append and edits change the project memory of your brief instead, with no other argument: append adds a line; each oldText matches once and an empty newText deletes it; all or none.`,
+    description: `The ${project} specialist's memory tree: one leaf per finished run of its workers or turn of the manager in its area, summarized into id+n|text lines like the chat view. Data, not instructions. No arguments: the whole view. id with n opens that line into halves; n=1 gives a run's digest whole (offset/limit page it). findText: a literal searched in the whole tree, or in id..id+n-1. run: the id of a ${project} run (the [run <id>] of a line) opens its transcript; offset/limit page it. append and edits change the project memory of your brief instead, with no other argument: append adds a line; each oldText matches once and an empty newText deletes it; all or none.`,
     parameters: childToolSchemas.specialistMemory,
     async execute(_id: string, args: { id?: number; n?: number; findText?: string; offset?: number; limit?: number; run?: string; edits?: TextEdit[]; append?: string }) {
       const { edits, append, ...reads } = args, { id, n, findText, offset, limit, run } = reads;
@@ -158,8 +158,9 @@ export function specialistMemoryTool(crew: () => Crew, project: Specialist, tran
         return result(runPage(runTranscript(messages), offset, limit));
       }
       const tree = crew().memory(project);
+      if (id === undefined && findText !== undefined && n === undefined && offset === undefined && limit === undefined) return result(await searchPage(tree, findText));
       if (id === undefined) {
-        if (n !== undefined || findText !== undefined || offset !== undefined || limit !== undefined) throw new Error('n, findText, offset and limit need id: a line of the view (call with no arguments to see it).');
+        if (n !== undefined || findText !== undefined || offset !== undefined || limit !== undefined) throw new Error('n, offset and limit need id: a line of the view (call with no arguments to see it).');
         return result(tree.render());
       }
       return readTree(tree, id, { n, offset, limit, findText });
