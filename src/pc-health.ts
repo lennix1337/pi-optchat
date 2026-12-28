@@ -79,8 +79,8 @@ export function maintenanceProbe(dir: string, now: () => number = Date.now, repo
 export function githubRouteProbe(host: string, probe = probeGithub): LocalProbe {
   return {
     name: 'PC: rota até o GitHub',
-    check(): ProbeResult {
-      const v = probe(host);
+    async check(): Promise<ProbeResult> {
+      const v = await probe(host);
       const down = v.code === 'github-unreachable' || v.code === 'github-partial' || v.code === 'pc-offline';
       return down ? { ok: false, ms: 0, detail: v.line, problem: v.line } : { ok: true, ms: 0, detail: v.line };
     },
