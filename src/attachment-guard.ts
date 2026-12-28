@@ -2,9 +2,11 @@ import type { Hooks, ToolUse } from './tool-use.ts';
 
 const PRESENTS = /(?:\bseguem?\s+(?:as?|os?)\s+(?:imagens?|fotos?|prints?|capturas?|arquivos?|pdfs?)\b|\bem\s+anexo\b|\banexei\b|\banexad[oa]s?\b|\bcomparativo\s+pronto\b|\b(?:imagens?|fotos?|prints?)\s+abaixo\b|\battached\b)/iu;
 
-/** A Slack post whose text hands over images or files while `files` is empty: the operator gets words about pictures he cannot see. */
+const SENDS = new Set(['slack_send', 'whatsapp_send']);
+
+/** A Slack or WhatsApp post whose text hands over images or files while `files` is empty: the operator gets words about pictures he cannot see. */
 export function promisesAttachment(call: ToolUse): boolean {
-  if (call.name !== 'slack_send') return false;
+  if (!call.name || !SENDS.has(call.name)) return false;
   const files = call.arguments?.files;
   if (Array.isArray(files) && files.length > 0) return false;
   return PRESENTS.test(String(call.arguments?.text ?? ''));

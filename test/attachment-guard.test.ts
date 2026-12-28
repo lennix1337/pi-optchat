@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { attachmentGuard, promisesAttachment } from '../src/attachment-guard.ts';
 
 const slack = (text: string, files?: string[]) => ({ name: 'slack_send', arguments: files ? { text, files } : { text } });
+const whatsapp = (text: string, files?: string[]) => ({ name: 'whatsapp_send', arguments: files ? { text, files } : { text } });
 
 test('a Slack post that presents images with no files is refused once; the identical retry passes', () => {
   const guard = attachmentGuard();
@@ -21,4 +22,13 @@ test('the same post with files, or text that only mentions an image, passes', ()
 test('attachment wording in Portuguese and English is caught', () => {
   for (const text of ['Seguem as imagens.', 'Print em anexo.', 'Anexei o PDF.', 'Screenshot attached.', 'Fotos abaixo.'])
     assert.equal(promisesAttachment(slack(text)), true, text);
+});
+
+test('whatsapp_send promising attachments with empty files is refused once and passes with files', () => {
+  const guard = attachmentGuard();
+  const missing = whatsapp('Segue o PDF em anexo.', []);
+  assert.equal(promisesAttachment(missing), true);
+  assert.match(guard.check(missing) ?? '', /^Não enviado:.*files/);
+  assert.equal(guard.check(missing), undefined);
+  assert.equal(promisesAttachment(whatsapp('Segue o PDF em anexo.', ['/tmp/report.pdf'])), false);
 });
