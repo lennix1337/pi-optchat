@@ -6,7 +6,7 @@ import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
-import { scrubSecrets } from '../../../src/secret-scrub.ts';
+import { scanFileHandleForSecrets, scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
 import { renderCard } from './home-card.ts';
@@ -558,6 +558,17 @@ async function generatedRoots(): Promise<string[]> {
 async function inGeneratedFolder(real: string): Promise<boolean> {
   return (await generatedRoots()).some((root) => real.startsWith(root + sep));
 }
+async function readHandleBytes(handle: FileHandle, size: number): Promise<Buffer> {
+  const out = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const { bytesRead } = await handle.read(out, offset, size - offset, offset);
+    if (bytesRead === 0) return out.subarray(0, offset);
+    offset += bytesRead;
+  }
+  return out;
+}
+
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const isPicture = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) || bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) || bytes.subarray(0, 4).toString('latin1') === 'GIF8';
 const PART = 3900;
@@ -889,11 +900,11 @@ export class SlackPoster {
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
       if (!await openedFileIsValidated(handle.fd, real, info)) throw new OutboxRefused('file_changed');
       if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
-      bytes = await handle.readFile();
+      const scan = await scanFileHandleForSecrets(handle, { maxBytes: MAX_UPLOAD });
+      if (scan.hasSecret) throw new OutboxRefused('file_has_secret');
+      if (scan.bytesRead === 0 || scan.bytesRead > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
+      bytes = await readHandleBytes(handle, scan.bytesRead);
     } finally { await handle.close(); }
-    const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
-    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
     const name = basename(path);
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!isSlackChannelId(target)) throw new OutboxRefused('unknown_channel');

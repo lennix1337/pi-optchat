@@ -763,3 +763,45 @@ test('outbound file validation refuses credentials, detected secrets, disallowed
   assert.equal(validated.name, 'clean.txt');
   assert.equal(validated.bytes, 12);
 });
+
+test('validateOutboundFile streams large files in chunks, detects boundary secrets, honors late-NUL binary semantics, and keeps the event loop responsive', async t => {
+  const allowedDir = mkdtempSync(join(tmpdir(), 'wa-stream-'));
+  t.after(() => rmSync(allowedDir, { recursive: true, force: true }));
+
+  const bridgeSource = readFileSync(join(process.cwd(), 'src', 'whatsapp-bridge.ts'), 'utf8');
+  assert.doesNotMatch(bridgeSource, /handle\.readFile\(/, 'validateOutboundFile must stream from FileHandle instead of buffering via handle.readFile()');
+  assert.doesNotMatch(bridgeSource, /bytes\.toString\(['"]latin1['"]\)/, 'validateOutboundFile must not convert full file buffers to latin1 strings');
+
+  const ghp = 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD';
+  const boundaryFile = join(allowedDir, 'boundary-check.log');
+  writeFileSync(boundaryFile, Buffer.concat([
+    Buffer.alloc(256 * 1024 - 11, 0x61),
+    Buffer.from(` ${ghp} `, 'latin1'),
+    Buffer.alloc(64 * 1024, 0x62),
+  ]));
+  await assert.rejects(() => validateOutboundFile(boundaryFile, { allowedRoots: [allowedDir] }), /file_has_secret/);
+
+  const lateNulFile = join(allowedDir, 'late-nul.bin');
+  const lateNulBuf = Buffer.concat([
+    Buffer.from('token 9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA\n', 'latin1'),
+    Buffer.alloc(300 * 1024, 0x61),
+    Buffer.from([0x00]),
+  ]);
+  writeFileSync(lateNulFile, lateNulBuf);
+  const lateNulValidated = await validateOutboundFile(lateNulFile, { allowedRoots: [allowedDir] });
+  assert.equal(lateNulValidated.bytes, lateNulBuf.length);
+
+  const largeBinary = join(allowedDir, 'large-4m.bin');
+  const largeBuf = Buffer.alloc(4 * 1024 * 1024, 0x41);
+  largeBuf[0] = 0;
+  writeFileSync(largeBinary, largeBuf);
+  let ticks = 0;
+  const timer = setInterval(() => { ticks++; }, 5);
+  try {
+    const res = await validateOutboundFile(largeBinary, { allowedRoots: [allowedDir] });
+    assert.equal(res.bytes, largeBuf.length);
+  } finally {
+    clearInterval(timer);
+  }
+  assert.ok(ticks > 0, `expected event loop timer ticks during 4 MiB streaming validation, got ${ticks}`);
+});

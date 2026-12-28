@@ -4,6 +4,8 @@
 
 
 
+import type { FileHandle } from 'node:fs/promises';
+
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const URL_AUTH_RE = /(\b[a-z][a-z0-9+.-]{1,20}:\/\/)([^:@\s/]*):([^@\s/]+)@/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
@@ -180,4 +182,344 @@ export function scrubSecrets(text: string, options?: ScrubSecretsOptions): strin
     return `${prefix}[segredo:api_key]${suffix}`;
   });
   return options?.skipEntropy ? out : scrubEntropy(out);
+}
+
+const DEFAULT_SCAN_CHUNK_BYTES = 256 * 1024;
+const DEFAULT_SCAN_OVERLAP_BYTES = 8 * 1024;
+const DEFAULT_MAX_PEM_BUFFER_BYTES = 64 * 1024;
+
+function hasPrivateKey(text: string): boolean {
+  if (!text.includes('-----BEGIN')) return false;
+  PRIVATE_KEY_RE.lastIndex = 0;
+  return PRIVATE_KEY_RE.test(text);
+}
+
+function hasNamedSecret(text: string, options?: { startsMidLine?: boolean; skipPrivateKey?: boolean }): boolean {
+  if (!text) return false;
+  if (!options?.skipPrivateKey && hasPrivateKey(text)) return true;
+  if (text.includes('://')) {
+    URL_AUTH_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = URL_AUTH_RE.exec(text)) !== null;) {
+      if (!match[3]!.startsWith('[segredo:') && match[0] !== `${match[1]}[segredo:url_auth]@`) return true;
+    }
+  }
+  if (text.includes('eyJ')) {
+    JWT_RE.lastIndex = 0;
+    if (JWT_RE.test(text)) return true;
+  }
+  if (text.includes('xox') || text.includes('xapp-')) {
+    SLACK_RE.lastIndex = 0;
+    if (SLACK_RE.test(text)) return true;
+  }
+  if (text.includes('gh') || text.includes('github_pat_')) {
+    GITHUB_RE.lastIndex = 0;
+    if (GITHUB_RE.test(text)) return true;
+  }
+  if (text.includes('sntry')) {
+    SENTRY_RE.lastIndex = 0;
+    if (SENTRY_RE.test(text)) return true;
+  }
+  if (text.includes('AKIA') || text.includes('ASIA') || text.includes('AROA') || text.includes('AIDA')) {
+    AWS_RE.lastIndex = 0;
+    if (AWS_RE.test(text)) return true;
+  }
+  if (text.includes('AIza')) {
+    GOOGLE_API_RE.lastIndex = 0;
+    if (GOOGLE_API_RE.test(text)) return true;
+  }
+  if (text.includes('sk-') || text.includes('sk_') || text.includes('rk_')) {
+    SK_KEY_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = SK_KEY_RE.exec(text)) !== null;) {
+      if (isLikelySkKey(match[0])) return true;
+    }
+  }
+  if (/aact_|whsec_|\bre_/.test(text)) {
+    PAYMENT_RE.lastIndex = 0;
+    if (PAYMENT_RE.test(text)) return true;
+  }
+  if (/bearer/i.test(text)) {
+    BEARER_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = BEARER_RE.exec(text)) !== null;) {
+      if (!match[2]!.startsWith('[segredo:')) return true;
+    }
+  }
+  if (text.includes('Basic')) {
+    BASIC_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = BASIC_RE.exec(text)) !== null;) {
+      if (/\d|[+/=]/.test(match[2]!)) return true;
+    }
+  }
+  if (text.includes('=')) {
+    ENV_LINE_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = ENV_LINE_RE.exec(text)) !== null;) {
+      if (options?.startsMidLine && match.index === 0) continue;
+      const key = match[2]!;
+      if (IGNORED_ENV_KEYS.has(key) || NON_SECRET_ENV_SUFFIX_RE.test(key) || !SENSITIVE_ENV_KEY_RE.test(key)) continue;
+      const val = match[4]!.replace(/[ \t]+#.*$/, '').trim();
+      if (isPlaceholderOrPath(val)) continue;
+      return true;
+    }
+  }
+  if (text.includes(':') || text.includes('=')) {
+    KV_SECRET_RE.lastIndex = 0;
+    for (let match: RegExpExecArray | null; (match = KV_SECRET_RE.exec(text)) !== null;) {
+      const val = match[2]!;
+      if (val.startsWith('[segredo:') || UUID_RE.test(val) || PLACEHOLDER_VALUE_RE.test(val)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasEntropySecret(text: string): boolean {
+  if (!text) return false;
+  let excluded: Array<[number, number]> | null = null;
+  let spanCursor = 0;
+
+  ENTROPY_TOKEN_RE.lastIndex = 0;
+  for (let match: RegExpExecArray | null; (match = ENTROPY_TOKEN_RE.exec(text)) !== null;) {
+    const token = match[0];
+    if (!isEntropyCandidate(token)) continue;
+    const offset = match.index;
+    const end = offset + token.length;
+    const prev = offset > 0 ? text[offset - 1] : '';
+    const next = end < text.length ? text[end] : '';
+    if (prev === '/' || prev === '\\' || prev === '.' || prev === '@') continue;
+    if (next === '/' || next === '\\') continue;
+    if (next === '.' && FILE_EXT_RE.test(text.slice(end, end + 12))) continue;
+    const classes = secretCharClasses(token);
+    if (!classes) continue;
+    if (excluded === null) {
+      const rawExcluded: Array<[number, number]> = [];
+      if (text.includes('://')) collectSpans(text, URL_SPAN_RE, rawExcluded);
+      if (text.includes('/') || text.includes('\\')) collectSpans(text, PATH_SPAN_RE, rawExcluded);
+      excluded = normalizeSpans(rawExcluded);
+    }
+    if (excluded.length) {
+      while (spanCursor < excluded.length && excluded[spanCursor]![1] < end) spanCursor++;
+      if (spanCursor < excluded.length && excluded[spanCursor]![0] <= offset) continue;
+    }
+    const threshold = classes >= 3 ? 3.8 : 4.1;
+    if (shannonEntropy(token) >= threshold) return true;
+  }
+  return false;
+}
+
+/** Returns true when `text` contains any secret that `scrubSecrets` would redact, stopping on the first match without allocating replacements. */
+export function hasSecret(text: string, options?: ScrubSecretsOptions): boolean {
+  if (!text) return false;
+  if (hasNamedSecret(text)) return true;
+  return options?.skipEntropy ? false : hasEntropySecret(text);
+}
+
+/** Options for chunked streaming secret scans. */
+export interface StreamSecretScanOptions {
+  /** Number of bytes read per chunk (default: 256 KiB). */
+  chunkSize?: number;
+  /** Overlap tail kept between adjacent chunks for single-line secrets (default: 8 KiB). */
+  overlapBytes?: number;
+  /** Maximum bytes buffered while tracking a multi-line PEM private key block (default: 64 KiB). */
+  maxPemBytes?: number;
+  /** Optional hard cap on bytes scanned; stops reading once exceeded. */
+  maxBytes?: number;
+}
+
+/** Result of a chunked streaming secret scan. */
+export interface StreamSecretScanResult {
+  /** True when a named secret or (for NUL-free inputs) a high-entropy secret was detected. */
+  hasSecret: boolean;
+  /** Total bytes read before stopping (either full length, early secret match, or maxBytes + 1). */
+  bytesRead: number;
+  /** True if any NUL byte (`0x00`) was observed in the scanned bytes. */
+  hasNul: boolean;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+function splitScanWindow(
+  combined: string,
+  overlapBytes: number,
+  startsMidLine: boolean,
+): { scanSlice: string; nextTail: string; nextStartsMidLine: boolean } {
+  const lastNl = combined.lastIndexOf('\n');
+  if (lastNl >= 0 && combined.length - (lastNl + 1) <= overlapBytes) {
+    return {
+      scanSlice: combined.slice(0, lastNl + 1),
+      nextTail: combined.slice(lastNl + 1),
+      nextStartsMidLine: false,
+    };
+  }
+  const guard = Math.min(1024, Math.floor(overlapBytes / 2));
+  if (combined.length <= guard) {
+    return { scanSlice: '', nextTail: combined, nextStartsMidLine: startsMidLine };
+  }
+  const scanSlice = combined.slice(0, combined.length - guard);
+  const tailStart = Math.max(0, combined.length - overlapBytes);
+  const nextStartsMidLine = tailStart > 0 ? combined[tailStart - 1] !== '\n' : startsMidLine;
+  return {
+    scanSlice,
+    nextTail: combined.slice(tailStart),
+    nextStartsMidLine,
+  };
+}
+
+function updatePemBuffer(
+  pemBuffer: string | null,
+  combined: string,
+  chunkText: string,
+  maxPemBytes: number,
+): { matched: boolean; pemBuffer: string | null } {
+  let nextPem = pemBuffer;
+  if (nextPem !== null) {
+    const remaining = maxPemBytes - nextPem.length;
+    if (remaining > 0) {
+      nextPem += chunkText.slice(0, remaining);
+      if (nextPem.includes('-----END') && hasPrivateKey(nextPem)) return { matched: true, pemBuffer: null };
+    }
+    if (nextPem.length >= maxPemBytes) nextPem = null;
+  }
+  if (combined.includes('-----BEGIN')) {
+    if (combined.includes('-----END') && hasPrivateKey(combined)) return { matched: true, pemBuffer: null };
+    if (nextPem === null) {
+      const start = combined.lastIndexOf('-----BEGIN');
+      const candidate = combined.slice(start);
+      nextPem = candidate.length < maxPemBytes ? candidate : null;
+    }
+  }
+  return { matched: false, pemBuffer: nextPem };
+}
+
+/** Streams an open `FileHandle` in bounded chunks, yielding between chunks and running a chunked entropy pass only if no NUL byte or named secret was found. */
+export async function scanFileHandleForSecrets(
+  handle: FileHandle,
+  options: StreamSecretScanOptions = {},
+): Promise<StreamSecretScanResult> {
+  const chunkSize = Math.max(64, Math.floor(options.chunkSize ?? DEFAULT_SCAN_CHUNK_BYTES));
+  const overlapBytes = Math.max(64, Math.floor(options.overlapBytes ?? DEFAULT_SCAN_OVERLAP_BYTES));
+  const maxPemBytes = Math.max(256, Math.floor(options.maxPemBytes ?? DEFAULT_MAX_PEM_BUFFER_BYTES));
+  const maxBytes = options.maxBytes;
+
+  const buffer = Buffer.allocUnsafe(chunkSize);
+  let position = 0;
+  let hasNul = false;
+  let tail = '';
+  let startsMidLine = false;
+  let pemBuffer: string | null = null;
+
+  while (true) {
+    const remaining = maxBytes !== undefined ? maxBytes + 1 - position : chunkSize;
+    if (remaining <= 0) break;
+    const toRead = Math.min(chunkSize, remaining);
+    const { bytesRead } = await handle.read(buffer, 0, toRead, position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    const slice = buffer.subarray(0, bytesRead);
+    if (!hasNul && slice.includes(0)) hasNul = true;
+    const chunkText = slice.toString('latin1');
+    const combined = tail + chunkText;
+    const pemCheck = updatePemBuffer(pemBuffer, combined, chunkText, maxPemBytes);
+    if (pemCheck.matched) return { hasSecret: true, bytesRead: position, hasNul };
+    pemBuffer = pemCheck.pemBuffer;
+
+    const { scanSlice, nextTail, nextStartsMidLine } = splitScanWindow(combined, overlapBytes, startsMidLine);
+    if (scanSlice && hasNamedSecret(scanSlice, { startsMidLine, skipPrivateKey: true })) {
+      return { hasSecret: true, bytesRead: position, hasNul };
+    }
+    tail = nextTail;
+    startsMidLine = nextStartsMidLine;
+    await yieldToEventLoop();
+  }
+
+  if (tail && hasNamedSecret(tail, { startsMidLine, skipPrivateKey: true })) {
+    return { hasSecret: true, bytesRead: position, hasNul };
+  }
+
+  if (!hasNul && position > 0 && (maxBytes === undefined || position <= maxBytes)) {
+    let entropyPos = 0;
+    let entropyTail = '';
+    let entropyStartsMidLine = false;
+    while (entropyPos < position) {
+      const toRead = Math.min(chunkSize, position - entropyPos);
+      const { bytesRead } = await handle.read(buffer, 0, toRead, entropyPos);
+      if (bytesRead === 0) break;
+      entropyPos += bytesRead;
+      const chunkText = buffer.subarray(0, bytesRead).toString('latin1');
+      const combined = entropyTail + chunkText;
+      const { scanSlice, nextTail, nextStartsMidLine } = splitScanWindow(combined, overlapBytes, entropyStartsMidLine);
+      if (scanSlice && hasEntropySecret(scanSlice)) {
+        return { hasSecret: true, bytesRead: position, hasNul: false };
+      }
+      entropyTail = nextTail;
+      entropyStartsMidLine = nextStartsMidLine;
+      await yieldToEventLoop();
+    }
+    if (entropyTail && hasEntropySecret(entropyTail)) {
+      return { hasSecret: true, bytesRead: position, hasNul: false };
+    }
+  }
+
+  return { hasSecret: false, bytesRead: position, hasNul };
+}
+
+/** Streams a byte iterable in bounded chunks, yielding between chunks and honoring full-stream NUL-byte semantics for entropy scanning. */
+export async function scanStreamForSecrets(
+  chunks: AsyncIterable<Uint8Array>,
+  options: StreamSecretScanOptions = {},
+): Promise<StreamSecretScanResult> {
+  const chunkSize = Math.max(64, Math.floor(options.chunkSize ?? DEFAULT_SCAN_CHUNK_BYTES));
+  const overlapBytes = Math.max(64, Math.floor(options.overlapBytes ?? DEFAULT_SCAN_OVERLAP_BYTES));
+  const maxPemBytes = Math.max(256, Math.floor(options.maxPemBytes ?? DEFAULT_MAX_PEM_BUFFER_BYTES));
+  const maxBytes = options.maxBytes;
+
+  let totalRead = 0;
+  let hasNul = false;
+  let hasEntropyMatch = false;
+  let tail = '';
+  let startsMidLine = false;
+  let pemBuffer: string | null = null;
+
+  for await (const rawChunk of chunks) {
+    let offset = 0;
+    while (offset < rawChunk.length) {
+      const remaining = maxBytes !== undefined ? maxBytes + 1 - totalRead : chunkSize;
+      if (remaining <= 0) return { hasSecret: !hasNul && hasEntropyMatch, bytesRead: totalRead, hasNul };
+      const take = Math.min(chunkSize, remaining, rawChunk.length - offset);
+      const slice = Buffer.from(rawChunk.buffer, rawChunk.byteOffset + offset, take);
+      offset += take;
+      totalRead += take;
+
+      if (!hasNul && slice.includes(0)) hasNul = true;
+      const chunkText = slice.toString('latin1');
+      const combined = tail + chunkText;
+      const pemCheck = updatePemBuffer(pemBuffer, combined, chunkText, maxPemBytes);
+      if (pemCheck.matched) return { hasSecret: true, bytesRead: totalRead, hasNul };
+      pemBuffer = pemCheck.pemBuffer;
+
+      const { scanSlice, nextTail, nextStartsMidLine } = splitScanWindow(combined, overlapBytes, startsMidLine);
+      if (scanSlice) {
+        if (hasNamedSecret(scanSlice, { startsMidLine, skipPrivateKey: true })) {
+          return { hasSecret: true, bytesRead: totalRead, hasNul };
+        }
+        if (!hasNul && !hasEntropyMatch && hasEntropySecret(scanSlice)) {
+          hasEntropyMatch = true;
+        }
+      }
+      tail = nextTail;
+      startsMidLine = nextStartsMidLine;
+      await yieldToEventLoop();
+    }
+  }
+
+  if (tail) {
+    if (hasNamedSecret(tail, { startsMidLine, skipPrivateKey: true })) {
+      return { hasSecret: true, bytesRead: totalRead, hasNul };
+    }
+    if (!hasNul && !hasEntropyMatch && hasEntropySecret(tail)) {
+      hasEntropyMatch = true;
+    }
+  }
+
+  return { hasSecret: !hasNul && hasEntropyMatch, bytesRead: totalRead, hasNul };
 }

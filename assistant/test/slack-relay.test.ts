@@ -179,6 +179,24 @@ test('the poster attaches any generated file, PDF and Markdown included, but nev
   const big = file('grande.zip', ''); truncateSync(big, 50 * 1024 * 1024 + 1);
   await assert.rejects(poster.upload(big), /file_size_not_allowed/);
   assert.equal(sent.length, 9, 'a refused file never reaches Slack');
+
+  const boundarySecret = file('limite-chunk.log', Buffer.concat([
+    Buffer.alloc(256 * 1024 - 11, 0x61),
+    Buffer.from(` ${token} `, 'latin1'),
+    Buffer.alloc(64 * 1024, 0x62),
+  ]));
+  await assert.rejects(poster.upload(boundarySecret), /file_has_secret/, 'secrets split across chunk boundaries are refused');
+
+  const lateNul = file('nulo-tardio.bin', Buffer.concat([
+    Buffer.from('token 9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA\n', 'latin1'),
+    Buffer.alloc(300 * 1024, 0x61),
+    Buffer.from([0x00]),
+  ]));
+  await poster.upload(lateNul);
+  assert.equal(sent.at(-1), 'nulo-tardio.bin', 'binary files whose first NUL appears in a later chunk skip entropy scanning');
+
+  const relaySource = readFileSync(new URL('../src/channels/slack-relay.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(relaySource, /bytes\.toString\(['"]latin1['"]\)/, 'SlackPoster.upload must not convert full file buffers to latin1 strings');
 });
 
 test('the poster sends to the operator DM with the bot token and splits long text', async () => {

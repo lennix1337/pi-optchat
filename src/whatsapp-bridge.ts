@@ -16,7 +16,7 @@ import {
   type LoginCompletionEvent,
   type RemoteLoginManager,
 } from './remote-login.ts';
-import { scrubSecrets } from './secret-scrub.ts';
+import { scanFileHandleForSecrets } from './secret-scrub.ts';
 import { finalText } from './slack-bridge.ts';
 import { atomicWrite } from './store.ts';
 import { transcribeAudio } from './transcribe.ts';
@@ -308,13 +308,16 @@ function assertWacliOk(raw: string): Record<string, unknown> | undefined {
 /** Validates a local file before sending it over WhatsApp: absolute path, allowed folder, non-credential, regular file, size cap, and secret scan. */
 export async function validateOutboundFile(
   filePath: string,
-  options: { maxBytes?: number; allowedRoots?: readonly string[] } = {},
+  options: { maxBytes?: number; allowedRoots?: readonly string[]; resolvedRoots?: readonly string[] } = {},
 ): Promise<ValidatedOutboundFile> {
   const maxBytes = options.maxBytes ?? MAX_MEDIA_BYTES;
   if (!isAbsolute(filePath)) throw new Error(`Recusado (file_path_not_absolute): caminho deve ser absoluto: ${filePath}`);
   let real: string;
   try { real = await realpath(filePath); } catch { throw new Error(`Recusado (file_not_found): arquivo não encontrado: ${filePath}`); }
-  if (!await inGeneratedFolder(real, options.allowedRoots)) {
+  const allowed = options.resolvedRoots
+    ? options.resolvedRoots.some(root => real.startsWith(root + sep))
+    : await inGeneratedFolder(real, options.allowedRoots);
+  if (!allowed) {
     throw new Error(`Recusado (file_outside_generated_folders): arquivo fora das pastas permitidas: ${filePath}`);
   }
   if (secretPath(filePath) || secretPath(real)) {
@@ -327,7 +330,7 @@ export async function validateOutboundFile(
     const code = (error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found';
     throw new Error(`Recusado (${code}): não foi possível abrir ${filePath}`);
   }
-  let bytes: Buffer;
+  let fileBytes: number;
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw new Error(`Recusado (file_not_regular): não é um arquivo regular: ${filePath}`);
@@ -335,16 +338,18 @@ export async function validateOutboundFile(
     if (info.size === 0 || info.size > maxBytes) {
       throw new Error(`Recusado (file_size_not_allowed): tamanho inválido (${info.size} bytes; limite ${maxBytes})`);
     }
-    bytes = await handle.readFile();
+    const scan = await scanFileHandleForSecrets(handle, { maxBytes });
+    if (scan.hasSecret) {
+      throw new Error(`Recusado (file_has_secret): segredo detectado no conteúdo de ${basename(filePath)}`);
+    }
+    if (scan.bytesRead === 0 || scan.bytesRead > maxBytes) {
+      throw new Error(`Recusado (file_size_not_allowed): tamanho inválido (${scan.bytesRead} bytes; limite ${maxBytes})`);
+    }
+    fileBytes = scan.bytesRead;
   } finally {
     await handle.close();
   }
-  const text = bytes.toString('latin1');
-  const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
-  if (scrubbed !== text) {
-    throw new Error(`Recusado (file_has_secret): segredo detectado no conteúdo de ${basename(filePath)}`);
-  }
-  return { path: real, name: basename(filePath), bytes: bytes.length };
+  return { path: real, name: basename(filePath), bytes: fileBytes };
 }
 
 export function readWhatsAppConfig(file = WHATSAPP_CONFIG): WhatsAppConfig | undefined {
@@ -557,11 +562,14 @@ export class WhatsAppBridge {
   async sendMessage(text: string, files?: readonly string[]): Promise<WhatsAppSendResult> {
     const fileList = Array.isArray(files) ? files : [];
     const validated: ValidatedOutboundFile[] = [];
-    for (const filePath of fileList) {
-      validated.push(await validateOutboundFile(filePath, {
-        maxBytes: this.options.maxMediaBytes,
-        allowedRoots: this.options.allowedRoots,
-      }));
+    if (fileList.length > 0) {
+      const resolvedRoots = await generatedRoots(this.options.allowedRoots);
+      for (const filePath of fileList) {
+        validated.push(await validateOutboundFile(filePath, {
+          maxBytes: this.options.maxMediaBytes,
+          resolvedRoots,
+        }));
+      }
     }
     if (!validated.length) {
       await this.send(text);

@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { normalizeSpans, scrubSecrets } from '../src/secret-scrub.ts';
+import { hasSecret, normalizeSpans, scanFileHandleForSecrets, scanStreamForSecrets, scrubSecrets } from '../src/secret-scrub.ts';
 import { Memory, type Compression } from '../src/memory.ts';
 import { FileStore } from '../src/store.ts';
 import { Crew } from '../src/crew.ts';
@@ -216,4 +217,182 @@ test('scrubSecrets scales linearly on multi-MB logs with many URL/path spans and
   const t2 = measure(2);
   assert.ok(t2 < 2000, `expected 2 MB log scrub under 2000 ms, took ${t2.toFixed(1)} ms`);
   assert.ok(t2 / Math.max(t1, 1) < 3.0, `expected near-linear scaling (2 MB / 1 MB < 3.0x), got ${(t2 / Math.max(t1, 1)).toFixed(2)}x (${t1.toFixed(1)} ms -> ${t2.toFixed(1)} ms)`);
+});
+
+test('hasSecret matches scrubSecrets parity across all 14 named secret patterns, entropy tokens, and safe inputs', () => {
+  const secretSamples: Array<[string, string, boolean]> = [
+    ['private key', '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', true],
+    ['url auth', 'https://deploy:s3cr3tP4ssw0rd@registry.example.com/pkg', true],
+    ['jwt', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c', true],
+    ['slack xoxb', 'token=xo' + 'xb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx', true],
+    ['github ghp', 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD', true],
+    ['sentry', 'sntryu_9f3a7c2e1b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a', true],
+    ['aws akia', 'AKIAIOSFODNN7EXAMPLE', true],
+    ['google aiza', 'AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGew123', true],
+    ['openai sk', 'sk-proj-AbCdEf123456GhIjKl789012MnOpQr345678StUvWx', true],
+    ['payment whsec', 'wh' + 'sec_1234567890abcdefABCDEF1234567890', true],
+    ['bearer', 'Authorization: Bearer tok_live_9876543210fedcbaABCDEF', true],
+    ['basic', 'Authorization: Basic dXNlcjpwYXNzMTIzNDU2Nzg=', true],
+    ['env line', 'DATABASE_SECRET=my_super_secret_db_pass_9911', true],
+    ['kv secret', 'api_key="AbCdEfGhIjKl123456"', true],
+    ['high entropy', 'key is 9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA end', false],
+  ];
+
+  for (const [label, sample, isNamed] of secretSamples) {
+    assert.equal(hasSecret(sample), scrubSecrets(sample) !== sample, `${label}: full parity`);
+    assert.equal(hasSecret(sample), true, `${label}: must detect secret`);
+    assert.equal(hasSecret(sample, { skipEntropy: true }), isNamed, `${label}: skipEntropy parity`);
+    const scrubbed = scrubSecrets(sample);
+    assert.equal(hasSecret(scrubbed), false, `${label}: already-scrubbed text must not re-trigger`);
+  }
+
+  const safeSamples = [
+    '',
+    'C:\\Projetos\\pi-optchat\\worktrees\\agy-oh-scrub\\src\\memory.ts',
+    'commit a3f5b8c9d1e2f4a6b7c8d9e0f1a2b3c4d5e6f7a8',
+    '550e8400-e29b-41d4-a716-446655440000',
+    'PWD=/home/user/pi-optchat\nNODE_ENV=production\nDATABASE_SECRET=changeme\nSSL_KEY_PATH=/etc/ssl/key.pem',
+    'package sk-configuration-manager-service loaded',
+    'Authorization: Basic onlyletterswithoutdigits',
+    'api_key="550e8400-e29b-41d4-a716-446655440000"',
+  ];
+  for (const sample of safeSamples) {
+    assert.equal(hasSecret(sample), false, `safe sample must not match: ${sample}`);
+    assert.equal(hasSecret(sample), scrubSecrets(sample) !== sample);
+  }
+});
+
+test('streaming secret scanners detect every secret format across chunk boundaries including multi-line PEM and high-entropy tokens', async () => {
+  const boundarySecrets: Array<[string, string]> = [
+    ['slack xoxb', 'token=xo' + 'xb-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx'],
+    ['slack xoxp', 'xo' + 'xp-998877665544-112233445566-ZyXwVuTsRqPoNmLkJiHgFeDc'],
+    ['github ghp', 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD'],
+    ['github pat', 'github_pat_11ABCDEFG0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'],
+    ['openai sk', 'sk-proj-AbCdEf123456GhIjKl789012MnOpQr345678StUvWx'],
+    ['aws akia', 'AKIAIOSFODNN7EXAMPLE'],
+    ['google aiza', 'AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGew123'],
+    ['jwt', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'],
+    ['bearer', 'Authorization: Bearer tok_live_9876543210fedcbaABCDEF'],
+    ['basic', 'Authorization: Basic dXNlcjpwYXNzMTIzNDU2Nzg='],
+    ['env line', 'DATABASE_SECRET=my_super_secret_db_pass_9911'],
+    ['export env', 'export SENTRY_AUTH_TOKEN="sntrys_AbCdEf1234567890"'],
+    ['kv secret', 'client_secret="AbCdEfGhIjKl123456"'],
+    ['url auth', 'https://deploy:s3cr3tP4ssw0rd@registry.example.com/pkg'],
+    ['asaas', 'usa $aa' + 'ct_prod_000MzkwODA2MWY2OGM3MWRlMDU2NWM3::$aach_1234 aqui'],
+    ['webhook', 'wh' + 'sec_1234567890abcdefABCDEF1234567890'],
+    ['resend', 'r' + 'e_123Abc45_9xYz8wVu7tSr6qPo5nMl'],
+    ['private key', '-----BEGIN RSA PRIVATE KEY-----\n' + 'MIIEowIBAAKCAQEA'.repeat(40) + '\n-----END RSA PRIVATE KEY-----'],
+    ['high entropy', 'key is 9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA end'],
+  ];
+
+  await withTempDir(async dir => {
+    const chunkSize = 256;
+    const overlapBytes = 192;
+    for (const [index, [label, secret]] of boundarySecrets.entries()) {
+      const splitOffset = Math.min(12, Math.max(4, Math.floor(secret.length / 2)));
+      const prefix = 'x'.repeat(chunkSize - splitOffset - 1) + '\n';
+      const payload = Buffer.from(`${prefix}${secret}\n${'y'.repeat(chunkSize)}`, 'latin1');
+      const filePath = join(dir, `case-${index}.txt`);
+      writeFileSync(filePath, payload);
+
+      const handle = await open(filePath, 'r');
+      try {
+        const fileRes = await scanFileHandleForSecrets(handle, { chunkSize, overlapBytes });
+        assert.equal(fileRes.hasSecret, true, `scanFileHandleForSecrets missed boundary secret: ${label}`);
+      } finally {
+        await handle.close();
+      }
+
+      async function* asChunks() {
+        for (let off = 0; off < payload.length; off += chunkSize) {
+          yield payload.subarray(off, off + chunkSize);
+        }
+      }
+      const streamRes = await scanStreamForSecrets(asChunks(), { chunkSize, overlapBytes });
+      assert.equal(streamRes.hasSecret, true, `scanStreamForSecrets missed boundary secret: ${label}`);
+    }
+
+    const malformedPemThenReal = Buffer.from(
+      '-----BEGIN RSA PRIVATE KEY-----\n' + 'not-closed-'.repeat(120) + '\n'
+      + '-----BEGIN EC PRIVATE KEY-----\n' + 'MIIE'.repeat(120) + '\n-----END EC PRIVATE KEY-----\n',
+      'latin1',
+    );
+    const pemFile = join(dir, 'malformed-then-real.pem.txt');
+    writeFileSync(pemFile, malformedPemThenReal);
+    const pemHandle = await open(pemFile, 'r');
+    try {
+      const res = await scanFileHandleForSecrets(pemHandle, { chunkSize: 128, overlapBytes: 128, maxPemBytes: 1024 });
+      assert.equal(res.hasSecret, true, 'must recover after bounded malformed PEM header and detect later valid PEM key');
+    } finally {
+      await pemHandle.close();
+    }
+
+    const malformedOnly = Buffer.from('-----BEGIN RSA PRIVATE KEY-----\n' + 'clean data '.repeat(400), 'latin1');
+    const malformedFile = join(dir, 'malformed-only.txt');
+    writeFileSync(malformedFile, malformedOnly);
+    const malformedHandle = await open(malformedFile, 'r');
+    try {
+      const res = await scanFileHandleForSecrets(malformedHandle, { chunkSize: 128, overlapBytes: 128, maxPemBytes: 512 });
+      assert.equal(res.hasSecret, false, 'unclosed PEM header must stay bounded and not false-positive');
+    } finally {
+      await malformedHandle.close();
+    }
+
+    const splitPlaceholder = Buffer.from(`${'a'.repeat(240)}\nDATABASE_SECRET=changeme\n${'b'.repeat(240)}`, 'latin1');
+    const placeholderFile = join(dir, 'split-placeholder.txt');
+    writeFileSync(placeholderFile, splitPlaceholder);
+    const placeholderHandle = await open(placeholderFile, 'r');
+    try {
+      const res = await scanFileHandleForSecrets(placeholderHandle, { chunkSize: 256, overlapBytes: 128 });
+      assert.equal(res.hasSecret, false, 'placeholder env value split across chunk boundary must not false-positive');
+    } finally {
+      await placeholderHandle.close();
+    }
+  });
+});
+
+test('streaming scanners skip entropy when a NUL byte appears in a later chunk, and early-exit on named secrets', async () => {
+  await withTempDir(async dir => {
+    const entropyToken = '9fK2mP8xQ4vL7nR3wZ6yB1cT5jH0dG8sA';
+    const chunkSize = 256;
+    const lateNulPayload = Buffer.concat([
+      Buffer.from(`header ${entropyToken}\n` + 'clean text line\n'.repeat(40), 'latin1'),
+      Buffer.from([0x00]),
+      Buffer.from('trailing bytes'.repeat(20), 'latin1'),
+    ]);
+    const lateNulFile = join(dir, 'late-nul.bin');
+    writeFileSync(lateNulFile, lateNulPayload);
+
+    const handle = await open(lateNulFile, 'r');
+    try {
+      const res = await scanFileHandleForSecrets(handle, { chunkSize, overlapBytes: 128 });
+      assert.equal(res.hasNul, true);
+      assert.equal(res.hasSecret, false, 'late NUL byte must skip entropy scanning');
+      assert.equal(res.bytesRead, lateNulPayload.length);
+    } finally {
+      await handle.close();
+    }
+
+    async function* asStream(buf: Buffer) {
+      for (let off = 0; off < buf.length; off += chunkSize) yield buf.subarray(off, off + chunkSize);
+    }
+    const streamRes = await scanStreamForSecrets(asStream(lateNulPayload), { chunkSize, overlapBytes: 128 });
+    assert.equal(streamRes.hasNul, true);
+    assert.equal(streamRes.hasSecret, false, 'stream scanner must skip entropy when NUL appears in a later chunk');
+
+    const earlySecretPayload = Buffer.concat([
+      Buffer.from('token=ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD\n', 'latin1'),
+      Buffer.alloc(chunkSize * 20, 0x61),
+    ]);
+    const earlyFile = join(dir, 'early-secret.log');
+    writeFileSync(earlyFile, earlySecretPayload);
+    const earlyHandle = await open(earlyFile, 'r');
+    try {
+      const res = await scanFileHandleForSecrets(earlyHandle, { chunkSize, overlapBytes: 128 });
+      assert.equal(res.hasSecret, true);
+      assert.ok(res.bytesRead < earlySecretPayload.length, `expected early exit before reading full file (${res.bytesRead} < ${earlySecretPayload.length})`);
+    } finally {
+      await earlyHandle.close();
+    }
+  });
 });
