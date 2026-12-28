@@ -259,7 +259,7 @@ test('by default (Group subagent reports off), real SDK children stream, deliver
     assert.ok(memory.root.some(entry => entry.kind === 'user' && entry.text.includes(`Direct guidance to subagent [${root}]: [Slack] Please include tests.`)));
     releases.get('great-grandchild')!();
     await until(() => !children.active);
-    assert.equal(await children.fromOperator(root, 'More.'), false, 'a job that ended goes through Jarvis');
+    assert.equal(await children.fromOperator(root, 'More.'), false, 'a job that ended goes through Rika');
     assert.equal(reports.length, 4, 'descendants report only to their immediate parent, not directly to the manager');
     assert.match(reports[3], /tree-root incorporated: .*grandchild incorporated: .*great-grandchild/);
     const tree = children.history.list().map(r => r.id), rootIndex = tree.indexOf(root);

@@ -12,7 +12,7 @@ export type LiveStep = { at: number; text: string };
 export type LiveTalk = { at: number; job: string; kind: JobTalk; worker: string; icon?: string; about: string; text: string };
 export type LiveAnswer = { at: number; about: string; text: string };
 export type LiveAgent = { id: string; since: number; name: string; icon?: string; model: string; task: string; step?: string };
-/** What Jarvis does now, as `agora.json` of the profile. The bridge writes it, the operator's panel (dotfiles, `payload/tools/projeto`) reads it. */
+/** What Rika does now, as `agora.json` of the profile. The bridge writes it, the operator's panel (dotfiles, `payload/tools/projeto`) reads it. */
 export type LiveScreen = {
   /** `asked`: when he sent `about`, which can be later than the start of the run. */
   run?: { since: number; about: string; origin: string; asked?: number; steps: readonly LiveStep[] };
@@ -32,7 +32,7 @@ export const nextStep = (steps: readonly LiveStep[] | undefined, step: LiveStep)
 
 type PendingWrite = { dir: string; generation: number; now: number; state: LiveScreen; text?: string; key?: string };
 
-/** Writes the file only when it says something new, and once a minute: its age tells the panel whether Jarvis is alive. */
+/** Writes the file only when it says something new, and once a minute: its age tells the panel whether Rika is alive. */
 export class LiveFile {
   private dir = '';
   private generation = 0;

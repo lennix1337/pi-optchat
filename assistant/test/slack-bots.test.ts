@@ -1932,7 +1932,7 @@ test('the default poster sends the configured persona, and nothing extra without
     await new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, ...(persona ? { persona } : {}) }).send('hello');
     return posts.map(({ username, icon_emoji, icon_url }) => [username, icon_emoji, icon_url]);
   };
-  assert.deepEqual(await sent({ name: 'Jarvis', icon: ':robot_face:' }), [['Jarvis', ':robot_face:', undefined]]);
+  assert.deepEqual(await sent({ name: 'Rika', icon: ':robot_face:' }), [['Rika', ':robot_face:', undefined]]);
   assert.deepEqual(await sent({ icon: 'https://example.test/jarvis.png' }), [[undefined, undefined, 'https://example.test/jarvis.png']]);
   assert.deepEqual(await sent(), [[undefined, undefined, undefined]]);
 });
@@ -1945,7 +1945,7 @@ test('a persona DM goes to the bot DM channel, never to the user id (Slack would
     const body = JSON.parse(String(init?.body)); posts.push(body.channel);
     return Response.json({ ok: true, ts: '1793000000.1', channel: body.channel });
   };
-  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, persona: { name: 'Jarvis' } });
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, persona: { name: 'Rika' } });
   await poster.send('one');
   await poster.send('two');
   assert.deepEqual(posts, ['D0BOTDM', 'D0BOTDM']);
@@ -1960,7 +1960,7 @@ test('a persona send is refused, not misdelivered, when the bot DM cannot be ope
     posts.push(JSON.parse(String(init?.body)).channel);
     return Response.json({ ok: true, ts: '1793000000.1', channel: 'D0BOTDM' });
   };
-  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, persona: { name: 'Jarvis' } });
+  const poster = new SlackPoster({ botToken: 'xoxb-fake', operator, fetch: fetchSlack, persona: { name: 'Rika' } });
   await assert.rejects(poster.send('one'), /slack_missing_scope/);
   assert.deepEqual(posts, []);
   await poster.send('two');

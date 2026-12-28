@@ -1,4 +1,4 @@
-# Jarvis health and cached quota
+# Rika health and cached quota
 
 In an open OptChat profile with `assistant.json`, `/optchat-health` runs the registered monitors and displays their persisted state. Automatic rounds start after one minute, then run every five minutes. The full morning summary (`morning-full.md`) includes production, this PC and model quota; the 07:00 brief names only what is broken. A reading nobody repeated for 36 hours shows as ⚪ with its date, neither healthy nor broken.
 
@@ -17,7 +17,7 @@ Validation: inspect `.pi/checks.json`, then run the `quota-health` recipe. It us
 
 ## Weekly scoreboard
 
-On Monday between 09:00 and noon (local time) the first five-minute check posts the Jarvis scoreboard to `#harness`, once per week (`slack-scoreboard.json` is written before the post, so a crash cannot post twice). It covers the seven days before the post:
+On Monday between 09:00 and noon (local time) the first five-minute check posts the Rika scoreboard to `#harness`, once per week (`slack-scoreboard.json` is written before the post, so a crash cannot post twice). It covers the seven days before the post:
 
 - **First Slack response**: the bridge records each operator message as it arrives and each answer Slack accepted (the run's final answer or a `slack_send`) in `slack-metrics.jsonl`. It stores times, channel and a nudge flag only, never message text. A message pairs with the first later answer in its channel. Automatic posts (PR watch, morning summary, approvals, wake reports) are not answers.
 - **Friction**: his Slack messages that chase ("terminou?"), repeat ("já falei") or correct ("era pra ser azul"), out of all of them. Each goes to `corrections.jsonl` with time, origin and cause, never text, and only the words he typed count, not a quoted thread. Cue matching misses about a third of the friction, so read the trend. Code: `src/corrections.ts`; day by day: `scripts/regua.mjs`.

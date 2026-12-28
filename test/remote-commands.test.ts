@@ -28,7 +28,7 @@ const run = async (text: string, s = state()) => { const c = remoteCommand(text,
 
 test('vendas: a pergunta curta dele responde na hora; o que pede trabalho segue para o agente', async () => {
   const s = state({ sales: async () => '*2 vendas*: R$ 39,80' });
-  for (const text of ['vendas', '/vendas', 'anúncios', 'Jarvis vendas', 'como estamos de vendas?', 'Como estão os anúncios', 'Como tá os anúncios', 'como estão os anuncios hoje?', 'Teve alguma compra?', 'e as vendas?', 'alguma venda?', 'saiu venda hoje?', 'jarvis, como tão as vendas']) {
+  for (const text of ['vendas', '/vendas', 'anúncios', 'Rika vendas', 'como estamos de vendas?', 'Como estão os anúncios', 'Como tá os anúncios', 'como estão os anuncios hoje?', 'Teve alguma compra?', 'e as vendas?', 'alguma venda?', 'saiu venda hoje?', 'jarvis, como tão as vendas']) {
     assert.equal(remoteCommand(text, s)?.command.name, 'vendas', text);
   }
   for (const text of ['me mostra como estão todos os anúncios hoje e veja se tem algo para ajustar', 'como estão os anúncios do concorrente', 'pausa os anúncios', 'por que não teve venda?', 'me avisa quando os anúncios estiverem prontos', 'teve alguma compra? se não, muda o preço']) {
@@ -43,7 +43,7 @@ test('vendas: sem comando de vendas configurado, a mensagem segue para o agente'
 });
 
 test('only a whole-word message is a command; a question or a sentence stays with the agent', () => {
-  for (const text of ['status', 'Status', ' /cota ', '!modelo', 'Jarvis status', 'jarvis, comandos', 'ajuda', 'modelo opus', 'modelos']) assert.ok(remoteCommand(text), text);
+  for (const text of ['status', 'Status', ' /cota ', '!modelo', 'Rika status', 'jarvis, comandos', 'ajuda', 'modelo opus', 'modelos']) assert.ok(remoteCommand(text), text);
   for (const text of ['status?', 'qual o status do deploy', 'cota da openai', 'status agora', '', 'statuss']) assert.equal(remoteCommand(text), undefined, text);
 });
 

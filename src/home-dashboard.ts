@@ -67,7 +67,7 @@ export function homeProduction(dir: string, now: number): { up: string[]; down: 
 
 const CI: Record<PrItem['checks'], string> = { vermelhos: '🔴', pendentes: '🟡', verdes: '🟢', 'não rodaram': '⚪', 'sem checks': '⚪' };
 
-/** What Jarvis is doing, in one or two lines. `ago` writes a word and the age of a moment: a token on the Home, words in an answer. */
+/** What Rika is doing, in one or two lines. `ago` writes a word and the age of a moment: a token on the Home, words in an answer. */
 export function jarvisLines({ run, work, lastEnd }: { run?: HomeRun | undefined; work: HomeWork; lastEnd?: number | undefined }, ago: (at: number, lead: string) => string): string {
   const workers = work.workers ?? [], helpers = workers.filter(w => !w.shell), shells = workers.length - helpers.length;
   const repos = [...new Set(helpers.flatMap(w => w.repo ?? []))].slice(0, 3);

@@ -5,7 +5,7 @@ import { latestPerLink, readDay as readPosts } from './slack-reports.ts';
 
 /**
  * What the operator missed while away, for the `resumo` command: everything recorded since his last message that
- * reached the agent (the posts Jarvis sent, with their links, and the runs that worked), and the one next action the
+ * reached the agent (the posts Rika sent, with their links, and the runs that worked), and the one next action the
  * records point to. Only recorded data: nothing is asked of a model or of GitHub, so it answers at once and never
  * invents. Without a recorded message it covers the last 24 hours and says so.
  */

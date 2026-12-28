@@ -58,7 +58,7 @@ function councilWeek(dir: string, from: number, to: number): ScoreInputs['counci
 
 export function composeScoreboard(inputs: ScoreInputs): string {
   const { from, to, slack, ruleViolations, business, commitments, routing, merged, council } = inputs;
-  const lines = [`📊 *Placar Jarvis* · semana ${day(from)}–${day(to - 1)}`];
+  const lines = [`📊 *Placar Rika* · semana ${day(from)}–${day(to - 1)}`];
   if (slack.recordingSince === undefined) lines.push('• Primeira resposta no Slack: não medida ainda (o registro começa com a próxima mensagem do operador)');
   else lines.push((slack.medianMs === undefined
     ? `• Primeira resposta no Slack: sem pares mensagem→resposta registrados (${slack.received} recebidas)`

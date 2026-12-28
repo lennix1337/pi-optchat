@@ -45,7 +45,7 @@ export const letterOf = (answer: string) => /[Vv]oto\s*:[\s*]*([A-Z])\b/.exec(an
 
 const about = (charter: string, facts: string) => `${charter.trim()}
 
-O Jarvis precisa fazer a escolha abaixo e pediu o seu voto. Ela gasta dinheiro ou vai a público. Tudo o que se sabe agora está aqui:
+A Rika precisa fazer a escolha abaixo e pediu o seu voto. Ela gasta dinheiro ou vai a público. Tudo o que se sabe agora está aqui:
 
 ${facts}
 `;
@@ -104,12 +104,12 @@ export function askAdvisor(args: string[], options: { command?: string; timeoutM
   });
 }
 
-/** What Jarvis reads: every turn whole, one per line, then the exact command that records the decision. */
+/** What Rika reads: every turn whole, one per line, then the exact command that records the decision. */
 export function councilReport(votes: readonly Vote[], next: string): string {
   const lines = votes.flatMap(({ name, said, error }) => error ? [`${name} não respondeu: ${error}`] : said.map((text, i) => `${name}${i ? ', depois de ler o outro voto' : ''}: ${text.trim().replace(/\s*\n\s*/g, ' ')}`));
   return [...lines, `decida (nenhum voto obriga) e rode, com a decisão e o motivo no stdin, em português, ditos a quem votou, em até 90 palavras e sem lista: ${next}`].join('\n');
 }
 
-/** The decision's post: Jarvis's words under the letter he takes and the one he leaned to before the votes. */
+/** The decision's post: Rika's words under the letter he takes and the one he leaned to before the votes. */
 export const decisionPost = (vote: string, lean: string, text: string) => `*Decisão: ${vote}.* ${vote === lean ? 'Eu já pendia para ela.' : `Antes eu pendia para ${lean}.`}\n${text}`;
 export const councilRow = (at: string, ts: string | undefined, lean: string, votes: string | undefined, vote: string) => ({ at, ts: ts ?? null, lean, votes: votes?.split(',') ?? [], vote, changed: lean !== vote });

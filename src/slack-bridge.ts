@@ -80,7 +80,7 @@ type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string }
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
-const FOR_JARVIS = /^\W*jarvis\b/i;
+const FOR_RIKA = /^\W*(?:rika|jarvis)\b/i;
 const jobOfThread = (dir: string, thread: string) => Object.entries(readTopics(dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0].slice(JOB_TOPIC.length);
 
 const FILE_READS = 4;
@@ -790,7 +790,7 @@ export class SlackBridge {
           catch (error) { this.options.warn(`Wake refusal not recorded: ${error instanceof Error ? error.message : String(error)}`); }
         }
         if (id) void this.react(owner, id, m.ts, SEEN);
-        const job = typeof m.thread === 'string' && !m.files?.length && !FOR_JARVIS.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
+        const job = typeof m.thread === 'string' && !m.files?.length && !FOR_RIKA.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
         if (job && await this.options.toWorker?.(job, m.text)) {
           atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
           this.options.onInbound?.(channel, this.options.now());
@@ -1218,7 +1218,7 @@ export class SlackBridge {
       .catch(error => this.options.warn(`Shell end not shown on Slack: ${error instanceof Error ? error.message : String(error)}`));
   }
 
-  /** A post that is not an answer of Jarvis to the operator, so no answer count and no daily summary sees it. */
+  /** A post that is not an answer of Rika to the operator, so no answer count and no daily summary sees it. */
   private async machinePost(text: string, threadTs: string | null, channel: string | null, persona?: Face, owner = this.owner()): Promise<{ ts: string; channel?: string }> {
     if (!owner) throw new Error('No active profile.');
     return await this.options.request(owner, '/v1/slack/send', { text, threadTs, ...(channel ? { channel } : {}), ...(persona ? { persona } : {}) }) as { ts: string; channel?: string };
@@ -1228,8 +1228,8 @@ export class SlackBridge {
   private talking: Promise<unknown> = Promise.resolve();
   private readonly refusedChannels = new Set<string>();
   /**
-   * Shows what Jarvis and a worker say to each other: one thread per job in its area's channel, else in #wakes, each post under the name and
-   * icon of who wrote it. `✅` or `❌` on the opening post says how the last report came, until Jarvis writes again.
+   * Shows what Rika and a worker say to each other: one thread per job in its area's channel, else in #wakes, each post under the name and
+   * icon of who wrote it. `✅` or `❌` on the opening post says how the last report came, until Rika writes again.
    */
   say(run: RunInfo, talk: JobTalk, text: string): void {
     const owner = this.owner();

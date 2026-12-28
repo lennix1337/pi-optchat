@@ -15,7 +15,7 @@ import { appendRecent, readJsonl } from './store.ts';
 
 /** Every look, in the profile: what was already seen (by content) and what each look cost and refused. */
 export const LOOKS = 'looks.jsonl';
-/** The kinds of defect he already sent back, one per line, in the profile. Jarvis adds to it; the last 20 go with each look. */
+/** The kinds of defect he already sent back, one per line, in the profile. Rika adds to it; the last 20 go with each look. */
 export const REJECTED = 'rejeitado.md';
 const LIMIT_MS = 20_000, KEEP_MS = 90 * 86_400_000, REFUSALS = 2, MAX_BYTES = 64 * 1024 * 1024;
 const MEDIA = /^\.(?:png|jpe?g|webp|gif|mp4|mov|webm|pdf)$/, VIDEO = /^\.(?:gif|mp4|mov|webm)$/;
