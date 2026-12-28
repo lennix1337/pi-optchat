@@ -1,9 +1,10 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Attributor, LOWERABLE, commandHead, type McpSignature, type Owner } from './machine-attribution.ts';
 import { MachineAlerts, type Frame, type GroupFrame, type Limits } from './machine-alerts.ts';
 import { MachineLedger, type LedgerRow } from './machine-ledger.ts';
 import type { ProcRow, Sample } from './machine-sample.ts';
+import { atomicWrite } from './store.ts';
 
 // external: Windows priority classes are not numerically ordered by priority.
 const RANK = new Map<number, number>([[0x40, 0], [0x4000, 1], [0x20, 2], [0x8000, 3], [0x80, 4], [0x100, 5]]);
@@ -189,7 +190,7 @@ export class MachineSense {
 
   private saveOwners() {
     const file = join(this.options.dir, OWNERS_FILE);
-    try { writeFileSync(`${file}.tmp`, JSON.stringify(this.attributor.remembered())); renameSync(`${file}.tmp`, file); } catch {   }
+    try { atomicWrite(file, JSON.stringify(this.attributor.remembered())); } catch {   }
   }
 
   /** Collection sizes for `heap_report`. */

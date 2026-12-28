@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { scrubSecrets } from './secret-scrub.ts';
 import { record } from './record.ts';
+import { atomicWrite } from './store.ts';
 
 export type OAuthFamily = 'anthropic' | 'openai-codex';
 export type LoginChannel = 'slack' | 'whatsapp';
@@ -127,18 +128,6 @@ function readJsonRecord(file: string): Record<string, StoredCredential> {
   }
 }
 
-function writeSecretJson(file: string, data: Record<string, StoredCredential>): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.optchat-login.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (error) {
-    try { rmSync(tmp, { force: true }); } catch {}
-    throw error;
-  }
-}
-
 export function readStoredAuth(agentDir = defaultAgentDir()): {
   raw: Record<string, StoredCredential>;
   sidecar: Record<string, StoredCredential>;
@@ -172,7 +161,7 @@ export async function persistOAuthCredential(
   const writeSidecar = () => {
     const sidecar = readJsonRecord(sidecarPath);
     sidecar[provider] = next;
-    writeSecretJson(sidecarPath, sidecar);
+    atomicWrite(sidecarPath, `${JSON.stringify(sidecar, null, 2)}\n`);
   };
 
   if (typeof options.authStorage?.modify === 'function') {
@@ -197,7 +186,7 @@ export async function persistOAuthCredential(
       await options.authStorage.set(provider, next);
     } else {
       raw[provider] = next;
-      writeSecretJson(authPath, raw);
+      atomicWrite(authPath, `${JSON.stringify(raw, null, 2)}\n`);
     }
   }
   options.authStorage?.reload?.();
