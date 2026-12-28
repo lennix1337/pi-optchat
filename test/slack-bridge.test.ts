@@ -871,6 +871,20 @@ test('QuotaOutage holds worker reports via answerComing for an owed Slack origin
   assert.deepEqual(sent, [report], 'worker report releases once the owed Slack answer lands');
 });
 
+test('the same failure on consecutive machine-notice runs is told once, and told again after the operator writes', async () => {
+  const f = fixture([], { everyAnswer: () => true });
+  const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
+  const crash = [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota' } as unknown as AgentMessage];
+  const notice = async () => { f.bridge.sawUserMessage('[gitwatch] lennix1337/pi-optchat #57 MERGED'); await f.bridge.runEnded(crash); };
+  try {
+    await notice(); await notice(); await notice();
+    assert.equal(sent(), 1);
+    f.bridge.sawUserMessage('e aí?');
+    await f.bridge.runEnded(replies('Voltei.'));
+    await notice();
+    assert.equal(sent(), 3);
+  } finally { f.close(); }
+});
 test('with every answer on, a run woken only by machine notices (gitwatch, shell, workers, OptChat checks) posts nothing to the DM', async () => {
   const f = fixture([], { everyAnswer: () => true });
   const sent = () => f.requests.filter(r => r.path === '/v1/slack/send').length;
