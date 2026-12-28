@@ -71,3 +71,26 @@ test('slack.events policy validates group and per-event toggles and defaults to 
   assert.equal(policy.isSlackEventAllowed('channel_rename', { membership: false, channel_rename: true }), true);
 });
 
+test('slack.actions policy validates group and per-action toggles including members and emojis and defaults to all enabled', () => {
+  assert.ok(policy.SLACK_ACTION_NAMES.includes('member_info'));
+  assert.ok(policy.SLACK_ACTION_NAMES.includes('emoji_list'));
+  assert.ok(policy.SLACK_ACTION_GROUPS.includes('members'));
+  assert.ok(policy.SLACK_ACTION_GROUPS.includes('emojis'));
+
+  assert.equal(policy.invalidSlackActionsPolicy(undefined), undefined);
+  assert.equal(policy.invalidSlackActionsPolicy({ messages: true, reactions: false, pins: true, members: false, emojis: false }), undefined);
+  assert.equal(policy.invalidSlackActionsPolicy({ member_info: true, emoji_list: false }), undefined);
+  assert.match(policy.invalidSlackActionsPolicy('members') ?? '', /must be an object/);
+  assert.match(policy.invalidSlackActionsPolicy(['emojis']) ?? '', /must be an object/);
+  assert.match(policy.invalidSlackActionsPolicy({ bogus: true }) ?? '', /slack\.actions\.bogus/);
+  assert.match(policy.invalidSlackActionsPolicy({ members: 'yes' }) ?? '', /must be a boolean/);
+
+  for (const action of policy.SLACK_ACTION_NAMES) {
+    assert.equal(policy.isSlackActionAllowed(action), true, `${action} enabled by default`);
+  }
+  assert.equal(policy.isSlackActionAllowed('member_info', { members: false }), false);
+  assert.equal(policy.isSlackActionAllowed('member_info', { members: false, member_info: true }), true);
+  assert.equal(policy.isSlackActionAllowed('emoji_list', { emojis: false }), false);
+  assert.equal(policy.isSlackActionAllowed('emoji_list', { emojis: false, emoji_list: true }), true);
+});
+

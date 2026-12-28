@@ -97,6 +97,34 @@ export function appendJsonl<T>(file: string, value: T, maxBytes: number, keep: (
 export const appendRecent = <T extends { at: number }>(file: string, value: T, maxBytes: number, keepMs: number) =>
   appendJsonl<T>(file, value, maxBytes, e => e.at >= value.at - keepMs);
 
+/** Appends one record or a batch; rotates `file` to `file.1` first when the new payload would pass `maxBytes`. */
+export function appendRotatedJsonl<T>(file: string, records: T | readonly T[], maxBytes: number, options?: { mode?: number; mkdir?: boolean }): void {
+  const items = Array.isArray(records) ? records : [records];
+  if (!items.length) return;
+  if (options?.mkdir) mkdirSync(dirname(file), { recursive: true });
+  const payload = items.map(item => JSON.stringify(item)).join('\n') + '\n';
+  if (existsSync(file) && statSync(file).size + Buffer.byteLength(payload) > maxBytes) renameSync(file, `${file}.1`);
+  appendFileSync(file, payload, options?.mode === undefined ? undefined : { mode: options.mode });
+}
+
+/** Reads `file.1` then `file` in order, keeping records accepted by `keep`; missing files and malformed lines are skipped. */
+export function readRotatedJsonl<T>(file: string, keep: (value: T) => boolean, onReadBytes?: (bytes: number) => void): T[] {
+  const rows: T[] = [];
+  for (const path of [`${file}.1`, file]) {
+    let raw = '';
+    try { raw = readFileSync(path, 'utf8'); } catch { continue; }
+    onReadBytes?.(Buffer.byteLength(raw));
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const value = JSON.parse(line) as T;
+        if (keep(value)) rows.push(value);
+      } catch { }
+    }
+  }
+  return rows;
+}
+
 const WINDOWS_LOCKS = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_RETRY_MS = 2_000;
 // external: Windows file sharing can transiently block rename with Defender or an indexer.

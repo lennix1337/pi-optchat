@@ -2809,6 +2809,105 @@ test('slack_action supports all eight operations, translates missing_scope on pi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('slack_action supports member_info and emoji_list, caps emoji text output, maps missing emoji:read, and enforces policy gates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slack-member-emoji-'));
+  const registered = new Map<string, any>();
+  const requests: { path: string; body: any }[] = [];
+  let failEmojiScope = false;
+  let emojiPayload: Record<string, string> = {
+    shipit: 'https://emoji.slack-edge.com/shipit.png',
+    lgtm: 'alias:shipit',
+  };
+  let policy: Record<string, boolean> | undefined;
+  const fakePi = {
+    on: () => {},
+    sendUserMessage: () => {},
+    registerTool: (tool: any) => { registered.set(tool.name, tool); },
+  } as never;
+  registerSlackBridge(fakePi, () => ({ dir, name: 'p' }), () => {}, {
+    actionsPolicy: () => policy,
+    request: async (_o, path, body) => {
+      requests.push({ path, body });
+      if (path === '/v1/slack/member') {
+        if ((body as { user?: string })?.user === 'U0MISSING') {
+          throw new HttpError(404, 'slack_user_not_found');
+        }
+        return {
+          member: {
+            id: 'U0ALICE',
+            name: 'alice',
+            realName: 'Alice Smith',
+            displayName: 'alice.s',
+            title: 'Staff Engineer',
+            statusText: 'Focusing',
+            statusEmoji: ':coffee:',
+            tz: 'America/Sao_Paulo',
+            isBot: false,
+            isAdmin: true,
+            isOwner: false,
+            deleted: false,
+          },
+        };
+      }
+      if (path === '/v1/slack/emojis') {
+        if (failEmojiScope) throw new HttpError(502, 'slack_missing_emoji_scope');
+        return { emojis: emojiPayload };
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    const actionTool = registered.get('slack_action');
+
+    const member = await actionTool.execute('1', { action: 'member_info', user: 'U0ALICE' });
+    assert.match(member.content[0].text, /Alice Smith \(@alice, U0ALICE\)/);
+    assert.match(member.content[0].text, /Display name: alice\.s/);
+    assert.match(member.content[0].text, /Title: Staff Engineer/);
+    assert.match(member.content[0].text, /Status: :coffee: Focusing/);
+    assert.match(member.content[0].text, /Timezone: America\/Sao_Paulo/);
+    assert.match(member.content[0].text, /Flags: admin/);
+    assert.equal(member.details.action, 'member_info');
+    assert.equal(member.details.member.id, 'U0ALICE');
+
+    const emojis = await actionTool.execute('2', { action: 'emoji_list' });
+    assert.match(emojis.content[0].text, /- :lgtm: -> :shipit:/);
+    assert.match(emojis.content[0].text, /- :shipit:/);
+    assert.deepEqual(emojis.details, { ok: true, action: 'emoji_list', emojis: emojiPayload });
+
+    const manyEmojis: Record<string, string> = {};
+    for (let i = 1; i <= 65; i++) manyEmojis[`emoji_${String(i).padStart(2, '0')}`] = `https://emoji.slack-edge.com/${i}.png`;
+    emojiPayload = manyEmojis;
+    const capped = await actionTool.execute('3', { action: 'emoji_list' });
+    assert.match(capped.content[0].text, /\.\.\. and 15 more custom emojis \(65 total; full list in details\)\./);
+    assert.equal(Object.keys(capped.details.emojis).length, 65);
+
+    assert.deepEqual(requests, [
+      { path: '/v1/slack/member', body: { user: 'U0ALICE' } },
+      { path: '/v1/slack/emojis', body: {} },
+      { path: '/v1/slack/emojis', body: {} },
+    ]);
+
+    await assert.rejects(actionTool.execute('4', { action: 'member_info', user: 'bad' }), /valid Slack user ID/);
+    await assert.rejects(actionTool.execute('5', { action: 'member_info', user: 'U0MISSING' }), /U0MISSING.*not found/);
+    await assert.rejects(actionTool.execute('6', { action: 'list_pins' }), /valid Slack channel ID/);
+
+    failEmojiScope = true;
+    await assert.rejects(actionTool.execute('7', { action: 'emoji_list' }), /emoji:read/);
+    failEmojiScope = false;
+
+    policy = { members: false, emojis: false };
+    await assert.rejects(actionTool.execute('8', { action: 'member_info', user: 'U0ALICE' }), /disabled by configuration/);
+    await assert.rejects(actionTool.execute('9', { action: 'emoji_list' }), /disabled by configuration/);
+
+    policy = { members: false, member_info: true, emojis: false, emoji_list: true };
+    await actionTool.execute('10', { action: 'member_info', user: 'U0ALICE' });
+    await actionTool.execute('11', { action: 'emoji_list' });
+
+    saveConfig(dir, { ...defaults, slack: { actions: { members: false, emojis: false } } });
+    assert.deepEqual(loadConfig(dir).slack?.actions, { members: false, emojis: false });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('hydrated thread replies and quoted messages surface file IDs and MIME types', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'slack-file-meta-'));
   const sent: string[] = [];

@@ -43,7 +43,7 @@ import { screenTap } from './pending-screen.ts';
 import { LiveFile, nextStep, type LiveScreen, type LiveStep } from './live-screen.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
-import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, isSlackChannelId, isSlackTs } from '../assistant/src/channels/slack-ids.ts';
+import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, SLACK_USER_ID, isSlackChannelId, isSlackTs, isSlackUserId } from '../assistant/src/channels/slack-ids.ts';
 import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
 import {
   RemoteLoginManager,
@@ -132,14 +132,17 @@ type SlackHistoryItem = { ts?: unknown; user?: unknown; author?: unknown; userna
 type SlackChannelEntry = { id: string; name: string; isPrivate: boolean; isIm: boolean; isMember: boolean; topic?: string; purpose?: string };
 type SlackReactionEntry = { name: string; count: number; users: string[] };
 type SlackPinEntry = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
+type SlackMemberEntry = { id: string; name?: string; realName?: string; displayName?: string; title?: string; statusText?: string; statusEmoji?: string; tz?: string; isBot: boolean; isAdmin: boolean; isOwner: boolean; deleted: boolean };
 /** Parameters accepted by `SlackBridge.slackAction` and the `slack_action` tool. */
-export type SlackActionParams = { action: SlackActionName; channel: string; ts?: string; text?: string; emoji?: string };
+export type SlackActionParams = { action: SlackActionName; channel?: string; ts?: string; text?: string; emoji?: string; user?: string };
 /** Structured result returned by `SlackBridge.slackAction`. */
 export type SlackActionResult =
   | { ok: true; action: 'edit' | 'delete' | 'pin' | 'unpin'; channel: string; ts: string }
   | { ok: true; action: 'react' | 'unreact'; channel: string; ts: string; emoji: string }
   | { ok: true; action: 'reactions'; channel: string; ts: string; reactions: SlackReactionEntry[] }
-  | { ok: true; action: 'list_pins'; channel: string; pins: SlackPinEntry[] };
+  | { ok: true; action: 'list_pins'; channel: string; pins: SlackPinEntry[] }
+  | { ok: true; action: 'member_info'; member: SlackMemberEntry }
+  | { ok: true; action: 'emoji_list'; emojis: Record<string, string> };
 /** Structured result returned by `SlackBridge.downloadFile` and the `slack_download` tool. */
 export type SlackDownloadResult = {
   fileId: string;
@@ -157,6 +160,8 @@ const formatFileRef = (file: SlackFile): string => {
   return meta ? `${file.name} (${meta})` : file.name;
 };
 const PIN_SCOPE_ERROR = 'Slack pin action failed because the Slack app is missing the required pins:read and pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pins.';
+const EMOJI_SCOPE_ERROR = 'Slack emoji_list action failed because the Slack app is missing the required emoji:read scope. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable custom emoji listing.';
+const EMOJI_LIST_MAX_LINES = 50;
 const author = ({ author: resolved, user, username }: { author?: unknown; user?: unknown; username?: unknown }) =>
   typeof resolved === 'string' && resolved.trim() ? resolved.trim()
     : typeof user === 'string' && user ? `<@${user}>`
@@ -2079,15 +2084,20 @@ export class SlackBridge {
     return result;
   }
 
-  /** Executes a Slack message, reaction, or pin action via the assistant service, enforcing `slack.actions` policy gates. */
+  /** Executes a Slack message, reaction, pin, member, or emoji action via the assistant service, enforcing `slack.actions` policy gates. */
   async slackAction(params: SlackActionParams): Promise<SlackActionResult> {
     if (!isSlackActionAllowed(params.action, this.options.actionsPolicy?.())) {
       throw new Error(`Slack action "${params.action}" is disabled by configuration (slack.actions).`);
     }
     const owner = this.owner();
     if (!owner) throw new Error('No active profile.');
-    const { action, channel } = params;
+    const { action } = params;
     const isPinAction = action === 'pin' || action === 'unpin' || action === 'list_pins';
+    const isEmojiAction = action === 'emoji_list';
+    const requireChannel = (): string => {
+      if (!isSlackChannelId(params.channel)) throw new Error(`Slack action "${action}" requires a valid Slack channel ID.`);
+      return params.channel;
+    };
     const requireTs = (): string => {
       if (!isSlackTs(params.ts)) throw new Error(`Slack action "${action}" requires a valid message ts.`);
       return params.ts;
@@ -2097,50 +2107,78 @@ export class SlackBridge {
       if (!/^[a-z0-9_+-]{1,40}$/.test(normalized)) throw new Error(`Slack action "${action}" requires a valid emoji name (e.g. white_check_mark).`);
       return normalized;
     };
+    const requireUser = (): string => {
+      if (!isSlackUserId(params.user)) throw new Error(`Slack action "${action}" requires a valid Slack user ID (e.g. U01234567).`);
+      return params.user;
+    };
     try {
       switch (action) {
         case 'edit': {
+          const channel = requireChannel();
           const ts = requireTs();
           if (!params.text || !params.text.trim()) throw new Error('Slack action "edit" requires non-empty text.');
           await this.options.request(owner, '/v1/slack/update', { channel, ts, text: params.text });
           return { ok: true, action, channel, ts };
         }
         case 'delete': {
+          const channel = requireChannel();
           const ts = requireTs();
           await this.options.request(owner, '/v1/slack/delete', { channel, ts });
           return { ok: true, action, channel, ts };
         }
         case 'react':
         case 'unreact': {
+          const channel = requireChannel();
           const ts = requireTs();
           const emoji = requireEmoji();
           await this.options.request(owner, '/v1/slack/react', { channel, ts, name: emoji, remove: action === 'unreact' });
           return { ok: true, action, channel, ts, emoji };
         }
         case 'reactions': {
+          const channel = requireChannel();
           const ts = requireTs();
           const res = await this.options.request(owner, '/v1/slack/reactions', { channel, ts }) as { reactions?: SlackReactionEntry[] };
           return { ok: true, action, channel, ts, reactions: Array.isArray(res?.reactions) ? res.reactions : [] };
         }
         case 'pin': {
+          const channel = requireChannel();
           const ts = requireTs();
           await this.options.request(owner, '/v1/slack/pin', { channel, ts });
           return { ok: true, action, channel, ts };
         }
         case 'unpin': {
+          const channel = requireChannel();
           const ts = requireTs();
           await this.options.request(owner, '/v1/slack/unpin', { channel, ts });
           return { ok: true, action, channel, ts };
         }
         case 'list_pins': {
+          const channel = requireChannel();
           const res = await this.options.request(owner, '/v1/slack/pins', { channel }) as { pins?: SlackPinEntry[] };
           return { ok: true, action, channel, pins: Array.isArray(res?.pins) ? res.pins : [] };
+        }
+        case 'member_info': {
+          const user = requireUser();
+          const res = await this.options.request(owner, '/v1/slack/member', { user }) as { member?: SlackMemberEntry };
+          if (!res?.member || typeof res.member !== 'object') throw new Error(`Slack user "${user}" not found.`);
+          return { ok: true, action, member: res.member };
+        }
+        case 'emoji_list': {
+          const res = await this.options.request(owner, '/v1/slack/emojis', {}) as { emojis?: Record<string, string> };
+          const emojis = res?.emojis && typeof res.emojis === 'object' && !Array.isArray(res.emojis) ? res.emojis : {};
+          return { ok: true, action, emojis };
         }
       }
     } catch (error) {
       if (error instanceof HttpError) {
         if (isPinAction && (error.code === 'slack_missing_pin_scope' || error.code === 'slack_missing_scope')) {
           throw new Error(PIN_SCOPE_ERROR);
+        }
+        if (isEmojiAction && (error.code === 'slack_missing_emoji_scope' || error.code === 'slack_missing_scope')) {
+          throw new Error(EMOJI_SCOPE_ERROR);
+        }
+        if (error.code === 'slack_user_not_found') {
+          throw new Error(`Slack user "${params.user ?? ''}" not found.`);
         }
         if (error.status === 403) throw new Error('Access denied: this bot does not own the channel or the operator cannot see it.');
         if (error.status === 404) throw new Error('The assistant service does not support this Slack action or has no Slack chat configured.');
@@ -2151,6 +2189,9 @@ export class SlackBridge {
       }
       if (isPinAction && error instanceof Error && /missing_scope|slack_missing_pin_scope/.test(error.message)) {
         throw new Error(PIN_SCOPE_ERROR);
+      }
+      if (isEmojiAction && error instanceof Error && /missing_scope|slack_missing_emoji_scope/.test(error.message)) {
+        throw new Error(EMOJI_SCOPE_ERROR);
       }
       throw error;
     }
@@ -2243,18 +2284,20 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
     },
   });
   pi.registerTool({
-    name: 'slack_action', label: 'Manage Slack messages, reactions, and pins', exposure: 'deferred', defaultActive: false,
-    description: 'Edit or delete a bot message, add/remove/list emoji reactions, or pin/unpin/list pinned messages in a Slack DM or configured channel. Pass action (edit, delete, react, unreact, reactions, pin, unpin, list_pins), channel (Slack channel ID such as C0123..., G0123..., or D0123... returned by slack_send or slack_channels), and ts (message timestamp, required for all actions except list_pins). Pass text for edit, and emoji (e.g. white_check_mark) for react/unreact.',
+    name: 'slack_action', label: 'Manage Slack messages, reactions, pins, members, and emojis', exposure: 'deferred', defaultActive: false,
+    description: 'Edit or delete a bot message, add/remove/list emoji reactions, pin/unpin/list pinned messages, look up a Slack member profile, or list custom workspace emojis. Pass action (edit, delete, react, unreact, reactions, pin, unpin, list_pins, member_info, emoji_list). Pass channel (Slack channel ID such as C0123..., G0123..., or D0123...) for channel-scoped actions (all except member_info and emoji_list), ts for message-targeted actions, text for edit, emoji (e.g. white_check_mark) for react/unreact, and user (Slack user ID such as U0123...) for member_info.',
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal('edit'), Type.Literal('delete'),
         Type.Literal('react'), Type.Literal('unreact'), Type.Literal('reactions'),
         Type.Literal('pin'), Type.Literal('unpin'), Type.Literal('list_pins'),
+        Type.Literal('member_info'), Type.Literal('emoji_list'),
       ], { description: 'Slack action to perform.' }),
-      channel: Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
-      ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Target Slack message timestamp (required for all actions except list_pins).' })),
+      channel: Type.Optional(Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567). Required for all actions except member_info and emoji_list.' })),
+      ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Target Slack message timestamp (required for edit, delete, react, unreact, reactions, pin, and unpin).' })),
       text: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: 'Replacement message text (required for edit).' })),
       emoji: Type.Optional(Type.String({ pattern: '^:?[a-zA-Z0-9_+-]{1,40}:?$', description: 'Emoji name (required for react and unreact).' })),
+      user: Type.Optional(Type.String({ pattern: SLACK_USER_ID.source, description: 'Slack user ID (e.g. U01234567). Required for member_info.' })),
     }, { additionalProperties: false }),
     async execute(_id, params) {
       const result = await bridge.slackAction(params);
@@ -2276,6 +2319,35 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
             ? result.pins.map(p => `- [${p.ts}] ${p.user ? `<@${p.user}>: ` : ''}${clipText(p.text || '(no text)', 200)}`).join('\n')
             : `No pinned messages in ${result.channel}.`;
           break;
+        case 'member_info': {
+          const m = result.member;
+          const label = m.realName ?? m.displayName ?? m.name ?? m.id;
+          const meta = [m.name ? `@${m.name}` : '', m.id].filter(Boolean).join(', ');
+          const lines = [`${label} (${meta})`];
+          if (m.displayName && m.displayName !== label) lines.push(`Display name: ${m.displayName}`);
+          if (m.title) lines.push(`Title: ${m.title}`);
+          const status = [m.statusEmoji, m.statusText].filter(Boolean).join(' ').trim();
+          if (status) lines.push(`Status: ${status}`);
+          if (m.tz) lines.push(`Timezone: ${m.tz}`);
+          const flags = [m.isBot ? 'bot' : '', m.isAdmin ? 'admin' : '', m.isOwner ? 'owner' : '', m.deleted ? 'deleted' : ''].filter(Boolean);
+          if (flags.length) lines.push(`Flags: ${flags.join(', ')}`);
+          text = lines.join('\n');
+          break;
+        }
+        case 'emoji_list': {
+          const entries = Object.entries(result.emojis).sort(([a], [b]) => a.localeCompare(b));
+          if (!entries.length) {
+            text = 'No custom emojis in this workspace.';
+          } else {
+            const shown = entries.slice(0, EMOJI_LIST_MAX_LINES).map(([name, value]) =>
+              value.startsWith('alias:') ? `- :${name}: -> :${value.slice(6)}:` : `- :${name}:`);
+            if (entries.length > EMOJI_LIST_MAX_LINES) {
+              shown.push(`... and ${entries.length - EMOJI_LIST_MAX_LINES} more custom emojis (${entries.length} total; full list in details).`);
+            }
+            text = shown.join('\n');
+          }
+          break;
+        }
       }
       return { content: [{ type: 'text', text }], details: result };
     },

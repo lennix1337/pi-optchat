@@ -10,6 +10,9 @@ export const SLACK_FILE_ID = /^F[A-Z0-9]{2,20}$/;
 /** Canonical pattern for Slack message timestamps (`<seconds>.<fractional>` with 1..9 fractional digits). */
 export const SLACK_TS = /^\d{1,12}\.\d{1,9}$/;
 
+/** Canonical pattern for Slack user IDs (`U...` or `W...`). */
+export const SLACK_USER_ID = /^[UW][A-Z0-9]{2,20}$/;
+
 /** Returns whether `value` is a valid Slack channel ID (`C...`, `D...`, or `G...`). */
 export function isSlackChannelId(value: unknown): value is string {
   return typeof value === 'string' && SLACK_CHANNEL_ID.test(value);
@@ -28,4 +31,9 @@ export function isSlackFileId(value: unknown): value is string {
 /** Returns whether `value` is a valid Slack message timestamp with 1 to 9 fractional digits. */
 export function isSlackTs(value: unknown): value is string {
   return typeof value === 'string' && SLACK_TS.test(value);
+}
+
+/** Returns whether `value` is a valid Slack user ID (`U...` or `W...`). */
+export function isSlackUserId(value: unknown): value is string {
+  return typeof value === 'string' && SLACK_USER_ID.test(value);
 }

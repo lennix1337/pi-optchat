@@ -13,7 +13,7 @@ import { renderCard } from './home-card.ts';
 import { homeBlocks, plainText, type HomeBody } from './home-view.ts';
 import type { PosterIdentity } from './persona.ts';
 import { canCard, extractPlan, planBlocks, planPreview, withoutPlanTags } from './plan-card.ts';
-import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs } from './slack-ids.ts';
+import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs, isSlackUserId } from './slack-ids.ts';
 
 
 
@@ -33,6 +33,8 @@ export type SlackChannelInfo = { id: string; name: string; isPrivate: boolean; i
 export type SlackReaction = { name: string; count: number; users: string[] };
 /** A pinned Slack message returned by `pins.list`. */
 export type SlackPin = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
+/** Normalized Slack member profile returned by `users.info`. */
+export type SlackMemberInfo = { id: string; name?: string; realName?: string; displayName?: string; title?: string; statusText?: string; statusEmoji?: string; tz?: string; isBot: boolean; isAdmin: boolean; isOwner: boolean; deleted: boolean };
 /** Parses a Slack timestamp (`1793000000.000100` or epoch seconds) or ISO-8601 timestamp into Slack epoch seconds. */
 export function parseSlackTimestamp(value: string): string | undefined {
   const trimmed = value.trim();
@@ -1047,7 +1049,7 @@ export class SlackPoster {
 
   /** Resolves a Slack user id to a display name with an in-memory TTL cache; returns undefined on lookup failure. */
   async resolveUser(userId: string): Promise<string | undefined> {
-    if (!/^[UW][A-Z0-9]{2,20}$/.test(userId)) return undefined;
+    if (!isSlackUserId(userId)) return undefined;
     const now = this.options.now();
     const cached = this.userCache.get(userId);
     if (cached && cached.expiresAt > now) return cached.name;
@@ -1067,10 +1069,60 @@ export class SlackPoster {
     } catch { return undefined; }
   }
 
+  /** Fetches normalized profile metadata for a Slack member via `users.info`. */
+  async getMemberInfo(userId: string): Promise<{ member: SlackMemberInfo }> {
+    if (!isSlackUserId(userId)) throw new Error('invalid_user_id');
+    const body = await this.call(`${API}users.info`, { user: userId }, true) as { user?: Record<string, unknown> };
+    const user = body.user;
+    if (!user || typeof user !== 'object') throw new Error('slack_user_not_found');
+    const profile = user.profile && typeof user.profile === 'object' ? user.profile as Record<string, unknown> : undefined;
+    const trimmed = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const name = trimmed(user.name);
+    const realName = trimmed(profile?.real_name_normalized) ?? trimmed(profile?.real_name) ?? trimmed(user.real_name);
+    const displayName = trimmed(profile?.display_name_normalized) ?? trimmed(profile?.display_name);
+    const title = trimmed(profile?.title);
+    const statusText = trimmed(profile?.status_text);
+    const statusEmoji = trimmed(profile?.status_emoji);
+    const tz = trimmed(user.tz);
+    return {
+      member: {
+        id: trimmed(user.id) ?? userId,
+        ...(name ? { name } : {}),
+        ...(realName ? { realName } : {}),
+        ...(displayName ? { displayName } : {}),
+        ...(title ? { title } : {}),
+        ...(statusText ? { statusText } : {}),
+        ...(statusEmoji ? { statusEmoji } : {}),
+        ...(tz ? { tz } : {}),
+        isBot: user.is_bot === true,
+        isAdmin: user.is_admin === true,
+        isOwner: user.is_owner === true,
+        deleted: user.deleted === true,
+      },
+    };
+  }
+
+  /** Lists custom emojis configured in the Slack workspace via `emoji.list`. */
+  async listEmojis(): Promise<{ emojis: Record<string, string> }> {
+    let body: { emoji?: unknown };
+    try { body = await this.call(`${API}emoji.list`, {}, true) as { emoji?: unknown }; }
+    catch (error) {
+      if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_emoji_scope');
+      throw error;
+    }
+    const emojis: Record<string, string> = {};
+    if (body.emoji && typeof body.emoji === 'object' && !Array.isArray(body.emoji)) {
+      for (const [key, value] of Object.entries(body.emoji as Record<string, unknown>)) {
+        if (key && typeof value === 'string' && value) emojis[key] = value;
+      }
+    }
+    return { emojis };
+  }
+
   private async normalizeMessages(raw: readonly Record<string, unknown>[]): Promise<SlackHistoryMessage[]> {
     const needed = new Set<string>();
     for (const m of raw) {
-      if (typeof m.user === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(m.user) && !profileDisplayName(m.user_profile)) needed.add(m.user);
+      if (isSlackUserId(m.user) && !profileDisplayName(m.user_profile)) needed.add(m.user);
     }
     const resolved = new Map<string, string>();
     await Promise.all([...needed].map(async id => {

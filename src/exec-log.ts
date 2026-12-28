@@ -1,8 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { classifyEffects, runsDeploy, type Action } from './effect-classifier.ts';
 import { scrubSecrets } from './secret-scrub.ts';
+import { appendRotatedJsonl, readRotatedJsonl } from './store.ts';
 import { clipLine } from './text-clip.ts';
 
 /** What happened to one execution, in words the operator can read in the log. */
@@ -57,31 +57,13 @@ export function isShipWait(command: string | undefined, text: string): boolean {
 }
 
 export function appendExecLog(dir: string, entry: ExecEntry, maxBytes = EXEC_LOG_MAX_BYTES): void {
-  try {
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, EXEC_LOG), line = `${JSON.stringify(entry)}\n`;
-    if (existsSync(file) && statSync(file).size + Buffer.byteLength(line) > maxBytes) renameSync(file, `${file}.1`);
-    appendFileSync(file, line, { mode: 0o600 });
-  } catch {   }
+  try { appendRotatedJsonl(join(dir, EXEC_LOG), entry, maxBytes, { mkdir: true, mode: 0o600 }); }
+  catch {   }
 }
 
 /** Reads the rotated and live exec-log files in chronological order, skipping malformed lines. */
 export function readExecLog(dir: string): ExecEntry[] {
-  const rows: ExecEntry[] = [];
-  for (const name of [`${EXEC_LOG}.1`, EXEC_LOG]) {
-    const file = join(dir, name);
-    if (!existsSync(file)) continue;
-    let text: string;
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as ExecEntry;
-        if (parsed && typeof parsed.at === 'string' && typeof parsed.name === 'string') rows.push(parsed);
-      } catch { }
-    }
-  }
-  return rows;
+  return readRotatedJsonl<ExecEntry>(join(dir, EXEC_LOG), parsed => Boolean(parsed) && typeof parsed.at === 'string' && typeof parsed.name === 'string');
 }
 
 const resultText = (result: unknown): string => {

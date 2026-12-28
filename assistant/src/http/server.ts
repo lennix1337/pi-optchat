@@ -10,7 +10,7 @@ import { boundedText, oneOf, optionalFields, positive, text, version } from '../
 import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, parseSlackTimestamp, PLAN_MAX, RESPONSE_URL_HOST, SESSION_ALLOW_MAX, validCommands, type SlackPoster, type SlackRelay } from '../channels/slack-relay.ts';
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
-import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs } from '../channels/slack-ids.ts';
+import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs, isSlackUserId } from '../channels/slack-ids.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
@@ -135,7 +135,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
       text: boundedText(40_000),
       ...optionalFields(body, {
         channel: channelId,
-        user: (v: unknown) => typeof v === 'string' && /^[UW][A-Z0-9]{2,20}$/.test(v),
+        user: isSlackUserId,
         responseUrl: (v: unknown) => typeof v === 'string' && v.length <= 2000 && RESPONSE_URL_HOST.test(v),
         choices: sendChoices,
       }),
@@ -202,10 +202,14 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
         send(res, 502, { error: code, message: MISSING_PIN_SCOPE_MESSAGE });
         return;
       }
+      if (code === 'slack_missing_emoji_scope') {
+        send(res, 502, { error: code, message: MISSING_EMOJI_SCOPE_MESSAGE });
+        return;
+      }
       const status = code === 'channel_not_visible' || code === 'file_not_visible' || code === 'slack_file_forbidden' ? 403
-        : code === 'slack_file_not_found' || code === 'slack_file_deleted' ? 404
+        : code === 'slack_file_not_found' || code === 'slack_file_deleted' || code === 'slack_user_not_found' ? 404
           : code === 'file_too_large' ? 413
-            : code === 'invalid_file_id' ? 400
+            : code === 'invalid_file_id' || code === 'invalid_user_id' ? 400
               : 502;
       send(res, status, { error: code });
     }
@@ -215,6 +219,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
 }
 
 const MISSING_PIN_SCOPE_MESSAGE = 'Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions.';
+const MISSING_EMOJI_SCOPE_MESSAGE = 'Slack app is missing the emoji:read scope. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable custom emoji listing.';
 const channelId = isSlackChannelId;
 const fileId = isSlackFileId;
 const messageTs = isSlackTs;
@@ -226,6 +231,7 @@ const BOT_SLACK_ROUTES = new Set([
   '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history', '/v1/slack/channels', '/v1/slack/download',
   '/v1/slack/update', '/v1/slack/react', '/v1/slack/delete', '/v1/slack/reactions',
   '/v1/slack/pin', '/v1/slack/unpin', '/v1/slack/pins',
+  '/v1/slack/member', '/v1/slack/emojis',
 ]);
 const BOT_OWNED_CHANNEL_ROUTES = new Set([
   '/v1/slack/fetch', '/v1/slack/thread', '/v1/slack/history',
@@ -241,6 +247,8 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
   '/v1/slack/pin': { shape: { channel: channelId, ts: messageTs }, write: 'pin', run: (p, b) => p.pin(b.channel, b.ts) },
   '/v1/slack/unpin': { shape: { channel: channelId, ts: messageTs }, write: 'unpin', run: (p, b) => p.unpin(b.channel, b.ts) },
   '/v1/slack/pins': { shape: { channel: channelId }, run: (p, b) => p.listPins(b.channel) },
+  '/v1/slack/member': { shape: { user: isSlackUserId }, run: (p, b) => p.getMemberInfo(b.user) },
+  '/v1/slack/emojis': { shape: {}, run: p => p.listEmojis() },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
   '/v1/slack/thread': {
     shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound, tail: (v: unknown) => typeof v === 'boolean', excludeTs: messageTs }) }),
