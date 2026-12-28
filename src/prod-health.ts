@@ -7,6 +7,7 @@ import { brasiliaDayTime, pcProbes } from './pc-health.ts';
 import { when } from './situation.ts';
 import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE } from './loaded-code-health.ts';
 import { providerLogProbe, PROVIDER_LOG_HEALTH_FILE, quotaProbe, QUOTA_HEALTH_FILE } from './quota-health.ts';
+import { prometheusProbes, PROMETHEUS_HEALTH_FILE, PROMETHEUS_WAKE_NOTE } from './prometheus-alerts.ts';
 import { sampleQuotaRound } from './quota-load.ts';
 import { applyRemedies, type Remedy } from './self-fix.ts';
 import { appendSignals } from './journal-spool.ts';
@@ -34,7 +35,9 @@ export interface LocalProbe { name: string; check(context?: { dir: string }): Pr
 export type Fetcher = (url: string, timeoutMs: number) => Promise<{ status: number; body: string; headersMs?: number; edge?: string }>;
 
 export type ProbeSpec = { name: string; url: string; slowMs: number; judge: { kind: 'jsonHealth'; okStatus: string } | { kind: 'regex'; pattern: string; flags?: string; buildPattern?: string; problem: string } };
-export interface ProductionHealthConfig { probes: ProbeSpec[]; channel: string | null; wakeNote?: string }
+export interface ProductionHealthConfig { probes: ProbeSpec[]; channel: string | null; wakeNote?: string;
+  /** Base URL of a Prometheus whose firing alerts wake the agent. */
+  prometheusUrl?: string }
 
 /** Compile only validated configuration; the JSON judge checks every reported subsystem. */
 export function configuredProbes(specs: ProbeSpec[]): Probe[] {
@@ -59,6 +62,7 @@ export function validProductionHealth(value: unknown): value is ProductionHealth
   if (!record(value)) return false;
   const v = value;
   if (!Array.isArray(v.probes) || !(v.channel === null || typeof v.channel === 'string' && !!v.channel.trim()) || v.wakeNote !== undefined && typeof v.wakeNote !== 'string') return false;
+  if (v.prometheusUrl !== undefined && !(typeof v.prometheusUrl === 'string' && /^https?:\/\//.test(v.prometheusUrl) && URL.canParse(v.prometheusUrl))) return false;
   const names = new Set<string>();
   return v.probes.every((raw: unknown) => {
     if (!record(raw)) return false;
@@ -222,17 +226,18 @@ export function readHealth(dir: string, file = FILE): HealthState {
 }
 
 export class ProdHealth {
-  constructor(private readonly options: { probes?: (Probe | LocalProbe)[]; fetcher?: Fetcher; now?: () => number; file?: string } = {}) {}
+  constructor(private readonly options: { probes?: (Probe | LocalProbe)[] | (() => Promise<LocalProbe[]>); fetcher?: Fetcher; now?: () => number; file?: string } = {}) {}
   get file() { return this.options.file ?? FILE; }
   now(): number { return (this.options.now ?? Date.now)(); }
   get remedies(): Map<string, Remedy> {
-    return new Map((this.options.probes ?? []).flatMap(p => 'remedy' in p && p.remedy ? [[p.name, p.remedy] as const] : []));
+    const { probes } = this.options;
+    return new Map((Array.isArray(probes) ? probes : []).flatMap(p => 'remedy' in p && p.remedy ? [[p.name, p.remedy] as const] : []));
   }
 
   /** One round: probes all, saves the state in `dir`, returns the transitions. */
   async round(dir: string): Promise<Transition[]> {
     const now = this.options.now ?? Date.now, fetcher = this.options.fetcher ?? defaultFetch;
-    const probes = this.options.probes ?? DEFAULT_PROBES;
+    const configured = this.options.probes ?? DEFAULT_PROBES, probes = typeof configured === 'function' ? await configured() : configured;
     const results = new Map(await Promise.all(probes.map(async p => [p.name, await runProbe(p, fetcher, now, dir)] as const)));
     const state = readHealth(dir, this.file), transitions = advance(state, withoutLocalNetworkFaults(probes, results), now());
     atomicWrite(join(dir, this.file), JSON.stringify(state));
@@ -256,6 +261,7 @@ export interface Monitor extends Route { health: ProdHealth }
 export const defaultMonitors = (config?: ProductionHealthConfig): Monitor[] => [
   ...config ? [{ health: new ProdHealth({ probes: configuredProbes(config.probes) }), channel: config.channel, wakes: true,
     wakeNote: config.wakeNote ? `${config.wakeNote}\nDo not write to production without the operator's OK.` : undefined }] : [],
+  ...config?.prometheusUrl ? [{ health: new ProdHealth({ probes: () => prometheusProbes(config.prometheusUrl!), file: PROMETHEUS_HEALTH_FILE }), channel: null, wakes: true, slack: false as const, wakeNote: PROMETHEUS_WAKE_NOTE }] : [],
   { health: new ProdHealth({ probes: pcProbes(), file: PC_FILE }), channel: null, wakes: false },
   { health: new ProdHealth({ probes: [quotaProbe()], file: QUOTA_HEALTH_FILE }), channel: null, wakes: false },
   { health: new ProdHealth({ probes: [providerLogProbe()], file: PROVIDER_LOG_HEALTH_FILE }), channel: null, wakes: false },
