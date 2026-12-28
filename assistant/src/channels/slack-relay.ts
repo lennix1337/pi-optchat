@@ -1,4 +1,6 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdir, open, readlink, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -284,15 +286,15 @@ function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
     : ' AND (channel NOT IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = slack_relay.channel AND k.id = slack_relay.delivery))', [JSON.stringify(only ? scope.only : scope.except)]];
 }
 
-function openedPath(fd: number): string | undefined {
-  try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return undefined; }
+async function openedPath(fd: number): Promise<string | undefined> {
+  try { return await readlink(`/proc/self/fd/${fd}`); } catch { return undefined; }
 }
 
-function openedFileIsValidated(fd: number, real: string, info: { dev: number | bigint; ino: number | bigint }): boolean {
-  const opened = openedPath(fd);
+async function openedFileIsValidated(fd: number, real: string, info: { dev: number | bigint; ino: number | bigint }): Promise<boolean> {
+  const opened = await openedPath(fd);
   if (opened !== undefined) return opened === real;
   try {
-    const validated = statSync(real);
+    const validated = await stat(real);
     return validated.dev === info.dev && validated.ino === info.ino;
   } catch { return false; }
 }
@@ -545,8 +547,16 @@ const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|
 const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
 const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
 const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
-const generatedRoots = (): string[] => [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))].flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
-const inGeneratedFolder = (real: string) => generatedRoots().some((root) => real.startsWith(root + sep));
+async function generatedRoots(): Promise<string[]> {
+  const candidates = [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))];
+  const resolved = await Promise.all(candidates.map(async (root) => {
+    try { return await realpath(root); } catch { return undefined; }
+  }));
+  return resolved.filter((root): root is string => root !== undefined);
+}
+async function inGeneratedFolder(real: string): Promise<boolean> {
+  return (await generatedRoots()).some((root) => real.startsWith(root + sep));
+}
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const isPicture = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) || bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) || bytes.subarray(0, 4).toString('latin1') === 'GIF8';
 const PART = 3900;
@@ -867,19 +877,19 @@ export class SlackPoster {
     if (destination === null) throw new OutboxRefused('unknown_channel');
     if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
     let real: string;
-    try { real = realpathSync(path); } catch { throw new OutboxRefused('file_not_found'); }
-    if (!inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
+    try { real = await realpath(path); } catch { throw new OutboxRefused('file_not_found'); }
+    if (!await inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
     if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
     let bytes: Buffer;
-    let fd: number;
-    try { fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new OutboxRefused((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found'); }
+    let handle: FileHandle;
+    try { handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new OutboxRefused((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found'); }
     try {
-      const info = fstatSync(fd);
+      const info = await handle.stat();
       if (!info.isFile()) throw new OutboxRefused('file_not_regular');
-      if (!openedFileIsValidated(fd, real, info)) throw new OutboxRefused('file_changed');
+      if (!await openedFileIsValidated(handle.fd, real, info)) throw new OutboxRefused('file_changed');
       if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
-      bytes = readFileSync(fd);
-    } finally { closeSync(fd); }
+      bytes = await handle.readFile();
+    } finally { await handle.close(); }
     const text = bytes.toString('latin1');
     const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
     if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
@@ -1352,19 +1362,60 @@ export class SlackPoster {
   async download(url: string, name: string, dir: string): Promise<{ path: string; bytes: number }> {
     if (!FILE_HOST.test(url)) throw new Error('invalid_file_url');
     const response = await this.options.fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${this.options.botToken}` } });
-    if (!response.ok) throw new Error(`slack_http_${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`slack_http_${response.status}`);
+    }
     // external: Slack may return an HTML login page without files:read.
-    if (/^text\/html/.test(response.headers.get('content-type') ?? '')) throw new Error('slack_file_forbidden');
+    if (/^text\/html/.test(response.headers.get('content-type') ?? '')) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error('slack_file_forbidden');
+    }
     const declared = Number(response.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > MAX_DOWNLOAD) throw new Error('file_too_large');
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > MAX_DOWNLOAD) throw new Error('file_too_large');
+    if (Number.isFinite(declared) && declared > MAX_DOWNLOAD) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error('file_too_large');
+    }
     const folder = join(dir, 'slack-files');
-    mkdirSync(folder, { recursive: true });
+    await mkdir(folder, { recursive: true });
     const safe = basename(name.replace(/\\/g, '/')).replace(/[^\w.-]+/g, '_').replace(/^\.+/, '').slice(-120) || 'file';
-    const path = join(folder, `${Date.now()}-${safe}`);
-    writeFileSync(path, data);
-    return { path, bytes: data.length };
+    const tempPath = join(folder, `.tmp-${Date.now()}-${randomUUID()}-${safe}`);
+    const handle = await open(tempPath, 'w');
+    let closed = false;
+    let bytes = 0;
+    try {
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            bytes += value.byteLength;
+            if (bytes > MAX_DOWNLOAD) throw new Error('file_too_large');
+            let offset = 0;
+            while (offset < value.byteLength) {
+              const { bytesWritten } = await handle.write(value, offset, value.byteLength - offset);
+              offset += bytesWritten;
+            }
+          }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw error;
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      await handle.close();
+      closed = true;
+      const path = join(folder, `${Date.now()}-${safe}`);
+      await rename(tempPath, path);
+      return { path, bytes };
+    } catch (error) {
+      if (!closed) await handle.close().catch(() => undefined);
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
   }
 
   /** Resolves a Slack file ID via `files.info`, verifies operator visibility and optional bot channel ownership, and saves it under `<dir>/slack-files`. */
