@@ -35,6 +35,8 @@ export type SlackReaction = { name: string; count: number; users: string[] };
 export type SlackPin = { ts: string; channel: string; text: string; user?: string; createdBy?: string; created?: number; permalink?: string };
 /** Normalized Slack member profile returned by `users.info`. */
 export type SlackMemberInfo = { id: string; name?: string; realName?: string; displayName?: string; title?: string; statusText?: string; statusEmoji?: string; tz?: string; isBot: boolean; isAdmin: boolean; isOwner: boolean; deleted: boolean };
+/** Normalized custom workspace emoji entry returned by `emoji.list` without CDN image URLs. */
+export type SlackEmojiEntry = { name: string; alias?: string };
 /** Parses a Slack timestamp (`1793000000.000100` or epoch seconds) or ISO-8601 timestamp into Slack epoch seconds. */
 export function parseSlackTimestamp(value: string): string | undefined {
   const trimmed = value.trim();
@@ -703,6 +705,9 @@ const VISIBILITY_CACHE_TTL_MS = 60_000;
 const VISIBILITY_CACHE_MAX = 500;
 const MEMBER_CACHE_TTL_MS = 60_000;
 const MEMBER_CACHE_MAX = 500;
+const EMOJI_CACHE_TTL_MS = 10 * 60_000;
+const EMOJI_LIST_DEFAULT_LIMIT = 50;
+const EMOJI_LIST_MAX_LIMIT = 200;
 const MEMBER_CHECK_CONCURRENCY = 5;
 const USER_CONVERSATIONS_MAX_PAGES = 10;
 const USER_CONVERSATIONS_FALLBACK_ERRORS = new Set([
@@ -738,6 +743,7 @@ export class SlackPoster {
   private readonly userCache = new Map<string, { name: string; expiresAt: number }>();
   private readonly visibilityCache = new Map<string, { visible: boolean; expiresAt: number }>();
   private readonly memberCache = new Map<string, { member: boolean; expiresAt: number }>();
+  private emojiCache: { emojis: readonly SlackEmojiEntry[]; expiresAt: number } | undefined;
   constructor(options: { botToken: string; operator: string; channels?: Record<string, string>; fetch?: typeof fetch; now?: () => number; dotPath?: string; imageRetryMs?: number; silentMs?: number; persona?: PosterIdentity }) {
     if (!/^xoxb-[\x21-\x7e]+$/.test(options.botToken)) throw new Error('invalid_bot_token');
     if (!/^[UW][A-Z0-9]{2,20}$/.test(options.operator)) throw new Error('invalid_operator');
@@ -1102,21 +1108,38 @@ export class SlackPoster {
     };
   }
 
-  /** Lists custom emojis configured in the Slack workspace via `emoji.list`. */
-  async listEmojis(): Promise<{ emojis: Record<string, string> }> {
-    let body: { emoji?: unknown };
-    try { body = await this.call(`${API}emoji.list`, {}, true) as { emoji?: unknown }; }
-    catch (error) {
-      if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_emoji_scope');
-      throw error;
-    }
-    const emojis: Record<string, string> = {};
-    if (body.emoji && typeof body.emoji === 'object' && !Array.isArray(body.emoji)) {
-      for (const [key, value] of Object.entries(body.emoji as Record<string, unknown>)) {
-        if (key && typeof value === 'string' && value) emojis[key] = value;
+  /** Lists custom emojis configured in the Slack workspace via `emoji.list`, cached with a 10-minute TTL and returned as a bounded name-only slice. */
+  async listEmojis(options: { limit?: number } = {}): Promise<{ emojis: SlackEmojiEntry[]; total: number; truncated: boolean }> {
+    const rawLimit = typeof options.limit === 'number' && Number.isFinite(options.limit) ? Math.trunc(options.limit) : EMOJI_LIST_DEFAULT_LIMIT;
+    const limit = Math.max(1, Math.min(EMOJI_LIST_MAX_LIMIT, rawLimit));
+    const now = this.options.now();
+    let all = this.emojiCache && this.emojiCache.expiresAt > now ? this.emojiCache.emojis : undefined;
+    if (!all) {
+      this.emojiCache = undefined;
+      let body: { emoji?: unknown };
+      try { body = await this.call(`${API}emoji.list`, {}, true) as { emoji?: unknown }; }
+      catch (error) {
+        if (error instanceof OutboxRefused && error.message === 'slack_missing_scope') throw new OutboxRefused('slack_missing_emoji_scope');
+        throw error;
       }
+      const entries: SlackEmojiEntry[] = [];
+      if (body.emoji && typeof body.emoji === 'object' && !Array.isArray(body.emoji)) {
+        for (const [key, value] of Object.entries(body.emoji as Record<string, unknown>)) {
+          if (!key || typeof value !== 'string' || !value) continue;
+          if (value.startsWith('alias:')) {
+            const alias = value.slice(6);
+            entries.push(alias ? { name: key, alias } : { name: key });
+          } else {
+            entries.push({ name: key });
+          }
+        }
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      this.emojiCache = { emojis: entries, expiresAt: now + EMOJI_CACHE_TTL_MS };
+      all = entries;
     }
-    return { emojis };
+    const emojis = all.slice(0, limit);
+    return { emojis, total: all.length, truncated: all.length > emojis.length };
   }
 
   private async normalizeMessages(raw: readonly Record<string, unknown>[]): Promise<SlackHistoryMessage[]> {

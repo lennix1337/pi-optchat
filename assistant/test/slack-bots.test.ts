@@ -2199,7 +2199,7 @@ test('fleet bots can execute Slack actions on owned channels and receive 403 on 
 
   const emojisRes = await botPost('/v1/slack/emojis', {});
   assert.equal(emojisRes.status, 200, '/v1/slack/emojis allowed for fleet bots');
-  assert.deepEqual(await emojisRes.json(), { emojis: { shipit: 'https://emoji.slack-edge.com/shipit.png' } });
+  assert.deepEqual(await emojisRes.json(), { emojis: [{ name: 'shipit' }], total: 1, truncated: false });
 
   const outboxKinds = atlas.relay.outbox.list('sent').map(row => row.kind);
   assert.deepEqual(outboxKinds.sort(), ['delete', 'pin', 'react', 'unpin', 'update']);

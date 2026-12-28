@@ -2818,9 +2818,13 @@ test('slack_action supports member_info and emoji_list, caps emoji text output, 
   const registered = new Map<string, any>();
   const requests: { path: string; body: any }[] = [];
   let failEmojiScope = false;
-  let emojiPayload: Record<string, string> = {
-    shipit: 'https://emoji.slack-edge.com/shipit.png',
-    lgtm: 'alias:shipit',
+  let emojiResponse: unknown = {
+    emojis: [
+      { name: 'lgtm', alias: 'shipit' },
+      { name: 'shipit' },
+    ],
+    total: 2,
+    truncated: false,
   };
   let policy: Record<string, boolean> | undefined;
   const fakePi = {
@@ -2855,7 +2859,7 @@ test('slack_action supports member_info and emoji_list, caps emoji text output, 
       }
       if (path === '/v1/slack/emojis') {
         if (failEmojiScope) throw new HttpError(502, 'slack_missing_emoji_scope');
-        return { emojis: emojiPayload };
+        return emojiResponse;
       }
       return { ok: true };
     },
@@ -2876,19 +2880,49 @@ test('slack_action supports member_info and emoji_list, caps emoji text output, 
     const emojis = await actionTool.execute('2', { action: 'emoji_list' });
     assert.match(emojis.content[0].text, /- :lgtm: -> :shipit:/);
     assert.match(emojis.content[0].text, /- :shipit:/);
-    assert.deepEqual(emojis.details, { ok: true, action: 'emoji_list', emojis: emojiPayload });
+    assert.deepEqual(emojis.details, {
+      ok: true,
+      action: 'emoji_list',
+      emojis: [
+        { name: 'lgtm', alias: 'shipit' },
+        { name: 'shipit' },
+      ],
+      total: 2,
+      truncated: false,
+    });
 
-    const manyEmojis: Record<string, string> = {};
-    for (let i = 1; i <= 65; i++) manyEmojis[`emoji_${String(i).padStart(2, '0')}`] = `https://emoji.slack-edge.com/${i}.png`;
-    emojiPayload = manyEmojis;
+    const boundedEntries = Array.from({ length: 50 }, (_, i) => ({
+      name: `emoji_${String(i + 1).padStart(2, '0')}`,
+      ...(i === 1 ? { alias: 'emoji_01' } : {}),
+    }));
+    emojiResponse = { emojis: boundedEntries, total: 65, truncated: true };
     const capped = await actionTool.execute('3', { action: 'emoji_list' });
-    assert.match(capped.content[0].text, /\.\.\. and 15 more custom emojis \(65 total; full list in details\)\./);
-    assert.equal(Object.keys(capped.details.emojis).length, 65);
+    assert.match(capped.content[0].text, /- :emoji_02: -> :emoji_01:/);
+    assert.match(capped.content[0].text, /\.\.\. and 15 more custom emojis \(65 total; showing first 50\)\./);
+    assert.equal(capped.details.emojis.length, 50);
+    assert.equal(capped.details.total, 65);
+    assert.equal(capped.details.truncated, true);
+
+    const legacyMap: Record<string, string> = {};
+    for (let i = 1; i <= 65; i++) {
+      legacyMap[`legacy_${String(i).padStart(2, '0')}`] = i === 2
+        ? 'alias:legacy_01'
+        : `https://emoji.slack-edge.com/${i}.png`;
+    }
+    emojiResponse = { emojis: legacyMap };
+    const legacy = await actionTool.execute('3b', { action: 'emoji_list' });
+    assert.match(legacy.content[0].text, /- :legacy_02: -> :legacy_01:/);
+    assert.match(legacy.content[0].text, /\.\.\. and 15 more custom emojis \(65 total; showing first 50\)\./);
+    assert.equal(legacy.details.emojis.length, 50);
+    assert.equal(legacy.details.total, 65);
+    assert.equal(legacy.details.truncated, true);
+    assert.equal(JSON.stringify(legacy.details).includes('https://'), false);
 
     assert.deepEqual(requests, [
       { path: '/v1/slack/member', body: { user: 'U0ALICE' } },
-      { path: '/v1/slack/emojis', body: {} },
-      { path: '/v1/slack/emojis', body: {} },
+      { path: '/v1/slack/emojis', body: { limit: 50 } },
+      { path: '/v1/slack/emojis', body: { limit: 50 } },
+      { path: '/v1/slack/emojis', body: { limit: 50 } },
     ]);
 
     await assert.rejects(actionTool.execute('4', { action: 'member_info', user: 'bad' }), /valid Slack user ID/);

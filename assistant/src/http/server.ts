@@ -248,7 +248,10 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
   '/v1/slack/unpin': { shape: { channel: channelId, ts: messageTs }, write: 'unpin', run: (p, b) => p.unpin(b.channel, b.ts) },
   '/v1/slack/pins': { shape: { channel: channelId }, run: (p, b) => p.listPins(b.channel) },
   '/v1/slack/member': { shape: { user: isSlackUserId }, run: (p, b) => p.getMemberInfo(b.user) },
-  '/v1/slack/emojis': { shape: {}, run: p => p.listEmojis() },
+  '/v1/slack/emojis': {
+    shape: body => ({ ...optionalFields(body, { limit: historyLimit }) }),
+    run: (p, b) => p.listEmojis(b.limit !== undefined ? { limit: b.limit } : {}),
+  },
   '/v1/slack/fetch': { shape: { channel: channelId, ts: messageTs, thread: messageTs }, run: (p, b) => p.fetchMessage(b.channel, b.ts, b.thread) },
   '/v1/slack/thread': {
     shape: body => ({ channel: channelId, thread: messageTs, ...optionalFields(body, { limit: historyLimit, before: slackBound, after: slackBound, tail: (v: unknown) => typeof v === 'boolean', excludeTs: messageTs }) }),

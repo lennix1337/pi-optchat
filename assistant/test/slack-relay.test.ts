@@ -942,6 +942,7 @@ test('HTTP Slack action routes scrub secrets on update, record mutating calls in
 
 test('SlackPoster getMemberInfo and listEmojis normalize payloads, validate user IDs, and map missing_scope', async () => {
   let missingEmojiScope = false;
+  let now = 1_000_000;
   const fetchMock = (async (url: string, init: RequestInit) => {
     const method = url.split('/').pop() ?? url;
     const params = new URLSearchParams(String(init.body ?? ''));
@@ -983,7 +984,7 @@ test('SlackPoster getMemberInfo and listEmojis normalize payloads, validate user
     return new Response(JSON.stringify({ ok: true }));
   }) as typeof globalThis.fetch;
 
-  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock, now: () => now });
 
   const info = await poster.getMemberInfo('U0ALICE');
   assert.deepEqual(info, {
@@ -1007,18 +1008,22 @@ test('SlackPoster getMemberInfo and listEmojis normalize payloads, validate user
 
   const emojis = await poster.listEmojis();
   assert.deepEqual(emojis, {
-    emojis: {
-      shipit: 'https://emoji.slack-edge.com/shipit.png',
-      lgtm: 'alias:shipit',
-    },
+    emojis: [
+      { name: 'lgtm', alias: 'shipit' },
+      { name: 'shipit' },
+    ],
+    total: 2,
+    truncated: false,
   });
 
+  now += 10 * 60_000 + 1;
   missingEmojiScope = true;
   await assert.rejects(poster.listEmojis(), /slack_missing_emoji_scope/);
 });
 
 test('HTTP /v1/slack/member and /v1/slack/emojis routes are read-only and map errors cleanly', async () => {
   let missingEmojiScope = false;
+  let now = 2_000_000;
   const fetchMock = (async (url: string, init: RequestInit) => {
     const method = url.split('/').pop() ?? url;
     const params = new URLSearchParams(String(init.body ?? ''));
@@ -1036,7 +1041,7 @@ test('HTTP /v1/slack/member and /v1/slack/emojis routes are read-only and map er
     return new Response(JSON.stringify({ ok: true }));
   }) as typeof globalThis.fetch;
 
-  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock });
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock, now: () => now });
   const r = relayFixture();
   const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
@@ -1062,8 +1067,13 @@ test('HTTP /v1/slack/member and /v1/slack/emojis routes are read-only and map er
 
     const emojisOk = await post('/v1/slack/emojis', {});
     assert.equal(emojisOk.status, 200);
-    assert.deepEqual(await emojisOk.json(), { emojis: { parrot: 'https://emoji.slack-edge.com/parrot.gif' } });
+    assert.deepEqual(await emojisOk.json(), { emojis: [{ name: 'parrot' }], total: 1, truncated: false });
 
+    assert.equal((await post('/v1/slack/emojis', { limit: 0 })).status, 400);
+    assert.equal((await post('/v1/slack/emojis', { limit: 201 })).status, 400);
+    assert.equal((await post('/v1/slack/emojis', { limit: '50' })).status, 400);
+
+    now += 10 * 60_000 + 1;
     missingEmojiScope = true;
     const emojisFail = await post('/v1/slack/emojis', {});
     assert.equal(emojisFail.status, 502);
@@ -1072,6 +1082,126 @@ test('HTTP /v1/slack/member and /v1/slack/emojis routes are read-only and map er
     assert.match(emojisFailBody.message ?? '', /emoji:read/);
 
     assert.equal(r.relay.outbox.list('sent').length, 0, 'read-only member and emoji lookups are not recorded in outbox');
+  } finally { await new Promise(done => server.close(done)); r.close(); }
+});
+
+test('SlackPoster.listEmojis caches with 10-minute TTL, refreshes on expiry, never caches errors, strips URLs, and bounds 5,000-emoji HTTP payloads', async () => {
+  let now = 5_000_000;
+  let emojiCalls = 0;
+  let mode: 'missing_scope' | 'v1' | 'v2' | 'large' = 'missing_scope';
+  const largeMap: Record<string, string> = {};
+  for (let i = 1; i <= 5_000; i++) {
+    const key = `custom_emoji_${String(i).padStart(4, '0')}`;
+    largeMap[key] = i % 10 === 0
+      ? `alias:custom_emoji_${String(i - 1).padStart(4, '0')}`
+      : `https://emoji.slack-edge.com/T0123456789/${key}/abcdef1234567890abcdef1234567890.png`;
+  }
+  const fetchMock = (async (url: string) => {
+    const method = url.split('/').pop() ?? url;
+    if (method === 'emoji.list') {
+      emojiCalls += 1;
+      if (mode === 'missing_scope') return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }));
+      if (mode === 'v1') {
+        return new Response(JSON.stringify({
+          ok: true,
+          emoji: {
+            zebra: 'https://emoji.slack-edge.com/T1/zebra/1.png',
+            alpha: 'https://emoji.slack-edge.com/T1/alpha/1.png',
+            lgtm: 'alias:alpha',
+            empty_alias: 'alias:',
+          },
+        }));
+      }
+      if (mode === 'v2') {
+        return new Response(JSON.stringify({
+          ok: true,
+          emoji: {
+            beta: 'https://emoji.slack-edge.com/T1/beta/2.png',
+          },
+        }));
+      }
+      return new Response(JSON.stringify({ ok: true, emoji: largeMap }));
+    }
+    return new Response(JSON.stringify({ ok: true }));
+  }) as typeof globalThis.fetch;
+
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch: fetchMock, now: () => now });
+
+  await assert.rejects(poster.listEmojis(), /slack_missing_emoji_scope/);
+  assert.equal(emojiCalls, 1);
+
+  mode = 'v1';
+  const first = await poster.listEmojis({ limit: 2 });
+  assert.equal(emojiCalls, 2, 'failed emoji.list call is not cached');
+  assert.deepEqual(first, {
+    emojis: [
+      { name: 'alpha' },
+      { name: 'empty_alias' },
+    ],
+    total: 4,
+    truncated: true,
+  });
+
+  now += 5 * 60_000;
+  const cached = await poster.listEmojis({ limit: 10 });
+  assert.equal(emojiCalls, 2, 'cache serves subsequent calls within 10-minute TTL');
+  assert.deepEqual(cached, {
+    emojis: [
+      { name: 'alpha' },
+      { name: 'empty_alias' },
+      { name: 'lgtm', alias: 'alpha' },
+      { name: 'zebra' },
+    ],
+    total: 4,
+    truncated: false,
+  });
+  assert.equal(JSON.stringify(cached).includes('https://'), false, 'CDN image URLs are stripped');
+
+  now += 5 * 60_000;
+  mode = 'v2';
+  const refreshed = await poster.listEmojis();
+  assert.equal(emojiCalls, 3, 'cache refreshes after 10-minute TTL expires');
+  assert.deepEqual(refreshed, {
+    emojis: [{ name: 'beta' }],
+    total: 1,
+    truncated: false,
+  });
+
+  now += 10 * 60_000;
+  mode = 'large';
+  const r = relayFixture();
+  const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (body: unknown) => fetch(`${base}/v1/slack/emojis`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const defaultRes = await post({});
+    assert.equal(defaultRes.status, 200);
+    const defaultRaw = await defaultRes.text();
+    const defaultBytes = Buffer.byteLength(defaultRaw, 'utf8');
+    const defaultJson = JSON.parse(defaultRaw) as { emojis: { name: string; alias?: string }[]; total: number; truncated: boolean };
+    assert.equal(defaultJson.emojis.length, 50);
+    assert.equal(defaultJson.total, 5_000);
+    assert.equal(defaultJson.truncated, true);
+    assert.equal(defaultRaw.includes('slack-edge.com'), false);
+    assert.ok(defaultBytes < 8 * 1024, `expected default 50-emoji payload well below 256 KiB, got ${defaultBytes} bytes`);
+
+    const maxRes = await post({ limit: 200 });
+    assert.equal(maxRes.status, 200);
+    const maxRaw = await maxRes.text();
+    const maxBytes = Buffer.byteLength(maxRaw, 'utf8');
+    const maxJson = JSON.parse(maxRaw) as { emojis: { name: string; alias?: string }[]; total: number; truncated: boolean };
+    assert.equal(maxJson.emojis.length, 200);
+    assert.equal(maxJson.total, 5_000);
+    assert.equal(maxJson.truncated, true);
+    assert.equal(maxJson.emojis.find(e => e.name === 'custom_emoji_0010')?.alias, 'custom_emoji_0009');
+    assert.ok(maxBytes < 32 * 1024, `expected max 200-emoji payload well below 256 KiB, got ${maxBytes} bytes`);
+
+    assert.equal(emojiCalls, 4, 'both 5,000-emoji HTTP requests share one cached emoji.list fetch');
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
