@@ -87,14 +87,19 @@ export function patrolTool(o: { dir: string; project: string; run: string; escal
 /** The wake line for an item a patrol asked the operator about. */
 export const escalationNote = (item: Pick<Commitment, 'id' | 'text'>, project: string) => `patrol of ${project} escalated ${item.id} to the operator (waiting_operator with choices): ${clipText(item.text, CLIP)}`;
 
-const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'grep', 'name-rev', 'merge-base', 'for-each-ref', 'show-ref', 'reflog', 'diff-tree', 'count-objects']);
+const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'grep', 'name-rev', 'merge-base', 'for-each-ref', 'show-ref', 'diff-tree', 'count-objects']);
+const GIT_REFLOG_DISALLOWED = new Set(['expire', 'delete', 'drop', 'exists']);
 const GIT_READ_UNSAFE_FLAGS = new Set(['--output', '--ext-diff', '--textconv', '--open-files-in-pager']);
 const GIT_BRANCH_FLAGS = new Set(['-a', '-r', '-v', '-vv', '--list', '--show-current', '--merged', '--no-merged', '--contains']);
 const GH_READS: Record<string, readonly string[]> = { pr: ['view', 'list', 'checks', 'diff', 'status'], run: ['list', 'view'], issue: ['view', 'list', 'status'], repo: ['view'], auth: ['status'], workflow: ['list', 'view'], release: ['list', 'view'] };
 const GH_API_WRITE_LONG_FLAGS = new Set(['--field', '--raw-field', '--input']);
+const GH_API_METHOD_LONG_FLAGS = new Set(['--method']);
 const GH_API_SAFE_METHODS = new Set(['GET', 'HEAD']);
 const GH_API_VALUE_SHORT_FLAGS = new Set(['H', 'q', 't', 'p']);
 const PLAIN = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'sort', 'uniq', 'echo', 'pwd', 'date', 'stat', 'file', 'tree', 'cut', 'tr', 'diff', 'basename', 'dirname', 'realpath', 'cd', 'true']);
+const RG_EXEC_LONG_FLAGS = new Set(['--pre']);
+const OUTPUT_LONG_FLAGS = new Set(['--output']);
+const SORT_COMPRESS_LONG_FLAGS = new Set(['--compress-program']);
 const SORT_VALUE_SHORT_FLAGS = new Set(['t', 'k', 'S', 'T']);
 const TREE_VALUE_SHORT_FLAGS = new Set(['L', 'P', 'I', 'H', 'T']);
 const FIND_WRITES = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprintf', '-fls', '-fprint0']);
@@ -102,7 +107,12 @@ const FIND_WRITES = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-
 function matchesLongFlag(word: string, flags: ReadonlySet<string>): boolean {
   if (!word.startsWith('--')) return false;
   const eq = word.indexOf('=');
-  return flags.has(eq === -1 ? word : word.slice(0, eq));
+  const flag = eq === -1 ? word : word.slice(0, eq);
+  if (flag.length <= 2) return false;
+  for (const blocked of flags) {
+    if (blocked.startsWith(flag)) return true;
+  }
+  return false;
 }
 
 function hasShortFlag(word: string, target: string, valueFlags: ReadonlySet<string>): boolean {
@@ -118,12 +128,12 @@ function hasShortFlag(word: string, target: string, valueFlags: ReadonlySet<stri
 function plainRefusal(name: string, args: readonly string[]): string | undefined {
   for (const word of args) {
     if (word === '--') break;
-    if (name === 'rg' && (word === '--pre' || word.startsWith('--pre='))) return 'rg with --pre';
+    if (name === 'rg' && matchesLongFlag(word, RG_EXEC_LONG_FLAGS)) return 'rg with --pre';
     if (name === 'sort') {
-      if (word === '--output' || word.startsWith('--output=') || hasShortFlag(word, 'o', SORT_VALUE_SHORT_FLAGS)) return 'sort with an output file';
-      if (word === '--compress-program' || word.startsWith('--compress-program=')) return 'sort with --compress-program';
+      if (matchesLongFlag(word, OUTPUT_LONG_FLAGS) || hasShortFlag(word, 'o', SORT_VALUE_SHORT_FLAGS)) return 'sort with an output file';
+      if (matchesLongFlag(word, SORT_COMPRESS_LONG_FLAGS)) return 'sort with --compress-program';
     }
-    if (name === 'tree' && (word === '--output' || word.startsWith('--output=') || hasShortFlag(word, 'o', TREE_VALUE_SHORT_FLAGS))) return 'tree with an output file';
+    if (name === 'tree' && (matchesLongFlag(word, OUTPUT_LONG_FLAGS) || hasShortFlag(word, 'o', TREE_VALUE_SHORT_FLAGS))) return 'tree with an output file';
   }
   return undefined;
 }
@@ -137,13 +147,25 @@ function gitReadFlagRefusal(sub: string, args: readonly string[]): string | unde
   return undefined;
 }
 
+function gitReflogRefusal(args: readonly string[]): string | undefined {
+  for (const word of args) {
+    if (word === '--') break;
+    if (!word.startsWith('-')) {
+      if (GIT_REFLOG_DISALLOWED.has(word)) return `git reflog ${word}`;
+      break;
+    }
+  }
+  return gitReadFlagRefusal('reflog', args);
+}
+
 function ghApiRefusal(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const word = args[i]!;
     if (word === '--') break;
     if (matchesLongFlag(word, GH_API_WRITE_LONG_FLAGS)) return 'gh api that writes';
-    if (word === '--method' || word.startsWith('--method=')) {
-      const method = word === '--method' ? args[++i] : word.slice('--method='.length);
+    if (matchesLongFlag(word, GH_API_METHOD_LONG_FLAGS)) {
+      const eq = word.indexOf('=');
+      const method = eq === -1 ? args[++i] : word.slice(eq + 1);
       if (!method || !GH_API_SAFE_METHODS.has(method.toUpperCase())) return 'gh api that writes';
       continue;
     }
@@ -213,6 +235,7 @@ function commandRefusal(words: string[]): string | undefined {
     }
     const [sub, ...after] = args;
     if (GIT_READS.has(sub)) return gitReadFlagRefusal(sub, after);
+    if (sub === 'reflog') return gitReflogRefusal(after);
     if (sub === 'branch') return after.every((word, i) => GIT_BRANCH_FLAGS.has(word) || ['--contains', '--merged', '--no-merged'].includes(after[i - 1])) ? undefined : 'git branch that is not a listing';
     if (sub === 'remote') return after.every(word => word === '-v') ? undefined : 'git remote that is not a listing';
     if (sub === 'worktree') return after[0] === 'list' ? undefined : 'git worktree that is not a listing';
