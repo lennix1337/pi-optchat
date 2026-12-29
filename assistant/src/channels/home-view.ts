@@ -56,7 +56,7 @@ const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_
  */
 export const slackAgo = (at: number, lead: string) => `<!date^${Math.floor(at / 1000)}^${lead} {ago}|${lead} às ${BRASILIA_TIME.format(at)}>`;
 
-const DETAILS = 'PRs, tarefas marcadas, cotas e modelo';
+const DETAILS = 'PRs, tarefas marcadas e modelo';
 export const plainText = (text: string) => ({ type: 'plain_text', text });
 const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text } }), header = (text: string) => ({ type: 'header', text: plainText(text) });
 const context = (text: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
