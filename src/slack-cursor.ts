@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { atomicWrite } from './store.ts';
+import { atomicWrite } from './atomic-write.ts';
 
 export const SLACK_CURSOR = 'slack-cursor.json';
 
