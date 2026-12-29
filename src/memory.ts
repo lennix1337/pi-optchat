@@ -548,6 +548,8 @@ export class Memory {
   /** Refused messages asked again by hand and not answered yet. */
   private readonly retried = new Set<number>();
   private readonly refusedMerges = new Set<number>();
+  /** Stored merges older than a line below them; one that covers a hidden message waits until it is visible again. */
+  private readonly outdated = new Map<number, Part>();
   private readonly reported = new Set<number>();
   /** Messages without their node, and merges whose halves are built, oldest first, so the scheduler never scans the tree for work (recipe §4). */
   private readonly unbuilt = new Set<number>();
@@ -724,7 +726,7 @@ export class Memory {
       if (isSummary(value) || isColdSummary(value)) {
         if (value.revised) revisions.push(value); else originals.push(value);
         if (asked.size) outdated.delete(key(value));
-        if (value.l === 0 && asked.has(value.i)) for (let p = parentOf(value); p.l < MAX_TREE_LEVEL; p = parentOf(p)) outdated.add(key(p));
+        if (value.revised ? asked.size : value.l === 0 && asked.has(value.i)) for (let p = parentOf(value); p.l < MAX_TREE_LEVEL; p = parentOf(p)) outdated.add(key(p));
       } else if (isTerminalRecord(value)) { terminal.push(value); if (value.l === 0 && value.type === 'retry') asked.add(value.i); }
       else this.warn('Skipped an invalid OptChat summary record.');
       if ((i & 255) === 0) yield;
@@ -746,9 +748,15 @@ export class Memory {
     for (const i of asked) {
       let part: Part = { l: 0, i };
       while (part.l < MAX_TREE_LEVEL && !outdated.has(key(part))) part = parentOf(part);
-      if (this.tree.hasPart(part.l, part.i)) this.merges.set(key(part), part);
+      this.outdate(part);
     }
   }
+  private outdate(part: Part) {
+    if (!this.tree.hasPart(part.l, part.i)) return;
+    this.outdated.set(key(part), part);
+    if (this.canPersist(part)) this.merges.set(key(part), part);
+  }
+  private isRefused(part: Part) { return this.canPersist(part) ? this.refusedMerges.has(key(part)) : !!this.projected.get(key(part))?.refused; }
   private markRefused(part: Part, refused?: boolean) { if (refused) this.refusedMerges.add(key(part)); else this.refusedMerges.delete(key(part)); }
   private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[], refused: ReadonlySet<number>): Generator<void, void> {
     const built = (l: number, i: number) => this.tree.hasPart(l, i) || refused.has(key({ l, i }));
@@ -860,9 +868,8 @@ export class Memory {
   }
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
-    const queued = [...this.merges.values()];
     this.unbuilt.clear(); this.merges.clear(); this.unbuiltHotBytes = 0;
-    for (const part of queued) if (this.hasNode(part.l, part.i)) this.merges.set(key(part), part);
+    for (const [id, part] of this.outdated) if (this.canPersist(part)) this.merges.set(id, part);
     for (let i = 0, step = 0; i < this.root.length;) {
       if ((step++ & 255) === 0) yield;
       if (this.isHidden(i)) { i++; continue; }
@@ -985,7 +992,7 @@ export class Memory {
   private withheld(i: number) { return this.terminal.has(i) || this.retried.has(i); }
   /** What a compactor reads for a part: text a model refused never goes back to one. */
   private text(part: Part) {
-    const node = this.refusedMerges.has(key(part)) ? undefined : this.node(part);
+    const node = this.isRefused(part) ? undefined : this.node(part);
     return node?.text ?? (part.l ? WITHHELD : `${this.root[part.i].kind}: ${WITHHELD}`);
   }
   /** Runs a store write at once when none is running, so a store that finishes its writes as it returns (FileStore) throws here
@@ -1198,7 +1205,7 @@ export class Memory {
     for (const part of [...this.view]) {
       const node = this.node(part), note = node && stale(node.text);
 
-      if (!node || this.refusedMerges.has(key(part)) || note === undefined || part.l === 0 && node.text === `${this.root[part.i].kind}: ${this.root[part.i].text}`) continue;
+      if (!node || this.isRefused(part) || note === undefined || part.l === 0 && node.text === `${this.root[part.i].kind}: ${this.root[part.i].text}`) continue;
       let text = (await this.compress({ context: `${VIEW_OPEN}</chat>`, source: node.text, part, revise: note }, signal)).trim();
       if (text && part.l === 0) text = labeled(this.root[part.i].kind, text);
       if (projection.aborted) break;
@@ -1260,13 +1267,14 @@ export class Memory {
     if (part.l && halves() !== source) return;
     const node = { ...part, text, size: lineBytes(text) };
 
+    const record: Summary = { ...node, ...(before === undefined ? {} : { revised: true }), ...(refused ? { refused } : {}) };
     if (this.canPersist(part)) {
-      const record: Summary = { ...node, ...(before === undefined ? {} : { revised: true }), ...(refused ? { refused } : {}) };
       const written = this.enqueue(() => this.store.appendNode(record), error => { throw error; });
       if (written) await written;
       this.tree.set(key(part), node);
-    } else this.projected.set(key(part), node);
-    this.markRefused(part, refused);
+      this.markRefused(part, refused); this.outdated.delete(key(part));
+      if (before !== undefined || this.retried.has(part.i) && !part.l) this.outdate(parentOf(part));
+    } else this.projected.set(key(part), record);
     if (before !== undefined) { this.chat.resized(part, node.size - before); this.compaction.resized(part, node.size - before); }
     if (signal.aborted) return;
     this.quotaCooldownUntil = 0; this.quotaProbing = false;
@@ -1308,7 +1316,7 @@ export class Memory {
     return `${VIEW_OPEN}${lines.join('\n')}\n</chat>`;
   }
   private insideRefused(part: Part) {
-    if (this.refusedMerges.size) for (let p = part; p.l < MAX_TREE_LEVEL; p = parentOf(p)) if (this.refusedMerges.has(key(p))) return true;
+    if (this.refusedMerges.size || this.projected.size) for (let p = part; p.l < MAX_TREE_LEVEL; p = parentOf(p)) if (this.isRefused(p)) return true;
     return false;
   }
   private settled(l: number, i: number) { return this.hasNode(l, i) || l === 0 && this.terminal.has(i); }
