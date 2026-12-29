@@ -93,7 +93,7 @@ import { renderSelf, vaultNames } from './self.ts';
 import { Heartbeat, beatSnapshot, checkBeat, heartbeatPlan, previousWake, runRadarFresh, parkedTakeoverNote, signalWakeText, wakeText, wakeTurn, composeWakeBody, withWakeNotes } from './heartbeat.ts';
 import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
-import { creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
+import { archiveDone, creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
 import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
@@ -683,6 +683,7 @@ export default function optchat(host: ExtensionAPI) {
         const pace = paceWakeNote(paceForecasts(readQuotaHistory(profile.dir), Date.now()));
         const refused = activeRefusals(profile.dir, Date.now()).map(rule => rule.topic);
         const parked = parkedTakeoverNote(profile.children.runs(), Date.now());
+        archiveDone(profile.dir);
         const mission = readMission(profile.dir, Date.now());
         missionResults = mission?.results;
         const body = mission && missionWakeText({ path: missionFile(profile.dir), mission, idleMinutes: idleMinutes(), plan: heartbeatPlan(profile.config), numbers: missionNumbers,

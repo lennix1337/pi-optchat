@@ -8,6 +8,7 @@ import { runSync } from './sliced.ts';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Entry, HiddenState, Summary } from './memory.ts';
 import { scrubSecrets } from './secret-scrub.ts';
+import { ripgrepLineStarts } from './ripgrep-lines.ts';
 
 export { atomicWrite, atomicWriteEphemeral };
 
@@ -60,6 +61,8 @@ export interface Store {
   reader?(i: number): (() => string) | undefined;
   /** Reads texts back one after another for a long scan: each log file is read whole once, off the event loop. */
   scanReader?(candidate?: (line: string) => boolean): (i: number) => Promise<string | undefined>;
+  /** Tells which messages' log lines may hold `text`, any case, found by a native search of the whole log; undefined when this machine has none or so many do that reading whole files is faster. */
+  linesHolding?(text: string, signal?: AbortSignal): Promise<((i: number) => boolean) | undefined>;
   /** Reads message `i`'s full JSON record back from the log when available. */
   readRecord?(i: number): Record<string, unknown> | undefined;
   /** Whether summary node (`l`, `i`) can be read back from the tree files, so Memory can drop old summaries from RAM. */
@@ -257,6 +260,7 @@ function lineText(data: Buffer, offset: number, length: number, i: number, file:
   return record.text;
 }
 
+const LINES_WORTH_READING_ALONE = 50_000;
 const READ_CACHE_MS = 1000;
 
 const MAX_PACKED_INDEX = 10_000_000;
@@ -541,6 +545,15 @@ export class FileStore implements Store {
       }
       if (candidate && !candidate(held.data.toString('utf8', line.offset, line.offset + line.length))) return undefined;
       return lineText(held.data, line.offset, line.length, i, line.file);
+    };
+  }
+  async linesHolding(text: string, signal?: AbortSignal) {
+    const files = [...this.lineFiles], sizes = files.map(file => statSync(file).size);
+    const starts = await ripgrepLineStarts(files, text, signal);
+    if (!starts || starts.reduce((sum, held) => sum + held.size, 0) > LINES_WORTH_READING_ALONE) return undefined;
+    return (i: number) => {
+      const slot = this.lineSlots[i], offset = this.lineOffsets[i]! - 1;
+      return !(offset >= 0) || slot! >= files.length || offset >= sizes[slot!]! || starts[slot!]!.has(offset);
     };
   }
   readRecord(i: number): Record<string, unknown> | undefined {

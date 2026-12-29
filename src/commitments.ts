@@ -64,6 +64,7 @@ const MAX_TEXT = 400;
 const CLOSED_KEEP_MS = 14 * 86_400_000;
 export const STALE_MS = 24 * 3_600_000;
 const CONTEXT_MAX = 3_200;
+const LISTED_IN_FULL = 5;
 const CONTEXT_TEXT = 80;
 const CONTEXT_NEXT = 120;
 export const MAX_CHOICES = 4;
@@ -391,7 +392,7 @@ export function commitmentsContext(items: readonly Commitment[], now = Date.now(
   const removed = items.filter(c => c.status === 'dropped' && c.before && now - Date.parse(c.updatedAt) < STALE_MS);
   const gone = removed.length ? `He removed these on his screen in the last 24 h; do not add them again: ${removed.map(c => `${c.id} ${clip(c.evidence?.includes(': "') ? `${clip(c.text, CONTEXT_TEXT)} (${c.evidence})` : c.text, CONTEXT_TEXT * 2)}`).join('; ')}` : '';
   if (!open.length) return gone;
-  const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; details: action list):`];
+  const lines = [`Open commitments (${open.length}; times UTC-3; keep them current with the commitments tool: progress, next step, close with evidence; one in full: action list with its id):`];
   let ruled = false, room = CONTEXT_MAX - lines[0]!.length;
   for (const [index, c] of open.entries()) {
     const late = overdueDay(c, now);
@@ -489,9 +490,10 @@ const params = Type.Object({
 type Params = { action: 'list' | 'add' | 'update'; id?: string; text?: string; source?: string; owner?: CommitmentOwner; status?: CommitmentStatus;
   next?: string; progress?: string; evidence?: string; due?: string; dueInMinutes?: number; supersedes?: string; project?: string; choices?: string[]; links?: LinksInput; probe?: Probe; all?: boolean };
 
-function listText(dir: string, all: boolean, now: number) {
-  const items = readCommitments(dir), shown = all ? items : openCommitments(items, now);
-  if (!shown.length) return 'No open commitments.';
+function listText(dir: string, { all, id }: Params, now: number) {
+  const items = readCommitments(dir), shown = id ? items.filter(c => c.id === id) : all ? items : openCommitments(items, now);
+  if (!shown.length) return id ? `No commitment ${id}.` : 'No open commitments.';
+  if (!id && shown.length > LISTED_IN_FULL) return shown.map(c => describe({ ...c, text: clip(c.text, CONTEXT_NEXT), ...c.next ? { next: clip(c.next, CONTEXT_TEXT) } : {} }, now)).join('\n');
   return shown.map(c => {
     const last = c.notes.at(-1);
     const l = c.links, linked = l ? [...l.prs ?? [], ...(l.runs ?? []).map(r => `run ${r}`), ...l.reload ? ['reload'] : []] : [];
@@ -505,12 +507,12 @@ type Owner = { dir: string; issueAliases?: Record<string, string>; sourceExists(
 export function commitmentsTool(owner: () => Owner, onProgress: () => void = () => {}, onChange: () => void = () => {}, onWaiting: (item: Commitment) => void = () => {}) {
   return {
     name: 'commitments', label: 'Commitments',
-    description: 'Promises: source is a message id or latest; done/dropped evidence: PR/commit URL or operator: "his words". Probe: read-only effect check. links: prs owner/repo#N; all includes closed; project "" and choices [] clear.',
+    description: 'Promises: source is a message id or latest; done/dropped evidence: PR/commit URL or operator: "his words". Probe: read-only effect check. links: prs owner/repo#N; all includes closed; list with id: in full; project: set it when it has one; "" and choices [] clear.',
     parameters: params,
     async execute(_id: string, args: Params) {
       const { dir, sourceExists, latestSource, operatorSaid } = owner(), now = Date.now();
       if (args.project) args = { ...args, project: areaNamed(areasOf({ dir }), args.project)?.slug ?? args.project };
-      if (args.action === 'list') return result(listText(dir, args.all === true, now));
+      if (args.action === 'list') return result(listText(dir, args, now));
       if (args.action === 'add') {
         if (!args.text?.trim()) throw new Error('add needs text');
 
