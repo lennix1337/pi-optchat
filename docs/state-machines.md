@@ -105,13 +105,14 @@ One node (a message summary or a merge) is in exactly one of these states, deriv
 | unbuilt | `unbuilt` (messages) or `merges` (both halves built) |
 | busy | `busy` map |
 | retry-wait | `retryAt` (a timestamp, `Infinity` without `retryMs`) |
-| refused | `terminal` map, persisted as a terminal record |
+| refused (messages only) | `terminal` map, persisted as a terminal record; its parent is queued as if it were built |
 | built | `tree` |
 
 Events: `append` (clears all retry waits, keeps refusals), a failed build (`handleFailure`), a policy refusal, `retryRefused`
 (explicit operator action), `close`. Timers: one `retryTimer` re-runs `pump` when the earliest wait is due.
 Invariants: a refused node is never in `retryAt`; `loadTerminalRecords` drops refusals whose node exists; `pump` skips busy,
-refused and waiting nodes; `close` aborts the controller, clears the timer and waits for `busy` and `writing`.
+refused and waiting nodes, and refused ones take no place in its look-ahead; a refused merge is built from the start of both halves;
+the quota wait ends when `Compressor.route` changes; `close` aborts the controller, clears the timer and waits for `busy` and `writing`.
 Findings:
 - P3 (catalogued). `retryTimer` is not `unref`'d (:383, :397); a headless run that exits with a failed node waits up to
   `retryMs` for the timer. `close()` clears it, so only an unclosed Memory is affected.

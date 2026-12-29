@@ -5,7 +5,7 @@ import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { accountGroup } from './profiles.ts';
 import { PROMPT } from './recipe-prompt.ts';
 import { IMPORT_GUIDANCE, SUMMARY_SIGNPOSTS, compaction, tooLong } from './prompts.ts';
-import { bytes, NODE, start, type Compressor, type Part } from './memory.ts';
+import { bytes, NODE, start, type Compression, type Compressor, type Part } from './memory.ts';
 import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic, type SummaryVerdict } from './compactor-diagnostics.ts';
@@ -161,7 +161,7 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
   const gate = primeFirst();
   const shared = typeof sharedOrRetries === 'function' ? sharedOrRetries : () => undefined;
   const retries = typeof sharedOrRetries === 'function' ? retryDelays : sharedOrRetries;
-  return async (input, signal) => {
+  const compress = async (input: Compression, signal: AbortSignal) => {
     const incidentId = createCompactorIncidentId();
     const { sessionId, recoveryIncidentId } = incidentContext();
     const turns = shared(), lean = !!turns?.lean && !input.historical;
@@ -298,4 +298,5 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     if (!summaries) throw new Error('Compactor returned no whole line in 5 tries.');
     throw new Error(`Compactor returned no acceptable summary in ${attempts} attempts (limit ${limit} bytes; source ${sourceBytes} bytes; shortest ${shortest === undefined ? 'none' : bytes(shortest)}; it must be smaller than the source).`);
   };
+  return Object.assign(compress, { route: () => { const { provider, model } = choice(); return `${provider}/${model}`; } });
 }

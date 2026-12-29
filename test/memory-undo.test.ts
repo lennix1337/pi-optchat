@@ -65,6 +65,15 @@ test('Pi /undo match merges adjacent literal matches and one /redo restores all 
   assert.equal(memory.redo(), undefined);
 });
 
+test('with hidden messages, a reopen keeps the newest messages line by line', async t => {
+  const f = fixture(t, async ({ part }) => `line ${part.l}:${part.i} ${'abc '.repeat(100)}`, 20_000);
+  for (let i = 0; i < 65; i++) f.memory.append('user', `message ${i} ${'text '.repeat(120)}`);
+  await f.memory.settle(AbortSignal.timeout(5000), 'tree');
+  f.memory.undo(1);
+  const { view } = await f.reopen();
+  assert.ok(view.filter(part => part.l === 0).length >= 8, JSON.stringify(view));
+});
+
 test('undo match reports no match without persisting', t => {
   const { memory, dir } = fixture(t, identity);
   memory.append('talk', 'Ação fica visível');

@@ -41,7 +41,8 @@ export interface Summary extends Part { text: string; size: number; revised?: tr
 /** `part` is the node to build: a message's leaf, or the merge of its two halves. A tool result can carry the call it answers;
  * a call can carry its output once available, so its summary preserves what it found. */
 export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string; days?: [first: string, last: string][] }
-export type Compressor = (input: Compression, signal: AbortSignal) => Promise<string>;
+/** `route`: the account and model that would answer now. Quota spent on one says nothing about another. */
+export type Compressor = ((input: Compression, signal: AbortSignal) => Promise<string>) & { route?: () => string };
 const key = ({ l, i }: Part) => l * 2 ** 40 + i;
 const POLICY_REFUSAL = 'OPTCHAT_POLICY_REFUSAL' as const;
 const UNBUILT = '(not summarized yet: zoom it)';
@@ -72,17 +73,18 @@ function lineMayHold(needle: string) {
   const asStored = new RegExp(JSON.stringify(needle).slice(1, -1).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), 'i');
   return (line: string) => asStored.test(line) || line.includes('\\u');
 }
-function unbuiltHead(text: string) {
+function unbuiltHead(text: string, limit = HEAD, note = UNBUILT) {
   const line = flat(text);
-  if (bytes(line) <= HEAD) return line;
+  if (bytes(line) <= limit) return line;
   let head = '', size = 0;
   for (const char of line) {
     const n = bytes(char);
-    if (size + n > HEAD) break;
+    if (size + n > limit) break;
     head += char; size += n;
   }
-  return `${head} …${UNBUILT}`;
+  return `${head} …${note}`;
 }
+const refusedMerge = (halves: string) => halves.split('\n').map(half => unbuiltHead(half, NODE / 2 - 20, '(cut: zoom it)')).join(' ');
 const messageScope = (count: number) => count === 0 ? 'Memory has no messages yet.' : `Messages run 0-${count - 1}`;
 /** The aligned blocks id+n (n a power of two) that tile messages from..to-1, oldest first. */
 export function alignedBlocks(from: number, to: number) {
@@ -534,6 +536,7 @@ export class Memory {
   private safeBefore = Infinity;
   private safeAfter = Infinity;
   private quotaCooldownUntil = 0;
+  private quotaRoute?: string;
   private quotaProbing = false;
   private readonly projected = new Map<number, Summary>();
   private readonly busy = new Map<number, Promise<void>>();
@@ -660,6 +663,7 @@ export class Memory {
         this.unbuilt.add(i);
         const entry = this.root[i];
         if (Object.getOwnPropertyDescriptor(entry, 'text')?.writable) this.unbuiltHotBytes += bytes(entry.text);
+        this.queueParentPart(0, i);
       }
       if ((i & 255) === 0) yield;
     }
@@ -748,9 +752,9 @@ export class Memory {
   private *loadTerminalRecords(records: TerminalRecord[]): Generator<void, void> {
     for (const value of records) {
       yield;
+      if (value.l > 0) continue;
       const part = { l: value.l, i: value.i };
-      const children = part.l === 0 || (this.node({ l: part.l - 1, i: 2 * part.i }) && this.node({ l: part.l - 1, i: 2 * part.i + 1 }));
-      if (part.l < 0 || part.i < 0 || end(part) > this.root.length || !children) {
+      if (part.l < 0 || part.i < 0 || end(part) > this.root.length) {
         this.warn('Skipped an invalid OptChat terminal record.');
         continue;
       }
@@ -842,22 +846,24 @@ export class Memory {
     for (let i = 0, step = 0; i < this.root.length;) {
       if ((step++ & 255) === 0) yield;
       if (this.isHidden(i)) { i++; continue; }
-      const leaf = { l: 0, i };
-      if (!this.node(leaf)) {
-        this.unbuilt.add(i);
-        if (Object.getOwnPropertyDescriptor(this.root[i], 'text')?.writable) this.unbuiltHotBytes += bytes(this.root[i].text);
-      }
-      let part = leaf;
+      let part = { l: 0, i };
       while (part.i % 2 === 0) {
         const parent = { l: part.l + 1, i: part.i / 2 };
         if (!this.node(parent)) break;
         part = parent;
       }
-      this.chat.push(part); this.compaction.push(part);
       this.queueParent(part);
-      i = end(part);
+      for (; i < end(part); i++) {
+        this.chat.push({ l: 0, i });
+        if (this.hasNode(0, i)) continue;
+        this.unbuilt.add(i);
+        if (Object.getOwnPropertyDescriptor(this.root[i], 'text')?.writable) this.unbuiltHotBytes += bytes(this.root[i].text);
+      }
     }
-    this.fit(); this.save();
+    this.fit();
+    for (const part of this.view) this.compaction.push(part);
+    this.compaction.fit(this.root.length, true);
+    this.save();
   }
   handledSlackCommand(seq: number | undefined) { return seq !== undefined && seq <= this.slackSeq; }
   private changeHidden(batches: HiddenBatch[], seq: number | undefined, at = this.safeAfter) {
@@ -950,7 +956,7 @@ export class Memory {
     await this.writeTerminal(part, 'retry');
     if (this.failed) return false;
     this.terminal.delete(id); this.reported.delete(id);
-    if (part.l) this.merges.set(id, part); else this.unbuilt.add(part.i);
+    this.unbuilt.add(part.i);
     if (!this.terminal.size && !this.retryAt.size) this.lastError = undefined;
     this.schedule(); this.events.emit('change');
     return true;
@@ -1066,6 +1072,9 @@ export class Memory {
     if (this.stopped) return;
 
     const now = Date.now();
+    if (this.quotaCooldownUntil && this.quotaRoute !== this.compress.route?.()) {
+      this.quotaCooldownUntil = 0; this.quotaProbing = false; this.retryAt.clear();
+    }
     if (now < this.quotaCooldownUntil) {
       this.scheduleRetry(this.quotaCooldownUntil, now);
       if (this.stalled) this.events.emit('change');
@@ -1077,8 +1086,8 @@ export class Memory {
       const id = key(part);
       if (this.busy.has(id) || this.terminal.has(id) || (this.retryAt.get(id) ?? 0) > now) return false;
       if (probeOnly) this.quotaProbing = true;
-      const signal = this.controller.signal;
-      const promise = this.build(part, signal).catch(error => { if (!signal.aborted) return this.handleFailure(part, error); })
+      const signal = this.controller.signal, route = this.compress.route?.();
+      const promise = this.build(part, signal).catch(error => { if (!signal.aborted) return this.handleFailure(part, error, route); })
         .finally(() => { this.busy.delete(id); this.schedule(); this.events.emit('change'); });
       this.busy.set(id, promise);
       return true;
@@ -1093,6 +1102,7 @@ export class Memory {
     }
     let ahead = 0;
     for (const i of this.unbuilt) {
+      if (this.terminal.has(key({ l: 0, i }))) continue;
       if (ahead++ === this.jobs) break;
       if (this.busy.size >= this.jobs) return;
       if (!this.flushing && this.awaitingResult(i)) continue;
@@ -1116,7 +1126,7 @@ export class Memory {
     this.retryTimerAt = at;
     this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.retryTimerAt = Infinity; this.schedule(); }, Math.max(1, at - now));
   }
-  private async handleFailure(part: Part, error: unknown) {
+  private async handleFailure(part: Part, error: unknown, route?: string) {
     if (this.stopped) return;
     this.quotaProbing = false;
     const id = key(part), refused = isPolicyRefusal(error);
@@ -1126,9 +1136,12 @@ export class Memory {
     if (refused) {
       this.terminal.set(id, POLICY_REFUSAL); this.retryAt.delete(id);
       if (this.canPersist(part)) await this.writeTerminal(part, 'terminal');
+      this.queueParent(part);
     } else {
       const now = Date.now(), quota = quotaError(this.lastError, now);
       if (quota) {
+        if (route !== this.compress.route?.()) return;
+        this.quotaRoute = route;
         const delay = quota.retryAt ? Math.min(Math.max(quota.retryAt - now, QUOTA_BACKOFF_MIN_MS), QUOTA_BACKOFF_MAX_MS) : QUOTA_BACKOFF_MIN_MS;
         this.quotaCooldownUntil = Math.max(this.quotaCooldownUntil, now + delay);
         this.retryAt.set(id, this.quotaCooldownUntil);
@@ -1203,11 +1216,15 @@ export class Memory {
     const rawResult = leaf?.kind === 'tool' ? this.resultOf(part.i) : undefined;
     const result = rawResult === undefined ? undefined : scrubSecrets(rawResult);
     const call = part.l === 0 ? this.callOf(part.i) : undefined;
-    let text = bytes(source) <= NODE ? source : (await this.compress({ context: this.compactionView(part), source: mergeSource, part,
+    const compressed = () => this.compress({ context: this.compactionView(part), source: mergeSource, part,
       historical: this.hasOriginInRange(start(part), end(part)),
       days: this.writtenDays(part, result === undefined ? undefined : this.resultEntry(part.i)),
       ...(result === undefined ? {} : { result: cap(result, RESULT) }),
-      ...(call ? { call: { i: call.i, text: cap(`tool: ${call.text}`, 4000) } } : {}) }, signal)).trim();
+      ...(call ? { call: { i: call.i, text: cap(`tool: ${call.text}`, 4000) } } : {}) }, signal);
+    let text = bytes(source) <= NODE ? source : (await compressed().catch(error => {
+      if (part.l && isPolicyRefusal(error)) return refusedMerge(mergeSource);
+      throw error;
+    })).trim();
 
     if (text && part.l === 0 && text !== source) text = labeled(this.root[part.i].kind, text);
     if (signal.aborted) return;
@@ -1250,10 +1267,11 @@ export class Memory {
     for (const p of this.compaction.parts) { if (end(p) > boundary || !this.node(p)) break; lines.push(`${start(p)}+${2 ** p.l}|${flat(this.text(p))}`); }
     return `${VIEW_OPEN}${lines.join('\n')}\n</chat>`;
   }
+  private settled(l: number, i: number) { return this.hasNode(l, i) || l === 0 && this.terminal.has(key({ l, i })); }
   private queueParentPart(l: number, i: number) {
     const pL = l + 1, pI = Math.floor(i / 2);
     const span = 2 ** pL, pStart = pI * span;
-    if (!this.isHidden(pStart, pStart + span) && !this.hasNode(pL, pI) && this.hasNode(l, i % 2 ? i - 1 : i + 1)) {
+    if (!this.isHidden(pStart, pStart + span) && !this.hasNode(pL, pI) && this.settled(l, 2 * pI) && this.settled(l, 2 * pI + 1)) {
       this.merges.set(pL * 2 ** 40 + pI, { l: pL, i: pI });
     }
   }
