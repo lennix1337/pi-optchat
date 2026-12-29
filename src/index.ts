@@ -42,7 +42,7 @@ import { packReports } from './report-bundle.ts';
 import { knownProviders, pickWakeRoute } from './wake-route.ts';
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
-import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
+import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, workerRoutes, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
 import { LEAN_PROMPT, PROMPT, TURN_PROMPT } from './recipe-prompt.ts';
 import { skillsList } from './skills-list.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, NAVIGATION_DOC, SEARCH_DOC, TURN_REFRESHED } from './prompts.ts';
@@ -839,7 +839,7 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, config.workerModels), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
+          route: kind => routeFor(kind, main, workerRoutes(config)), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
@@ -1246,7 +1246,7 @@ export default function optchat(host: ExtensionAPI) {
     const router = `${a.config.routerMode ? `\n\n${ROUTER_DOC}` : ''}${a.config.managerMode ? `\n\n${MANAGER_DOC}` : ''}`;
     event.systemPromptOptions.customPrompt = allowSearch(`${turnPrompt(a.config)}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
     const lessons = dreamLessons.get();
-    const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: a.config.workerModels, secrets: bot ? [] : vaultNames() });
+    const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: workerRoutes(a.config), secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
     if (!bot && briefNote(a.dir)) event.systemPromptOptions.sections.instructions += `\n\n${briefNote(a.dir)}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);
