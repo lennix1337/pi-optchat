@@ -174,7 +174,7 @@ test('the previous exchange can be turned off, and its size limit is the profile
   const profile = profilePath('fixture');
   let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined;
   const open = async (config: Partial<ProfileConfig>) => {
-    saveConfig(profile, { ...loadConfig(profile), compactor: model, ...config });
+    saveConfig(profile, { ...loadConfig(profile), compactor: model, carryTurnsK: 0, ...config });
     const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: 'off', retry: { enabled: false } });
     const loader = new DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager,
       noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, extensionFactories: [optchat] });

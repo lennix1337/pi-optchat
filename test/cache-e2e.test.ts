@@ -177,10 +177,10 @@ const webTools = (pi: ExtensionAPI) => {
 };
 
 
-async function piSession(anthropic: { url: string }, name: string, extra: (pi: ExtensionAPI) => void) {
+async function piSession(anthropic: { url: string }, name: string, extra: (pi: ExtensionAPI) => void, carryTurnsK = 64) {
   createProfile(name);
   const choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
-  saveConfig(profilePath(name), { ...loadConfig(profilePath(name)), compactor: choice, subagent: choice });
+  saveConfig(profilePath(name), { ...loadConfig(profilePath(name)), compactor: choice, subagent: choice, carryTurnsK });
   const dir = mkdtempSync(join(root, 's-'));
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
   runtime.registerProvider('fixture', {
@@ -343,7 +343,7 @@ function memoryCounts(name: string) {
 
 test('real Pi + OptChat: /reload keeps the view entries, so a turn that grew the view past the marks\' lookback still reads the view cached before it', { timeout: 300_000 }, async () => {
   const anthropic = await simulatedAnthropic();
-  const { session, errors } = await piSession(anthropic, 'cache-reload-view', webTools);
+  const { session, errors } = await piSession(anthropic, 'cache-reload-view', webTools, 0);
   const requests = anthropic.cache.requests;
   try {
     await session.prompt('first question');
@@ -475,9 +475,9 @@ test('real Pi + OptChat: an operational_state record mid-turn keeps the cached r
     from = requests.length;
     await session.prompt('next question');
     const messages = JSON.parse(requests[from].body!) as { role: string; content: string | Block[] }[];
-    const withView = messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => String(b.text ?? '')).join(''))
-      .find(text => text.includes('<chat>'));
-    assert.match(withView ?? '', /Operational state \(his prohibitions[\s\S]*- authorization [\s\S]*first question/, 'the next turn shows the record after the view');
+    const told = messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => String(b.text ?? '')).join('')).at(-1);
+    assert.match(told ?? '', /in place of the state above[\s\S]*Operational state \(his prohibitions[\s\S]*- authorization [\s\S]*first question[\s\S]*next question/, 'the next turn shows the record before its question');
+    assert.ok(requests[from].read >= turn[1].read + turn[1].write, `the next turn read ${requests[from].read} of the ${turn[1].read + turn[1].write} tokens the turn before it left cached`);
     assert.deepEqual(requests.filter(r => r.status !== 200), []);
     assert.deepEqual(errors, [], `extension notices; the transport saw ${JSON.stringify(anthropic.transport)}`);
   } finally {

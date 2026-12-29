@@ -421,7 +421,7 @@ async function waitForSummaries(failure: string | undefined, shown: (working: (s
   try {
     createProfile('fixture');
     const config = loadConfig(profilePath('fixture'));
-    saveConfig(profilePath('fixture'), { ...config, compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' } });
+    saveConfig(profilePath('fixture'), { ...config, compactor: { provider: 'fixture', model: 'fixture', thinking: 'off' }, carryTurnsK: 0 });
     const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null,
       modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     runtime.registerProvider('fixture', {

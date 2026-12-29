@@ -30,7 +30,7 @@ import { hostname } from 'node:os';
 import { getCurrentSystemMessage, getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { DEFER, Memory, type Compression } from './memory.ts';
+import { COLD_MS, DEFER, Memory, type Compression } from './memory.ts';
 import { automaticTurn, briefView, viewUpTo } from './brief-view.ts';
 import { fromMachine, kindOf } from './message-kind.ts';
 import { Focus } from './focus.ts';
@@ -53,7 +53,7 @@ import { machineWakeOn, wakeOff, wakeOn, type WakeHost } from './wake-model.ts';
 import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
-import { asUser, boundedMessage, atWork, budgetContext, buildContext, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, SLACK_EVENT_TYPE, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
+import { asUser, boundedMessage, atWork, budgetContext, buildContext, carriedTurns, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, SLACK_EVENT_TYPE, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
 import { assertContextFits, inputTokenBudget, priceTierBudget, recordContextFault } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
@@ -309,10 +309,17 @@ export default function optchat(host: ExtensionAPI) {
   let logged = 0;
   /** After a mid-turn refresh (#146), the run is sent from here on, after its task; 0 sends it whole. */
   let keep = 0;
+  /** The last request's messages after its head, and how many of the run's they told: the next turn may go on from them. */
+  let sent: { messages: AgentMessage[]; told: number; model: string; at: number } | undefined;
+  /** The earlier turns this one goes on from, exactly as sent; the first holds the view. `state` is this turn's own, once built. */
+  let carried: { turns: AgentMessage[]; from: number; outside: string; state?: { operations: string; text: string } } | undefined;
+  /** Memory lines the runs did not write (a worker's quiet message, a Slack event) and no view or turn has told yet. */
+  let outside: number[] = [], noticed = 0;
+  const noticeOutside = (memory: Memory) => { for (; noticed < memory.root.length; noticed++) outside.push(noticed); };
   let view: string | undefined;
   /** While an automatic turn runs on the brief view (brief-view.ts), the message it began after; `viewed` is how many messages the last view told. */
   let brief: number | undefined, viewed = 0;
-  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
+  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; noticeOutside(memory); outside = outside.filter(i => i >= count); return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
   /** The first memory message of the run's last model reply: a refresh sends that step whole, so its view ends here and waits for no summary past it. */
   let stepAt = 0;
   /** The status line sent after each input of this run. It stays there: a line taken back changes what came before the reply that
@@ -322,6 +329,7 @@ export default function optchat(host: ExtensionAPI) {
   const widenView = (memory: Memory) => {
     if (brief === undefined) return;
     brief = undefined;
+    if (carried) { viewed = carried.from; carried = undefined; }
     if (view !== undefined) { view = viewUpTo(memory, viewed); viewEpoch++; }
   };
 
@@ -500,10 +508,12 @@ export default function optchat(host: ExtensionAPI) {
     if (!active) return;
     while (logged < run.length) {
       const message = run[logged];
+      noticeOutside(active.memory);
       const carried = bundled.get(message);
-      if (carried) { logBundle(active, message, carried); receipts.delete(message); logged++; continue; }
+      if (carried) { logBundle(active, message, carried); noticed = active.memory.root.length; receipts.delete(message); logged++; continue; }
       const receipt = receipts.get(message);
       if (!isReplayedReport(message, receipt)) logMessage(active.memory, message, receipt, fullToolResults.get(message), slack.memoryKey(message));
+      noticed = active.memory.root.length;
       logged++;
       if (receipt && !receipt.startsWith(REPORT_RECEIPT)) active.inbox.acknowledge(receipt);
       receipts.delete(message);
@@ -768,7 +778,7 @@ export default function optchat(host: ExtensionAPI) {
       await checkpoint(old.dir);
     } finally {
       await old.crew.closeAll(); await old.memory.close(); old.usage.close(); await old.unlock(); active = undefined;
-      run = []; previous = []; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
+      run = []; previous = []; sent = undefined; carried = undefined; outside = []; noticed = 0; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
       records = undefined;
       untitle?.(); untitle = undefined; title.clear(); working = false;
     }
@@ -820,7 +830,7 @@ export default function optchat(host: ExtensionAPI) {
         const started = performance.now();
         try { return await compress(input, signal); }
         finally { metrics.record('compaction', performance.now() - started); }
-      }, { route: compress.route }), warning => ctx.ui.notify(warning, 'error'), memoryViewBudget(config.contextBudgetK), undefined, undefined, DEFER));
+      }, { route: compress.route }), warning => ctx.ui.notify(warning, 'error'), memoryViewBudget(config.contextBudgetK, config.memoryViewKB * 1000), undefined, undefined, DEFER));
       openingMemory = memory;
       opened = memory;
       void cleanClosedOnce(dir, memory, closed()).then(changed => { if (changed) ctx.ui.notify(`OptChat rewrote ${changed} memory lines that cited closed conflicts.`, 'info'); },
@@ -1086,7 +1096,7 @@ export default function optchat(host: ExtensionAPI) {
   const memoryUndo = registerMemoryUndo(pi, () => {
     if (!active || !inPhase('open') || working || !idle() || fault || pendingImport(active.dir)) return undefined;
     flush();
-    view = undefined; focusView = undefined; viewEpoch++;
+    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
     return active.memory;
   });
   let loginAuthStorage: AuthStorageLike | undefined;
@@ -1195,8 +1205,21 @@ export default function optchat(host: ExtensionAPI) {
     if (event.source !== 'extension' || slack.provenance(event.text, 'user')?.source === 'slack') await leaveShells(ctx);
     return { action: 'continue' };
   });
+  const lastTurns = () => {
+    const from = active && view !== undefined && sent ? carriedTurns(sent.messages, run.slice(sent.told), active.config.carryTurnsK) : [];
+    return from.length ? { turns: from, model: sent!.model, at: sent!.at, view: view!, focusView, viewed, brief, epoch: viewEpoch } : undefined;
+  };
+  const goOn = (last: NonNullable<ReturnType<typeof lastTurns>>, ctx: ExtensionContext) => {
+    const cold = Date.now() - last.at >= COLD_MS, widens = last.brief !== undefined && brief === undefined;
+    if (cold || widens || last.model !== `${ctx.model?.provider}/${ctx.model?.id}` || active!.config.previousExchange || active!.memory.hasHidden || stableHead.grown) return;
+    const { memory } = active!;
+    noticeOutside(memory);
+    carried = { turns: last.turns, from: memory.root.length, outside: outside.length ? `Since the last turn, also in memory:\n${memory.render(outside.map(i => ({ l: 0, i })))}` : '' };
+    outside = [];
+    ({ view, focusView, viewed, brief, epoch: viewEpoch } = last);
+  };
   const startRun = (ctx: ExtensionContext) => {
-    flush(); run = []; logged = 0; keep = 0; statusLines.clear(); brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
+    flush(); sent = undefined; carried = undefined; run = []; logged = 0; keep = 0; statusLines.clear(); brief = undefined; view = undefined; focusView = undefined; runStarted = true; viewEpoch++; runSeq++;
     const config = active?.config;
     previous = config?.previousExchange && !active?.memory.hasHidden ? previousExchange(ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
     pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
@@ -1238,10 +1261,11 @@ export default function optchat(host: ExtensionAPI) {
         clearTimeout(wakeReloadTimer); wakeReloadTimer = undefined;
       }
     }
-    const started = performance.now();
+    const started = performance.now(), last = lastTurns();
     startRun(ctx);
     const a = required();
     if (!operatorTurn && !vouched && automaticTurn(opening, event.messageType === 'custom' ? event.message.customType : undefined)) brief = a.memory.root.length;
+    if (last) goOn(last, ctx);
     a.focus.advance();
 
     syncSearch(a.config);
@@ -1379,14 +1403,19 @@ export default function optchat(host: ExtensionAPI) {
       if (current.startsWith(PROMPT.slice(0, 40))) prompt = current;
       const system = stateless(promptFor(prompt, a.config));
       const place = system.state, stateNow = () => {
-        if (records?.epoch !== viewEpoch) {
+        const operations = a.operations.context();
+        if (carried?.state?.operations === operations) return carried.state.text;
+        if (records?.epoch !== viewEpoch || carried) {
           const operationalStarted = performance.now();
           const operational = readOperationalState(join(a.dir, 'operational-state.json'));
           const digest = a.config.situationDigest ? situation?.forRun(runSeq) : undefined;
           records = { epoch: viewEpoch, text: [digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
           a.metrics.record('operational', performance.now() - operationalStarted);
         }
-        return [place, a.operations.context(), records.text].filter(Boolean).join('\n\n');
+        const text = [place, operations, records.text].filter(Boolean).join('\n\n');
+        if (!carried) return text;
+        carried.state = { operations, text: [carried.outside, `Now, in place of the state above:\n\n${text}`].filter(Boolean).join('\n\n') };
+        return carried.state.text;
       };
       system.state = stateNow();
       const window = ctx.model?.contextWindow;
@@ -1406,11 +1435,17 @@ export default function optchat(host: ExtensionAPI) {
       a.metrics.record('projection', performance.now() - projectionStarted);
 
       const refresh = refreshPoint(projectedRun, keep, coldBudget(refreshBudget(window, refreshFraction(a.config.refreshAt), refreshTokens(a.config.refreshTokensK)),
-        lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt));
+        lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt), carried?.turns);
       const budgetStarted = performance.now();
-      let budgeted = contextBudget === undefined ? undefined
-        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
+      const withinBudget = () => contextBudget === undefined ? undefined
+        : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view!, system.prompt, contextBudget, previous, system.state, statusLines, focusView, carried?.turns);
+      let budgeted = withinBudget();
       a.metrics.record('budget', performance.now() - budgetStarted);
+      if (carried && budgeted && !budgeted.fits && lastStep(run) <= keep) {
+        const { from } = carried;
+        carried = undefined; view = await memoryView(ctx, ctx.signal, memory => captureView(memory, from)); viewEpoch++; system.state = stateNow();
+        budgeted = withinBudget();
+      }
       if (refresh || budgeted && !budgeted.fits) {
         const cut = refresh?.cut ?? lastStep(run);
         if (cut > keep) {
@@ -1424,11 +1459,10 @@ export default function optchat(host: ExtensionAPI) {
               throw new Error('OptChat cannot refresh this run while summaries are missing. Originals are preserved; fix the compactor and continue in a new turn.');
             }
           } else {
-            view = captureView(a.memory, stepAt); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
+            carried = undefined; view = captureView(a.memory, stepAt); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
             statusLines.clear(); noteStatus();
             ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
-            budgeted = contextBudget === undefined ? undefined
-              : budgetContext(a.memory, event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, contextBudget, previous, system.state, statusLines, focusView);
+            budgeted = withinBudget();
           }
         }
       }
@@ -1438,8 +1472,9 @@ export default function optchat(host: ExtensionAPI) {
       }
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();
-      const messages = stableHead.apply(
-        budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLines, focusView),
+      const built = budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLines, focusView, carried?.turns);
+      sent = { messages: built.slice(1), told: run.length, model: `${ctx.model?.provider}/${ctx.model?.id}`, at: Date.now() };
+      const messages = stableHead.apply(built,
         { model: `${ctx.model?.provider}/${ctx.model?.id}`, native: nativeHead(compat),
           cold: lastRequestAt === undefined || Date.now() - lastRequestAt >= coldAfter(ctx.model), epoch: viewEpoch,
           sections: getCurrentSystemMessage(event.messages)?.sections ?? {} });

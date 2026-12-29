@@ -900,9 +900,10 @@ test('viewChain serializes each head element at most once per cachePayload call 
   }
 });
 
-test('the most due pair is the one that ended longest ago in its own line size, so the view merges as Taelin\'s rollback push', () => {
+test('the most due pair is the one that ended longest ago in its own line size, so at the recipe\'s weight the view merges as Taelin\'s rollback push', () => {
 
-  assert.equal(mostDue([{ l: 2, i: 0 }, { l: 2, i: 1 }, { l: 0, i: 8 }, { l: 0, i: 9 }], 10, () => true), 2);
+  assert.equal(mostDue([{ l: 2, i: 0 }, { l: 2, i: 1 }, { l: 0, i: 8 }, { l: 0, i: 9 }], 10, () => true, 1), 2);
+  assert.equal(mostDue([{ l: 2, i: 0 }, { l: 2, i: 1 }, { l: 0, i: 8 }, { l: 0, i: 9 }], 10, () => true), 0, 'by default the older, larger pair gives way first');
   assert.equal(mostDue([{ l: 2, i: 0 }, { l: 2, i: 1 }, { l: 0, i: 8 }, { l: 0, i: 9 }], 10, part => part.l !== 1), 0, 'a pair whose parent is unbuilt waits');
   type States = { keep: number, state: number, older: States } | null;
   const push = (state: number, states: States): States => !states ? { keep: 0, state, older: null }
@@ -915,7 +916,7 @@ test('the most due pair is the one that ended longest ago in its own line size, 
     for (let s = states; s; s = s.older) starts.unshift(s.state);
     view.push({ l: 0, i: t });
     while (view.length > starts.length) {
-      const j = mostDue(view, t + 1, () => true), a = view[j];
+      const j = mostDue(view, t + 1, () => true, 1), a = view[j];
       view.splice(j, 2, { l: a.l + 1, i: a.i / 2 });
     }
     assert.deepEqual(view.map(start), starts, `step ${t}`);

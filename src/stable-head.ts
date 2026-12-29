@@ -78,6 +78,8 @@ export class StableHead {
   /** Changes during this turn, each before the first message newer than the one it followed. */
   private changes: SystemMessage[] = [];
 
+  /** The changes sent since the view was captured are large enough that a new capture would rewrite the head. */
+  get grown() { return JSON.stringify([this.turn ?? '', ...this.changes]).length > LARGE_CHANGE_CHARS; }
   /** The current base, the same object until the head is rewritten. */
   saved(): SavedHead | undefined { return this.base; }
 
