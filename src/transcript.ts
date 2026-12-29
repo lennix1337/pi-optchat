@@ -211,9 +211,10 @@ function labelWakeEvents(run: AgentMessage[]): AgentMessage[] {
 }
 
 /** Keep one completed exchange plus the current run; all other history comes from the view.
- * `state` follows the view; `status` holds the status line that goes after each input it was sent with. */
+ * `state` follows the view; `status` holds the status line that goes after each input it was sent with.
+ * `carried`: the last request as it was sent, which holds the view; `state` then goes before the new task. */
 export function buildContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
-  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string): AgentMessage[] {
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []): AgentMessage[] {
 
   const system = getCurrentSystemMessage(canonical);
   const head: SystemMessage = { role: 'system', content: prompt, toolsAdded: system?.toolsAdded, timestamp: 0 };
@@ -223,18 +224,19 @@ export function buildContext(canonical: AgentMessage[], run: AgentMessage[], vie
     throw new Error('OptChat has no current input message; refusing to send historical context.');
   const inputs = labelWakeEvents(run), notes = new Map(run.map((message, i) => [inputs[i], status?.get(message)]));
   const history = [...previous, ...inputs].filter(m => m.role !== 'system');
-  const anchor = history.find(m => m.role === 'user' && previous.includes(m)) ?? currentTask(inputs);
+  const anchor = history.find(m => m.role === 'user' && previous.includes(m)) ?? currentTask(inputs), held = carried.length > 0;
   const withView = (message: AgentMessage): AgentMessage => {
     if (message !== anchor || message.role !== 'user' && message.role !== 'custom') return message;
     // external: OpenAI joins text blocks without a separator.
     const content = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content;
     const paragraph = <T extends (typeof content)[number]>(block: T): T => block.type === 'text' ? { ...block, text: `\n\n${block.text}` } : block;
     const [first, ...rest] = content;
+    if (held) return state ? { ...message, content: [{ type: 'text' as const, text: state }, ...(first ? [paragraph(first)] : []), ...rest] } : message;
     return { ...message, content: [{ type: 'text' as const, text: view }, ...(focus ? [{ type: 'text' as const, text: `\n\n${focus}` }] : []),
       ...(state ? [{ type: 'text' as const, text: `\n\n${state}` }] : []),
       ...(first ? [paragraph(first)] : []), ...rest] };
   };
-  return [head, ...history.flatMap(message => {
+  return [head, ...carried, ...history.flatMap(message => {
     const note = notes.get(message);
     return note ? [withView(message), { role: 'user' as const, content: [{ type: 'text' as const, text: note }], timestamp: message.timestamp }] : [withView(message)];
   })];
@@ -262,20 +264,20 @@ function viewParts(view: string) {
 }
 /** Estimates the complete assembled request and coarsens only through already-built summary nodes. */
 export function budgetContext(memory: Memory, canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string, inputBudget: number,
-  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string): { messages: AgentMessage[]; tokens: number; fits: boolean } {
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []): { messages: AgentMessage[]; tokens: number; fits: boolean } {
 
   if (focus) {
-    const messages = buildContext(canonical, run, view, prompt, previous, state, status, focus);
+    const messages = buildContext(canonical, run, view, prompt, previous, state, status, focus, carried);
     const tokens = estimatedContextTokens(messages);
     if (tokens <= inputBudget) return { messages, tokens, fits: true };
   }
-  const build = (text: string) => buildContext(canonical, run, text, prompt, previous, state, status);
+  const build = (text: string) => buildContext(canonical, run, text, prompt, previous, state, status, undefined, carried);
   let messages = build(view);
 
   const headTokens = estimatedContextTokens(messages.slice(0, 1));
   const count = (request: AgentMessage[]) => headTokens + estimatedContextTokens(request.slice(1));
   let tokens = count(messages), best = { messages, tokens, fits: tokens <= inputBudget };
-  if (best.fits) return best;
+  if (best.fits || carried.length) return best;
   const lines = viewParts(view);
   if (!lines) return best;
   const parts = lines.map(line => line.part);
@@ -296,8 +298,8 @@ export function budgetContext(memory: Memory, canonical: AgentMessage[], run: Ag
 }
 
 /** Scales the Sawtooth memory view budget proportionally below VIEW so tight `contextBudgetK` caps avoid mid-turn coarsening. */
-export function memoryViewBudget(contextBudgetK: number) {
-  return contextBudgetK > 0 ? Math.min(VIEW, Math.max(32_000, Math.floor(contextBudgetK * 1000 * 0.96))) : VIEW;
+export function memoryViewBudget(contextBudgetK: number, viewBytes = VIEW) {
+  return contextBudgetK > 0 ? Math.min(viewBytes, Math.max(32_000, Math.floor(contextBudgetK * 1000 * 0.96))) : viewBytes;
 }
 
 /** Extracts the `<chat>` view text from an assembled context so the turn latches coarsening monotonically. */
@@ -354,6 +356,13 @@ const chars = (messages: readonly AgentMessage[]) => messages.reduce((sum, m) =>
 
 
 
+const charsAfterView = (turns: readonly AgentMessage[]) => chars(turns.slice(1));
+/** The turns so far as the last request sent them, with what followed it, when the next turn can go on from there: the last reply ended the
+ * turn normally and all of it fits in `limitK` thousand tokens. */
+export function carriedTurns(sent: readonly AgentMessage[], after: readonly AgentMessage[], limitK: number): AgentMessage[] {
+  const turns = [...sent, ...after], last = turns.at(-1);
+  return sent.length && last?.role === 'assistant' && last.stopReason === 'stop' && charsAfterView(turns) <= limitK * 4000 ? turns : [];
+}
 const currentTask = (run: readonly AgentMessage[]) => {
   const replied = run.findIndex(m => m.role === 'assistant');
   return run.slice(0, replied < 0 ? run.length : replied).find(m => m.role === 'user') ?? run.find(m => m.role === 'custom')
@@ -366,11 +375,12 @@ export function lastStep(run: readonly AgentMessage[]) {
 }
 /** The run's new `keep` and the size it moves into the view, when what is sent since the last refresh passes the budget.
  * What stays verbatim (the task and the last step) must fit in half the budget: a bigger last step, such as many parallel
- * reads, would otherwise pass the budget again on the next call and refresh every call. It waits for a smaller step instead. */
-export function refreshPoint(run: readonly AgentMessage[], keep: number, budget: number | undefined) {
+ * reads, would otherwise pass the budget again on the next call and refresh every call. It waits for a smaller step instead.
+ * The turns `carried` before the run count too, and move with it. */
+export function refreshPoint(run: readonly AgentMessage[], keep: number, budget: number | undefined, carried: readonly AgentMessage[] = []) {
   const cut = lastStep(run), task = currentTask(run);
   if (!budget || cut <= keep) return undefined;
-  const size = chars(run.slice(keep));
+  const size = charsAfterView(carried) + chars(run.slice(keep));
   if (size <= budget || (task ? messageChars(task) : 0) + chars(run.slice(cut)) > budget / 2) return undefined;
   return { cut, size };
 }

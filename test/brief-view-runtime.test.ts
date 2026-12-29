@@ -15,11 +15,11 @@ import { assistantMessage } from './messages.ts';
 import { isCompaction, removeDir } from './support.ts';
 
 const NOTICE = '[shell s1] ended: exit 0, the invented export is ready', HIS = '[Slack] and what did the sample shop decide?';
-async function chat(t: TestContext, callsTool: (request: number, api: pi.ExtensionAPI) => boolean) {
+async function chat(t: TestContext, callsTool: (request: number, api: pi.ExtensionAPI) => boolean, carryTurnsK = 64) {
   const dir = mkdtempSync(join(tmpdir(), 'brief-view-runtime-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   createProfile('fixture'); const profile = profilePath('fixture'), choice = { provider: 'fixture', model: 'fixture', thinking: 'off' as const };
-  saveConfig(profile, { ...loadConfig(profile), compactor: choice, subagent: choice });
+  saveConfig(profile, { ...loadConfig(profile), compactor: choice, subagent: choice, carryTurnsK });
   const memory = new Memory(profile, async ({ part }) => `merged ${part.l}:${part.i} ${'detail '.repeat(40)}`, () => {});
   for (let i = 0; i < 300; i++) memory.append('user', `invented note ${i} ${'about the sample shop '.repeat(12)}`, '2026-01-02T12:00:00.000Z');
   await memory.settle(undefined, 'tree');
@@ -66,10 +66,24 @@ test('a notice opens its turn on the brief view, and the full one comes back whe
   assert.deepEqual(c.requests[4].slice(0, after.length), after, 'and what was sent stays in place');
 });
 
-test('his own turn gets the full view, also right after an automatic one', { timeout: 60_000 }, async t => {
-  const c = await chat(t, () => false);
+test('with no turn kept word for word, his own turn gets the full view, also right after an automatic one', { timeout: 60_000 }, async t => {
+  const c = await chat(t, () => false, 0);
   await c.say(HIS); await c.say(NOTICE); await c.say(HIS);
   assert.equal(c.view(0), c.full);
   assert.ok(c.view(1)!.startsWith(open(c.brief)), 'the notice after it is brief');
   assert.ok(c.view(2)!.startsWith(open(c.full)), 'and his next turn is full again');
+});
+
+const times = (request: AgentMessage[], text: string) => JSON.stringify(request).split(text).length - 1;
+test('a turn goes on from the last request word for word, tells each turn once, and he never gets the brief view', { timeout: 60_000 }, async t => {
+  const c = await chat(t, n => n === 1 || n === 4);
+  await c.say(NOTICE); await c.say(HIS); await c.say('and the second question'); await c.say(NOTICE.replace('s1', 's2'));
+  const [notice, , his, second, more, last] = c.requests as [AgentMessage[], AgentMessage[], AgentMessage[], AgentMessage[], AgentMessage[], AgentMessage[]];
+  assert.equal(viewFromContext(notice), c.brief);
+  assert.ok(viewFromContext(his)!.startsWith(open(c.full)), 'his turn after a brief one starts from the full view');
+  assert.equal(times(his, 'the invented export is ready'), 1, 'which tells the turn before it');
+  assert.deepEqual(second.slice(0, his.length), his);
+  assert.deepEqual(more.slice(0, second.length), second);
+  assert.deepEqual(last.slice(0, more.length), more, 'every later request adds at the end');
+  assert.deepEqual([HIS, 'and the second question', '[shell s2]'].map(text => times(last, text)), [1, 1, 1]);
 });

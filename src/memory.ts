@@ -116,14 +116,17 @@ export function cap(text: string, limit = CAP) {
   return head + notice(text.length - head.length - tail.length) + tail;
 }
 
+const SIZE_WEIGHT = 0.6;
 /** The index of the view's most due pair of sibling lines whose parent is built, or -1 (recipe §3.2). A pair is as due as
- * long ago it ended, in its own line size; equal pairs go oldest first. This is the order of Taelin's rollback push. */
-export function mostDue(view: readonly Part[], total: number, built: (part: Part) => boolean) {
+ * long ago it ended, in its own line size weighed by `SIZE_WEIGHT`; equal pairs go oldest first. The recipe's weight is 1; below it,
+ * large old lines merge sooner and the same bytes hold more recent detail. Replayed over five days of one profile, 0.6 showed 36% of the
+ * names, paths and PRs its turns took from memory against 33%, and no less of the ones last seen over 50,000 messages before. */
+export function mostDue(view: readonly Part[], total: number, built: (part: Part) => boolean, weight = SIZE_WEIGHT) {
   let best = -1, due = -Infinity;
   for (let j = 0; j + 1 < view.length; j++) {
     const a = view[j], b = view[j + 1];
     if (a.l !== b.l || a.i % 2 || b.i !== a.i + 1) continue;
-    const age = (total - (end(b) - 1)) / 2 ** a.l;
+    const age = (total - (end(b) - 1)) / 2 ** (a.l * weight);
     if (age > due && built({ l: a.l + 1, i: a.i / 2 })) { best = j; due = age; }
   }
   return best;
@@ -208,7 +211,7 @@ export class Sawtooth {
       if (!this.hasNode(l + 1, aI / 2)) return;
       const span = 2 ** l;
       const pos = aI * span;
-      const age = (total - (bI * span + span - 1)) / span;
+      const age = (total - (bI * span + span - 1)) / span ** SIZE_WEIGHT;
       let idx = heapSize++;
       while (idx > 0) {
         const parent = (idx - 1) >> 1;
