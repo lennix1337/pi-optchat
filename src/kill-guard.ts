@@ -10,10 +10,15 @@ const refusal = 'Não executado: não foi possível comprovar que todos os proce
 const selfMatch = (pids: number[]) => 'Não executado: o texto do pkill -f também aparece no resto deste comando, então ele encerraria o próprio shell. '
   + (pids.length ? `Use kill ${pids.join(' ')}, que é o que casa agora.` : 'Nenhum processo casa agora.');
 
+function statOf(pid: number): string[] {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+}
+const onTerminal = (pid: number) => statOf(pid)[4] !== '0';
+
 function parentOf(pid: number): number | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    const parent = Number(statOf(pid)[1]);
     return Number.isSafeInteger(parent) && parent >= 0 ? parent : undefined;
   } catch { return undefined; }
 }
@@ -25,35 +30,25 @@ function isDescendant(pid: number): boolean {
   return false;
 }
 
-// external: Pi's bash tool gives every child PI_SESSION_ID; a Pi that itself carries it would pass it to its own servers too.
+// external: Pi's bash tool gives every child PI_SESSION_ID and no terminal; a tmux it started passes the mark on to the windows a person opens there.
 function hasOwnMark(pid: number): boolean {
   const { OPTCHAT_PROFILE: profile, OPTCHAT_HOME: home, PI_SESSION_ID: inherited } = process.env;
   if (!profile || inherited) return false;
   try {
     const env = new Set(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'));
-    return env.has(`OPTCHAT_PROFILE=${profile}`) && (home === undefined || env.has(`OPTCHAT_HOME=${home}`)) && [...env].some(entry => /^PI_SESSION_ID=./.test(entry));
+    return !onTerminal(pid) && env.has(`OPTCHAT_PROFILE=${profile}`) && (home === undefined || env.has(`OPTCHAT_HOME=${home}`)) && [...env].some(entry => /^PI_SESSION_ID=./.test(entry));
   } catch { return false; }
 }
 const isOwn = (pid: number) => pid !== process.pid && (isDescendant(pid) || hasOwnMark(pid));
 
-const SIGNAL = /^-(?:\d+|(?:SIG)?[A-Z][A-Z0-9]+)$/;
-interface NameTarget { lookup: string[]; pattern?: string }
+const REDIRECTIONS = String.raw`(?:\s*(?:\d?>\s*/dev/null|2>&1))*`;
+// external: bash expands, unescapes and joins words before pkill sees them; pgrep must be asked for exactly that pattern.
+const LITERAL_PKILL = new RegExp(String.raw`^pkill(?<options>(?:\s+-(?:\d+|[fx]+|(?:SIG)?[A-Z][A-Z0-9]+))*)\s+(?:'(?<single>[^'\n]+)'|"(?<double>[^"'$\x60\\!\n]+)"|(?<bare>[\w./:=@%+,][\w./:=@%+,-]*))(?<rest>${REDIRECTIONS})$`);
+interface NameTarget { options: string; pattern: string; full: boolean; rest: string }
 
-function nameTarget(args: readonly string[]): NameTarget | undefined {
-  const rest = args.filter((arg, i) => !SIGNAL.test(arg) && arg !== '--signal' && args[i - 1] !== '--signal');
-  const closesSubshell = (arg: string) => arg.endsWith(')') && !arg.includes('(');
-  if (!rest.length || rest.some(arg => /[$`]/.test(arg) || closesSubshell(arg))) return undefined;
-  const options: string[] = [], patterns: string[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    if (/^-[uUP]$/.test(rest[i]) && rest[i + 1] !== undefined) options.push(rest[i], rest[++i]);
-    else if (/^-[fxino]+$/.test(rest[i])) options.push(rest[i]);
-    else if (rest[i] === '--') continue;
-    else if (rest[i].startsWith('-')) return undefined;
-    else patterns.push(rest[i]);
-  }
-  if (patterns.length > 1 || !patterns.length && !options.includes('-P')) return undefined;
-  const full = options.some(option => /^-[xino]*f/.test(option));
-  return { lookup: [...options, ...patterns.length ? ['--', ...patterns] : []], ...full && patterns.length ? { pattern: patterns[0] } : {} };
+function nameTarget(command: string): NameTarget | undefined {
+  const { options = '', single, double, bare, rest = '' } = LITERAL_PKILL.exec(command)?.groups ?? {}, pattern = single ?? double ?? bare;
+  return pattern === undefined || pattern.startsWith('-') ? undefined : { options, pattern, full: /\s-x?f/.test(options), rest };
 }
 
 const matching = (args: string[]) => new Promise<number[] | undefined>(done => {
@@ -74,30 +69,29 @@ const hits = (pattern: string, command: string) => {
 export function spareOwnShell(command: string): string {
   let out = command;
   for (const part of segments(command, '/', true)) {
-    const [name, ...args] = commandWords(part.command).map(unquote);
-    const pattern = name?.split('/').at(-1) === 'pkill' ? nameTarget(args)?.pattern : undefined;
-    if (!pattern || !/^[A-Za-z0-9]/.test(pattern) || !hits(pattern, command) || out.split(part.command).length !== 2) continue;
-    const at = part.command.lastIndexOf(pattern), quoted = /['"]/.test(part.command[at - 1] ?? '');
-    if (at < 0) continue;
-    const bracketed = `[${pattern[0]}]${pattern.slice(1)}`;
-    out = out.replace(part.command, () => part.command.slice(0, at) + (quoted ? bracketed : `'${bracketed}'`) + part.command.slice(at + pattern.length));
+    const target = nameTarget(part.command);
+    if (!target?.full || !/^[A-Za-z0-9]/.test(target.pattern) || !hits(target.pattern, command) || out.split(part.command).length !== 2) continue;
+    const { options, pattern, rest } = target;
+    out = out.replace(part.command, () => `pkill${options} '[${pattern[0]}]${pattern.slice(1)}'${rest}`);
   }
   return out;
 }
 
 function savedJob(arg: string, command: string): boolean {
-  const name = /^"?\$\{?([A-Za-z_]\w*)\}?"?\)*$/.exec(arg)?.[1];
-  if (!name || new RegExp(`\\bfor\\s+${name}\\b|\\bread\\b[^;\\n]*\\b${name}\\b|\\bprintf\\s+-v\\s+${name}\\b`).test(command)) return false;
-  const assigned = [...command.matchAll(new RegExp(`(?<![\\w$])${name}=(\\S*)`, 'g'))];
-  return assigned.length > 0 && assigned.every(([, value]) => /^"?\$!"?[;)&]*$/.test(value));
+  const name = /^\$\{?([A-Za-z_]\w*)\}?\)*$/.exec(arg)?.[1];
+  if (!name || name === 'PPID') return false;
+  const mentionsWithoutReading = [...command.matchAll(new RegExp(`(?<![\\w$]|\\$\\{)${name}(?!\\w)`, 'g'))];
+  const saved = [...command.matchAll(new RegExp(`(?:^|[;&\\n({]|\\b(?:do|then)\\s)[ \\t]*${name}=(?:\\$!|"\\$!")(?=[\\s;&)]|$)`, 'g'))];
+  return saved.length > 0 && mentionsWithoutReading.length === saved.length;
 }
 
-async function namedRefusal(args: string[], command: string): Promise<string | undefined> {
-  const target = nameTarget(args);
+async function namedRefusal(segment: string, command: string): Promise<string | undefined> {
+  const target = nameTarget(segment);
   if (!target) return refusal;
-  const pids = await matching(target.lookup);
+  const flags = target.options.split(/\s+/).filter(option => /^-[fx]+$/.test(option));
+  const pids = await matching([...flags, '--', target.pattern]);
   if (!pids?.every(isOwn)) return refusal;
-  return target.pattern !== undefined && hits(target.pattern, command) ? selfMatch(pids) : undefined;
+  return target.full && hits(target.pattern, command) ? selfMatch(pids) : undefined;
 }
 
 /** Best-effort check of literal bash commands; a process being this Pi's own does not prove it is unused by others. */
@@ -108,7 +102,7 @@ export async function killRefusal(command: string, cwd = '/'): Promise<string | 
     const name = rawName?.split('/').at(-1);
     if (name === 'killall') return refusal;
     if (name === 'pkill') {
-      const refused = await namedRefusal(args, command);
+      const refused = await namedRefusal(part.command, command);
       if (refused) return refused;
       continue;
     }

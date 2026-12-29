@@ -28,11 +28,20 @@ test('a variable is its own job only while every assignment of it is $!', async 
     assert.equal(await killRefusal(command), undefined, command);
   for (const command of ['P=1; kill $P', 'sleep 9 & P=$!; P=1; kill $P', 'sleep 9 & P=$!; for P in 1 2; do kill $P; done', 'sleep 9 & P=$!; read P; kill $P', 'sleep 9 & P=$!; kill $Q', "cat <<'E'\nP=$!\nE\nkill $P"])
     assert.match(await killRefusal(command) ?? '', /Não executado/, command);
+  for (const command of ['sleep 9 & P=$!; mapfile -t P < <(pgrep node); kill $P', 'sleep 9 & P=$!; ((P--)); kill $P', 'echo PPID=$!; kill $PPID', 'echo P=$!; kill $P', '# P=$!\nkill $P', 'sleep 9 & P=$!; unset P; kill $P'])
+    assert.match(await killRefusal(command) ?? '', /Não executado/, command);
+});
+
+test('a pkill pattern bash would read differently from the check is refused', async () => {
+  for (const command of ['pkill -f [n]ode>/dev/null', 'pkill -f no\\|node', 'pkill no"de"', "pkill 'no'de", 'pkill -f vite\\.js', 'pkill -f "$X"', 'pkill -f ~/x', 'pkill -f a b', 'pkill -if foo', 'sudo pkill gone', '(pkill -f gone)', 'pkill -f gone > out.txt'])
+    assert.match(await killRefusal(command) ?? '', /Não executado/, command);
 });
 
 test('pkill -f spares the shell that runs it and keeps the same targets', () => {
   assert.equal(spareOwnShell("pkill -f 'http.server 8792'; ls"), "pkill -f '[h]ttp.server 8792'; ls");
   assert.equal(spareOwnShell('sleep 1; pkill -9 -f wm2.py 2>/dev/null || true'), "sleep 1; pkill -9 -f '[w]m2.py' 2>/dev/null || true");
+  assert.equal(spareOwnShell('pkill -f server.py>/dev/null'), "pkill -f '[s]erver.py'>/dev/null");
+  assert.equal(spareOwnShell('pkill -f dev 2>/dev/null; ls'), "pkill -f '[d]ev' 2>/dev/null; ls");
   for (const command of ["pkill -f '^python3 -u trends.py'", 'pkill node', '(pkill -f wm2.py)', 'echo pkill -f x', "pkill -f '[p]al.py'", 'pkill -f "$NAME"']) assert.equal(spareOwnShell(command), command);
 });
 

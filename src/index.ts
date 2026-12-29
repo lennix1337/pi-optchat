@@ -1264,6 +1264,10 @@ export default function optchat(host: ExtensionAPI) {
     if (event.message.role === 'assistant' && event.message.stopReason === 'error') outage?.note(event.message.errorMessage, event.message.provider);
     if (heartbeat?.waking) {
       const original = event.message;
+      if (original.role === 'custom' && original.customType === REPORT_TYPE && !isUnattended(runContext, true)) {
+        runContext = deriveRunContext(identity(), { source: 'wake' });
+        pi.appendEntry(RUN_CONTEXT, runContext);
+      }
       if (original.role === 'assistant') {
 
         for (const block of original.content) if (block.type === 'toolCall' && STARTS_WORKERS.has(block.name)) wakeWorkers.called(block.id);

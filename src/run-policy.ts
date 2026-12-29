@@ -53,6 +53,7 @@ export type Observed =
 /**
  * Whether nobody is there to answer for the current run. A wake stays open while a worker it started still works, so its
  * flag alone would fence a conversation the operator starts meanwhile: once a run has a context, only that says so.
+ * A report that reaches his run while the wake is open turns the rest of that run into the wake's (index.ts, message_end).
  */
 export const isUnattended = (context: RunContext | undefined, waking: boolean): boolean => context ? context.sourceRef === 'wake' : waking;
 
