@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { mkdir, open, readlink, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join, sep } from 'node:path';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { OutboundFileError, readValidatedOutboundFile } from '../../../src/outbound-file-guard.ts';
 import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
@@ -289,19 +288,6 @@ function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
     : ' AND (channel NOT IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = slack_relay.channel AND k.id = slack_relay.delivery))', [JSON.stringify(only ? scope.only : scope.except)]];
 }
 
-async function openedPath(fd: number): Promise<string | undefined> {
-  try { return await readlink(`/proc/self/fd/${fd}`); } catch { return undefined; }
-}
-
-async function openedFileIsValidated(fd: number, real: string, info: { dev: number | bigint; ino: number | bigint }): Promise<boolean> {
-  const opened = await openedPath(fd);
-  if (opened !== undefined) return opened === real;
-  try {
-    const validated = await stat(real);
-    return validated.dev === info.dev && validated.ino === info.ino;
-  } catch { return false; }
-}
-
 export class SlackRelay {
   private readonly db: DatabaseSync;
   private readonly profileId: string;
@@ -546,21 +532,6 @@ const EPHEMERAL_URL = 'https://slack.com/api/chat.postEphemeral';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
-const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
-const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
-const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
-const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
-async function generatedRoots(): Promise<string[]> {
-  const candidates = [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))];
-  const resolved = await Promise.all(candidates.map(async (root) => {
-    try { return await realpath(root); } catch { return undefined; }
-  }));
-  return resolved.filter((root): root is string => root !== undefined);
-}
-async function inGeneratedFolder(real: string): Promise<boolean> {
-  return (await generatedRoots()).some((root) => real.startsWith(root + sep));
-}
-const MAX_UPLOAD = 50 * 1024 * 1024;
 const isPicture = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) || bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) || bytes.subarray(0, 4).toString('latin1') === 'GIF8';
 const PART = 3900;
 const SESSION_SILENT_AFTER_MS = 5 * 60_000;
@@ -915,25 +886,18 @@ export class SlackPoster {
   async upload(path: string, options: { channel?: string; threadTs?: string } = {}): Promise<{ file: string }> {
     const destination = options.channel === undefined ? undefined : this.destination(options.channel) ?? null;
     if (destination === null) throw new OutboxRefused('unknown_channel');
-    if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
-    let real: string;
-    try { real = await realpath(path); } catch { throw new OutboxRefused('file_not_found'); }
-    if (!await inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
-    if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
+    let name: string;
     let bytes: Buffer;
-    let handle: FileHandle;
-    try { handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new OutboxRefused((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found'); }
     try {
-      const info = await handle.stat();
-      if (!info.isFile()) throw new OutboxRefused('file_not_regular');
-      if (!await openedFileIsValidated(handle.fd, real, info)) throw new OutboxRefused('file_changed');
-      if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
-      bytes = await handle.readFile();
-    } finally { await handle.close(); }
-    const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
-    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
-    const name = basename(path);
+      const validated = await readValidatedOutboundFile(path);
+      name = validated.name;
+      bytes = validated.bytes;
+    } catch (error) {
+      if (error instanceof OutboundFileError) {
+        throw new OutboxRefused(error.code === 'file_path_not_absolute' ? 'file_type_not_allowed' : error.code);
+      }
+      throw error;
+    }
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!isSlackChannelId(target)) throw new OutboxRefused('unknown_channel');
     const identity = this.identity();
