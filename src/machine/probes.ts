@@ -58,8 +58,9 @@ function capacityProbe(name: string, read: () => { free: number; total: number }
 export const diskProbe = (drive: string, disk = realDisk) =>
   capacityProbe(`PC: disco ${drive.replace(/[\\/]+$/, '') || '/'}`, () => disk(drive), 'livres', () => DISK_MIN_GB * GB, () => `mínimo ${DISK_MIN_GB} GB`);
 
+export const MEMORY_PROBE = 'PC: memória';
 export const memoryProbe = (memory = () => ({ free: freemem(), total: totalmem() })) =>
-  capacityProbe('PC: memória', memory, 'disponíveis', total => total * MEMORY_MIN_FRACTION, (free, total) => `${Math.round((free / total) * 100)}%`);
+  capacityProbe(MEMORY_PROBE, memory, 'disponíveis', total => total * MEMORY_MIN_FRACTION, (free, total) => `${Math.round((free / total) * 100)}%`);
 
 export function maintenanceProbe(dir: string, now: () => number = Date.now, reports = realReports, name = 'PC: manutenção diária'): LocalProbe {
   return {

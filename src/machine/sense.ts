@@ -202,6 +202,8 @@ export class MachineSense {
 
 
   now(): MachineNow | undefined { return this.last; }
+  /** The process table of the last sample. */
+  processes(): ProcRow[] { return [...this.procs.values()]; }
   /** Ledger rows from `since` on, plus the minute not yet written. */
   history(since: number): LedgerRow[] {
     const rows = this.ledger.read(since);

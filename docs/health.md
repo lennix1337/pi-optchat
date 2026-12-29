@@ -11,7 +11,9 @@ Quota reads only `provider-failover-state.json` in `PI_CODING_AGENT_DIR` (defaul
 
 `prodHealth.prometheusUrl` (optional) points to a Prometheus. Each of its alerting rules becomes one check: a rule that fires, or a Prometheus that does not answer, wakes the agent once, after two rounds. A recovery wakes nobody. Nothing goes to Slack; the state is in `prometheus-health.json`.
 
-On Linux the machine is the agent's own, so low disk or memory (`pc-health.json`) wakes the agent in the same way and sends no DM. Each service the user wrote in `~/.config/systemd/user` is also a check (`service-health.json`): one left in the `failed` state for two rounds wakes the agent. A service that is starting or restarting gives no reading.
+On Linux the machine is the agent's own, so low disk (`pc-health.json`) wakes the agent in the same way and sends no DM. Each service the user wrote in `~/.config/systemd/user` is also a check (`service-health.json`): one left in the `failed` state for two rounds wakes the agent. A service that is starting or restarting gives no reading.
+
+The machine sense (`src/machine/`) runs there too, from `/proc`, every 15 s. A server is meant to be busy, so only memory over 85% becomes a message, which names who holds it; CPU per owner goes to the ledger. Once a day it surveys the home and temporary folders at idle priority (`~/.optchat/machine/house.json`): what fills the disk, what grew since the day before, folders over 200 MB untouched for 3 days, git worktrees, processes the agent left running for over a day, what Docker can free and a pending restart. The daily retro gets the survey with the order to put it in order; `machine` with view `home` shows it at any time. The survey itself deletes nothing.
 
 Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, `service-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; quota and a Windows or macOS PC route to the operator's DM. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
 

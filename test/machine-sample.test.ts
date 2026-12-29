@@ -4,7 +4,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELPER_SOURCE } from '../src/machine/windows-helper.ts';
 import { spawn } from 'node:child_process';
-import { ensureHelper, HelperSampler, parseSampleLine, type Sample } from '../src/machine/sample.ts';
+import { LinuxSampler } from '../src/machine/linux-sampler.ts';
+import { parseSampleLine, type Sample } from '../src/machine/sample.ts';
+import { ensureHelper, WindowsSampler } from '../src/machine/windows-sampler.ts';
 import { tempDir } from './support.ts';
 
 
@@ -47,12 +49,19 @@ test('the helper source emits what the parser reads and uses one snapshot loop, 
   assert.doesNotMatch(HELPER_SOURCE, /Process\.Start|powershell|Get-CimInstance/i);
 });
 
-test('off Windows the sampler says so and starts nothing', async t => {
-  if (process.platform === 'win32') return t.skip('Windows has a helper');
-  const statuses: string[] = [];
-  const sampler = new HelperSampler({ dir: '/nonexistent', rootPid: process.pid, intervalMs: 5000, onSample: () => assert.fail('no sample off Windows'), onStatus: s => statuses.push(`${s.state}: ${s.detail}`) });
+test('on Linux the sampler reads /proc: memory, this process and a child with its command line, given once', { skip: process.platform !== 'linux' }, async t => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000) /* machine-probe */'], { stdio: 'ignore' }), samples: Sample[] = [];
+  t.after(() => { child.kill(); sampler.stop(); });
+  const sampler = new LinuxSampler({ dir: '/nonexistent', rootPid: process.pid, intervalMs: 50, onSample: sample => samples.push(sample) });
   await sampler.start();
-  assert.match(statuses[0], /^unsupported: only Windows has a sampler/);
+  while (samples.length < 3) await new Promise(done => setTimeout(done, 20));
+  const [first, second] = samples, row = first!.procs.find(p => p.pid === child.pid)!;
+  assert.equal(row.ppid, process.pid);
+  assert.match(row.cmd ?? '', /machine-probe/);
+  assert.ok(Math.abs(row.start - Date.now()) < 60_000, 'the start is a wall-clock time');
+  assert.equal(second!.procs.find(p => p.pid === child.pid)!.cmd, undefined);
+  assert.equal(second!.procs.find(p => p.pid === child.pid)!.start, row.start);
+  assert.ok(first!.memTotalMb > first!.memUsedMb && first!.memUsedMb > 0 && first!.cpu === null && typeof samples[2]!.cpu === 'number');
 });
 
 test('the real helper compiles, samples this process and sees a child of the root with its command line', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {
@@ -60,7 +69,7 @@ test('the real helper compiles, samples this process and sees a child of the roo
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000) /* machine-probe */'], { stdio: 'ignore', windowsHide: true });
   const samples: Sample[] = [];
   let done: () => void; const enough = new Promise<void>(resolve => { done = resolve; });
-  const sampler = new HelperSampler({ dir, rootPid: process.pid, intervalMs: 500, onSample: s => { samples.push(s); if (samples.length >= 3) done(); } });
+  const sampler = new WindowsSampler({ dir, rootPid: process.pid, intervalMs: 500, onSample: s => { samples.push(s); if (samples.length >= 3) done(); } });
   try {
     await sampler.start();
     await enough;
@@ -80,7 +89,7 @@ test('the real helper gives the command line of a fresh process whose parent is 
   const { dir, close } = tempDir('optchat-machine-');
   const samples: Sample[] = [];
 
-  const sampler = new HelperSampler({ dir, rootPid: 99_999_999, intervalMs: 500, onSample: s => samples.push(s) });
+  const sampler = new WindowsSampler({ dir, rootPid: 99_999_999, intervalMs: 500, onSample: s => samples.push(s) });
   let orphan: number | undefined;
   try {
     await sampler.start();
@@ -100,7 +109,7 @@ test('stopping a sampler during helper compilation aborts the build and leaves n
     await assert.rejects((ensureHelper as (dir: string, signal?: AbortSignal) => Promise<string>)(dir, AbortSignal.abort()), /abort/i);
     if (process.platform === 'win32') {
       const statuses: string[] = [];
-      const sampler = new HelperSampler({ dir, rootPid: process.pid, intervalMs: 500, onSample: () => {}, onStatus: s => statuses.push(s.state) });
+      const sampler = new WindowsSampler({ dir, rootPid: process.pid, intervalMs: 500, onSample: () => {}, onStatus: s => statuses.push(s.state) });
       const starting = sampler.start();
       sampler.stop();
       await starting;
