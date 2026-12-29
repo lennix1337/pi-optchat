@@ -20,7 +20,7 @@ const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
 
 
-for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retry', 'human input', 'report in his turn', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
+for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retry', 'human input', 'report in his turn', 'notice in his turn', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'wake-workers-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   let fire: (() => void) | undefined, expireWorker: (() => void) | undefined;
@@ -49,7 +49,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
   });
   let session: Awaited<ReturnType<typeof pinnedPi.createAgentSession>>['session'] | undefined;
   let mainCalls = 0, workerStarted = false, released = false, human = false;
-  const his = criterion === 'human input' || criterion === 'report in his turn', inTurn = criterion === 'report in his turn';
+  const his = ['human input', 'report in his turn', 'notice in his turn'].includes(criterion), inTurn = his && criterion !== 'human input';
   let waited = false;
   const deployed = new Set<string>();
   const tryDeploy = (id: string) => deployed.size < 2 && !deployed.has(id) && deployed.add(id)
@@ -73,7 +73,11 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
         const step = worker || compression ? -1 : mainCalls++;
         const wait = inTurn && human && step > 1 && deployed.has('human-deploy') && !waited;
         const deploy = human && step > 1 && !wait ? tryDeploy(released ? 'wake-deploy' : 'human-deploy') : undefined;
-        if (wait) { waited = released = true; releases.splice(0).forEach(release => release()); }
+        if (wait) {
+          waited = released = true;
+          if (criterion === 'report in his turn') releases.splice(0).forEach(release => release());
+          else void session!.sendCustomMessage({ customType: 'commitment-next', content: '[commitment c_1] merged. Planned next step: deploy', display: true }, { deliverAs: 'steer' });
+        }
         const content: AssistantMessage['content'] = wait ? [{ type: 'toolCall', id: 'human-wait', name: 'bash', arguments: { command: 'sleep 2' } }] : deploy ?? (step === 1 || step === 3 && !released && !human
           ? [shell ? { type: 'toolCall', id: `spawn-${step === 1 ? 'one' : 'two'}`, name: 'shell_start', arguments: { command: `until [ -f '${flag}' ]; do sleep 0.1; done; echo finished`, notify: 'end' } }
             : { type: 'toolCall', id: step === 1 ? 'spawn-one' : 'spawn-two', name: 'spawn', arguments: { tasks: [{ task: 'SYNTHETIC CHILD TASK' }] } }]
