@@ -31,7 +31,16 @@ function fixture(config: Partial<WhatsAppConfig> = {}) {
         return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
       },
     });
-  return { dir, agent, calls, bridge, set: (list: object[]) => { messages = list; }, sends: () => calls.filter(c => c.includes('send')), close: () => rmSync(dir, { recursive: true, force: true }) };
+  return {
+    dir,
+    agent,
+    calls,
+    bridge,
+    set: (list: object[]) => { messages = list; },
+    sends: () => calls.filter(c => c.includes('send') && (c.includes('text') || c.includes('file'))),
+    reacts: () => calls.filter(c => c.includes('send') && c.includes('react')),
+    close: () => rmSync(dir, { recursive: true, force: true }),
+  };
 }
 
 test('the first pass only sets the cursor: old history never reaches the agent', async () => {
@@ -56,7 +65,7 @@ test('self chat: the operator\'s messages reach the agent once, his reply goes b
     assert.equal(await f.bridge.poll(), 1);
     assert.equal(await f.bridge.poll(), 0, 'the cursor keeps a message from arriving twice');
     assert.deepEqual(f.agent, [`${WHATSAPP_PREFIX}como ta o CI?`]);
-    assert.ok(f.calls[1]!.includes('--read-only'), 'reads never write the store');
+    assert.ok(f.calls.filter(c => c.includes('list')).every(c => c.includes('--read-only')), 'reads never write the store');
     f.bridge.sawUserMessage(`${WHATSAPP_PREFIX}como ta o CI?`);
     await f.bridge.runEnded([{ role: 'assistant', content: [{ type: 'text', text: 'Tudo verde.' }] } as unknown as AgentMessage]);
     const [send] = f.sends();
@@ -104,6 +113,7 @@ test('a command reply whose send failed is never sent again on the next pass', a
     now: () => NOW, warn: () => {},
     run: async (_file, args) => {
       if (args.includes('list')) { const after = args[args.indexOf('--after') + 1]!; return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } }); }
+      if (args.includes('react')) return JSON.stringify({ success: true });
       sends.push([...args]); throw new Error('send timed out');
     },
   });
@@ -184,6 +194,7 @@ test('WhatsApp copy-code OAuth login uses chat-accurate copy, consumes code loca
           const after = args[args.indexOf('--after') + 1]!;
           return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
         }
+        if (args.includes('react')) return JSON.stringify({ success: true });
         sentTexts.push(args[args.indexOf('--message') + 1]!);
         return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
       },
@@ -277,6 +288,7 @@ test('WhatsApp cancel handling aborts pending login without triggering a model t
           const after = args[args.indexOf('--after') + 1]!;
           return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
         }
+        if (args.includes('react')) return JSON.stringify({ success: true });
         sentTexts.push(args[args.indexOf('--message') + 1]!);
         return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
       },
@@ -378,6 +390,7 @@ test('device-code background completions and failures route to originating bridg
           const after = args[args.indexOf('--after') + 1]!;
           return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
         }
+        if (args.includes('react')) return JSON.stringify({ success: true });
         waSends.push(args[args.indexOf('--message') + 1]!);
         return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
       },
@@ -762,4 +775,297 @@ test('outbound file validation refuses credentials, detected secrets, disallowed
   const validated = await validateOutboundFile(okFile, { allowedRoots: [allowedDir], maxBytes: 1024 });
   assert.equal(validated.name, 'clean.txt');
   assert.equal(validated.bytes, 12);
+});
+
+test('inbound quoted-reply fields (snake_case, camelCase, PascalCase) include quoted context in steered prompts', async () => {
+  const f = fixture();
+  try {
+    await f.bridge.poll();
+    f.set([
+      {
+        MsgID: 'q1',
+        ChatJID: ME,
+        FromMe: true,
+        Text: 'qual commit foi esse?',
+        quoted_sender_name: 'Rika',
+        quoted_text: 'Deploy da API concluído em produção.',
+        Timestamp: at(1),
+      },
+      {
+        MsgID: 'q2',
+        ChatJID: ME,
+        FromMe: true,
+        Text: 'pode reverter',
+        quotedSenderName: 'Jonas',
+        quotedText: 'Migração 042 aplicada',
+        Timestamp: at(2),
+      },
+      {
+        MsgID: 'q3',
+        ChatJID: ME,
+        FromMe: true,
+        Text: 'investiga',
+        QuotedSenderName: 'CI Bot',
+        QuotedText: 'Build falhou na etapa de lint',
+        Timestamp: at(3),
+      },
+      {
+        MsgID: 'q4',
+        ChatJID: ME,
+        FromMe: true,
+        Text: 'ok',
+        quoted_text: 'Sem remetente explícito',
+        Timestamp: at(4),
+      },
+    ]);
+    assert.equal(await f.bridge.poll(), 4);
+    assert.equal(f.agent.length, 4);
+    assert.equal(f.agent[0], `${WHATSAPP_PREFIX}[Respondendo a Rika: "Deploy da API concluído em produção."]\nqual commit foi esse?`);
+    assert.equal(f.agent[1], `${WHATSAPP_PREFIX}[Respondendo a Jonas: "Migração 042 aplicada"]\npode reverter`);
+    assert.equal(f.agent[2], `${WHATSAPP_PREFIX}[Respondendo a CI Bot: "Build falhou na etapa de lint"]\ninvestiga`);
+    assert.equal(f.agent[3], `${WHATSAPP_PREFIX}[Respondendo: "Sem remetente explícito"]\nok`);
+  } finally { f.close(); }
+});
+
+test('WhatsAppBridge sends eyes ack reaction on receipt, swaps to checkmark on reply/command completion, and swaps to cross on failed or empty runs', async () => {
+  const f = fixture();
+  try {
+    await f.bridge.poll();
+    f.set([
+      { MsgID: 'm-ok', ChatJID: ME, FromMe: true, Text: 'como está o deploy?', Timestamp: at(1) },
+      { MsgID: 'm-cmd', ChatJID: ME, FromMe: true, Text: 'status', Timestamp: at(2) },
+      { MsgID: 'm-err', ChatJID: ME, FromMe: true, Text: 'roda o script', Timestamp: at(3) },
+      { MsgID: 'm-empty', ChatJID: ME, FromMe: true, Text: 'verifica logs', Timestamp: at(4) },
+    ]);
+    assert.equal(await f.bridge.poll(), 4);
+
+    const reactPairs = () => f.reacts().map(c => [c[c.indexOf('--id') + 1], c[c.indexOf('--emoji') + 1]]);
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-ok' && emoji === '👀'));
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-cmd' && emoji === '👀'));
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-cmd' && emoji === '✅'));
+
+    const cmdSend = f.sends()[0]!;
+    assert.equal(cmdSend[cmdSend.indexOf('--reply-to') + 1], 'm-cmd');
+
+    f.bridge.sawUserMessage(`${WHATSAPP_PREFIX}como está o deploy?`);
+    await f.bridge.runEnded([{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Deploy verde.' }] } as unknown as AgentMessage]);
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-ok' && emoji === '✅'));
+    const okSend = f.sends().find(c => c[c.indexOf('--message') + 1] === `${BOT_MARK}Deploy verde.`)!;
+    assert.equal(okSend[okSend.indexOf('--reply-to') + 1], 'm-ok');
+
+    f.bridge.sawUserMessage(`${WHATSAPP_PREFIX}roda o script`);
+    await f.bridge.runEnded([{ role: 'assistant', stopReason: 'error', errorMessage: 'provider overloaded', content: [] } as unknown as AgentMessage]);
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-err' && emoji === '❌'));
+    const errSend = f.sends().find(c => c[c.indexOf('--reply-to') + 1] === 'm-err')!;
+    assert.match(errSend[errSend.indexOf('--message') + 1]!, /provider overloaded/);
+
+    f.bridge.sawUserMessage(`${WHATSAPP_PREFIX}verifica logs`);
+    await f.bridge.runEnded([{ role: 'assistant', stopReason: 'stop', content: [] } as unknown as AgentMessage]);
+    assert.ok(reactPairs().some(([id, emoji]) => id === 'm-empty' && emoji === '❌'));
+    const emptySend = f.sends().find(c => c[c.indexOf('--reply-to') + 1] === 'm-empty')!;
+    assert.match(emptySend[emptySend.indexOf('--message') + 1]!, /sem resposta em texto/);
+  } finally { f.close(); }
+});
+
+test('send() and sendMessage() pass --reply-to only on the first outbound chunk/message and fall back once if wacli rejects quoting', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-quote-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'wa-quote-out-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  });
+  const file1 = join(workDir, 'a.txt');
+  const file2 = join(workDir, 'b.txt');
+  writeFileSync(file1, 'conteudo a');
+  writeFileSync(file2, 'conteudo b');
+
+  const calls: string[][] = [];
+  let rejectReplyTo = false;
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: (() => {}) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        calls.push([...args]);
+        if (rejectReplyTo && args.includes('--reply-to')) {
+          return JSON.stringify({ success: false, error: 'unknown flag: --reply-to' });
+        }
+        return JSON.stringify({ success: true, data: { sent: true, id: 'S1' } });
+      },
+    },
+  );
+
+  const longReply = Array.from({ length: 25 }, (_, i) => `Paragrafo ${i + 1}: ${'detalhe '.repeat(25)}`).join('\n\n');
+  await bridge.send(longReply, { replyTo: 'msg-multi' });
+  const textCalls = calls.filter(c => c.includes('text'));
+  assert.ok(textCalls.length >= 2);
+  assert.equal(textCalls[0]![textCalls[0]!.indexOf('--reply-to') + 1], 'msg-multi');
+  assert.ok(textCalls.slice(1).every(c => !c.includes('--reply-to')), 'only first chunk passes --reply-to');
+  assert.ok(calls.some(c => c.includes('react') && c.includes('msg-multi') && c.includes('✅')));
+
+  calls.length = 0;
+  rejectReplyTo = true;
+  await bridge.send('resposta com fallback', { replyTo: 'msg-fb' });
+  const fbTextCalls = calls.filter(c => c.includes('text'));
+  assert.equal(fbTextCalls.length, 2, 'must retry once without --reply-to');
+  assert.ok(fbTextCalls[0]!.includes('--reply-to'));
+  assert.ok(!fbTextCalls[1]!.includes('--reply-to'));
+  assert.ok(calls.some(c => c.includes('react') && c.includes('msg-fb') && c.includes('✅')));
+
+  calls.length = 0;
+  rejectReplyTo = true;
+  await bridge.sendMessage('legenda curta', [file1, file2], { replyTo: 'msg-files' });
+  const fileCalls = calls.filter(c => c.includes('file'));
+  assert.equal(fileCalls.length, 3, 'first file retries once without --reply-to, second file sends directly');
+  assert.equal(fileCalls[0]![fileCalls[0]!.indexOf('--reply-to') + 1], 'msg-files');
+  assert.ok(!fileCalls[1]!.includes('--reply-to'));
+  assert.ok(!fileCalls[2]!.includes('--reply-to'));
+  assert.ok(calls.some(c => c.includes('react') && c.includes('msg-files') && c.includes('✅')));
+});
+
+test('pre-dispatch handle() failure leaves cursor uncommitted for retry, reacts with cross, and notifies the chat', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-predispatch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  const warnings: string[] = [];
+  const agent: string[] = [];
+  let messages: object[] = [];
+  let failSendUserMessage = true;
+
+  const bridge = new WhatsAppBridge(
+    {
+      sendUserMessage: ((text: string) => {
+        if (failSendUserMessage) throw new Error('pi queue unavailable');
+        agent.push(text);
+      }) as never,
+    },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      warn: text => warnings.push(text),
+      run: async (_file, args) => {
+        calls.push([...args]);
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        return JSON.stringify({ success: true, data: { sent: true, id: 'N1' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'p1', ChatJID: ME, FromMe: true, Text: 'primeira pergunta', Timestamp: at(1) },
+    { MsgID: 'p2', ChatJID: ME, FromMe: true, Text: 'segunda pergunta', Timestamp: at(2) },
+  ];
+
+  assert.equal(await bridge.poll(), 0, 'failed pre-dispatch message is not counted as handled');
+  assert.equal(agent.length, 0);
+  assert.ok(warnings.some(w => /pi queue unavailable/.test(w)), 'local warning must still be logged');
+  assert.ok(calls.some(c => c.includes('react') && c.includes('p1') && c.includes('❌')), 'failed message gets cross reaction');
+  const noticeCall = calls.find(c => c.includes('text') && c.includes('p1'));
+  assert.ok(noticeCall, 'operator receives a concise error notice in chat');
+  assert.match(noticeCall![noticeCall!.indexOf('--message') + 1]!, /pi queue unavailable/);
+  const cursorAfterFail = JSON.parse(readFileSync(join(dir, 'whatsapp-cursor.json'), 'utf8'));
+  assert.ok(!cursorAfterFail.seen.includes('p1'), 'cursor must not mark failed pre-dispatch message as seen');
+  assert.ok(!cursorAfterFail.seen.includes('p2'), 'later messages must not advance cursor past failed p1');
+
+  failSendUserMessage = false;
+  assert.equal(await bridge.poll(), 2, 'retry processes both p1 and p2 in order once dispatch recovers');
+  assert.deepEqual(agent, [`${WHATSAPP_PREFIX}primeira pergunta`, `${WHATSAPP_PREFIX}segunda pergunta`]);
+});
+
+test('reaction errors never block message handling, command replies, or runEnded delivery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-react-err-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent: string[] = [];
+  const textSends: string[][] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('react')) throw new Error('react not supported');
+        textSends.push([...args]);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'OK' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'r1', ChatJID: ME, FromMe: true, Text: 'status', Timestamp: at(1) },
+    { MsgID: 'r2', ChatJID: ME, FromMe: true, Text: 'oi', Timestamp: at(2) },
+  ];
+  assert.equal(await bridge.poll(), 2);
+  assert.equal(textSends.length, 1, 'command reply still delivered despite react error');
+  assert.deepEqual(agent, [`${WHATSAPP_PREFIX}oi`]);
+
+  bridge.sawUserMessage(`${WHATSAPP_PREFIX}oi`);
+  await bridge.runEnded([{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Tudo certo!' }] } as unknown as AgentMessage]);
+  assert.equal(textSends.length, 2, 'runEnded reply still delivered despite react error');
+  assert.equal(textSends[1]![textSends[1]!.indexOf('--message') + 1], `${BOT_MARK}Tudo certo!`);
+});
+
+test('sendMessage() quotes the active WhatsApp turn MsgID on the first outbound message and swaps ack reaction to checkmark', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-turn-sendmsg-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'wa-turn-out-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  });
+  const docPath = join(workDir, 'summary.txt');
+  writeFileSync(docPath, 'Conteúdo seguro do resumo.');
+
+  const calls: string[][] = [];
+  const agent: string[] = [];
+  let messages: object[] = [];
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        calls.push([...args]);
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        return JSON.stringify({ success: true, data: { sent: true, id: 'F1' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [{ MsgID: 'turn-1', ChatJID: ME, FromMe: true, Text: 'manda o resumo', Timestamp: at(1) }];
+  assert.equal(await bridge.poll(), 1);
+  bridge.sawUserMessage(agent[0]!);
+
+  const longText = 'Detalhes completos. '.repeat(80);
+  await bridge.sendMessage(longText, [docPath]);
+  bridge.answered();
+
+  const textCall = calls.find(c => c.includes('text'))!;
+  const fileCall = calls.find(c => c.includes('file'))!;
+  assert.equal(textCall[textCall.indexOf('--reply-to') + 1], 'turn-1', 'first outbound text chunk quotes the operator message');
+  assert.ok(!fileCall.includes('--reply-to'), 'subsequent file send does not repeat --reply-to');
+  assert.ok(calls.some(c => c.includes('react') && c.includes('turn-1') && c.includes('👀')));
+  assert.ok(calls.some(c => c.includes('react') && c.includes('turn-1') && c.includes('✅')));
 });

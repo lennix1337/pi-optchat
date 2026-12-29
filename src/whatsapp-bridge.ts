@@ -46,7 +46,11 @@ const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 const MAX_TEXT = 4000;
 const MAX_CAPTION = 1024;
 const MAX_CHUNKS = 5;
+const MAX_QUOTED_TEXT = 240;
 const TRUNCATION_NOTICE = '\n\n… (resposta truncada por limite do WhatsApp)';
+const REACTION_SEEN = '\u{1f440}';
+const REACTION_DONE = '\u2705';
+const REACTION_FAILED = '\u274c';
 
 const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
 const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
@@ -182,6 +186,12 @@ type Message = RawMedia & {
   Timestamp: string;
   Media?: RawMedia | RawMedia[];
   Attachments?: RawMedia[];
+  quoted_sender_name?: string;
+  quotedSenderName?: string;
+  QuotedSenderName?: string;
+  quoted_text?: string;
+  quotedText?: string;
+  QuotedText?: string;
 };
 export type Runner = (file: string, args: readonly string[]) => Promise<string>;
 export type ValidatedOutboundFile = { path: string; name: string; bytes: number };
@@ -287,6 +297,33 @@ function messageText(m: Message): string {
   return messageTextCandidates(m)[0]?.trim() ?? '';
 }
 
+function firstNonEmpty(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function quotedHeader(m: Message): string {
+  const rawText = firstNonEmpty(m.quoted_text, m.quotedText, m.QuotedText);
+  if (!rawText) return '';
+  const compact = rawText.replace(/\s+/g, ' ');
+  const snippet = compact.length > MAX_QUOTED_TEXT
+    ? `${compact.slice(0, safeCut(compact, MAX_QUOTED_TEXT - 1)).trimEnd()}…`
+    : compact;
+  const sender = firstNonEmpty(m.quoted_sender_name, m.quotedSenderName, m.QuotedSenderName);
+  return sender ? `[Respondendo a ${sender}: "${snippet}"]\n` : `[Respondendo: "${snippet}"]\n`;
+}
+
+function isReplyToRejection(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/timed?\s*out|etimedout/i.test(message)) return false;
+  return /reply[-_\s]?to|quot(?:e|ed|ing)|unknown flag|flag provided but not defined|not found|invalid.*(?:id|message|reply)|unsupported/i.test(message);
+}
+
 function parseWacliJson(raw: string): Record<string, unknown> | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -360,7 +397,9 @@ export class WhatsAppBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
   private answering = false;
+  private answeringMsgId: string | undefined;
   private readonly pending = new Set<string>();
+  private readonly pendingMsgIds = new Map<string, string[]>();
   private readonly options: {
     intervalMs: number;
     run: Runner;
@@ -392,10 +431,66 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { clearInterval(this.timer); this.answering = false; }
+  stop(): void { clearInterval(this.timer); this.answering = false; this.answeringMsgId = undefined; }
 
   /** Marks the current WhatsApp turn as already answered by `whatsapp_send`, suppressing a duplicate final reply. */
-  answered(): void { this.answering = false; }
+  answered(): void { this.answering = false; this.answeringMsgId = undefined; }
+
+  private enqueuePending(prompt: string, msgId: string): void {
+    this.pending.add(prompt);
+    const ids = this.pendingMsgIds.get(prompt);
+    if (ids) ids.push(msgId);
+    else this.pendingMsgIds.set(prompt, [msgId]);
+  }
+
+  private dequeuePending(prompt: string, msgId: string): void {
+    const ids = this.pendingMsgIds.get(prompt);
+    if (ids) {
+      const idx = ids.lastIndexOf(msgId);
+      if (idx >= 0) ids.splice(idx, 1);
+      if (ids.length === 0) {
+        this.pendingMsgIds.delete(prompt);
+        this.pending.delete(prompt);
+      }
+    } else {
+      this.pending.delete(prompt);
+    }
+  }
+
+  private async react(msgId: string | undefined, emoji: string): Promise<void> {
+    if (!msgId) return;
+    try {
+      const stdout = await this.options.run(
+        this.config.wacli,
+        this.args(
+          'send',
+          'react',
+          '--to',
+          this.config.chat,
+          '--id',
+          msgId,
+          '--emoji',
+          emoji,
+          ...(this.config.operator === 'self' ? ['--allow-self'] : []),
+        ),
+      );
+      assertWacliOk(stdout);
+    } catch {}
+  }
+
+  private async sendWithReplyToFallback(baseArgs: readonly string[], replyTo?: string): Promise<void> {
+    const selfArgs = this.config.operator === 'self' ? ['--allow-self'] : [];
+    if (!replyTo) {
+      assertWacliOk(await this.options.run(this.config.wacli, this.args(...baseArgs, ...selfArgs)));
+      return;
+    }
+    try {
+      assertWacliOk(await this.options.run(this.config.wacli, this.args(...baseArgs, '--reply-to', replyTo, ...selfArgs)));
+    } catch (error) {
+      if (!isReplyToRejection(error)) throw error;
+      assertWacliOk(await this.options.run(this.config.wacli, this.args(...baseArgs, ...selfArgs)));
+    }
+  }
 
   private args(...rest: string[]): string[] { return [...(this.config.account ? ['--account', this.config.account] : []), '--json', ...rest]; }
 
@@ -424,14 +519,40 @@ export class WhatsAppBridge {
       let handled = 0;
       for (const m of messages) {
         if (cursor.seen.includes(m.MsgID)) continue;
-        cursor.seen = [...cursor.seen, m.MsgID].slice(-50);
-        if (Date.parse(m.Timestamp) > Date.parse(cursor.after)) cursor.after = m.Timestamp;
-
-        this.save(dir, cursor);
-        if (!this.fromOperator(m)) continue;
-        handled++;
-        try { await this.handle(dir, m); }
-        catch (error) { this.options.warn(`WhatsApp message ${m.MsgID} not answered; not retried: ${error instanceof Error ? error.message : String(error)}`); }
+        let committed = false;
+        const commitCursor = () => {
+          if (committed) return;
+          committed = true;
+          cursor.seen = [...cursor.seen, m.MsgID].slice(-50);
+          if (Date.parse(m.Timestamp) > Date.parse(cursor.after)) cursor.after = m.Timestamp;
+          this.save(dir, cursor);
+        };
+        if (!this.fromOperator(m)) {
+          commitCursor();
+          continue;
+        }
+        let outboundAttempted = false;
+        try {
+          await this.handle(dir, m, () => {
+            outboundAttempted = true;
+            commitCursor();
+          });
+          commitCursor();
+          handled++;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          await this.react(m.MsgID, REACTION_FAILED);
+          if (outboundAttempted) {
+            this.options.warn(`WhatsApp message ${m.MsgID} not answered; not retried: ${detail}`);
+          } else {
+            this.options.warn(`WhatsApp message ${m.MsgID} failed before dispatch; will retry: ${detail}`);
+            await this.send(
+              `⚠️ Não consegui processar sua mensagem (${detail.slice(0, 160)}). Vou tentar novamente ou mande de novo.`,
+              { replyTo: m.MsgID, reactDone: false },
+            ).catch(() => {});
+            break;
+          }
+        }
       }
       return handled;
     } finally { this.polling = false; }
@@ -486,9 +607,11 @@ export class WhatsAppBridge {
     }
   }
 
-  private async handle(dir: string, m: Message): Promise<void> {
+  private async handle(dir: string, m: Message, beforeOutboundSend: () => void): Promise<void> {
+    await this.react(m.MsgID, REACTION_SEEN);
     const text = messageText(m);
     const mediaList = extractMedia(m);
+    const quote = quotedHeader(m);
     if (!mediaList.length) {
       const state = this.state();
       const command = remoteCommand(text, state);
@@ -499,30 +622,49 @@ export class WhatsAppBridge {
           if (loginStep) {
             const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
               ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
-            await this.send(formatLoginReply(loginStep.text, activeModel));
+            beforeOutboundSend();
+            await this.send(formatLoginReply(loginStep.text, activeModel), { replyTo: m.MsgID });
             return;
           }
           if (login.activeProvider && looksLikeOAuthCode(text)) {
-            await this.send(`🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`);
+            beforeOutboundSend();
+            await this.send(
+              `🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`,
+              { replyTo: m.MsgID },
+            );
             return;
           }
         }
-        const message = `${WHATSAPP_PREFIX}${text}`;
-        this.pending.add(message);
-        this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+        const message = `${WHATSAPP_PREFIX}${quote}${text}`;
+        this.enqueuePending(message, m.MsgID);
+        try {
+          this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+        } catch (error) {
+          this.dequeuePending(message, m.MsgID);
+          throw error;
+        }
         return;
       }
       const result = await command.command.run(state, command.arg);
-      await this.send(result.confirm ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.` : result.text);
+      beforeOutboundSend();
+      await this.send(
+        result.confirm ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.` : result.text,
+        { replyTo: m.MsgID },
+      );
       return;
     }
 
     const indexed = mediaList.map((media, index) => ({ media, index }));
     const lines = await mapBounded(indexed, FILE_READS, ({ media, index }) => this.downloadAttachment(dir, m.MsgID, media, index));
     const body = text || '(sem texto: só anexo)';
-    const message = `${WHATSAPP_PREFIX}${body}\n\nAnexos:\n${lines.join('\n')}`;
-    this.pending.add(message);
-    this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+    const message = `${WHATSAPP_PREFIX}${quote}${body}\n\nAnexos:\n${lines.join('\n')}`;
+    this.enqueuePending(message, m.MsgID);
+    try {
+      this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+    } catch (error) {
+      this.dequeuePending(message, m.MsgID);
+      throw error;
+    }
   }
 
   /** Sends a background device-code login completion or failure notice back to WhatsApp. */
@@ -530,31 +672,68 @@ export class WhatsAppBridge {
     if (!this.dir()) return;
     const activeModel = event.ok ? await activateLoggedInProvider(event.provider, this.state()) : undefined;
     const text = formatLoginReply(event.text, activeModel);
-    await this.send(text).catch(error => {
+    await this.send(text, { replyTo: undefined }).catch(error => {
       this.options.warn(`WhatsApp login completion not sent: ${error instanceof Error ? error.message : String(error)}`);
     });
   }
 
   /** Called for every user message of a run; a `[WhatsApp]` one makes this run answer in the chat. */
-  sawUserMessage(text: string): void { if (this.pending.delete(text)) this.answering = true; }
+  sawUserMessage(text: string): void {
+    if (!this.pending.delete(text)) return;
+    this.answering = true;
+    const ids = this.pendingMsgIds.get(text);
+    this.answeringMsgId = ids?.shift();
+    if (ids && ids.length > 0) this.pending.add(text);
+    else this.pendingMsgIds.delete(text);
+  }
 
   async runEnded(messages: readonly AgentMessage[]): Promise<void> {
     if (!this.answering) return;
+    const replyTo = this.answeringMsgId;
     this.answering = false;
-    try { await this.send(finalText(messages) || 'Recebi, mas a execução terminou sem resposta em texto.'); }
-    catch (error) { this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`); }
+    this.answeringMsgId = undefined;
+    const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
+    const text = finalText(messages);
+    const failed = last?.stopReason === 'error' || last?.stopReason === 'aborted';
+    if (failed || !text) {
+      const reason = last?.errorMessage?.trim() ? `: ${last.errorMessage.trim().slice(0, 160)}` : '';
+      const notice = failed
+        ? (text ? `⚠️ A execução terminou com erro${reason}.\n\n${text}` : `⚠️ A execução falhou${reason || ' sem resposta em texto'}.`)
+        : 'Recebi, mas a execução terminou sem resposta em texto.';
+      this.options.warn(failed
+        ? `WhatsApp run ended with ${last?.stopReason}${reason}`
+        : 'WhatsApp run ended without text reply.');
+      await this.react(replyTo, REACTION_FAILED);
+      try { await this.send(notice, { replyTo, reactDone: false }); }
+      catch (error) { this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`); }
+      return;
+    }
+    try { await this.send(text, { replyTo, reactDone: true }); }
+    catch (error) {
+      await this.react(replyTo, REACTION_FAILED);
+      this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Only ever to the configured chat. A send is not retried: WhatsApp may already have the message. */
-  async send(text: string): Promise<void> {
-    for (const body of chunkWhatsAppText(text)) {
-      const stdout = await this.options.run(this.config.wacli, this.args('send', 'text', '--to', this.config.chat, '--message', body, ...(this.config.operator === 'self' ? ['--allow-self'] : [])));
-      assertWacliOk(stdout);
+  async send(text: string, options?: { replyTo?: string; reactDone?: boolean }): Promise<void> {
+    const replyTo = options && 'replyTo' in options ? options.replyTo : this.answeringMsgId;
+    const chunks = chunkWhatsAppText(text);
+    for (let i = 0; i < chunks.length; i++) {
+      const body = chunks[i]!;
+      await this.sendWithReplyToFallback(
+        ['send', 'text', '--to', this.config.chat, '--message', body],
+        i === 0 ? replyTo : undefined,
+      );
+    }
+    if (replyTo && options?.reactDone !== false) {
+      await this.react(replyTo, REACTION_DONE);
     }
   }
 
   /** Sends text and optional validated local files to the configured chat with BOT_MARK captions and --allow-self when in self-chat mode. */
-  async sendMessage(text: string, files?: readonly string[]): Promise<WhatsAppSendResult> {
+  async sendMessage(text: string, files?: readonly string[], options?: { replyTo?: string }): Promise<WhatsAppSendResult> {
+    const replyTo = options && 'replyTo' in options ? options.replyTo : this.answeringMsgId;
     const fileList = Array.isArray(files) ? files : [];
     const validated: ValidatedOutboundFile[] = [];
     for (const filePath of fileList) {
@@ -564,36 +743,31 @@ export class WhatsAppBridge {
       }));
     }
     if (!validated.length) {
-      await this.send(text);
+      await this.send(text, { replyTo, reactDone: true });
       return { textSent: true, files: [] };
     }
     const trimmed = text.trim();
     const captionFits = trimmed.length > 0 && (`${BOT_MARK}${trimmed}`).length <= MAX_CAPTION;
     let textSent = false;
+    let quoted = false;
     if (trimmed.length > 0 && !captionFits) {
-      await this.send(trimmed);
+      await this.send(trimmed, { replyTo, reactDone: false });
       textSent = true;
+      quoted = Boolean(replyTo);
     }
     for (let i = 0; i < validated.length; i++) {
       const file = validated[i]!;
       const caption = i === 0 && captionFits
         ? `${BOT_MARK}${trimmed}`
         : `${BOT_MARK}${file.name}`;
-      const stdout = await this.options.run(
-        this.config.wacli,
-        this.args(
-          'send',
-          'file',
-          '--to',
-          this.config.chat,
-          '--file',
-          file.path,
-          '--caption',
-          caption,
-          ...(this.config.operator === 'self' ? ['--allow-self'] : []),
-        ),
+      await this.sendWithReplyToFallback(
+        ['send', 'file', '--to', this.config.chat, '--file', file.path, '--caption', caption],
+        !quoted && i === 0 ? replyTo : undefined,
       );
-      assertWacliOk(stdout);
+      if (i === 0 && replyTo) quoted = true;
+    }
+    if (replyTo) {
+      await this.react(replyTo, REACTION_DONE);
     }
     return { textSent: textSent || captionFits, files: validated };
   }
