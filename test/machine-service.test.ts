@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { retroPrompt } from '../src/daily-retro.ts';
-import { machineTool, mcpReadBytes, mcpSignatures, renderHistory, renderNow, renderTop } from '../src/machine-service.ts';
-import type { LedgerRow } from '../src/machine-ledger.ts';
+import { machineTool, mcpReadBytes, mcpSignatures, renderHistory, renderNow, renderTop } from '../src/machine/service.ts';
+import type { LedgerRow } from '../src/machine/ledger.ts';
 import { ShellJobs } from '../src/shells.ts';
 import { shellEnded, tempDir } from './support.ts';
 

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import { freemem, totalmem, uptime } from 'node:os';
 import { delimiter, join } from 'node:path';
-import type { MachineNow } from './machine-sense.ts';
+import type { MachineNow } from './machine/sense.ts';
 import type { Facts, Load, QuotaAccount, Reboot, Sources } from './situation.ts';
 import { asRecord } from './record.ts';
 

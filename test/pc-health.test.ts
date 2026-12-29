@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { githubRouteProbe, diskProbe, maintenanceProbe, memoryProbe, pcProbes, REPORT_MAX_AGE_MS } from '../src/pc-health.ts';
+import { githubRouteProbe, diskProbe, maintenanceProbe, memoryProbe, pcProbes, REPORT_MAX_AGE_MS } from '../src/machine/probes.ts';
 import { forecast } from '../src/forecast.ts';
 import { FAILURES_BEFORE_ALERT, healthLines, PC_FILE, ProdHealth, readHealth, registerProdHealth, tellTransitions, type Monitor, type Transition } from '../src/prod-health.ts';
 import { composeSummary } from '../src/slack-reports.ts';

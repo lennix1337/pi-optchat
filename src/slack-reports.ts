@@ -21,7 +21,7 @@ import { activityLines, githubActivity, harnessCost, type Activity } from './bri
 import { logBackgroundFailure } from './exec-log.ts';
 import { loadEconomy } from './quota-load.ts';
 import { accountLines, weeklyLines } from './quota-format.ts';
-import { createSessionTally } from './machine-turn-share.ts';
+import { createSessionTally } from './turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import type { MergedPr } from './orders.ts';
 import { cleanText } from './text-clip.ts';

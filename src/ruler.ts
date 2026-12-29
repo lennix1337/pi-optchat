@@ -1,5 +1,5 @@
 import { frictionOf, frictionTotal, noFriction, type Friction } from './corrections.ts';
-import { isAutomatic, textOf, turnOwner, type SessionEvent } from './machine-turn-share.ts';
+import { isAutomatic, textOf, turnOwner, type SessionEvent } from './turn-share.ts';
 import { typedWords } from './operator-words.ts';
 import { DAY_MS, dayOf, dayStart, intervalsOf, pointsBetween, toCall, weightedOf, type AccountEconomy, type Call } from './quota-economy.ts';
 import type { QuotaRow } from './quota-history.ts';

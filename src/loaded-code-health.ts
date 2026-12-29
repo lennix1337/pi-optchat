@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { brasiliaDayTime } from './pc-health.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import type { LocalProbe, ProbeResult } from './prod-health.ts';
 
 export const LOADED_CODE_HEALTH_FILE = 'loaded-code-health.json';

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { commandWords, segments, unquote } from './effect-classifier.ts';
+import { isOwn } from './machine/own-process.ts';
 import { stripHeredocBodies } from './shell-heredoc.ts';
 
 const OWN_JOBS = /\$\(\s*jobs\s+-p[rs]?\s*\)/gu;
@@ -9,37 +9,6 @@ const refusal = 'Não executado: não foi possível comprovar que todos os proce
   + 'Aceitos: shell_stop com o ID de um shell em segundo plano; kill "$!", kill %1 ou P=$! seguido de kill $P para o que este mesmo comando iniciou; kill com o número e pkill -f \'texto\' quando tudo o que casa foi iniciado pelo bash deste Pi ou de um agente dele, também em comandos anteriores. killall e kill com outra variável ou $(...) são sempre recusados: leia o número antes e use-o.';
 const selfMatch = (pids: number[]) => 'Não executado: o texto do pkill -f também aparece no resto deste comando, então ele encerraria o próprio shell. '
   + (pids.length ? `Use kill ${pids.join(' ')}, que é o que casa agora.` : 'Nenhum processo casa agora.');
-
-function statOf(pid: number): string[] {
-  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-}
-const onTerminal = (pid: number) => statOf(pid)[4] !== '0';
-
-function parentOf(pid: number): number | undefined {
-  try {
-    const parent = Number(statOf(pid)[1]);
-    return Number.isSafeInteger(parent) && parent >= 0 ? parent : undefined;
-  } catch { return undefined; }
-}
-
-function isDescendant(pid: number): boolean {
-  for (let at: number | undefined = pid, hops = 0; at && at > 1 && hops < 64; at = parentOf(at), hops++) {
-    if (at === process.pid) return pid !== process.pid;
-  }
-  return false;
-}
-
-// external: Pi's bash tool gives every child PI_SESSION_ID and no terminal; a tmux it started passes the mark on to the windows a person opens there.
-function hasOwnMark(pid: number): boolean {
-  const { OPTCHAT_PROFILE: profile, OPTCHAT_HOME: home, PI_SESSION_ID: inherited } = process.env;
-  if (!profile || inherited) return false;
-  try {
-    const env = new Set(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'));
-    return !onTerminal(pid) && env.has(`OPTCHAT_PROFILE=${profile}`) && (home === undefined || env.has(`OPTCHAT_HOME=${home}`)) && [...env].some(entry => /^PI_SESSION_ID=./.test(entry));
-  } catch { return false; }
-}
-const isOwn = (pid: number) => pid !== process.pid && (isDescendant(pid) || hasOwnMark(pid));
 
 const REDIRECTIONS = String.raw`(?:\s*(?:\d?>\s*/dev/null|2>&1))*`;
 // external: bash expands, unescapes and joins words before pkill sees them; pgrep must be asked for exactly that pattern.

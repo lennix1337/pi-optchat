@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { commandBelongsTo, commandHead } from '../src/machine-attribution.ts';
-import { MachineSense } from '../src/machine-sense.ts';
-import { MachineLedger, costCentres, machineInsights, type LedgerRow } from '../src/machine-ledger.ts';
-import type { ProcRow, Sample } from '../src/machine-sample.ts';
+import { commandBelongsTo, commandHead } from '../src/machine/attribution.ts';
+import { MachineSense } from '../src/machine/sense.ts';
+import { MachineLedger, costCentres, machineInsights, type LedgerRow } from '../src/machine/ledger.ts';
+import type { ProcRow, Sample } from '../src/machine/sample.ts';
 import { tempDir } from './support.ts';
 
 const HOST = 100, HELPER = 101, THREADS = 16, T0 = Date.parse('2026-11-10T21:00:00Z');

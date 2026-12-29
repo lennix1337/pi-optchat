@@ -20,7 +20,9 @@ const minutes = (ms: number) => ms < 90_000 ? `${Math.max(1, Math.round(ms / 100
 
 
 /** Thresholds a test or a live check may scale down; the defaults above are what runs for real. */
-export interface Limits { cpuOn: number; ownerOn: number; sustainMs: number }
+export interface Limits { cpuOn: number; ownerOn: number; sustainMs: number;
+  /** A server works at full CPU by design and nobody sits at it: only memory, which kills processes when it ends, is worth a message. */
+  memoryOnly: boolean }
 
 export class MachineAlerts {
   constructor(private limits: Partial<Limits> = {}) {}
@@ -39,7 +41,8 @@ export class MachineAlerts {
       { key: 'memory', on: MEM_ON, off: MEM_OFF, sustainMs: Math.min(MEM_SUSTAIN_MS, this.limits.sustainMs ?? MEM_SUSTAIN_MS), value: frame.memPct,
         describe: (f, value, since) => { const top = [...f.groups].sort((a, b) => b.rssMb - a.rssMb); return { culprit: `mem:${top[0]?.group ?? '?'}`, text: `Memory ${Math.round(value)}% in use for ${minutes(f.t - since)}. Largest: ${top.slice(0, 3).map(g => `${this.name(g)} ${Math.round(g.rssMb)} MB (${g.procs} procs)`).join('; ')}.` }; } },
     ];
-    for (const g of frame.groups) {
+    if (this.limits.memoryOnly) conditions.shift();
+    for (const g of this.limits.memoryOnly ? [] : frame.groups) {
       if (g.kind === 'machine') continue;
       conditions.push({ key: `owner:${g.group}`, ...this.ownerLimits(), value: g.cpuPct,
         describe: (f, value, since) => ({ culprit: `cpu:${g.group}`, text: `${this.name(g)} alone uses ${Math.round(value)}% of the machine (${g.procs} procs) for ${minutes(f.t - since)}.` }) });

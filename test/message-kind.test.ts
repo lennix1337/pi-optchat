@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { SlackBridge } from '../src/slack-bridge.ts';
-import { classifyTrigger } from '../src/machine-turn-share.ts';
+import { classifyTrigger } from '../src/turn-share.ts';
 import { machineTurn } from '../src/wake-model.ts';
 import { operatorWords } from '../src/operator-words.ts';
 import { classify } from '../src/work-tracker.ts';

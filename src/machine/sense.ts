@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Attributor, LOWERABLE, commandHead, type McpSignature, type Owner } from './machine-attribution.ts';
-import { MachineAlerts, type Frame, type GroupFrame, type Limits } from './machine-alerts.ts';
-import { MachineLedger, type LedgerRow } from './machine-ledger.ts';
-import type { ProcRow, Sample } from './machine-sample.ts';
-import { atomicWrite } from './store.ts';
+import { Attributor, LOWERABLE, commandHead, type McpSignature, type Owner } from './attribution.ts';
+import { MachineAlerts, type Frame, type GroupFrame, type Limits } from './alerts.ts';
+import { MachineLedger, type LedgerRow } from './ledger.ts';
+import type { ProcRow, Sample } from './sample.ts';
+import { atomicWrite } from '../store.ts';
 
 // external: Windows priority classes are not numerically ordered by priority.
 const RANK = new Map<number, number>([[0x40, 0], [0x4000, 1], [0x20, 2], [0x8000, 3], [0x80, 4], [0x100, 5]]);
@@ -202,6 +202,8 @@ export class MachineSense {
 
 
   now(): MachineNow | undefined { return this.last; }
+  /** The process table of the last sample. */
+  processes(): ProcRow[] { return [...this.procs.values()]; }
   /** Ledger rows from `since` on, plus the minute not yet written. */
   history(since: number): LedgerRow[] {
     const rows = this.ledger.read(since);

@@ -7,7 +7,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { record } from './cache.ts';
 import { appendJson } from './store.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
-import { isAutomatic, turnOwner, type SessionEvent } from './machine-turn-share.ts';
+import { isAutomatic, turnOwner, type SessionEvent } from './turn-share.ts';
 import { USAGE_INDEX_SCHEMA as SCHEMA, usageAmounts as amounts } from './usage-index-schema.ts';
 
 export type UsageRole = 'main' | 'subagent' | 'compactor' | 'import' | 'advisor' | 'heartbeat' | 'crew';

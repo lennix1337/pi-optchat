@@ -1,9 +1,10 @@
 import { existsSync, readdirSync, statfsSync, statSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
-import type { LocalProbe, ProbeResult } from './prod-health.ts';
-import { type Remedy, scheduledTask } from './self-fix.ts';
-import { probeGithub } from '../scripts/pc-github-probe.mjs';
+import type { LocalProbe, ProbeResult } from '../prod-health.ts';
+import { brasiliaDayTime } from '../quota-hold.ts';
+import { type Remedy, scheduledTask } from '../self-fix.ts';
+import { probeGithub } from '../../scripts/pc-github-probe.mjs';
 
 /**
  * This PC as a sense: free disk on the system drive, available memory and whether the daily maintenance task
@@ -17,9 +18,6 @@ export const BACKUP_TASK = 'optchat-offsite-backup';
 export const DISK_MIN_GB = 30;
 export const MEMORY_MIN_FRACTION = 0.05;
 export const REPORT_MAX_AGE_MS = 36 * 3_600_000;
-
-import { brasiliaDayTime } from './quota-hold.ts';
-export { brasiliaDayTime };
 
 const GB = 1e9;
 const gb = (bytes: number) => `${(bytes / GB).toFixed(bytes < 10 * GB ? 1 : 0)} GB`;
@@ -60,8 +58,9 @@ function capacityProbe(name: string, read: () => { free: number; total: number }
 export const diskProbe = (drive: string, disk = realDisk) =>
   capacityProbe(`PC: disco ${drive.replace(/[\\/]+$/, '') || '/'}`, () => disk(drive), 'livres', () => DISK_MIN_GB * GB, () => `mínimo ${DISK_MIN_GB} GB`);
 
+export const MEMORY_PROBE = 'PC: memória';
 export const memoryProbe = (memory = () => ({ free: freemem(), total: totalmem() })) =>
-  capacityProbe('PC: memória', memory, 'disponíveis', total => total * MEMORY_MIN_FRACTION, (free, total) => `${Math.round((free / total) * 100)}%`);
+  capacityProbe(MEMORY_PROBE, memory, 'disponíveis', total => total * MEMORY_MIN_FRACTION, (free, total) => `${Math.round((free / total) * 100)}%`);
 
 export function maintenanceProbe(dir: string, now: () => number = Date.now, reports = realReports, name = 'PC: manutenção diária'): LocalProbe {
   return {

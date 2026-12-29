@@ -58,7 +58,7 @@ export function blockedOfDay(entries: readonly ExecEntry[], now: number): string
     .map(([reason, { count, tools, last }]) => `${count}x ${[...tools].join(', ')}: ${reason} (last ${new Date(last.at).toTimeString().slice(0, 5)}${last.target ? `, ${clipLine(last.target, 90)}` : ''})`);
 }
 
-export function retroPrompt(date: string, machine: string[] = [], forge?: RetroForgeInput, proposals: string[] = [], day: { friction?: readonly string[]; blocked?: readonly string[] } = {}) {
+export function retroPrompt(date: string, machine: string[] = [], forge?: RetroForgeInput, proposals: string[] = [], day: { friction?: readonly string[]; blocked?: readonly string[]; home?: readonly string[] } = {}) {
   return [
     `Daily retro (operator 03/11, standing order), ${date}. Light upkeep (operator 22/12: "uma manutencao diaria leve ao inves de algo gigante"): one problem, one small change.`,
     'Take the one order of today in this chat that went worst: he chased, corrected or repeated it, or waited too long for it (the list below has the messages; `npm run -s corrections -- --since 1d` counts the known rules broken today).',
@@ -67,7 +67,9 @@ export function retroPrompt(date: string, machine: string[] = [], forge?: RetroF
     'No such order today, or no line to blame: change nothing and send nothing.',
     ...day.friction?.length ? ['His messages today that chase, correct or repeat, by word match, so some are not friction (zoom an id to read around it):', ...day.friction.map(line => `- ${line}`)] : [],
     ...day.blocked?.length ? ['Calls the guards refused more than once today. If one stopped work he had ordered, that guard may be the problem of the day; a real protection stays:', ...day.blocked.map(line => `- ${line}`)] : [],
-    ...machine.length ? ['Measured cost centres of the last 24 h on this PC (machine ledger; the `machine` tool has the detail). One of them may be the problem of the day:', ...machine.map(line => `- ${line}`)] : [],
+    ...day.home?.length ? [`Then your home, every day, even with no problem above (operator 29/12: "a VM é a casa dela": keep it organized and running at its best). Survey of this machine, ${day.home[0]}:`, ...day.home.slice(1).map(line => `- ${line}`),
+      'Put in order what is yours and finished: delete work folders nobody needs, remove merged worktrees with the worktree-cleanup skill, end processes left running with no use. Look inside before you delete; uncommitted or unpushed work, his files, credentials, profiles and backups stay. When a folder fills up again day after day, fix what fills it. A pending restart is his call: propose an hour. In the DM, add how much you freed.'] : [],
+    ...machine.length ? ['Measured cost centres of the last 24 h on this machine (machine ledger; the `machine` tool has the detail). One of them may be the problem of the day:', ...machine.map(line => `- ${line}`)] : [],
     ...(forge ? formatForgeRetroLines(forge) : []),
     ...skillProposalLines(forge?.savedSkillProposals ?? []),
     ...proposals.length ? ['Autonomy ladder promotion proposals (earned by clean operator approvals with zero overrides; NEVER apply without explicit operator approval — include them in the DM for his decision):', ...proposals.map(line => `- ${line}`)] : [],

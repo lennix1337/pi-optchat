@@ -5,8 +5,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MachineSense } from '../src/machine-sense.ts';
-import type { ProcRow, Sample } from '../src/machine-sample.ts';
+import { MachineSense } from '../src/machine/sense.ts';
+import type { ProcRow, Sample } from '../src/machine/sample.ts';
 
 const arg = (name: string, fallback: string) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : fallback; };
 const hours = Number(arg('hours', '24'));

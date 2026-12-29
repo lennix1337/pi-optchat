@@ -143,7 +143,7 @@ import { loadedCodeProbe, mergedCode, pullPackages } from './loaded-code-health.
 import { HOLD_MAX_MS, RELOAD_RESUME, registerSelfReload, reloadLease } from './self-reload.ts';
 import { blockedOfDay, markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
-import { MachineService, machineService, machineTool } from './machine-service.ts';
+import { machineDir, MACHINE_PLATFORMS, MachineService, machineService, machineTool } from './machine/service.ts';
 import { Collector, Situation } from './situation.ts';
 import { realSources } from './situation-sources.ts';
 
@@ -713,15 +713,16 @@ export default function optchat(host: ExtensionAPI) {
       const forge = prepareRetroForge(profile.dir, { toolDir: own()?.config.forgeToolDir?.trim(), now, tasks },
         error => ctx.ui.notify(`Daily retro could not save skill proposals: ${errorText(error)}`, 'warning'));
       void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder),
-        { friction: frictionOfDay(profile.memory.root, now, i => profile.memory.isHidden(i)), blocked: blockedOfDay(readExecLog(profile.dir), now) })).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
+        { friction: frictionOfDay(profile.memory.root, now, i => profile.memory.isHidden(i)), blocked: blockedOfDay(readExecLog(profile.dir), now), home: machineService()?.houseReport() })).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
     }, 60_000);
     retroTimer.unref?.();
   };
   /** The machine sampler: one per main session, never in workers (they do not load this extension). Alerts reach the main agent like a shell's. */
   const startMachineSense = (ctx: ExtensionContext, memory: unknown) => {
-    if (ctx.mode === 'print' || ctx.mode === 'json' || process.platform !== 'win32' || process.env.OPTCHAT_HOST_PROBES === 'off') return;
-    const service = MachineService.start({ agentDir: getAgentDir(), lowerOwn: () => active?.config.machineLower ?? true,
+    if (ctx.mode === 'print' || ctx.mode === 'json' || bot || !MACHINE_PLATFORMS.includes(process.platform) || process.env.OPTCHAT_HOST_PROBES === 'off') return;
+    const service = MachineService.start({ agentDir: getAgentDir(), lowerOwn: () => process.platform === 'win32' && (active?.config.machineLower ?? true),
       notify: text => { if (!stopping && active?.memory === memory) void deliverReport(text).catch(error => ctx.ui.notify(`Machine alert could not be delivered: ${errorText(error)}`, 'error')); },
+      surveyFailed: error => logBackgroundFailure(active?.dir ?? machineDir(), 'machine survey', error),
       runs: () => active?.children.runs().map(run => ({ id: run.id, started: run.started })) ?? [] });
     const handles = new Map<string, number>();
     shells.setLifecycleObserver({
