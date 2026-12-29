@@ -152,7 +152,7 @@ async function slackRoute(req: IncomingMessage, res: ServerResponse, url: URL, s
         ...(input.user ? { user: input.user } : {}),
         ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
         ...(input.choices ? { choices: input.choices } : {}),
-      }));
+      }), result => ({ destination, text: scrubbed, via: result.via }));
       send(res, 200, sent);
     } catch (error) { send(res, 502, { error: error instanceof Error && /^[a-z][\w.-]{0,80}$/.test(error.message) ? error.message : 'slack_failed' }); }
     return;
