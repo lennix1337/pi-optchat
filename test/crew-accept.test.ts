@@ -139,6 +139,8 @@ test('accept hands exit 4 back as uncertain: no retry, no commitment touched', a
 test('accept reports a refused or failed ship as an error and a not_queued PR as opened without auto-merge', async t => {
   const refused = acceptFixture({ ship: async () => ({ code: 2, out: 'status: refused\nerror: unsafe_argument\nrc: 2\n', err: '' }) }); t.after(refused.close);
   await assert.rejects(acceptRun(refused.deps, { runId: 'run-1', title: 't', body: 'b' }), /ship refused \(exit 2\): unsafe_argument/);
+  const blocked = acceptFixture({ ship: async () => ({ code: 2, out: 'status: refused\nerror: review_blocked\nhint: revise\nreview: block\nreview_findings: "[rule_path:blocker] AGENTS.md: regra\\n[secret_content:blocker] a.ts:9: token"\nrc: 2\n', err: '' }) }); t.after(blocked.close);
+  await assert.rejects(acceptRun(blocked.deps, { runId: 'run-1', title: 't', body: 'b' }), /review_blocked\. revise\n\[rule_path:blocker\] AGENTS\.md: regra\n\[secret_content:blocker\] a\.ts:9: token\n.*did not go back to run-1/, 'a local block names every point');
   const manual = acceptFixture({ ship: async () => ({ code: 3, out: 'status: not_queued\npr: 9\nurl: "https://github.com/acme/app/pull/9"\nreason: sem check obrigatório\nnext: gh pr merge 9 --squash\nrc: 3\n', err: '' }) }); t.after(manual.close);
   const item = addCommitment(manual.commitments, { text: 'Entregar', source: 's', links: { runs: ['run-1'] } });
   const text = await acceptRun(manual.deps, { runId: 'run-1', title: 't', body: 'b' });

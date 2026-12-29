@@ -67,14 +67,16 @@ function distinctFindings(findings, patterns) {
   return [...new Map(safe.map(f => [JSON.stringify(f), f])).values()];
 }
 
-function pathFindings(paths, allowRules, patterns) {
-  const findings = [];
+function pathFindings(paths, allowRules, patterns, diff) {
+  const findings = [], delivered = new Set(remotePaths(diff, '').map(({ file }) => file));
   for (const { file, deleted } of paths) {
     if (!deleted && reservedSecretPath(file, patterns)) {
       findings.push(item('secret_path', 'blocker', null, 'Caminho reservado para credenciais.', 'Remova do Git e guarde o segredo em um cofre.'));
     }
     if (!allowRules && [DEFAULT_RULE_PATH, ...patterns.rulePaths].some(re => re.test(file))) {
-      findings.push(item('rule_path', 'blocker', file, 'Mudança em arquivo de regras.', 'Separe a mudança ou use --allow-rules com autorização.'));
+      findings.push(delivered.has(file)
+        ? item('rule_path', 'blocker', file, 'Mudança em arquivo de regras.', 'Separe a mudança ou use --allow-rules com autorização.')
+        : item('rule_path', 'blocker', file, 'Mudança em arquivo de regras num commit anterior da branch; o diff final não a tem.', 'Outro commit por cima não resolve: refaça a branch sem essa mudança (git reset --soft no merge-base com a base e um commit só; se já foi enviada, numa branch nova), ou use --allow-rules com autorização.'));
     }
   }
   return findings;
@@ -405,7 +407,7 @@ export async function reviewChange({ diff = '', history = '', paths = [], title 
   const historyRows = addedLines(history);
   const messageRows = commitMessages.flatMap(({ sha, message }) => message.split(/\r?\n/).map((text, i) => ({ file: `Commit ${sha.slice(0, 12)}`, line: i + 1, text })));
   const local = [
-    ...pathFindings(paths, allowRules, patterns),
+    ...pathFindings(paths, allowRules, patterns, diff),
     ...contentFindings([...rows, ...historyRows, ...messageRows], patterns, meta, tree, new Set(rows.map(row => `${row.file}\0${row.text}`))),
     ...evidenceFindings({ rows, body, merged, checks, head, checksHead }),
   ];

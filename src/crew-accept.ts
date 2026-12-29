@@ -165,6 +165,7 @@ async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords
 /** Accepts a finished worker's committed branch in one call: refuses a dirty tree or no commits ahead, ships it (push, PR, auto-merge queue)
  * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR and the auto-merge state. What the Revisor
  * objects to before the last round goes back to the worker by itself; from the last round on, or when it cannot take it, to the caller.
+ * What ship's local checks block (a secret, a rule file) goes to the caller with each point: it may need an authorization.
  * ship's exit 4 (uncertain effect) is returned as it is and never retried. */
 export async function acceptRun(deps: AcceptDeps, input: { runId: string; title: string; body: string }) {
   const { runId, title, body } = input, git = deps.git ?? runGit, ship = deps.ship ?? runShip;
@@ -197,7 +198,8 @@ export async function acceptRun(deps: AcceptDeps, input: { runId: string; title:
   }
   if (shipped.code !== 0 && shipped.code !== 3) {
     const why = fields.error ?? fields.detail, advice = fields.hint ?? fields.next;
-    throw new Error(`${head}: ship ${status} (exit ${shipped.code})${why ? `: ${why}` : ''}${advice ? `. ${advice}` : ''}`);
+    const points = why === 'review_blocked' && fields.review_findings ? `\n${fields.review_findings}\nNothing was pushed, and the points did not go back to ${runId}: fix them here, or send them with tell.` : '';
+    throw new Error(`${head}: ship ${status} (exit ${shipped.code})${why ? `: ${why}` : ''}${advice ? `. ${advice}` : ''}${points}`);
   }
   const url = fields.url, found = url ? PR_URL.exec(url) : null, number = fields.pr ?? found?.[2];
   const ref = found && number ? `${found[1]}#${number}` : undefined;
