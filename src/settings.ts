@@ -45,7 +45,7 @@ export const SETTINGS = {
   refreshTokensK: { kind: 'number', label: 'Turn refresh cap', default: 0, min: 0, unit: 'K tokens',
     description: 'The most tokens the current turn may hold before it refreshes, whatever the window: with a 1M-token window, 30% lets a turn grow to 300K tokens, each call re-reading all of it. A refresh rewrites the cache once, so a lower cap trades one cache write for cheaper calls after it. 0: no cap, the threshold above alone. OPTCHAT_REFRESH_TOKENS (in tokens; 0 is no cap) overrides it. Main agent only.',
     applies: 'Applies from the next call.' },
-  workerCompactAtTokens: { kind: 'number', label: 'Worker compaction point', default: 120_000, min: 0, unit: 'tokens',
+  workerCompactAtTokens: { kind: 'number', label: 'Worker compaction point', default: 200_000, min: 0, unit: 'tokens',
     description: 'The context size at which a contract worker (a subagent started with a kind) compacts with Pi\'s own compactor, whatever its window: with a 1M-token window a worker would otherwise grow to about 348K tokens, each call re-reading all of it. A lower point is never raised past the child\'s normal budget. Subagents without a kind and the main agent are not affected. 0: workers compact like any subagent.',
     applies: 'Applies to workers started or resumed after this.' },
   recoverableOutput: { kind: 'toggle', label: 'Recoverable shell output', default: true,

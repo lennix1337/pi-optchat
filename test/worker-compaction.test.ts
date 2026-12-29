@@ -46,7 +46,7 @@ const turnShare = WINDOW - subagentCompaction(WINDOW, refreshFraction(DEFAULT_SE
 
 test('a contract worker on a 1M-token window compacts at the worker threshold, not at the turn share', async () => {
   assert.equal(turnShare, 348_000, 'the share every child compacted at before');
-  assert.equal(await compactsAt({}, { kind: 'code' }), 120_000);
+  assert.equal(await compactsAt({}, { kind: 'code' }), 200_000);
   assert.equal(await compactsAt({ workerCompactAtTokens: 80_000 }, { kind: 'mechanical' }), 80_000, 'the setting picks the threshold');
 });
 
@@ -60,11 +60,11 @@ test('a worker threshold above the turn share does not raise it, and the manager
   assert.equal(refreshBudget(WINDOW, refreshFraction(DEFAULT_SETTINGS.refreshAt), 0), 1_200_000, 'the main agent still refreshes on the window share');
 });
 
-test('workerCompactAtTokens defaults to 120,000, accepts an override and 0, and refuses a negative or fractional value', () => {
-  assert.equal(DEFAULT_SETTINGS.workerCompactAtTokens, 120_000);
+test('workerCompactAtTokens defaults to 200,000, accepts an override and 0, and refuses a negative or fractional value', () => {
+  assert.equal(DEFAULT_SETTINGS.workerCompactAtTokens, 200_000);
   assert.equal(readSettings({ workerCompactAtTokens: 60_000 }).workerCompactAtTokens, 60_000);
   assert.equal(readSettings({ workerCompactAtTokens: 0 }).workerCompactAtTokens, 0);
-  assert.equal(readSettings({}).workerCompactAtTokens, 120_000, 'a config.json from before the setting takes the default');
+  assert.equal(readSettings({}).workerCompactAtTokens, 200_000, 'a config.json from before the setting takes the default');
   assert.match(invalid('workerCompactAtTokens', -1) ?? '', /of 0 or more/);
   assert.match(invalid('workerCompactAtTokens', 1.5) ?? '', /whole number/);
 });
