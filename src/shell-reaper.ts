@@ -186,8 +186,8 @@ const reapingBash = (cwd: string) => {
 
 export type BashResult = Awaited<ReturnType<ReturnType<typeof reapingBash>['execute']>>;
 type BashUpdate = (partial: BashResult) => void;
-/** Runs one bash call; the mover (shells.ts) may let the turn go on while it still runs. */
-export type BashMover = (run: (signal?: AbortSignal, onUpdate?: BashUpdate) => Promise<BashResult>, call: { id: string; command: string; cwd: string },
+/** Runs one bash call (`untimed` drops its timeout); the mover (shells.ts) may let the turn go on while it still runs. */
+export type BashMover = (run: (signal?: AbortSignal, onUpdate?: BashUpdate, untimed?: boolean) => Promise<BashResult>, call: { id: string; command: string; cwd: string; timeout?: number },
   signal?: AbortSignal, onUpdate?: BashUpdate) => Promise<BashResult>;
 
 /**
@@ -208,13 +208,13 @@ export function registerReapingBash(pi: ExtensionAPI, move?: BashMover) {
     execute: async (id, input, signal, onUpdate, ctx) => {
       const { [FULL_OUTPUT_PARAM]: full, ...rest } = input;
       const params = { ...rest, command: await compactCommand(rest.command, full === true) };
-      const run = async (stop?: AbortSignal, update?: BashUpdate): Promise<BashResult> => {
-        const result = await reapingBash(ctx.cwd).execute(id, params, stop, update, ctx);
+      const run = async (stop?: AbortSignal, update?: BashUpdate, untimed = false): Promise<BashResult> => {
+        const result = await reapingBash(ctx.cwd).execute(id, untimed ? { ...params, timeout: undefined } : params, stop, update, ctx);
         const structured = result.structuredContent as { exit_code?: unknown; output?: unknown } | undefined;
         return result.isError && isEmptyGrepMiss(params.command, structured?.exit_code, structured?.output)
           ? { ...result, isError: false, content: [{ type: 'text' as const, text: NO_MATCH_TEXT }] } : result;
       };
-      return move ? move(run, { id, command: params.command, cwd: ctx.cwd }, signal, onUpdate) : run(signal, onUpdate);
+      return move ? move(run, { id, command: params.command, cwd: ctx.cwd, timeout: params.timeout }, signal, onUpdate) : run(signal, onUpdate);
     } });
   if (process.platform === 'win32') pi.on('user_bash', (_event, ctx) => ({ operations: reapingBashOperations(shellSettings(ctx.cwd).shellPath) }));
 }

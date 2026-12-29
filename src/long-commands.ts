@@ -12,7 +12,7 @@
 export const LONG_COMMAND_GRACE_SECONDS = 30;
 
 /** What the bash tool's description says about the move, so the model reads the result as a shell ID. */
-export const LONG_COMMAND_NOTE = `A command still running after ${LONG_COMMAND_GRACE_SECONDS} s, or when the operator writes, goes on as a background shell: the call returns its shell ID, and the outcome arrives later as a "[shell ID]" message. A timeout kills the command: leave it out unless you want that.`;
+export const LONG_COMMAND_NOTE = `A command still running after ${LONG_COMMAND_GRACE_SECONDS} s, or when the operator writes, goes on as a background shell: the call returns its shell ID, and the outcome arrives later as a "[shell ID]" message. A timeout over ${LONG_COMMAND_GRACE_SECONDS} s kills the command, in the background too: leave it out unless you want that. A shorter one is ignored, except for a command that never ends (a server, a watcher).`;
 
 const MAX_SHELL_DEPTH = 3;
 
