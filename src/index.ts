@@ -116,7 +116,7 @@ import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { runsForever } from './long-commands.ts';
 import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, workingShells } from './shells.ts';
-import { deriveRunContext, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
+import { deriveRunContext, isUnattended, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
 import { registerReapingBash } from './shell-reaper.ts';
@@ -281,7 +281,7 @@ export default function optchat(host: ExtensionAPI) {
     catch { return undefined;   }
   };
   const approvals = registerEffectApprovals(pi, { contractDir: () => active?.dir, productionHosts: () => active?.config.productionHosts,
-    unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', runContext: () => runContext, agentAllows, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
+    unattendedWake: () => isUnattended(runContext, !!heartbeat?.waking), runContext: () => runContext, agentAllows, orderGrant: effect => grantFor(effect), wakeOrderGrant: effect => grantFor(effect, true),
   onPending: (pending, session, gate) => {
     const request = { token: pending.token, summary: pending.summary, detail: pending.detail, label: pending.kind ?? pending.tool, expires: pending.expires };
     void slack.askApproval({ ...request, ...(pending.reason ? { reason: pending.reason } : {}), ...(pending.targets ? { targets: pending.targets } : {}),
@@ -836,7 +836,7 @@ export default function optchat(host: ExtensionAPI) {
         warn: text => ctx.ui.notify(text, 'warning'), note: text => ctx.ui.notify(text, 'info') }));
       const children = spanned('open:children', () => new Children(memory, ctx.modelRegistry, () => modelFor(config, 'subagent', main), () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}\n\n${renderOperationalContext(readOperationalState(join(dir, 'operational-state.json')))}`,
         deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, operations, recoveryEvent, recoveryIncident: sessionId => recoveryIncidents.get(sessionId), shells, events: pi.events,
-          unattendedWake: () => !!heartbeat?.waking || runContext?.sourceRef === 'wake', operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
+          unattendedWake: () => isUnattended(runContext, !!heartbeat?.waking), operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
           route: kind => routeFor(kind, main, workerRoutes(config)), crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
@@ -1132,7 +1132,9 @@ export default function optchat(host: ExtensionAPI) {
 
   slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
-  whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin);
+  whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin, {
+    quotaBack: () => outage?.blockedUntil(),
+  });
 
   registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0,
     registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) }, prs => slack.merged(prs));
@@ -1264,6 +1266,10 @@ export default function optchat(host: ExtensionAPI) {
     if (event.message.role === 'assistant' && event.message.stopReason === 'error') outage?.note(event.message.errorMessage, event.message.provider);
     if (heartbeat?.waking) {
       const original = event.message;
+      if (original.role === 'custom' && original.display && runContext?.kind === 'person' && !isUnattended(runContext, true) && original.customType !== SLACK_EVENT_TYPE) {
+        runContext = deriveRunContext(identity(), { source: 'wake' });
+        pi.appendEntry(RUN_CONTEXT, runContext);
+      }
       if (original.role === 'assistant') {
 
         for (const block of original.content) if (block.type === 'toolCall' && STARTS_WORKERS.has(block.name)) wakeWorkers.called(block.id);

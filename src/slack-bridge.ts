@@ -1,11 +1,9 @@
 import { slackMemoryKey, type UndoCommand } from './memory-undo.ts';
-import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
-import { slackSafe } from './shell-digest.ts';
 import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, threadOf, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -27,7 +25,7 @@ import { missionBrief, missionHome } from './mission-brief.ts';
 import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
-import { quotaResumeArmed, quotaStopText } from './quota-hold.ts';
+import { quotaResumeArmed } from './quota-hold.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
@@ -41,6 +39,7 @@ import { operatorActs, type WaitingItem } from './commitments.ts';
 import { screenTap } from './pending-screen.ts';
 import { LiveFile, nextStep, type LiveScreen, type LiveStep } from './live-screen.ts';
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
+import { slackEscape } from '../assistant/src/channels/home-view.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
 import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, SLACK_USER_ID, isSlackChannelId, isSlackTs, isSlackUserId } from '../assistant/src/channels/slack-ids.ts';
 import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
@@ -48,13 +47,21 @@ import {
   RemoteLoginManager,
   accountLabel,
   activateLoggedInProvider,
-  authFailureFromMessages,
   formatLoginReply,
   type AuthStorageLike,
   type LoginChannel,
   type LoginCompletionEvent,
   type ResumePrompt,
 } from './remote-login.ts';
+import {
+  EMPTY_RUN,
+  RESTARTING,
+  SELF_RESTART_DIR,
+  classifyAuthFailure,
+  classifyFailureText,
+  selfRestartPending,
+} from './run-failure.ts';
+export { SELF_RESTART_DIR, selfRestartPending } from './run-failure.ts';
 
 /**
  * The operator's Slack DM as a second door into this chat. The assistant service queues the operator's DMs; this
@@ -101,7 +108,6 @@ const COMMAND_APPROVAL_MS = 10 * 60_000;
 // external: pi-multi-account injects resume prompts after quota, rate-limit or transient provider errors.
 const PROVIDER_RESUME = /^Provider (?:failover|retry|quota recovery) activated:/, RESUME_WINDOW_MS = 30 * 60_000;
 const CONTINUATION = /^(?:Provider (?:failover|retry|quota recovery) activated:|The conversation history above was just compacted automatically)/;
-const EMPTY_RUN = 'Recebi, mas a execução terminou sem resposta em texto (erro ou interrupção). Manda de novo se precisar.';
 
 
 export const slackRequestTimeout = (path: string) => path === '/v1/slack/home' ? 120_000 : path === '/v1/slack/download' ? 75_000 : 20_000;
@@ -220,7 +226,7 @@ function openingParagraph(text: string, max: number): string {
   return clipWords(first, max);
 }
 
-const orderText = (text: string) => slackSafe(openingParagraph(scrubSecrets(text), 120).replace(/\s+/g, ' '));
+const orderText = (text: string) => slackEscape(openingParagraph(scrubSecrets(text), 120).replace(/\s+/g, ' '));
 /**
  * A final answer repeats a slack_send when both texts are equal apart from leading and trailing whitespace. Anything
  * else, even a near copy, still goes out: a fuzzy match could swallow a correction.
@@ -272,32 +278,11 @@ export function memoryShapedFinal(messages: readonly AgentMessage[]): boolean {
 }
 
 
-/** external: ~/.pi/agent/bin/pi-restart.js touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
-export const SELF_RESTART_DIR = 'self-restart';
-const SELF_RESTART_FRESH_MS = 2 * 60_000;
-const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua daqui.';
-
-export function selfRestartPending(agentDir: string, pid: number, now: number): boolean {
-  try {
-    const age = now - Math.floor(statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs);
-    return age >= 0 && age < SELF_RESTART_FRESH_MS;
-  } catch {
-    return false;
-  }
-}
-
 function heldText(messages: readonly AgentMessage[], said: readonly string[]): string {
   if (!messages.some(m => (m.role === 'user' || m.role === 'custom') && kindOf(textContent(m.content, false)) === 'claim-check')) return '';
   const reply = finalText(messages.filter(m => m.role === 'assistant' && m.stopReason === 'stop' && finalText([m]) !== ''));
   const sent = withoutQuestions(reply, freeActionQuestions(reply));
   return said.includes(reply) || sent && said.includes(sent) ? '' : reply;
-}
-
-function failure(messages: readonly AgentMessage[], restarting = false, held = ''): string {
-  const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
-  if (last?.stopReason === 'aborted' && restarting) return RESTARTING;
-  const why = last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? ` (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
-  return held ? `⚠️ Parei no meio, sem terminar de conferir esta resposta${why || '.'}` : why && `⚠️ A execução parou sem resposta${why}`;
 }
 
 export class SlackBridge {
@@ -1698,8 +1683,8 @@ export class SlackBridge {
   }
 
   private failureText(messages: readonly AgentMessage[], held = ''): string {
-    const { failover, quotaBack, now, restarting } = this.options, text = failure(messages, restarting?.(), held);
-    return !text || held || text === RESTARTING ? text : quotaStopText(failover(), process.pid, quotaBack?.(), now()) ?? text;
+    const { failover, quotaBack, now, restarting } = this.options;
+    return classifyFailureText(messages, { failover, quotaBack, now, restarting, held });
   }
 
   /** Sends the run's answer where it belongs, or what he is owed when it has none, and says how its order came out. */
@@ -1730,17 +1715,15 @@ export class SlackBridge {
       }
       let notice = abortCause ? CONTEXT_ABORT : '';
       if (!notice) {
-        const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
-        if (authFail && this.options.remoteLogin) {
-          const resumePrompt: ResumePrompt | undefined = answering.promptText
-            ? { text: answering.promptText, thread: answering.thread, channel: answering.channel, ...(answering.id ? { id: answering.id } : {}), ...(answering.ts ? { ts: answering.ts } : {}) }
-            : undefined;
-          const step = await this.options.remoteLogin.handleAuthFailure(authFail.provider, authFail.errorMessage, resumePrompt);
-          notice = step.text;
-        } else if (authFail) {
-          const label = authFail.provider ? `*${accountLabel(authFail.provider)}* (\`${authFail.provider}\`)` : 'a conta atual';
-          notice = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
-        }
+        const resumePrompt: ResumePrompt | undefined = answering.promptText
+          ? { text: answering.promptText, thread: answering.thread, channel: answering.channel, ...(answering.id ? { id: answering.id } : {}), ...(answering.ts ? { ts: answering.ts } : {}) }
+          : undefined;
+        notice = await classifyAuthFailure(messages, {
+          channel: 'slack',
+          model: this.options.model,
+          remoteLogin: this.options.remoteLogin,
+          resumePrompt,
+        });
       }
       if (!notice && order.resumedOwed) {
         if (!failed && !broke && how === 'done') { this.owed = undefined; return 'done'; }
@@ -1754,14 +1737,12 @@ export class SlackBridge {
     if (!waking) {
       let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed === 'terminal' && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
-        const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
-        if (authFail && this.options.remoteLogin) {
-          const step = await this.options.remoteLogin.handleAuthFailure(authFail.provider, authFail.errorMessage);
-          text = step.text;
-        } else if (authFail) {
-          const label = authFail.provider ? `*${accountLabel(authFail.provider)}* (\`${authFail.provider}\`)` : 'a conta atual';
-          text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
-        }
+        const authNotice = await classifyAuthFailure(messages, {
+          channel: 'slack',
+          model: this.options.model,
+          remoteLogin: this.options.remoteLogin,
+        });
+        if (authNotice) text = authNotice;
       }
       if (machineOnly && text === this.lastFailure) text = '';
       else this.lastFailure = text;
@@ -2016,6 +1997,15 @@ export class SlackBridge {
       if (error instanceof HttpError) throw new Error(error.status === 403 ? 'Access denied: the operator cannot see that conversation, or this bot does not own the channel.' : error.status === 404 ? 'The assistant service does not support Slack history reads or has no Slack chat configured.' : error.status === 503 ? 'Slack bot token not configured.' : error.status === 400 ? 'Invalid Slack read parameters.' : `Slack read failed (HTTP ${error.status}).`);
       throw error;
     }
+  }
+
+  /** The ID of a channel given as slack_send takes it (`dm`, a project channel's name, with or without #) or already as an ID. */
+  async channelIdOf(channel: string): Promise<string> {
+    if (SLACK_CHANNEL_ID.test(channel)) return channel;
+    const name = channel.replace(/^#/, '').toLowerCase(), { channels } = await this.listChannels();
+    const found = channels.find(c => name === 'dm' ? c.isIm : !c.isIm && c.name === name);
+    if (!found) throw new Error(`No readable Slack channel "${channel}". Readable: ${channels.map(c => c.isIm ? 'dm' : c.name).join(', ') || 'none'}.`);
+    return found.id;
   }
 
   /** Lists readable Slack channels via the assistant service. */
@@ -2388,15 +2378,16 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   });
   pi.registerTool({
     name: 'slack_read', label: 'Read Slack channel or thread history', exposure: 'deferred', defaultActive: false,
-    description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (Slack channel ID such as C0123..., G0123..., or D0123...; use slack_channels to discover IDs). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
+    description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (`dm`, a channel name, or a channel ID). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
     parameters: Type.Object({
-      channel: Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
+      channel: Type.String({ minLength: 1, maxLength: 81, description: '`dm`, a channel name (wakes or #wakes) or a channel ID (C01234567).' }),
       thread_ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Thread root timestamp to read replies in a thread; omit for channel history.' })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_HISTORY_MAX, description: 'Maximum messages to return (1-200; default 50 for channel, 20 for thread).' })),
       before: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages before this Slack ts or ISO-8601 timestamp.' })),
       after: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages after this Slack ts or ISO-8601 timestamp.' })),
     }, { additionalProperties: false }),
-    async execute(_id, params) {
+    async execute(_id, asked) {
+      const params = { ...asked, channel: await bridge.channelIdOf(asked.channel) };
       const { messages, hasMore } = await bridge.readHistory(params);
       if (!messages.length) {
         return { content: [{ type: 'text', text: `No messages found in ${params.thread_ts ? `thread ${params.thread_ts} of ` : ''}${params.channel}.` }], details: { channel: params.channel, ...(params.thread_ts ? { threadTs: params.thread_ts } : {}), count: 0, hasMore } };

@@ -3,7 +3,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { flat, PAGE, start, type Memory } from './memory.ts';
 import { loadImages } from './images.ts';
 import { runTranscript } from './transcript.ts';
-import { findInRange, FIND, type MemoryRead } from './zoom-navigation.ts';
+import { findInRange, findInText, FIND, type MemoryRead } from './zoom-navigation.ts';
 export type { MemoryRead };
 export const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {} });
 export const SEARCH_PAGE = 20;
@@ -42,7 +42,6 @@ export function runPage(text: string, offset = 0, limit = PAGE) {
 }
 
 type ZoomArguments = Static<typeof zoomParameters>;
-const FIND_AGENT = 'findText searches memory messages, not an agent transcript: drop findText, or use id instead of agent.';
 
 /** A read of message or summary line id: a findText lookup (text excerpts only; the follow-up zoom on a hit returns the images its page names), or the page zoom opens. `search`: the reader also has the search tool over this memory. */
 export async function readMemory(m: Memory, id: number, { n = 1, offset, limit, findText }: Pick<ZoomArguments, 'n' | 'offset' | 'limit' | 'findText'>, onRead?: (read: MemoryRead) => void, search?: boolean) {
@@ -68,14 +67,16 @@ const noRun = (id: string) => `No run ${id}. Subagent run ids come from spawn/su
  * `search` says whether the same agent has the search tool, so an incomplete findText miss can name it. */
 export function memoryTools(memory: () => Memory, runs?: (id: string) => readonly AgentMessage[] | undefined, onRead?: (read: MemoryRead) => void, search?: () => boolean) {
   return [
-    { name: 'zoom', label: 'Zoom memory', description: `Open id+n into halves; n=1: original with images. agent:"id" or string id: subagent chat. offset/limit page characters (max ${PAGE}). findText: case-insensitive literal in id..id+n-1 only, newest first; bounded excerpts and exact follow-ups for hits/unsearched regions. n=1 offset starts search; no limit/agent. Prefer direct zoom for a single read, dependent tree navigation, or images. Code Mode is optional for independent text-only reads: await calls, emit every result with its id; Promise.allSettled retains partial successes. Bound output without unnecessary paging. Pi 1.1.0 drops zoom's image attachments in Code Mode.`,
+    { name: 'zoom', label: 'Zoom memory', description: `Open id+n into halves; n=1: original with images. agent:"id" or string id: subagent chat. offset/limit page characters (max ${PAGE}). findText: case-insensitive literal in id..id+n-1 only, newest first; bounded excerpts and exact follow-ups for hits/unsearched regions. n=1 offset starts search; no limit. With agent: finds in that chat, from offset. Prefer direct zoom for a single read, dependent tree navigation, or images. Code Mode is optional for independent text-only reads: await calls, emit every result with its id; Promise.allSettled retains partial successes. Bound output without unnecessary paging. Pi 1.1.0 drops zoom's image attachments in Code Mode.`,
       parameters: zoomParameters,
       async execute(_id: string, args: ZoomArguments) {
         const { id, agent, offset, limit, findText } = args;
         if (agent !== undefined && id !== undefined) throw new Error('Use either id or agent, not both.');
         const run = agent ?? (typeof id === 'string' ? id : undefined), messages = run === undefined ? undefined : runs?.(run);
-        if (findText !== undefined && (agent !== undefined || messages)) throw new Error(FIND_AGENT);
-        if (messages) return result(runPage(runTranscript(messages), offset, limit));
+        if (messages) {
+          const transcript = runTranscript(messages);
+          return result(findText === undefined || (offset ?? 0) > transcript.length ? runPage(transcript, offset, limit) : findInText(transcript, findText, offset));
+        }
         if (agent !== undefined) throw new Error(noRun(agent));
         if (id === undefined) throw new Error('zoom takes id and n, or agent.');
 
