@@ -7,7 +7,8 @@ import { brasiliaDayTime, pcProbes } from './pc-health.ts';
 import { when } from './situation.ts';
 import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE } from './loaded-code-health.ts';
 import { providerLogProbe, PROVIDER_LOG_HEALTH_FILE, quotaProbe, QUOTA_HEALTH_FILE } from './quota-health.ts';
-import { prometheusProbes, PROMETHEUS_HEALTH_FILE, PROMETHEUS_WAKE_NOTE } from './prometheus-alerts.ts';
+import { prometheusProbes, PROMETHEUS_HEALTH_FILE, MACHINE_WAKE_NOTE } from './prometheus-alerts.ts';
+import { SERVICE_HEALTH_FILE, serviceProbes } from './service-health.ts';
 import { sampleQuotaRound } from './quota-load.ts';
 import { applyRemedies, type Remedy } from './self-fix.ts';
 import { appendSignals } from './journal-spool.ts';
@@ -257,12 +258,15 @@ export interface Route {
 const PRODUCTION: Route = { channel: null, wakes: true, slack: false };
 /** A set of probes with its own state file and route. */
 export interface Monitor extends Route { health: ProdHealth }
+const OWN_MACHINE = { wakes: true, slack: false as const, wakeNote: MACHINE_WAKE_NOTE };
 /** Production is opt-in; local monitors stay enabled independently. */
 export const defaultMonitors = (config?: ProductionHealthConfig): Monitor[] => [
   ...config ? [{ health: new ProdHealth({ probes: configuredProbes(config.probes) }), channel: config.channel, wakes: true,
     wakeNote: config.wakeNote ? `${config.wakeNote}\nDo not write to production without the operator's OK.` : undefined }] : [],
-  ...config?.prometheusUrl ? [{ health: new ProdHealth({ probes: () => prometheusProbes(config.prometheusUrl!), file: PROMETHEUS_HEALTH_FILE }), channel: null, wakes: true, slack: false as const, wakeNote: PROMETHEUS_WAKE_NOTE }] : [],
-  { health: new ProdHealth({ probes: pcProbes(), file: PC_FILE }), channel: null, wakes: false },
+  ...config?.prometheusUrl ? [{ health: new ProdHealth({ probes: () => prometheusProbes(config.prometheusUrl!), file: PROMETHEUS_HEALTH_FILE }), channel: null, ...OWN_MACHINE }] : [],
+  /** A Linux host is the agent's own: nothing cleans it or restarts its jobs but the agent. Elsewhere it is the operator's PC and he is told. */
+  { health: new ProdHealth({ probes: pcProbes(), file: PC_FILE }), channel: null, ...process.platform === 'linux' ? OWN_MACHINE : { wakes: false } },
+  ...process.platform === 'linux' ? [{ health: new ProdHealth({ probes: () => serviceProbes(), file: SERVICE_HEALTH_FILE }), channel: null, ...OWN_MACHINE }] : [],
   { health: new ProdHealth({ probes: [quotaProbe()], file: QUOTA_HEALTH_FILE }), channel: null, wakes: false },
   { health: new ProdHealth({ probes: [providerLogProbe()], file: PROVIDER_LOG_HEALTH_FILE }), channel: null, wakes: false },
   /** A merged fix is not live until Pi restarts: it does that by itself when idle (session-rotation.ts), nobody is messaged. */

@@ -11,7 +11,9 @@ Quota reads only `provider-failover-state.json` in `PI_CODING_AGENT_DIR` (defaul
 
 `prodHealth.prometheusUrl` (optional) points to a Prometheus. Each of its alerting rules becomes one check: a rule that fires, or a Prometheus that does not answer, wakes the agent once, after two rounds. A recovery wakes nobody. Nothing goes to Slack; the state is in `prometheus-health.json`.
 
-Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; PC and quota route to the operator's DM. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
+On Linux the machine is the agent's own, so low disk or memory (`pc-health.json`) wakes the agent in the same way and sends no DM. Each service the user wrote in `~/.config/systemd/user` is also a check (`service-health.json`): one left in the `failed` state for two rounds wakes the agent. A service that is starting or restarting gives no reading.
+
+Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, `service-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; quota and a Windows or macOS PC route to the operator's DM. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
 
 Validation: inspect `.pi/checks.json`, then run the `quota-health` recipe. It uses disposable cache/profile files to verify boundary cases, registered routing, persistence, recovery and summary output without provider calls. Reload is needed to activate changed monitor registration; a passing offline check is not proof of live scheduling or Slack delivery.
 
