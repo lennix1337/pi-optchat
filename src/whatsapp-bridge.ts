@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
-import { constants, readFileSync } from 'node:fs';
-import { mkdir, open, readlink, realpath, stat, unlink, type FileHandle } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { mkdir, stat, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, join, sep } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
+import { DEFAULT_MAX_OUTBOUND_FILE_BYTES, OutboundFileError, readValidatedOutboundFile } from './outbound-file-guard.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
 import {
   accountLabel,
@@ -15,7 +16,9 @@ import {
   looksLikeOAuthCode,
   type LoginCompletionEvent,
   type RemoteLoginManager,
+  type ResumePrompt,
 } from './remote-login.ts';
+import { classifyRunFailure, selfRestartPending } from './run-failure.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { finalText } from './slack-bridge.ts';
 import { atomicWrite } from './store.ts';
@@ -42,7 +45,6 @@ export const BOT_MARK = '\u{1f916} ';
 const CURSOR = 'whatsapp-cursor.json';
 const FILES_DIR = 'whatsapp-files';
 const FILE_READS = 4;
-const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 const MAX_TEXT = 4000;
 const MAX_CAPTION = 1024;
 const MAX_CHUNKS = 5;
@@ -51,39 +53,6 @@ const TRUNCATION_NOTICE = '\n\n… (resposta truncada por limite do WhatsApp)';
 const REACTION_SEEN = '\u{1f440}';
 const REACTION_DONE = '\u2705';
 const REACTION_FAILED = '\u274c';
-
-const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
-const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
-const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
-
-const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
-
-async function generatedRoots(extraRoots?: readonly string[]): Promise<string[]> {
-  const candidates = extraRoots
-    ? [...extraRoots]
-    : [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map(folder => join(homedir(), folder))];
-  const resolved = await Promise.all(candidates.map(async root => {
-    try { return await realpath(root); } catch { return undefined; }
-  }));
-  return resolved.filter((root): root is string => root !== undefined);
-}
-
-async function inGeneratedFolder(real: string, extraRoots?: readonly string[]): Promise<boolean> {
-  return (await generatedRoots(extraRoots)).some(root => real.startsWith(root + sep));
-}
-
-async function openedPath(fd: number): Promise<string | undefined> {
-  try { return await readlink(`/proc/self/fd/${fd}`); } catch { return undefined; }
-}
-
-async function openedFileIsValidated(fd: number, real: string, info: { dev: number | bigint; ino: number | bigint }): Promise<boolean> {
-  const opened = await openedPath(fd);
-  if (opened !== undefined) return opened === real;
-  try {
-    const validated = await stat(real);
-    return validated.dev === info.dev && validated.ino === info.ino;
-  } catch { return false; }
-}
 
 async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array<R>(items.length);
@@ -342,46 +311,40 @@ function assertWacliOk(raw: string): Record<string, unknown> | undefined {
   return out;
 }
 
+function formatOutboundFileError(filePath: string, error: OutboundFileError, maxBytes: number): Error {
+  switch (error.code) {
+    case 'file_path_not_absolute':
+      return new Error(`Recusado (file_path_not_absolute): caminho deve ser absoluto: ${filePath}`);
+    case 'file_not_found':
+      return new Error(`Recusado (file_not_found): arquivo não encontrado: ${filePath}`);
+    case 'file_outside_generated_folders':
+      return new Error(`Recusado (file_outside_generated_folders): arquivo fora das pastas permitidas: ${filePath}`);
+    case 'file_is_credential':
+      return new Error(`Recusado (file_is_credential): arquivo de credencial não pode ser enviado: ${basename(filePath)}`);
+    case 'file_not_regular':
+      return new Error(`Recusado (file_not_regular): não é um arquivo regular: ${filePath}`);
+    case 'file_changed':
+      return new Error(`Recusado (file_changed): arquivo alterado durante a validação: ${filePath}`);
+    case 'file_size_not_allowed':
+      return new Error(`Recusado (file_size_not_allowed): tamanho inválido (${error.size ?? 0} bytes; limite ${error.maxBytes ?? maxBytes})`);
+    case 'file_has_secret':
+      return new Error(`Recusado (file_has_secret): segredo detectado no conteúdo de ${basename(filePath)}`);
+  }
+}
+
 /** Validates a local file before sending it over WhatsApp: absolute path, allowed folder, non-credential, regular file, size cap, and secret scan. */
 export async function validateOutboundFile(
   filePath: string,
   options: { maxBytes?: number; allowedRoots?: readonly string[] } = {},
 ): Promise<ValidatedOutboundFile> {
-  const maxBytes = options.maxBytes ?? MAX_MEDIA_BYTES;
-  if (!isAbsolute(filePath)) throw new Error(`Recusado (file_path_not_absolute): caminho deve ser absoluto: ${filePath}`);
-  let real: string;
-  try { real = await realpath(filePath); } catch { throw new Error(`Recusado (file_not_found): arquivo não encontrado: ${filePath}`); }
-  if (!await inGeneratedFolder(real, options.allowedRoots)) {
-    throw new Error(`Recusado (file_outside_generated_folders): arquivo fora das pastas permitidas: ${filePath}`);
-  }
-  if (secretPath(filePath) || secretPath(real)) {
-    throw new Error(`Recusado (file_is_credential): arquivo de credencial não pode ser enviado: ${basename(filePath)}`);
-  }
-  let handle: FileHandle;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_OUTBOUND_FILE_BYTES;
   try {
-    handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const validated = await readValidatedOutboundFile(filePath, { ...options, maxBytes });
+    return { path: validated.path, name: validated.name, bytes: validated.bytes.length };
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found';
-    throw new Error(`Recusado (${code}): não foi possível abrir ${filePath}`);
+    if (error instanceof OutboundFileError) throw formatOutboundFileError(filePath, error, maxBytes);
+    throw error;
   }
-  let bytes: Buffer;
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) throw new Error(`Recusado (file_not_regular): não é um arquivo regular: ${filePath}`);
-    if (!await openedFileIsValidated(handle.fd, real, info)) throw new Error(`Recusado (file_changed): arquivo alterado durante a validação: ${filePath}`);
-    if (info.size === 0 || info.size > maxBytes) {
-      throw new Error(`Recusado (file_size_not_allowed): tamanho inválido (${info.size} bytes; limite ${maxBytes})`);
-    }
-    bytes = await handle.readFile();
-  } finally {
-    await handle.close();
-  }
-  const text = bytes.toString('latin1');
-  const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
-  if (scrubbed !== text) {
-    throw new Error(`Recusado (file_has_secret): segredo detectado no conteúdo de ${basename(filePath)}`);
-  }
-  return { path: real, name: basename(filePath), bytes: bytes.length };
 }
 
 export function readWhatsAppConfig(file = WHATSAPP_CONFIG): WhatsAppConfig | undefined {
@@ -398,6 +361,7 @@ export class WhatsAppBridge {
   private polling = false;
   private answering = false;
   private answeringMsgId: string | undefined;
+  private activePrompt: string | undefined;
   private readonly pending = new Set<string>();
   private readonly pendingMsgIds = new Map<string, string[]>();
   private readonly options: {
@@ -407,6 +371,8 @@ export class WhatsAppBridge {
     warn: (text: string) => void;
     accepting: () => boolean;
     remoteLogin?: RemoteLoginManager;
+    quotaBack?: () => number | undefined;
+    restarting?: () => boolean;
     transcribe: (audioPath: string) => Promise<string>;
     maxMediaBytes: number;
     allowedRoots?: readonly string[];
@@ -421,7 +387,7 @@ export class WhatsAppBridge {
       warn: () => {},
       accepting: () => true,
       transcribe: transcribeAudio,
-      maxMediaBytes: MAX_MEDIA_BYTES,
+      maxMediaBytes: DEFAULT_MAX_OUTBOUND_FILE_BYTES,
       ...options,
     };
   }
@@ -431,10 +397,10 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { clearInterval(this.timer); this.answering = false; this.answeringMsgId = undefined; }
+  stop(): void { clearInterval(this.timer); this.answering = false; this.answeringMsgId = undefined; this.activePrompt = undefined; }
 
   /** Marks the current WhatsApp turn as already answered by `whatsapp_send`, suppressing a duplicate final reply. */
-  answered(): void { this.answering = false; this.answeringMsgId = undefined; }
+  answered(): void { this.answering = false; this.answeringMsgId = undefined; this.activePrompt = undefined; }
 
   private enqueuePending(prompt: string, msgId: string): void {
     this.pending.add(prompt);
@@ -540,7 +506,7 @@ export class WhatsAppBridge {
           commitCursor();
           handled++;
         } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
+          const detail = scrubSecrets(error instanceof Error ? error.message : String(error));
           await this.react(m.MsgID, REACTION_FAILED);
           if (outboundAttempted) {
             this.options.warn(`WhatsApp message ${m.MsgID} not answered; not retried: ${detail}`);
@@ -607,50 +573,68 @@ export class WhatsAppBridge {
     }
   }
 
+  private resumeAfterLogin(prompt: ResumePrompt): void {
+    this.pending.add(prompt.text);
+    this.pi.sendUserMessage(prompt.text, { deliverAs: 'steer' });
+  }
+
   private async handle(dir: string, m: Message, beforeOutboundSend: () => void): Promise<void> {
     await this.react(m.MsgID, REACTION_SEEN);
     const text = messageText(m);
     const mediaList = extractMedia(m);
     const quote = quotedHeader(m);
     if (!mediaList.length) {
-      const state = this.state();
-      const command = remoteCommand(text, state);
-      if (!command) {
-        const login = this.options.remoteLogin;
-        if (login) {
-          const loginStep = await login.tryConsumeInput(text);
-          if (loginStep) {
-            const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
-              ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
-            beforeOutboundSend();
-            await this.send(formatLoginReply(loginStep.text, activeModel), { replyTo: m.MsgID });
-            return;
+      let reply: string | undefined;
+      let resumePrompt: ResumePrompt | undefined;
+      let action = 'o comando';
+      let commandFailed = false;
+      try {
+        const state = this.state();
+        const command = remoteCommand(text, state);
+        if (!command) {
+          const login = this.options.remoteLogin;
+          if (login) {
+            action = 'o login';
+            const loginStep = await login.tryConsumeInput(text);
+            if (loginStep) {
+              const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
+                ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
+              reply = formatLoginReply(loginStep.text, activeModel);
+              resumePrompt = loginStep.resumePrompt;
+            } else if (login.activeProvider && looksLikeOAuthCode(text)) {
+              reply = `🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`;
+            }
           }
-          if (login.activeProvider && looksLikeOAuthCode(text)) {
-            beforeOutboundSend();
-            await this.send(
-              `🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`,
-              { replyTo: m.MsgID },
-            );
-            return;
-          }
+        } else {
+          action = `o comando *${command.command.name}*`;
+          const result = await command.command.run(state, command.arg);
+          reply = result.confirm
+            ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.`
+            : result.text;
         }
-        const message = `${WHATSAPP_PREFIX}${quote}${text}`;
-        this.enqueuePending(message, m.MsgID);
+      } catch (error) {
+        commandFailed = true;
+        const detail = scrubSecrets(error instanceof Error ? error.message : String(error)).trim().slice(0, 240);
+        reply = `⚠️ Não consegui executar ${action}${detail ? `: ${detail}` : ''}. Tente novamente.`;
+      }
+      if (reply !== undefined) {
+        if (commandFailed) await this.react(m.MsgID, REACTION_FAILED);
+        beforeOutboundSend();
         try {
-          this.pi.sendUserMessage(message, { deliverAs: 'steer' });
-        } catch (error) {
-          this.dequeuePending(message, m.MsgID);
-          throw error;
+          await this.send(reply, { replyTo: m.MsgID, reactDone: !commandFailed });
+        } finally {
+          if (resumePrompt) this.resumeAfterLogin(resumePrompt);
         }
         return;
       }
-      const result = await command.command.run(state, command.arg);
-      beforeOutboundSend();
-      await this.send(
-        result.confirm ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.` : result.text,
-        { replyTo: m.MsgID },
-      );
+      const message = `${WHATSAPP_PREFIX}${quote}${text}`;
+      this.enqueuePending(message, m.MsgID);
+      try {
+        this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+      } catch (error) {
+        this.dequeuePending(message, m.MsgID);
+        throw error;
+      }
       return;
     }
 
@@ -675,12 +659,14 @@ export class WhatsAppBridge {
     await this.send(text, { replyTo: undefined }).catch(error => {
       this.options.warn(`WhatsApp login completion not sent: ${error instanceof Error ? error.message : String(error)}`);
     });
+    if (event.ok && event.resumePrompt) this.resumeAfterLogin(event.resumePrompt);
   }
 
   /** Called for every user message of a run; a `[WhatsApp]` one makes this run answer in the chat. */
   sawUserMessage(text: string): void {
     if (!this.pending.delete(text)) return;
     this.answering = true;
+    this.activePrompt = text;
     const ids = this.pendingMsgIds.get(text);
     this.answeringMsgId = ids?.shift();
     if (ids && ids.length > 0) this.pending.add(text);
@@ -690,22 +676,41 @@ export class WhatsAppBridge {
   async runEnded(messages: readonly AgentMessage[]): Promise<void> {
     if (!this.answering) return;
     const replyTo = this.answeringMsgId;
+    const prompt = this.activePrompt;
     this.answering = false;
     this.answeringMsgId = undefined;
+    this.activePrompt = undefined;
     const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
     const text = finalText(messages);
     const failed = last?.stopReason === 'error' || last?.stopReason === 'aborted';
     if (failed || !text) {
-      const reason = last?.errorMessage?.trim() ? `: ${last.errorMessage.trim().slice(0, 160)}` : '';
-      const notice = failed
-        ? (text ? `⚠️ A execução terminou com erro${reason}.\n\n${text}` : `⚠️ A execução falhou${reason || ' sem resposta em texto'}.`)
-        : 'Recebi, mas a execução terminou sem resposta em texto.';
+      const reason = last?.errorMessage?.trim() ? `: ${scrubSecrets(last.errorMessage.trim()).slice(0, 160)}` : '';
       this.options.warn(failed
         ? `WhatsApp run ended with ${last?.stopReason}${reason}`
         : 'WhatsApp run ended without text reply.');
       await this.react(replyTo, REACTION_FAILED);
-      try { await this.send(notice, { replyTo, reactDone: false }); }
-      catch (error) { this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`); }
+      try {
+        let notice: string;
+        if (!text) {
+          const state = this.state();
+          const resumePrompt: ResumePrompt | undefined = prompt ? { text: prompt, thread: null, channel: null } : undefined;
+          notice = await classifyRunFailure(messages, {
+            channel: 'whatsapp',
+            model: () => state.model(),
+            failover: () => state.failover(),
+            quotaBack: this.options.quotaBack,
+            now: this.options.now,
+            restarting: this.options.restarting,
+            remoteLogin: this.options.remoteLogin,
+            resumePrompt,
+          });
+        } else {
+          notice = `⚠️ A execução terminou com erro${reason}.\n\n${text}`;
+        }
+        await this.send(notice, { replyTo, reactDone: false });
+      } catch (error) {
+        this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return;
     }
     try { await this.send(text, { replyTo, reactDone: true }); }
@@ -797,6 +802,7 @@ export function registerWhatsAppBridge(
   const bridge = new WhatsAppBridge(pi, config, dir, state, {
     warn: text => warn(text),
     accepting,
+    restarting: () => selfRestartPending(getAgentDir(), process.pid, Date.now()),
     ...(remoteLogin ? { remoteLogin } : {}),
     ...bridgeOptions,
   });

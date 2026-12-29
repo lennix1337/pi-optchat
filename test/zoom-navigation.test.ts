@@ -96,7 +96,7 @@ test('bad or conflicting findText parameters fail explicitly and report no read'
   await bad({ id: 0, n: 1, findText: '\ude00a' }, /well-formed/);
   await bad({ id: 0, n: 2, findText: 'alpha', offset: 1 }, /offset .* needs n = 1/);
   await bad({ id: 0, n: 1, findText: 'alpha', offset: 10 }, /Message 0 has 10 characters; offset must be 0 to 9/);
-  await bad({ agent: 'run', findText: 'alpha' }, /not an agent transcript/);
+  await bad({ agent: 'run', findText: 'alpha' }, /No run run/);
   await bad({ id: 0, agent: 'run', findText: 'alpha' }, /either id or agent/);
 
   for (const [id, n] of [[4, 1], [0, 0], [-1, 1]]) {
@@ -109,7 +109,13 @@ test('bad or conflicting findText parameters fail explicitly and report no read'
 
 test('findText never turns an agent transcript into a memory search', () => withZoom(async (memory, zoom, reads) => {
   add(memory, [['user', 'alpha']]);
-  await assert.rejects(() => zoom({ id: 'run-1', findText: 'alpha' }), /not an agent transcript/);
+  for (const run of [{ id: 'run-1' }, { agent: 'run-1' }]) {
+    const found = textOf(await zoom({ ...run, findText: 'ALPHA' }));
+    assert.match(found, /^1 match of "ALPHA" in this transcript/);
+    const [, offset, limit] = /offset: (\d+), limit: (\d+)/.exec(found)!;
+    assert.match(textOf(await zoom({ ...run, offset: Number(offset), limit: Number(limit) })), /alpha in a run/);
+    assert.match(textOf(await zoom({ ...run, findText: 'beta' })), /No match of "beta"/);
+  }
   assert.match(textOf(await zoom({ agent: 'run-1' })), /alpha in a run/);
   assert.match(textOf(await zoom({ id: 'run-1' })), /alpha in a run/);
   await assert.rejects(() => zoom({ agent: 'missing' }), /No run missing/);

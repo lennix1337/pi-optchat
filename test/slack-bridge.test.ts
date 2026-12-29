@@ -2679,6 +2679,10 @@ test('registerSlackBridge exposes deferred read-only tools slack_read and slack_
       { path: '/v1/slack/history', body: { channel: 'C0PROJ', limit: 200, before: '1793000005.000000', after: '2026-01-01T00:00:00Z' } },
       { path: '/v1/slack/thread', body: { channel: 'C0PROJ', thread: '1793000001.000000', limit: 50 } },
     ]);
+
+    await readTool.execute('4', { channel: '#proj' });
+    assert.equal(requests.at(-1)?.body.channel, 'C0PROJ', 'a name reads the channel that slack_channels lists under it');
+    await assert.rejects(readTool.execute('5', { channel: 'dm' }), /No readable Slack channel "dm"\. Readable: proj\./);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -3339,7 +3343,6 @@ test('bridge tool schemas and runtime paths share canonical slack-ids validators
 
     assert.equal(actionTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);
     assert.equal(actionTool.parameters.properties.ts.pattern, SLACK_TS.source);
-    assert.equal(readTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);
     assert.equal(readTool.parameters.properties.thread_ts.pattern, SLACK_TS.source);
     assert.equal(downloadTool.parameters.properties.file_id.pattern, SLACK_FILE_ID.source);
     assert.equal(downloadTool.parameters.properties.channel.pattern, SLACK_CHANNEL_ID.source);

@@ -1069,3 +1069,315 @@ test('sendMessage() quotes the active WhatsApp turn MsgID on the first outbound 
   assert.ok(calls.some(c => c.includes('react') && c.includes('turn-1') && c.includes('👀')));
   assert.ok(calls.some(c => c.includes('react') && c.includes('turn-1') && c.includes('✅')));
 });
+
+test('runEnded on expired OAuth token starts WhatsApp copy-code login and resumes the interrupted prompt after login completes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-auth-resume-'));
+  const agentDir = mkdtempSync(join(tmpdir(), 'wa-auth-resume-agent-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(agentDir, { recursive: true, force: true });
+  });
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'anthropic-account-2': { type: 'oauth', access: 'expired', refresh: 'old-ref', expires: NOW - 10_000 },
+  }));
+
+  const fakeAnthropic: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'auth_url', url: 'https://claude.ai/oauth/authorize?code=true&state=wa-resume-1' });
+      await interaction.prompt({ type: 'manual_code', message: 'paste' });
+      return { type: 'oauth', access: 'wa-resumed-access', refresh: 'wa-resumed-refresh', expires: NOW + 3_600_000 };
+    },
+  };
+  const remoteLogin = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'anthropic' ? fakeAnthropic : undefined,
+  });
+  t.after(() => remoteLogin.stop());
+
+  let currentModel = 'google/gemini-4-neon';
+  const agent: string[] = [];
+  const sentTexts: string[] = [];
+  let messages: object[] = [];
+  const state: CommandState = {
+    model: () => currentModel,
+    activity: () => 'Livre',
+    now: () => NOW,
+    failover: () => ({}),
+    models: () => [
+      { provider: 'google', id: 'gemini-4-neon' },
+      { provider: 'anthropic-account-2', id: 'claude-opus-5-5' },
+    ],
+    select: async m => { currentModel = `${m.provider}/${m.id}`; return true; },
+  };
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => state,
+    {
+      now: () => NOW,
+      remoteLogin,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('react')) return JSON.stringify({ success: true });
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [{ MsgID: 'p1', ChatJID: ME, FromMe: true, Text: 'resuma o status do deploy', Timestamp: at(1) }];
+  await bridge.poll();
+  assert.deepEqual(agent, [`${WHATSAPP_PREFIX}resuma o status do deploy`]);
+  bridge.sawUserMessage(agent[0]!);
+
+  await bridge.runEnded([{
+    role: 'assistant',
+    content: [],
+    provider: 'anthropic-account-2',
+    stopReason: 'error',
+    errorMessage: '401 authentication_error: OAuth access token has expired',
+  } as unknown as AgentMessage]);
+
+  assert.equal(sentTexts.length, 1);
+  assert.match(sentTexts[0]!, /https:\/\/claude\.ai\/oauth\/authorize\?code=true&state=wa-resume-1/);
+  assert.match(sentTexts[0]!, /aqui neste chat/i);
+  assert.doesNotMatch(sentTexts[0]!, /\bDM\b/);
+  assert.doesNotMatch(sentTexts[0]!, /terminou sem resposta em texto/);
+
+  messages = [...messages, { MsgID: 'p2', ChatJID: ME, FromMe: true, Text: 'codeResumed123456#stateResumed123456', Timestamp: at(2) }];
+  await bridge.poll();
+  assert.equal(currentModel, 'anthropic-account-2/claude-opus-5-5');
+  assert.equal(sentTexts.length, 2);
+  assert.match(sentTexts[1]!, /Login concluído em Claude conta 2/);
+  assert.match(sentTexts[1]!, /Retomando sua última mensagem/);
+  assert.deepEqual(agent, [
+    `${WHATSAPP_PREFIX}resuma o status do deploy`,
+    `${WHATSAPP_PREFIX}resuma o status do deploy`,
+  ], 'interrupted WhatsApp prompt must be re-queued after copy-code login');
+
+  bridge.sawUserMessage(agent[1]!);
+  await bridge.runEnded([{ role: 'assistant', content: [{ type: 'text', text: 'Deploy concluído com sucesso.' }] } as unknown as AgentMessage]);
+  assert.equal(sentTexts.length, 3);
+  assert.match(sentTexts[2]!, /Deploy concluído com sucesso\./);
+});
+
+test('runEnded on expired OAuth token with device-code login resumes the interrupted WhatsApp prompt on background completion', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-bg-resume-'));
+  const agentDir = mkdtempSync(join(tmpdir(), 'wa-bg-resume-agent-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(agentDir, { recursive: true, force: true });
+  });
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
+    'openai-codex': { type: 'oauth', access: 'expired', refresh: 'old-ref', expires: NOW - 10_000 },
+  }));
+
+  let resolveDevice!: (cred: StoredCredential) => void;
+  const fakeCodex: OAuthProviderDriver = {
+    async login(interaction) {
+      await interaction.prompt({ type: 'select', message: 'method' });
+      interaction.notify({ type: 'device_code', verificationUri: 'https://auth.openai.com/codex/device', userCode: 'WA-9999' });
+      return new Promise<StoredCredential>(resolve => { resolveDevice = resolve; });
+    },
+  };
+
+  let bridge!: WhatsAppBridge;
+  const remoteLogin = new RemoteLoginManager({
+    agentDir,
+    now: () => NOW,
+    oauthDriver: family => family === 'openai-codex' ? fakeCodex : undefined,
+    onBackgroundComplete: event => { void bridge.handleBackgroundLogin(event); },
+  });
+  t.after(() => remoteLogin.stop());
+
+  let currentModel = 'google/gemini-4-neon';
+  const agent: string[] = [];
+  const sentTexts: string[] = [];
+  let messages: object[] = [];
+  const state: CommandState = {
+    model: () => currentModel,
+    activity: () => 'Livre',
+    now: () => NOW,
+    failover: () => ({}),
+    models: () => [
+      { provider: 'google', id: 'gemini-4-neon' },
+      { provider: 'openai-codex', id: 'gpt-6.1-sol' },
+    ],
+    select: async m => { currentModel = `${m.provider}/${m.id}`; return true; },
+  };
+  bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => state,
+    {
+      now: () => NOW,
+      remoteLogin,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('react')) return JSON.stringify({ success: true });
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [{ MsgID: 'd1', ChatJID: ME, FromMe: true, Text: 'rode os testes de integração', Timestamp: at(1) }];
+  await bridge.poll();
+  bridge.sawUserMessage(agent[0]!);
+
+  await bridge.runEnded([{
+    role: 'assistant',
+    content: [],
+    provider: 'openai-codex',
+    stopReason: 'error',
+    errorMessage: '401 invalid_grant: token expired',
+  } as unknown as AgentMessage]);
+
+  assert.equal(sentTexts.length, 1);
+  assert.match(sentTexts[0]!, /WA-9999/);
+  assert.doesNotMatch(sentTexts[0]!, /\bDM\b/);
+
+  resolveDevice({ type: 'oauth', access: 'codex-resumed', refresh: 'ref', expires: NOW + 3_600_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(currentModel, 'openai-codex/gpt-6.1-sol');
+  assert.equal(sentTexts.length, 2);
+  assert.match(sentTexts[1]!, /Login concluído em Codex conta 1/);
+  assert.deepEqual(agent, [
+    `${WHATSAPP_PREFIX}rode os testes de integração`,
+    `${WHATSAPP_PREFIX}rode os testes de integração`,
+  ], 'interrupted WhatsApp prompt must be re-queued after background device-code login');
+});
+
+test('runEnded classifies quota cooldown, scrubbed API/abort errors, self-restart, and auth fallback without remoteLogin', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-classify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  let failoverState: unknown = {};
+  let quotaBackAt: number | undefined;
+  let isRestarting = false;
+  const sentTexts: string[] = [];
+  const state: CommandState = {
+    ...STATE,
+    failover: () => failoverState,
+  };
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: (() => {}) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => state,
+    {
+      now: () => NOW,
+      quotaBack: () => quotaBackAt,
+      restarting: () => isRestarting,
+      run: async (_file, args) => {
+        if (args.includes('react')) return JSON.stringify({ success: true });
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  const runWith = async (msg: Record<string, unknown>) => {
+    const prompt = `${WHATSAPP_PREFIX}teste`;
+    (bridge as any).pending.add(prompt);
+    bridge.sawUserMessage(prompt);
+    await bridge.runEnded([msg as unknown as AgentMessage]);
+  };
+
+  failoverState = { pendingOwner: `${process.pid}:1:abc`, pendingReason: 'all accounts exhausted: 429' };
+  quotaBackAt = NOW + 2 * 3_600_000;
+  await runWith({ role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 rate limit exceeded' });
+  assert.match(sentTexts.at(-1)!, /As contas de IA bateram no limite\. Volto sozinho por volta das 17h00/);
+
+  failoverState = {};
+  quotaBackAt = undefined;
+  const leakedToken = ['ghp_', '1234567890abcdefghij1234567890'].join('');
+  await runWith({ role: 'assistant', content: [], stopReason: 'error', errorMessage: `upstream 502 with ${leakedToken}` });
+  assert.match(sentTexts.at(-1)!, /A execução parou sem resposta \(error\): upstream 502/);
+  assert.equal(sentTexts.at(-1)!.includes(leakedToken), false, 'API error reply must scrub secrets');
+
+  await runWith({ role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'cancelled by operator' });
+  assert.match(sentTexts.at(-1)!, /A execução parou sem resposta \(aborted\): cancelled by operator/);
+
+  isRestarting = true;
+  await runWith({ role: 'assistant', content: [], stopReason: 'aborted' });
+  assert.match(sentTexts.at(-1)!, /Reiniciando o Pi, como pedido/);
+  isRestarting = false;
+
+  await runWith({ role: 'assistant', content: [], provider: 'anthropic-account-2', stopReason: 'error', errorMessage: '401 token has expired' });
+  assert.match(sentTexts.at(-1)!, /Sessão expirada em \*Claude conta 2\*/);
+  assert.match(sentTexts.at(-1)!, /aqui neste chat/);
+  assert.doesNotMatch(sentTexts.at(-1)!, /\bDM\b/);
+});
+
+test('thrown exceptions inside command execution or login input send a scrubbed error reply to WhatsApp instead of silence', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-cmd-err-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const leakedCmdSecret = ['sk-ant-', 'api03-abcdefghijklmnopqrstuvwx123456'].join('');
+  const leakedLoginSecret = ['ghp_', '9876543210zyxwvutsrq9876543210'].join('');
+  const sentTexts: string[] = [];
+  const warnings: string[] = [];
+  let messages: object[] = [];
+  const brokenState: CommandState = {
+    ...STATE,
+    activity: () => { throw new Error(`store unavailable (${leakedCmdSecret})`); },
+  };
+  const brokenLogin = {
+    tryConsumeInput: async () => { throw new Error(`keyring locked (${leakedLoginSecret})`); },
+  } as unknown as RemoteLoginManager;
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: (() => {}) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => brokenState,
+    {
+      now: () => NOW,
+      warn: text => warnings.push(text),
+      remoteLogin: brokenLogin,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('react')) return JSON.stringify({ success: true });
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'e1', ChatJID: ME, FromMe: true, Text: 'status', Timestamp: at(1) },
+    { MsgID: 'e2', ChatJID: ME, FromMe: true, Text: 'oi tudo bem', Timestamp: at(2) },
+  ];
+  assert.equal(await bridge.poll(), 2);
+  assert.equal(sentTexts.length, 2);
+  assert.equal(warnings.length, 0);
+
+  assert.match(sentTexts[0]!, /Não consegui executar o comando \*status\*/);
+  assert.match(sentTexts[0]!, /store unavailable/);
+  assert.match(sentTexts[0]!, /Tente novamente/);
+  assert.equal(sentTexts[0]!.includes(leakedCmdSecret), false, 'command error reply must scrub secrets');
+
+  assert.match(sentTexts[1]!, /Não consegui executar o login/);
+  assert.match(sentTexts[1]!, /keyring locked/);
+  assert.match(sentTexts[1]!, /Tente novamente/);
+  assert.equal(sentTexts[1]!.includes(leakedLoginSecret), false, 'login input error reply must scrub secrets');
+});
