@@ -161,6 +161,15 @@ test('wake sweep warns when reaching the 1000-PR search limit with more pages re
   assert.deepEqual(result, { lines: [], warnings: ['GitHub PR search reached its 1000-result limit'] });
 });
 
+test('wake sweep warns when it holds 1000 PRs, even with no further page offered', async () => {
+  let pages = 0;
+  const result = await collectWakeSweep([], now, async () => {
+    const base = pages++ * 100;
+    return searchPage(Array.from({ length: 100 }, (_, i) => ({ ...pr, id: `PR_${base + i + 1}`, mergeStateStatus: 'CLEAN' })), pages < 10, `c_${pages}`);
+  });
+  assert.deepEqual(result.warnings, ['GitHub PR search reached its 1000-result limit']);
+});
+
 test('an external cancel stops the sweep before more gh calls', async () => {
   const cancel = new AbortController();
   const seen: boolean[] = [];

@@ -71,21 +71,17 @@ export async function collectWakeSweep(commitments, now, run = gh, cancel) {
     }
     firstPage = false;
     const { search } = res.data;
-    let overflow = false;
     for (const node of search.nodes) {
       if (!node || typeof node !== 'object' || typeof node.id !== 'string' || !node.id || !Number.isSafeInteger(node.number)) continue;
       if (seen.has(node.id)) continue;
-      if (prs.length >= MAX_PRS) { overflow = true; break; }
+      if (prs.length >= MAX_PRS) break;
       seen.add(node.id);
       if (!node.mergeStateStatus) missingMergeStatus = true;
       prs.push(node);
     }
     if (res.errors?.length) { incomplete = true; break; }
     const hasNextPage = Boolean(search.pageInfo?.hasNextPage);
-    if (prs.length >= MAX_PRS) {
-      if (hasNextPage || overflow) hitLimit = true;
-      break;
-    }
+    if (prs.length >= MAX_PRS) { hitLimit = true; break; }
     if (!hasNextPage) break;
     const endCursor = typeof search.pageInfo?.endCursor === 'string' && search.pageInfo.endCursor ? search.pageInfo.endCursor : undefined;
     if (!endCursor || endCursor === after) { incomplete = true; break; }

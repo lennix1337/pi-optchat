@@ -93,7 +93,7 @@ export async function readValidatedOutboundFile(
   }
   let handle: FileHandle;
   try {
-    handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     throw new OutboundFileError((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found');
   }

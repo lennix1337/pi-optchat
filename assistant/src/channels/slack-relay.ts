@@ -659,6 +659,13 @@ export function slackText(markdown: string): string {
   return markdown.split(/(^```[^\n]*\n[\s\S]*?(?:^```[ \t]*$|$(?![\s\S])))/m).map((piece, at) => at % 2 ? piece : outsideInlineCode(tablesToRecords(piece))).join('');
 }
 
+const UNCONNECTED_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
+
+function neverConnected(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause as { code?: unknown } | undefined : undefined;
+  return typeof cause?.code === 'string' && UNCONNECTED_CODES.has(cause.code);
+}
+
 function parts(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -814,11 +821,18 @@ export class SlackPoster {
     if (options.responseUrl !== undefined) {
       if (!RESPONSE_URL_HOST.test(options.responseUrl)) throw new OutboxRefused('invalid_response_url');
       for (const [index, chunk] of chunks.entries()) {
-        const response = await this.options.fetch(options.responseUrl, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-          body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
-        });
+        let response: Response;
+        try {
+          response = await this.options.fetch(options.responseUrl, {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
+          });
+        } catch (error) {
+          if (!neverConnected(error)) throw error;
+          linkError = new OutboxRefused('slack_link_unreachable', true);
+          break;
+        }
         if (!response.ok) {
           linkError = new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
           break;
@@ -852,7 +866,8 @@ export class SlackPoster {
     }
     if (delivered === chunks.length) return { parts: delivered, via: 'ephemeral' };
     const dm = await this.operatorDm();
-    const dmChunks = parts(`${DELAYED_SLASH_DM_PREFIX}${chunks.slice(delivered).join('\n')}`);
+    const [first, ...others] = chunks.slice(delivered);
+    const dmChunks = [`${DELAYED_SLASH_DM_PREFIX}${first}`, ...others];
     if (choices && dmChunks.at(-1)!.length > SECTION_MAX) dmChunks.push('Escolha uma opção:');
     for (const [index, chunk] of dmChunks.entries()) {
       await this.call(POST_URL, { channel: dm, text: chunk, ...(choices && index === dmChunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });

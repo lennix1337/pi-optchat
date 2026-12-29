@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,4 +136,16 @@ test('openedFileIsValidated detects when an opened descriptor does not match the
   const changedErr = new OutboundFileError('file_changed');
   assert.equal(changedErr.code, 'file_changed');
   assert.equal(changedErr.name, 'OutboundFileError');
+});
+
+test('readValidatedOutboundFile refuses a named pipe without waiting for a writer', { skip: process.platform === 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'outbound-guard-fifo-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pipe = join(root, 'pipe.txt');
+  execFileSync('mkfifo', [pipe]);
+  let waited = false;
+  const release = setTimeout(() => { waited = true; closeSync(openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK)); }, 2_000);
+  await assertRefusal(() => readValidatedOutboundFile(pipe, { allowedRoots: [root] }), 'file_not_regular');
+  clearTimeout(release);
+  assert.equal(waited, false, 'the open waited for a writer');
 });
