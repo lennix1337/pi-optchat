@@ -10,7 +10,7 @@ import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
-import { readSlackCursor, SLACK_CURSOR as CURSOR } from './slack-cursor.ts';
+import { readSlackCursor, writeSlackCursor } from './slack-cursor.ts';
 import { JOB_TOPIC, keepTopic, openTopic, PR_TOPIC, readTopics } from './slack-topics.ts';
 import { revisorText, revisorWords, shippedPr } from './revisor-notice.ts';
 import type { Settled } from './authorization.ts';
@@ -27,7 +27,6 @@ import { failoverReader, modelName, remoteCommand, type CommandState, type Model
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { quotaResumeArmed } from './quota-hold.ts';
-import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
@@ -645,33 +644,20 @@ export class SlackBridge {
         if (m.lifecycleEvent) {
           const event = m.lifecycleEvent;
           if (!isSlackLifecycleEventKind(event.kind) || !isSlackEventAllowed(event.kind, this.options.eventsPolicy?.())) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            writeSlackCursor(owner.dir, m.seq);
             continue;
           }
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
           const id = isSlackChannelId(m.channel) ? m.channel : undefined;
           if (event.kind === 'message_changed') {
-            const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: false };
-            this.follow(origin);
-            const extras = await this.enrich(owner, m, id);
-            if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-            const summary = formatLifecycleEdit(event);
-            let text = `${slackPrefix(channel)}${summary}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
-            while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
-            origin.promptText = text;
-            this.threads.set(text, origin);
-            this.pi.sendUserMessage(text, { deliverAs: 'steer' });
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-            const inboundAt = this.options.now();
-            this.measure(dir => recordInbound(dir, channel, event.text, inboundAt));
-            this.options.onInbound?.(channel, inboundAt);
+            if (!await this.steerInbound(owner, m, channel, id, cancel, { chase: false, body: formatLifecycleEdit(event), metricText: event.text })) return delivered;
             delivered++;
             continue;
           }
           const notice = formatLifecycleNotice(event, channel, id);
           this.options.onPassiveEvent?.(notice, this.options.now());
           this.pi.sendMessage?.({ customType: SLACK_EVENT_TYPE, content: notice, display: true }, { triggerTurn: false });
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           delivered++;
           continue;
         }
@@ -683,18 +669,18 @@ export class SlackBridge {
             try { await this.send('Essa aprovação já expirou ou foi decidida; nada rodou por ela.', typeof m.thread === 'string' ? m.thread : null); } catch {   }
             this.refreshHome();
           }
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           continue;
         }
         if (!channel && typeof m.thread === 'string' && this.approvals.has(m.thread) && (APPROVE.test(m.text.trim()) || DENY.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()))) {
           await this.decided(m.thread, APPROVE.test(m.text.trim()) || APPROVE_SESSION.test(m.text.trim()), APPROVE_SESSION.test(m.text.trim()));
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           continue;
         }
 
         if (m.channel === 'home' && m.text === 'atualizar') {
           this.refreshHome();
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           continue;
         }
         const tap = m.channel === 'home' ? screenTap(m.text) : undefined;
@@ -702,7 +688,7 @@ export class SlackBridge {
           const { item, changed } = operatorActs(owner.dir, tap, this.options.now());
           this.refreshHome();
           if (!item || tap.action === 'retirar' || tap.action === 'voltar' || (tap.action === 'feito' && !changed)) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            writeSlackCursor(owner.dir, m.seq);
             continue;
           }
           m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
@@ -715,7 +701,7 @@ export class SlackBridge {
           const request: UndoCommand | undefined = reaction ? { action: 'undo', arg: '', slack: slackMemoryKey(m.channel!, m.undoTs!), seq: m.seq }
             : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           const inChannel = owner.bot === true;
           const thread = reaction && m.channel?.startsWith('D') ? m.undoTs! : null;
           if (reply) await this.publish(reply, thread, inChannel ? channel : null).catch(error => {
@@ -728,7 +714,7 @@ export class SlackBridge {
         if (!channel && !isSlash && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
-            atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+            writeSlackCursor(owner.dir, m.seq);
             const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
               ? await this.activateLoggedInProvider(loginStep.provider) : undefined;
             const replyText = formatLoginReply(loginStep.text, activeModel);
@@ -759,14 +745,14 @@ export class SlackBridge {
               this.options.warn(`Slack slash command not answered: ${error instanceof Error ? error.message : String(error)}`);
             });
           }
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           continue;
         }
         const chase = !channel && !m.files?.length ? statusChase(m.text) : undefined;
         if (chase === 'asks' && this.running && this.card) {
           await this.machinePost(this.cardText(this.card), typeof m.thread === 'string' ? m.thread : null, null)
             .catch(error => this.options.warn(`Slack status question not answered: ${error instanceof Error ? error.message : String(error)}`));
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           this.measure(dir => recordInbound(dir, null, m.text, this.options.now()));
           continue;
         }
@@ -778,27 +764,39 @@ export class SlackBridge {
         if (id) void this.react(owner, id, m.ts, SEEN);
         const job = typeof m.thread === 'string' && !m.files?.length && !FOR_RIKA.test(m.text) ? jobOfThread(owner.dir, m.thread) : undefined;
         if (job && await this.options.toWorker?.(job, m.text)) {
-          atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
+          writeSlackCursor(owner.dir, m.seq);
           this.options.onInbound?.(channel, this.options.now());
           continue;
         }
-        const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase: !!chase };
-        this.follow(origin);
-        const extras = await this.enrich(owner, m, id);
-        if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
-        let text = `${slackPrefix(channel)}${m.text}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
-        while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
-        origin.promptText = text;
-        this.threads.set(text, origin);
-        this.pi.sendUserMessage(text, { deliverAs: 'steer' });
-        atomicWrite(join(owner.dir, CURSOR), JSON.stringify({ seq: m.seq }));
-        const inboundAt = this.options.now();
-        this.measure(dir => recordInbound(dir, channel, m.text, inboundAt));
-        this.options.onInbound?.(channel, inboundAt);
+        if (!await this.steerInbound(owner, m, channel, id, cancel, { chase: !!chase, body: m.text, metricText: m.text })) return delivered;
         delivered++;
       }
       return delivered;
     } finally { this.polling = false; }
+  }
+
+  private async steerInbound(
+    owner: SlackOwner,
+    m: Inbound,
+    channel: string | null,
+    id: string | undefined,
+    cancel: AbortSignal | undefined,
+    { chase, body, metricText }: { chase: boolean; body: string; metricText: string },
+  ): Promise<boolean> {
+    const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase };
+    this.follow(origin);
+    const extras = await this.enrich(owner, m, id);
+    if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
+    let text = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
+    while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
+    origin.promptText = text;
+    this.threads.set(text, origin);
+    this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+    writeSlackCursor(owner.dir, m.seq);
+    const inboundAt = this.options.now();
+    this.measure(dir => recordInbound(dir, channel, metricText, inboundAt));
+    this.options.onInbound?.(channel, inboundAt);
+    return true;
   }
 
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
@@ -1665,7 +1663,7 @@ export class SlackBridge {
     const reply = messages.findLastIndex(message => message.role === 'assistant');
     const last = messages[reply];
     if (reply <= input || last?.role !== 'assistant' || last.stopReason !== 'stop') return true;
-    try { atomicWrite(join(handoff.dir, CURSOR), JSON.stringify({ seq: handoff.seq })); }
+    try { writeSlackCursor(handoff.dir, handoff.seq); }
     catch (error) { this.pollFailed(error); }
     return true;
   }
