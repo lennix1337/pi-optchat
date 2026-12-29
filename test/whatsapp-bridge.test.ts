@@ -996,7 +996,7 @@ test('runEnded classifies quota cooldown, scrubbed API/abort errors, self-restar
 
   failoverState = {};
   quotaBackAt = undefined;
-  const leakedToken = 'ghp_1234567890abcdefghij1234567890';
+  const leakedToken = ['ghp_', '1234567890abcdefghij1234567890'].join('');
   await runWith({ role: 'assistant', content: [], stopReason: 'error', errorMessage: `upstream 502 with ${leakedToken}` });
   assert.match(sentTexts.at(-1)!, /A execução parou sem resposta \(error\): upstream 502/);
   assert.equal(sentTexts.at(-1)!.includes(leakedToken), false, 'API error reply must scrub secrets');
@@ -1019,8 +1019,8 @@ test('thrown exceptions inside command execution or login input send a scrubbed 
   const dir = mkdtempSync(join(tmpdir(), 'wa-cmd-err-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const leakedCmdSecret = 'sk-ant-api03-abcdefghijklmnopqrstuvwx123456';
-  const leakedLoginSecret = 'ghp_9876543210zyxwvutsrq9876543210';
+  const leakedCmdSecret = ['sk-ant-', 'api03-abcdefghijklmnopqrstuvwx123456'].join('');
+  const leakedLoginSecret = ['ghp_', '9876543210zyxwvutsrq9876543210'].join('');
   const sentTexts: string[] = [];
   const warnings: string[] = [];
   let messages: object[] = [];

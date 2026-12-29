@@ -1,8 +1,5 @@
 import { SHELL_HEAD } from './message-kind.ts';
 
-/** Text that Slack shows as written, never as a mention, a link or an entity. */
-export const slackSafe = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-
 /** What a shell notice says: its outcome, what it was for (`label`), how long it ran and its last output lines. */
 export interface ShellOutcome { alert?: string; state: 'ok' | 'failed' | 'stopped'; exit?: string; ran?: string; inner?: string; label?: string; command?: string; output: string[] }
 
