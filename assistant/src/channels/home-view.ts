@@ -48,6 +48,7 @@ export const homeShape = (body: unknown) => {
   return { down: listOf(20, line), items: listOf(ITEMS, item), jarvis: line, status: line, details: listOf(5, line), working: flag, ...optionalFields(body, { card: validHomeCard, caption: line, done: line, settings, itemsTotal: v => positive(v) && (v as number) >= itemsCount }) };
 };
 
+/** Text that Slack shows as written, never as a mention, a link or an entity. */
 export const slackEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const BRASILIA_TIME = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
 /**

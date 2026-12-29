@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { mkdir, open, readlink, realpath, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join, sep } from 'node:path';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { slackProjectChannel } from '../../../src/bot-config.ts';
 import { HANDOFF_MAX_BYTES } from '../../../src/handoff-envelope.ts';
+import { OutboundFileError, readValidatedOutboundFile } from '../../../src/outbound-file-guard.ts';
 import { scrubSecrets } from '../../../src/secret-scrub.ts';
 import { Outbox, OutboxRefused, type OutboxOptions, type OutboxRow } from '../outbox/outbox.ts';
 import { immediate } from '../store/transaction.ts';
@@ -289,19 +288,6 @@ function inboxFilter(scope?: RelayChannelScope): [string, string[]] {
     : ' AND (channel NOT IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = slack_relay.channel AND k.id = slack_relay.delivery))', [JSON.stringify(only ? scope.only : scope.except)]];
 }
 
-async function openedPath(fd: number): Promise<string | undefined> {
-  try { return await readlink(`/proc/self/fd/${fd}`); } catch { return undefined; }
-}
-
-async function openedFileIsValidated(fd: number, real: string, info: { dev: number | bigint; ino: number | bigint }): Promise<boolean> {
-  const opened = await openedPath(fd);
-  if (opened !== undefined) return opened === real;
-  try {
-    const validated = await stat(real);
-    return validated.dev === info.dev && validated.ino === info.ino;
-  } catch { return false; }
-}
-
 export class SlackRelay {
   private readonly db: DatabaseSync;
   private readonly profileId: string;
@@ -546,21 +532,6 @@ const EPHEMERAL_URL = 'https://slack.com/api/chat.postEphemeral';
 const UPDATE_URL = 'https://slack.com/api/chat.update';
 const API = 'https://slack.com/api/';
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
-const SECRET_NAME = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))$/i;
-const SECRET_DIR = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]/i;
-const secretPath = (path: string) => SECRET_NAME.test(path) || SECRET_DIR.test(path);
-const GENERATED_ROOTS = ['projetos', 'scratch', 'Downloads', 'Documents'];
-async function generatedRoots(): Promise<string[]> {
-  const candidates = [tmpdir(), '/tmp', '/var/tmp', ...GENERATED_ROOTS.map((folder) => join(homedir(), folder))];
-  const resolved = await Promise.all(candidates.map(async (root) => {
-    try { return await realpath(root); } catch { return undefined; }
-  }));
-  return resolved.filter((root): root is string => root !== undefined);
-}
-async function inGeneratedFolder(real: string): Promise<boolean> {
-  return (await generatedRoots()).some((root) => real.startsWith(root + sep));
-}
-const MAX_UPLOAD = 50 * 1024 * 1024;
 const isPicture = (bytes: Buffer) => bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) || bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) || bytes.subarray(0, 4).toString('latin1') === 'GIF8';
 const PART = 3900;
 const SESSION_SILENT_AFTER_MS = 5 * 60_000;
@@ -686,6 +657,13 @@ const outsideInlineCode = (text: string): string => {
  */
 export function slackText(markdown: string): string {
   return markdown.split(/(^```[^\n]*\n[\s\S]*?(?:^```[ \t]*$|$(?![\s\S])))/m).map((piece, at) => at % 2 ? piece : outsideInlineCode(tablesToRecords(piece))).join('');
+}
+
+const UNCONNECTED_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
+
+function neverConnected(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause as { code?: unknown } | undefined : undefined;
+  return typeof cause?.code === 'string' && UNCONNECTED_CODES.has(cause.code);
 }
 
 function parts(text: string): string[] {
@@ -827,9 +805,8 @@ export class SlackPoster {
 
   /**
    * Sends an ephemeral reply visible only to the invoking operator, trying Slack's `response_url` (strictly validated
-   * against `https://hooks.slack.com/`) first, falling back to `chat.postEphemeral` if the first chunk fails with a
-   * non-OK HTTP status, and finally falling back to the operator DM if the bot cannot post ephemerally to that channel.
-   * Secrets are scrubbed before delivery.
+   * against `https://hooks.slack.com/`) first. The parts it does not take go by `chat.postEphemeral`, and by the
+   * operator DM when the bot cannot post ephemerally to that channel. Secrets are scrubbed before delivery.
    */
   async sendEphemeral(text: string, options: { channel?: string; user?: string; responseUrl?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; via: 'response_url' | 'ephemeral' | 'dm' }> {
     const clean = scrubSecrets(text);
@@ -839,49 +816,63 @@ export class SlackPoster {
     const choices = options.choices;
     if (choices && !validChoices(choices)) throw new OutboxRefused('invalid_choices');
     if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    let delivered = 0;
+    let linkError: OutboxRefused | undefined;
     if (options.responseUrl !== undefined) {
       if (!RESPONSE_URL_HOST.test(options.responseUrl)) throw new OutboxRefused('invalid_response_url');
-      let fallbackToApi = false;
       for (const [index, chunk] of chunks.entries()) {
-        const response = await this.options.fetch(options.responseUrl, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-          body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
-        });
-        if (!response.ok) {
-          if (index === 0 && isSlackChannelId(options.channel) && isSlackUserId(options.user)) {
-            fallbackToApi = true;
-            break;
-          }
-          throw new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+        let response: Response;
+        try {
+          response = await this.options.fetch(options.responseUrl, {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
+          });
+        } catch (error) {
+          if (!neverConnected(error)) throw error;
+          linkError = new OutboxRefused('slack_link_unreachable', true);
+          break;
         }
+        if (!response.ok) {
+          linkError = new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+          break;
+        }
+        delivered++;
       }
-      if (!fallbackToApi) return { parts: chunks.length, via: 'response_url' };
+      if (!linkError) return { parts: chunks.length, via: 'response_url' };
+      if (!isSlackChannelId(options.channel) || !isSlackUserId(options.user)) throw linkError;
     }
-    const channel = options.channel;
-    const user = options.user ?? this.options.operator;
+    try {
+      const sent = await this.ephemeralByApi(chunks.slice(delivered), options.channel, options.user ?? this.options.operator, choices);
+      return { ...sent, parts: delivered + sent.parts };
+    } catch (error) {
+      if (linkError?.retryable && error instanceof OutboxRefused && !error.retryable) throw linkError;
+      throw error;
+    }
+  }
+
+  private async ephemeralByApi(chunks: string[], channel: string | undefined, user: string, choices: readonly string[] | undefined): Promise<{ parts: number; via: 'ephemeral' | 'dm' }> {
     if (!isSlackChannelId(channel)) throw new OutboxRefused('unknown_channel');
     if (!isSlackUserId(user)) throw new OutboxRefused('invalid_user');
-    let fallbackToDm = false;
+    let delivered = 0;
     for (const [index, chunk] of chunks.entries()) {
       try {
         await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
       } catch (error) {
-        if (index === 0 && user === this.options.operator && error instanceof OutboxRefused && EPHEMERAL_DM_FALLBACK_ERRORS.has(error.message)) {
-          fallbackToDm = true;
-          break;
-        }
+        if (user === this.options.operator && error instanceof OutboxRefused && EPHEMERAL_DM_FALLBACK_ERRORS.has(error.message)) break;
         throw error;
       }
+      delivered++;
     }
-    if (!fallbackToDm) return { parts: chunks.length, via: 'ephemeral' };
+    if (delivered === chunks.length) return { parts: delivered, via: 'ephemeral' };
     const dm = await this.operatorDm();
-    const dmChunks = parts(`${DELAYED_SLASH_DM_PREFIX}${rendered}`);
+    const [first, ...others] = chunks.slice(delivered);
+    const dmChunks = [`${DELAYED_SLASH_DM_PREFIX}${first}`, ...others];
     if (choices && dmChunks.at(-1)!.length > SECTION_MAX) dmChunks.push('Escolha uma opção:');
     for (const [index, chunk] of dmChunks.entries()) {
       await this.call(POST_URL, { channel: dm, text: chunk, ...(choices && index === dmChunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
     }
-    return { parts: dmChunks.length, via: 'dm' };
+    return { parts: delivered + dmChunks.length, via: 'dm' };
   }
 
   async postDraftReview(id: string, preview: string, expiresAt: number): Promise<{ ts: string; channel: string }> {
@@ -915,25 +906,18 @@ export class SlackPoster {
   async upload(path: string, options: { channel?: string; threadTs?: string } = {}): Promise<{ file: string }> {
     const destination = options.channel === undefined ? undefined : this.destination(options.channel) ?? null;
     if (destination === null) throw new OutboxRefused('unknown_channel');
-    if (!isAbsolute(path)) throw new OutboxRefused('file_type_not_allowed');
-    let real: string;
-    try { real = await realpath(path); } catch { throw new OutboxRefused('file_not_found'); }
-    if (!await inGeneratedFolder(real)) throw new OutboxRefused('file_outside_generated_folders');
-    if (secretPath(path) || secretPath(real)) throw new OutboxRefused('file_is_credential');
+    let name: string;
     let bytes: Buffer;
-    let handle: FileHandle;
-    try { handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new OutboxRefused((error as NodeJS.ErrnoException).code === 'ELOOP' ? 'file_changed' : 'file_not_found'); }
     try {
-      const info = await handle.stat();
-      if (!info.isFile()) throw new OutboxRefused('file_not_regular');
-      if (!await openedFileIsValidated(handle.fd, real, info)) throw new OutboxRefused('file_changed');
-      if (info.size === 0 || info.size > MAX_UPLOAD) throw new OutboxRefused('file_size_not_allowed');
-      bytes = await handle.readFile();
-    } finally { await handle.close(); }
-    const text = bytes.toString('latin1');
-    const scrubbed = scrubSecrets(text, bytes.includes(0) ? { skipEntropy: true } : undefined);
-    if (scrubbed !== text) throw new OutboxRefused('file_has_secret');
-    const name = basename(path);
+      const validated = await readValidatedOutboundFile(path);
+      name = validated.name;
+      bytes = validated.bytes;
+    } catch (error) {
+      if (error instanceof OutboundFileError) {
+        throw new OutboxRefused(error.code === 'file_path_not_absolute' ? 'file_type_not_allowed' : error.code);
+      }
+      throw error;
+    }
     const target = destination ?? String((await this.call(`${API}conversations.open`, { users: this.options.operator }, true) as { channel?: { id?: unknown } }).channel?.id ?? '');
     if (!isSlackChannelId(target)) throw new OutboxRefused('unknown_channel');
     const identity = this.identity();

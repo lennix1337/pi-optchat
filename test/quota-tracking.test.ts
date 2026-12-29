@@ -300,3 +300,44 @@ test('repeated sampleQuota calls on unchanged history read 0 bytes and still pic
   appendFileSync(join(dir, QUOTA_HISTORY_FILE), JSON.stringify(external) + '\n');
   assert.equal(sampleQuota(dir, cache(NOW + 120_000), NOW + 120_000).length, 1);
 });
+
+test('repeated readQuotaHistory calls on unchanged history read 0 bytes and invalidate on append, rotation, and deletion', t => {
+  const dir = tmp(t), file = join(dir, QUOTA_HISTORY_FILE);
+  sampleQuota(dir, cache(NOW), NOW);
+
+  const beforeFirst = quotaHistoryReadBytes;
+  const first = readQuotaHistory(dir);
+  assert.equal(first.length, 2);
+  assert.ok(quotaHistoryReadBytes > beforeFirst, 'first readQuotaHistory call reads from disk');
+
+  const beforeCached = quotaHistoryReadBytes;
+  for (let i = 0; i < 5; i++) assert.deepEqual(readQuotaHistory(dir), first);
+  assert.equal(quotaHistoryReadBytes - beforeCached, 0, 'unchanged history must not be re-read');
+
+  sampleQuota(dir, cache(NOW + 60_000), NOW + 60_000);
+  const afterSample = readQuotaHistory(dir);
+  assert.equal(afterSample.length, 4, 'append via sampleQuota invalidates cache');
+
+  const external: QuotaRow = { at: NOW + 120_000, provider: 'codex', fetchedAt: NOW + 120_000 };
+  appendFileSync(file, JSON.stringify(external) + '\n');
+  const afterExternal = readQuotaHistory(dir);
+  assert.equal(afterExternal.length, 5, 'external appendFileSync invalidates cache');
+  assert.equal(afterExternal.at(-1)!.provider, 'codex');
+
+  const max = statSync(file).size + 1;
+  sampleQuota(dir, cache(NOW + 180_000), NOW + 180_000, QUOTA_HISTORY_FILE, max);
+  assert.ok(existsSync(`${file}.1`), 'rotated to .1');
+  const afterRotate = readQuotaHistory(dir);
+  assert.equal(afterRotate.length, 7, 'rotation to .1 invalidates cache');
+  assert.equal(afterRotate.at(-1)!.fetchedAt, NOW + 180_000);
+
+  const beforeRotatedCached = quotaHistoryReadBytes;
+  assert.deepEqual(readQuotaHistory(dir), afterRotate);
+  assert.equal(quotaHistoryReadBytes - beforeRotatedCached, 0, 'unchanged rotated pair must not be re-read');
+
+  rmSync(file, { force: true });
+  rmSync(`${file}.1`, { force: true });
+  const beforeDeleted = quotaHistoryReadBytes;
+  assert.deepEqual(readQuotaHistory(dir), [], 'deleting history files clears cache and returns []');
+  assert.equal(quotaHistoryReadBytes - beforeDeleted, 0, 'missing files return [] without reading disk');
+});

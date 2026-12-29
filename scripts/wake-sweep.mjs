@@ -37,31 +37,61 @@ const gh = async (args, signal) => JSON.parse((await exec('gh', args, {
   signal, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GH_HOST: 'github.com' },
 })).stdout);
 
+const MAX_PRS = 1000;
+const SEARCH_Q = `is:pr is:open user:${OWNER}`;
+const SEARCH_QUERY = 'query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{... on PullRequest{id number state updatedAt body mergeStateStatus repository{nameWithOwner}}}}}';
+
 export async function collectWakeSweep(commitments, now, run = gh, cancel) {
   const signal = AbortSignal.any([AbortSignal.timeout(BUDGET_MS), ...cancel ? [cancel] : []]);
   const warnings = [];
-  let prs;
-  try {
-    prs = await run(['search', 'prs', '--state', 'open', '--owner', OWNER, '--limit', '1000', '--json', 'id,number,repository,state,updatedAt,body'], signal);
-    if (!Array.isArray(prs)) throw new Error('invalid PR search response');
-  } catch {
-    return { lines: sweep({ prs: [], commitments, now }), warnings: ['GitHub PR search unavailable'] };
-  }
-  if (prs.length === 1000) warnings.push('GitHub PR search reached its 1000-result limit');
-  const byId = new Map();
-  const query = 'query($ids:[ID!]!) { nodes(ids:$ids) { ... on PullRequest { id mergeStateStatus } } }';
-  let failed = false;
-  for (let offset = 0; offset < prs.length && !failed; offset += 100) {
-    const ids = prs.slice(offset, offset + 100).map(pr => pr.id);
+  const prs = [];
+  const seen = new Set();
+  let after;
+  let firstPage = true;
+  let hitLimit = false;
+  let incomplete = false;
+  let missingMergeStatus = false;
+
+  while (true) {
+    if (signal.aborted) {
+      if (firstPage) return { lines: sweep({ prs: [], commitments, now }), warnings: ['GitHub PR search unavailable'] };
+      incomplete = true;
+      break;
+    }
+    let res;
     try {
-      const { data, errors } = await run(['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`, ...ids.flatMap(id => ['-f', `ids[]=${id}`])], signal);
-      for (const node of data?.nodes ?? []) if (node?.id && node.mergeStateStatus) byId.set(node.id, node.mergeStateStatus);
-      if (errors?.length || ids.some(id => !byId.has(id))) failed = true;
-    } catch { failed = true; }
+      const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${SEARCH_QUERY}`, '-f', `q=${SEARCH_Q}`, ...after ? ['-f', `after=${after}`] : []];
+      // external: gh exits non-zero on any GraphQL error, so a failure of the merge state alone would lose the page.
+      res = await run(args, signal).catch(() => run(args.map(arg => arg.replace(' mergeStateStatus', '')), signal));
+      if (!res || typeof res !== 'object' || !Array.isArray(res.data?.search?.nodes)) throw new Error('invalid PR search response');
+    } catch {
+      if (firstPage) return { lines: sweep({ prs: [], commitments, now }), warnings: ['GitHub PR search unavailable'] };
+      incomplete = true;
+      break;
+    }
+    firstPage = false;
+    const { search } = res.data;
+    for (const node of search.nodes) {
+      if (!node || typeof node !== 'object' || typeof node.id !== 'string' || !node.id || !Number.isSafeInteger(node.number)) continue;
+      if (seen.has(node.id)) continue;
+      if (prs.length >= MAX_PRS) break;
+      seen.add(node.id);
+      if (!node.mergeStateStatus) missingMergeStatus = true;
+      prs.push(node);
+    }
+    if (res.errors?.length) { incomplete = true; break; }
+    const hasNextPage = Boolean(search.pageInfo?.hasNextPage);
+    if (prs.length >= MAX_PRS) { hitLimit = true; break; }
+    if (!hasNextPage) break;
+    const endCursor = typeof search.pageInfo?.endCursor === 'string' && search.pageInfo.endCursor ? search.pageInfo.endCursor : undefined;
+    if (!endCursor || endCursor === after) { incomplete = true; break; }
+    after = endCursor;
   }
-  if (failed) warnings.push('GitHub merge status unavailable for some PRs');
-  const enriched = prs.map(pr => ({ ...pr, mergeStateStatus: byId.get(pr.id) }));
-  return { lines: sweep({ prs: enriched, commitments, now }), warnings };
+
+  if (hitLimit) warnings.push('GitHub PR search reached its 1000-result limit');
+  if (incomplete) warnings.push('GitHub PR search incomplete');
+  if (missingMergeStatus) warnings.push('GitHub merge status unavailable for some PRs');
+  return { lines: sweep({ prs, commitments, now }), warnings };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

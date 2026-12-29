@@ -799,6 +799,42 @@ test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
 
+test('SlackPoster.sendEphemeral takes the API when the link was never reached, and keeps a hard-cut command whole in the DM', async () => {
+  const webhook = 'https://hooks.slack.com/commands/T0TEST/1/abc';
+  const texts: string[] = [];
+  let linkFault = 'ENOTFOUND';
+  let ephemeralError: string | null = null;
+  let linkCalls = 0;
+  const fetch = (async (url: string, init: RequestInit) => {
+    if (url === webhook) {
+      if (linkCalls++ === 0 && linkFault === 'partial') return new Response('ok');
+      const code = linkFault === 'partial' ? 'ECONNREFUSED' : linkFault;
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+    }
+    if (url.endsWith('/conversations.open')) return Response.json({ ok: true, channel: { id: 'D0OWNER' } });
+    if (url.endsWith('/chat.postEphemeral') && ephemeralError) return Response.json({ ok: false, error: ephemeralError });
+    texts.push(String((JSON.parse(String(init.body)) as { text: string }).text));
+    return Response.json({ ok: true, ts: '1793000000.000200', channel: 'D0OWNER' });
+  }) as typeof globalThis.fetch;
+  const poster = new SlackPoster({ botToken: 'xoxb-1', operator: 'U0OWNER', channels: CHANNELS, fetch });
+  const target = { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER' };
+
+  assert.deepEqual(await poster.sendEphemeral('oi', target), { parts: 1, via: 'ephemeral' });
+
+  linkFault = 'ECONNRESET';
+  await assert.rejects(poster.sendEphemeral('oi', target), /fetch failed/);
+  assert.deepEqual(texts, ['oi'], 'a part that may have arrived is not sent twice');
+
+  texts.length = 0;
+  linkCalls = 0;
+  linkFault = 'partial';
+  ephemeralError = 'not_in_channel';
+  const command = 'x'.repeat(9_000);
+  assert.deepEqual(await poster.sendEphemeral(command, target), { parts: 3, via: 'dm' });
+  assert.equal(texts.length, 2);
+  assert.equal(texts[0]!.replace(/^[\s\S]*\n\n/, '') + texts[1], 'x'.repeat(9_000 - 3_900));
+});
+
 test('SlackPoster.sendEphemeral falls back from expired response_url to chat.postEphemeral and operator DM while preserving choices, scrubbing, and guardrails', async () => {
   const secretToken = 'ghp_' + 'b'.repeat(36);
   const webhook = 'https://hooks.slack.com/commands/T0TEST/1/expired';
@@ -895,12 +931,30 @@ test('SlackPoster.sendEphemeral falls back from expired response_url to chat.pos
   calls.length = 0;
   webhookStatuses = [200, 410];
   ephemeralError = null;
-  const multiPart = 'a'.repeat(4200);
-  await assert.rejects(
-    poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER' }),
-    /slack_http_410/,
+  const multiPart = `${'a'.repeat(3900)}${'z'.repeat(300)}`;
+  assert.deepEqual(
+    await poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER', choices: ['Sim', 'Não'] }),
+    { parts: 2, via: 'ephemeral' },
   );
-  assert.equal(calls.length, 2, 'does not fall back after first chunk already succeeded on response_url');
+  assert.equal(calls.length, 3);
+  const rest = calls[2]!.body as Record<string, unknown>;
+  assert.equal(rest.text, 'z'.repeat(300), 'only the undelivered part takes the other route');
+  assert.ok(Array.isArray(rest.blocks), 'the buttons go with the last part');
+
+  calls.length = 0;
+  webhookStatuses = [200, 429];
+  ephemeralError = 'not_in_channel';
+  assert.deepEqual(await poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0UNJOINED', user: 'U0OWNER' }), { parts: 2, via: 'dm' });
+  const lastDm = String((calls.at(-1)!.body as Record<string, unknown>).text);
+  assert.ok(lastDm.endsWith('z'.repeat(300)) && !lastDm.includes('aaa'), 'the DM holds only the undelivered part');
+
+  calls.length = 0;
+  webhookStatuses = [429];
+  ephemeralError = 'missing_scope';
+  await assert.rejects(
+    poster.sendEphemeral('x', { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER' }),
+    (error: Error & { retryable?: boolean }) => error.message === 'slack_http_429' && error.retryable === true,
+  );
 
   const r = relayFixture();
   const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
