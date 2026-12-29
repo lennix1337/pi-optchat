@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { brasiliaTime } from './heartbeat.ts';
 import { assistantProbe, ASSISTANT_HEALTH_FILE, ASSISTANT_WAKE_NOTE } from './assistant-health.ts';
+import { whatsappProbe, WHATSAPP_HEALTH_FILE, WHATSAPP_WAKE_NOTE } from './whatsapp-health.ts';
 import { brasiliaDayTime, pcProbes } from './pc-health.ts';
 import { when } from './situation.ts';
 import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE } from './loaded-code-health.ts';
@@ -269,6 +270,8 @@ export const defaultMonitors = (config?: ProductionHealthConfig): Monitor[] => [
   { health: new ProdHealth({ probes: [loadedCodeProbe()], file: LOADED_CODE_HEALTH_FILE }), channel: null, wakes: false, slack: false },
   /** Slack runs through this service: its outage wakes the agent in the terminal and does not post to Slack. */
   { health: new ProdHealth({ probes: [assistantProbe()], file: ASSISTANT_HEALTH_FILE }), channel: null, wakes: true, slack: false, wakeNote: ASSISTANT_WAKE_NOTE },
+  /** WhatsApp runs through local wacli: auth, lock, or sync failures wake the agent in the terminal. */
+  { health: new ProdHealth({ probes: [whatsappProbe()], file: WHATSAPP_HEALTH_FILE }), channel: null, wakes: true, slack: false, wakeNote: WHATSAPP_WAKE_NOTE },
 ];
 
 /** Every transition is posted on the route's channel; only an outage on a waking route wakes the agent (a recovery needs no decision). */

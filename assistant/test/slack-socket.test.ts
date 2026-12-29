@@ -143,3 +143,65 @@ test('Socket Mode forwards envelope type to accept and includes optional ack pay
     ]);
   } finally { h.socket.stop(); }
 });
+
+test('status() tracks connecting, connected with lastHelloAt, reconnecting with attempts, and permanent stops without leaking appToken', async () => {
+  let clock = Date.parse('2026-12-29T12:00:00.000Z');
+  const sockets: FakeSocket[] = [];
+  const answers: unknown[] = [
+    { ok: false, error: 'ratelimited' },
+    { ok: true, url: 'wss://wss.example/link-1' },
+    { ok: true, url: 'wss://wss.example/link-2' },
+  ];
+  const socket = new SlackSocket({
+    appToken: TOKEN,
+    accept: () => ({ outcome: 'ignored' }),
+    fetch: (async () => new Response(JSON.stringify(answers.shift() ?? { ok: true, url: 'wss://wss.example/link-x' }), { status: 200 })) as typeof globalThis.fetch,
+    connect: () => { const s = new FakeSocket(); sockets.push(s); return s; },
+    now: () => clock,
+    delayMs: 5,
+    maxDelayMs: 20,
+  });
+  try {
+    assert.deepEqual(socket.status(), { state: 'stopped', reconnectAttempts: 0 });
+    socket.start();
+    assert.equal(socket.status().state, 'connecting');
+    await settle(40);
+    assert.equal(sockets.length, 1);
+    sockets[0]!.deliver({ type: 'hello' });
+    assert.deepEqual(socket.status(), {
+      state: 'connected',
+      lastHelloAt: '2026-12-29T12:00:00.000Z',
+      reconnectAttempts: 0,
+    });
+
+    clock += 60_000;
+    sockets[0]!.deliver({ type: 'disconnect', reason: 'refresh_requested' });
+    assert.equal(socket.status().state, 'reconnecting');
+    assert.equal(socket.status().reason, 'refresh_requested');
+    assert.equal(socket.status().reconnectAttempts, 1);
+
+    await settle(40);
+    sockets[1]!.deliver({ type: 'hello' });
+    assert.equal(socket.status().state, 'connected');
+    assert.equal(socket.status().lastHelloAt, '2026-12-29T12:01:00.000Z');
+    assert.equal(socket.status().reconnectAttempts, 0);
+
+    sockets[1]!.deliver({ type: 'disconnect', reason: 'link_disabled' });
+    assert.equal(socket.status().state, 'stopped');
+    assert.equal(socket.status().reason, 'link_disabled');
+    assert.equal(socket.status().lastError, 'link_disabled');
+    assert.ok(!JSON.stringify(socket.status()).includes(TOKEN));
+  } finally { socket.stop(); }
+
+  const revoked = harness(() => ({ outcome: 'ignored' }), [{ ok: false, error: 'token_revoked' }]);
+  try {
+    revoked.socket.start();
+    await settle(40);
+    assert.deepEqual(revoked.socket.status(), {
+      state: 'stopped',
+      reason: 'token_revoked',
+      lastError: 'token_revoked',
+      reconnectAttempts: 0,
+    });
+  } finally { revoked.socket.stop(); }
+});

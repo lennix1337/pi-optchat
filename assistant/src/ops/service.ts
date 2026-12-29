@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { readConfig, type Config } from '../main.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
 import { AclInspectionTimeout, checkConfigPrivacy } from '../store/privacy.ts';
+import { probeSlackAuth, type ChannelsHealthReport, type SlackChannelHealth } from '../channels/health.ts';
+import { probeWhatsApp, type WhatsAppProbeReport } from '../channels/whatsapp-probe.ts';
 
 /**
  * Local operation of the manual assistant server: start, stop and health for one config file. The scripts keep an
@@ -18,11 +20,37 @@ export type ServicePaths = { config: string; record: string; lock: string; stopF
 export type ApiProbe = 'ok' | 'unauthorized' | 'error' | 'unreachable';
 export type StartResult = { result: 'started' | 'already_running'; pid: number; endpoint: string; staleRecordRemoved?: boolean };
 export type StopResult = { result: 'stopped'; pid: number; mode: 'graceful' | 'forced' } | { result: 'not_running'; portInUse: boolean } | { result: 'stale_record_removed'; pid: number };
+/** Channel probe section returned by `serviceHealth({ probe: true })`. */
+export type HealthChannels = {
+  slack?: SlackChannelHealth | 'unreadable';
+  whatsapp?: WhatsAppProbeReport;
+};
 export type HealthReport = {
-  state: 'healthy' | 'unhealthy' | 'stopped' | 'stale_record' | 'foreign_listener'; endpoint: string; pid?: number; api?: ApiProbe;
+  state: 'healthy' | 'degraded' | 'unhealthy' | 'stopped' | 'stale_record' | 'foreign_listener'; endpoint: string; pid?: number; api?: ApiProbe;
   workingSetBytes?: number; dataBytes: number; logBytes: number; detail: string;
   /** Only when the config enables the draft executor. */
   executor?: ExecutorStatus | 'unreadable';
+  /** Only when `--probe` is passed to `serviceHealth`. */
+  channels?: HealthChannels;
+};
+/** One read-only diagnostic check produced by `serviceDoctor`. */
+export type DoctorFinding = {
+  id: string;
+  status: 'pass' | 'warn' | 'fail';
+  severity: 'info' | 'warning' | 'error';
+  message: string;
+  code?: string;
+  fix?: string;
+};
+/** Complete strictly read-only diagnostic report returned by `serviceDoctor`. */
+export type DoctorReport = {
+  mode: 'doctor';
+  readOnly: true;
+  ok: boolean;
+  state: 'healthy' | 'degraded' | 'unhealthy';
+  configPath: string;
+  findings: DoctorFinding[];
+  channels?: HealthChannels;
 };
 
 const PWSH = 'C:/Program Files/PowerShell/7/pwsh.exe';
@@ -106,8 +134,28 @@ async function probeExecutor(endpoint: string, token: string): Promise<ExecutorS
   } catch { return 'unreadable'; }
 }
 
-function authenticatedGet(endpoint: string, path: string, token: string): Promise<Response> {
-  return fetch(`${endpoint}${path}`, { headers: { authorization: `Bearer ${token}` }, redirect: 'manual', signal: AbortSignal.timeout(3000) });
+function authenticatedGet(endpoint: string, path: string, token: string, timeoutMs = 3000): Promise<Response> {
+  return fetch(`${endpoint}${path}`, { headers: { authorization: `Bearer ${token}` }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+}
+
+async function probeChannelsEndpoint(endpoint: string, token: string, live: boolean): Promise<ChannelsHealthReport | 'unreadable'> {
+  try {
+    const response = await authenticatedGet(endpoint, `/v1/health/channels${live ? '?probe=1' : ''}`, token, 5000);
+    if (response.status !== 200) { await response.body?.cancel(); return 'unreadable'; }
+    const report = await response.json() as ChannelsHealthReport;
+    return report && typeof report.ok === 'boolean' && report.slack && typeof report.slack.configured === 'boolean' ? report : 'unreadable';
+  } catch { return 'unreadable'; }
+}
+
+function scrubTokens(text: string, tokens: readonly string[]): string {
+  let out = text;
+  for (const token of tokens) if (token) out = out.replaceAll(token, '[redacted]');
+  return out.replace(/\b(?:xox[bpars]-[0-9A-Za-z-]{10,}|xapp-\d-[A-Za-z0-9-]{10,}|Bearer[ \t]+[A-Za-z0-9._~+/=-]{16,})\b/gi, '[redacted]');
+}
+
+function configTokens(config?: Config): string[] {
+  if (!config) return [];
+  return [config.token, config.slack?.appToken ?? '', config.slack?.botToken ?? ''].filter(Boolean);
 }
 
 function readRecord(path: string): OwnershipRecord | null {
@@ -258,25 +306,339 @@ function bytesOf(paths: string[]): number {
   return paths.reduce((sum, path) => sum + (existsSync(path) ? statSync(path).size : 0), 0);
 }
 
-export async function serviceHealth(options: { configPath: string }): Promise<HealthReport> {
+function summarizeSlackFailure(slack: SlackChannelHealth | 'unreadable'): string {
+  if (slack === 'unreadable') return 'the Slack channel health endpoint could not be read';
+  if (!slack.configured) return 'Slack is not configured';
+  if (slack.socket.state === 'stopped') {
+    return `Slack Socket Mode is stopped (${slack.socket.reason ?? 'stopped'})`;
+  }
+  if (slack.auth && !slack.auth.ok) {
+    return `Slack auth.test failed (${slack.auth.error ?? 'error'})`;
+  }
+  if (slack.auth?.missingScopes?.length) {
+    return `Slack app is missing manifest scopes: ${slack.auth.missingScopes.join(', ')}`;
+  }
+  if (slack.socket.state === 'reconnecting') {
+    return `Slack Socket Mode is reconnecting (${slack.socket.reason ?? 'reconnecting'})`;
+  }
+  return `Slack channel is ${slack.state}`;
+}
+
+export async function serviceHealth(options: {
+  configPath: string;
+  probe?: boolean;
+  whatsappConfigPath?: string;
+  probeWhatsApp?: typeof probeWhatsApp;
+}): Promise<HealthReport> {
   const paths = servicePaths(options.configPath);
   const config = loadConfig(paths.config);
+  const tokens = configTokens(config);
   const dataDir = dirname(config.databasePath);
   const base = { endpoint: config.endpoint, dataBytes: bytesOf(readdirSync(dataDir).filter(n => /\.(sqlite|db)(-wal|-shm|-journal)?$/.test(n)).map(n => join(dataDir, n))), logBytes: bytesOf([paths.log, `${paths.log}.1`]) };
   const record = readRecord(paths.record);
+  const runWhatsApp = options.probeWhatsApp ?? probeWhatsApp;
+  const attachWhatsAppOnly = async (report: HealthReport): Promise<HealthReport> => {
+    if (!options.probe) return report;
+    const whatsapp = await runWhatsApp({ ...(options.whatsappConfigPath ? { configPath: options.whatsappConfigPath } : {}), timeoutMs: 5000 });
+    return {
+      ...report,
+      channels: {
+        ...(!config.slack ? { slack: { configured: false, state: 'unconfigured' as const } } : {}),
+        whatsapp,
+      },
+    };
+  };
   if (!record) {
-    return await portInUse(portOf(config.endpoint))
+    return attachWhatsAppOnly(await portInUse(portOf(config.endpoint))
       ? { ...base, state: 'foreign_listener', detail: 'no ownership record, but another process listens on the configured port' }
-      : { ...base, state: 'stopped', detail: 'no ownership record and the port is free' };
+      : { ...base, state: 'stopped', detail: 'no ownership record and the port is free' });
   }
   const info = processInfo(record.pid);
-  if (info?.startTime !== record.processStartTime) return { ...base, state: 'stale_record', pid: record.pid, detail: 'the recorded process is gone or its pid was reused; stop removes the record without signalling' };
+  if (info?.startTime !== record.processStartTime) {
+    return attachWhatsAppOnly({ ...base, state: 'stale_record', pid: record.pid, detail: 'the recorded process is gone or its pid was reused; stop removes the record without signalling' });
+  }
   const api = await probeApi(config.endpoint, config.token);
-  const report: HealthReport = { ...base, state: api === 'ok' ? 'healthy' : 'unhealthy', pid: record.pid, api, workingSetBytes: info.workingSetBytes,
+  let report: HealthReport = { ...base, state: api === 'ok' ? 'healthy' : 'unhealthy', pid: record.pid, api, workingSetBytes: info.workingSetBytes,
     detail: api === 'ok' ? 'authenticated loopback read succeeded' : `owned process is running but the API answered ${api}` };
-  if (api !== 'ok' || !config.executor) return report;
-  const executor = await probeExecutor(config.endpoint, config.token);
-  if (executor !== 'unreadable' && executor.state === 'running' && !executor.failing) return { ...report, executor };
-  return { ...report, executor, state: 'unhealthy', detail: executor === 'unreadable' ? 'the draft executor status could not be read'
-    : executor.failing ? `the draft executor keeps failing: ${executor.lastError ?? 'unknown error'}` : `the draft executor is ${executor.state}` };
+  if (api === 'ok' && config.executor) {
+    const executor = await probeExecutor(config.endpoint, config.token);
+    if (executor !== 'unreadable' && executor.state === 'running' && !executor.failing) {
+      report = { ...report, executor };
+    } else {
+      report = { ...report, executor, state: 'unhealthy', detail: executor === 'unreadable' ? 'the draft executor status could not be read'
+        : executor.failing ? `the draft executor keeps failing: ${scrubTokens(executor.lastError ?? 'unknown error', tokens)}` : `the draft executor is ${executor.state}` };
+    }
+  }
+  if (!options.probe) return report;
+  const whatsapp = await runWhatsApp({ ...(options.whatsappConfigPath ? { configPath: options.whatsappConfigPath } : {}), timeoutMs: 5000 });
+  let slack: SlackChannelHealth | 'unreadable' = { configured: false, state: 'unconfigured' };
+  if (config.slack && api === 'ok') {
+    const channelResp = await probeChannelsEndpoint(config.endpoint, config.token, true);
+    slack = channelResp === 'unreadable' ? 'unreadable' : channelResp.slack;
+  }
+  const channels: HealthChannels = { ...(config.slack || api === 'ok' ? { slack } : {}), whatsapp };
+  report = { ...report, channels };
+  if (report.state === 'unhealthy') return report;
+  if (config.slack && (slack === 'unreadable' || (slack.configured && slack.state === 'unhealthy'))) {
+    return { ...report, state: 'unhealthy', detail: scrubTokens(summarizeSlackFailure(slack), tokens) };
+  }
+  if (!whatsapp.ok) {
+    return { ...report, state: 'unhealthy', detail: scrubTokens(`WhatsApp wacli: ${whatsapp.detail}`, tokens) };
+  }
+  if (slack !== 'unreadable' && slack.configured && slack.state === 'degraded') {
+    return { ...report, state: 'degraded', detail: scrubTokens(summarizeSlackFailure(slack), tokens) };
+  }
+  return report;
+}
+
+/** Runs strictly read-only diagnostics across config privacy, schema, ownership record, lock file, port, and channels. */
+export async function serviceDoctor(options: {
+  configPath: string;
+  whatsappConfigPath?: string;
+  probeWhatsApp?: typeof probeWhatsApp;
+  probeSlackAuth?: typeof probeSlackAuth;
+  platform?: NodeJS.Platform;
+}): Promise<DoctorReport> {
+  const paths = servicePaths(options.configPath);
+  const platform = options.platform ?? process.platform;
+  const findings: DoctorFinding[] = [];
+  let config: Config | undefined;
+
+  try {
+    checkConfigPrivacy(paths.config);
+    findings.push({ id: 'config_privacy', status: 'pass', severity: 'info', message: 'Config directory and file permissions are owner-only private.' });
+  } catch (error) {
+    if (error instanceof AclInspectionTimeout) {
+      findings.push({
+        id: 'config_privacy',
+        status: 'fail',
+        severity: 'error',
+        code: 'privacy_check_timed_out',
+        message: 'ACL inspection timed out before permissions could be verified.',
+        fix: `node assistant/scripts/health.mjs --doctor --config "${paths.config}"`,
+      });
+    } else {
+      const dir = dirname(paths.config);
+      const fix = platform === 'win32'
+        ? `icacls "${dir}" /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F" && icacls "${paths.config}" /inheritance:r /grant:r "$env:USERNAME:F"`
+        : `chmod 700 "${dir}" && chmod 600 "${paths.config}"`;
+      findings.push({
+        id: 'config_privacy',
+        status: 'fail',
+        severity: 'error',
+        code: 'config_not_private',
+        message: 'Config directory or file is not owner-only private (permissions were not modified).',
+        fix,
+      });
+    }
+  }
+
+  try {
+    config = readConfig(paths.config);
+    findings.push({ id: 'config_schema', status: 'pass', severity: 'info', message: 'Configuration schema is valid.' });
+  } catch {
+    findings.push({
+      id: 'config_schema',
+      status: 'fail',
+      severity: 'error',
+      code: 'config_invalid',
+      message: 'Configuration file is missing, unreadable, or failed schema validation.',
+      fix: 'node assistant/src/main.ts --help',
+    });
+  }
+
+  const tokens = configTokens(config);
+  const record = readRecord(paths.record);
+  let ownedRunning = false;
+  if (!record) {
+    findings.push({ id: 'service_record', status: 'pass', severity: 'info', message: 'No assistant-service.json ownership record present.' });
+  } else if (owns(record)) {
+    ownedRunning = true;
+    findings.push({ id: 'service_record', status: 'pass', severity: 'info', message: `Ownership record matches running process pid ${record.pid}.` });
+  } else {
+    findings.push({
+      id: 'service_record',
+      status: 'fail',
+      severity: 'error',
+      code: 'stale_record',
+      message: `Stale assistant-service.json record for pid ${record.pid} (not removed by --doctor).`,
+      fix: `node assistant/scripts/stop.mjs --config "${paths.config}"`,
+    });
+  }
+
+  if (!existsSync(paths.lock)) {
+    findings.push({ id: 'service_lock', status: 'pass', severity: 'info', message: 'No assistant-service.lock file present.' });
+  } else {
+    let lockStale = true;
+    let holderPid = 0;
+    try {
+      const holder = JSON.parse(readFileSync(paths.lock, 'utf8')) as { pid?: unknown; processStartTime?: unknown };
+      if (Number.isSafeInteger(holder?.pid) && typeof holder?.processStartTime === 'string') {
+        holderPid = holder.pid as number;
+        lockStale = !(alive(holderPid) && owns({ pid: holderPid, processStartTime: holder.processStartTime }));
+      }
+    } catch { lockStale = true; }
+    if (lockStale) {
+      findings.push({
+        id: 'service_lock',
+        status: 'fail',
+        severity: 'error',
+        code: 'stale_lock',
+        message: 'Stale assistant-service.lock file detected (not removed by --doctor).',
+        fix: platform === 'win32' ? `Remove-Item -LiteralPath "${paths.lock}"` : `rm "${paths.lock}"`,
+      });
+    } else {
+      findings.push({
+        id: 'service_lock',
+        status: 'warn',
+        severity: 'warning',
+        code: 'service_busy',
+        message: `Active assistant-service.lock held by pid ${holderPid}.`,
+      });
+    }
+  }
+
+  let apiOk = false;
+  if (config) {
+    const port = portOf(config.endpoint);
+    const inUse = await portInUse(port);
+    if (ownedRunning) {
+      const api = await probeApi(config.endpoint, config.token);
+      apiOk = api === 'ok';
+      if (apiOk) {
+        findings.push({ id: 'port_availability', status: 'pass', severity: 'info', message: `Assistant API answered on ${config.endpoint}.` });
+      } else {
+        findings.push({
+          id: 'port_availability',
+          status: 'fail',
+          severity: 'error',
+          code: `api_${api}`,
+          message: `Owned process is running but ${config.endpoint} answered ${api}.`,
+          fix: `node assistant/scripts/stop.mjs --config "${paths.config}" && node assistant/scripts/start.mjs --config "${paths.config}"`,
+        });
+      }
+    } else if (inUse) {
+      findings.push({
+        id: 'port_availability',
+        status: 'fail',
+        severity: 'error',
+        code: 'foreign_listener',
+        message: `Port ${port} on 127.0.0.1 is already in use by another process.`,
+        fix: platform === 'win32'
+          ? `netstat -ano | findstr :${port}  # or choose a free port below 49152 in "${paths.config}"`
+          : `ss -ltnp "sport = :${port}"  # or choose a free port in "${paths.config}"`,
+      });
+    } else {
+      findings.push({
+        id: 'port_availability',
+        status: 'warn',
+        severity: 'warning',
+        code: 'service_stopped',
+        message: `Port ${port} is free and the assistant service is not running.`,
+        fix: `node assistant/scripts/start.mjs --config "${paths.config}"`,
+      });
+    }
+  }
+
+  const channels: HealthChannels = {};
+  if (config) {
+    if (!config.slack) {
+      channels.slack = { configured: false, state: 'unconfigured' };
+      findings.push({ id: 'slack_channel', status: 'pass', severity: 'info', code: 'unconfigured', message: 'Slack channel is not configured.' });
+    } else if (apiOk) {
+      const channelResp = await probeChannelsEndpoint(config.endpoint, config.token, true);
+      channels.slack = channelResp === 'unreadable' ? 'unreadable' : channelResp.slack;
+      if (channelResp === 'unreadable') {
+        findings.push({
+          id: 'slack_channel',
+          status: 'fail',
+          severity: 'error',
+          code: 'channels_endpoint_unreadable',
+          message: 'Could not read GET /v1/health/channels?probe=1 from the running assistant service.',
+          fix: `node assistant/scripts/health.mjs --probe --config "${paths.config}"`,
+        });
+      } else if (channelResp.slack.configured && channelResp.slack.state === 'healthy') {
+        findings.push({ id: 'slack_channel', status: 'pass', severity: 'info', message: `Slack channel is healthy (${channelResp.slack.capability}).` });
+      } else if (channelResp.slack.configured) {
+        const isError = channelResp.slack.state === 'unhealthy';
+        findings.push({
+          id: 'slack_channel',
+          status: isError ? 'fail' : 'warn',
+          severity: isError ? 'error' : 'warning',
+          code: channelResp.slack.socket.state === 'stopped' ? (channelResp.slack.socket.reason ?? 'socket_stopped')
+            : channelResp.slack.auth && !channelResp.slack.auth.ok ? (channelResp.slack.auth.error ?? 'auth_failed')
+              : channelResp.slack.auth?.missingScopes?.length ? 'missing_scopes' : 'slack_degraded',
+          message: scrubTokens(summarizeSlackFailure(channelResp.slack), tokens),
+          ...(channelResp.slack.remediation ? { fix: scrubTokens(channelResp.slack.remediation, tokens) } : {}),
+        });
+      }
+    } else if (config.slack.botToken) {
+      const runSlackAuth = options.probeSlackAuth ?? probeSlackAuth;
+      const auth = await runSlackAuth({ botToken: config.slack.botToken, timeoutMs: 5000 });
+      const slackState = !auth.ok ? 'unhealthy' : (auth.missingScopes?.length ?? 0) > 0 ? 'degraded' : 'healthy';
+      channels.slack = {
+        configured: true,
+        state: slackState,
+        capability: slackState === 'healthy' ? 'write-capable' : 'degraded',
+        socket: { state: 'stopped', reason: 'service_not_running', reconnectAttempts: 0 },
+        auth,
+        ...(auth.remediation ? { remediation: auth.remediation } : {}),
+      };
+      if (!auth.ok) {
+        findings.push({
+          id: 'slack_channel',
+          status: 'fail',
+          severity: 'error',
+          code: auth.error ?? 'auth_failed',
+          message: scrubTokens(`Slack auth.test failed (${auth.error ?? 'error'}).`, tokens),
+          ...(auth.remediation ? { fix: scrubTokens(auth.remediation, tokens) } : {}),
+        });
+      } else if (auth.missingScopes?.length) {
+        findings.push({
+          id: 'slack_channel',
+          status: 'warn',
+          severity: 'warning',
+          code: 'missing_scopes',
+          message: `Slack app is missing manifest scopes: ${auth.missingScopes.join(', ')}.`,
+          ...(auth.remediation ? { fix: auth.remediation } : {}),
+        });
+      } else {
+        findings.push({ id: 'slack_channel', status: 'pass', severity: 'info', message: 'Slack bot token and manifest scopes are valid (service currently stopped).' });
+      }
+    } else {
+      findings.push({ id: 'slack_channel', status: 'warn', severity: 'warning', code: 'socket_unverified', message: 'Slack Socket Mode is configured without botToken and the service is not running.' });
+    }
+  }
+
+  const runWhatsApp = options.probeWhatsApp ?? probeWhatsApp;
+  const whatsapp = await runWhatsApp({ ...(options.whatsappConfigPath ? { configPath: options.whatsappConfigPath } : {}), timeoutMs: 5000 });
+  channels.whatsapp = whatsapp;
+  if (whatsapp.state === 'unconfigured') {
+    findings.push({ id: 'whatsapp_channel', status: 'pass', severity: 'info', code: 'unconfigured', message: 'WhatsApp (wacli) is not configured.' });
+  } else if (whatsapp.ok) {
+    findings.push({ id: 'whatsapp_channel', status: 'pass', severity: 'info', message: 'WhatsApp (wacli) is authenticated and readable.' });
+  } else {
+    const isError = whatsapp.state === 'unhealthy';
+    findings.push({
+      id: 'whatsapp_channel',
+      status: isError ? 'fail' : 'warn',
+      severity: isError ? 'error' : 'warning',
+      ...(whatsapp.error ? { code: whatsapp.error } : {}),
+      message: scrubTokens(`WhatsApp wacli: ${whatsapp.detail}`, tokens),
+      ...(whatsapp.remediation ? { fix: scrubTokens(whatsapp.remediation, tokens) } : {}),
+    });
+  }
+
+  const hasFail = findings.some(f => f.status === 'fail');
+  const hasWarn = findings.some(f => f.status === 'warn');
+  const state = hasFail ? 'unhealthy' : hasWarn ? 'degraded' : 'healthy';
+  return {
+    mode: 'doctor',
+    readOnly: true,
+    ok: !hasFail,
+    state,
+    configPath: paths.config,
+    findings,
+    channels,
+  };
 }

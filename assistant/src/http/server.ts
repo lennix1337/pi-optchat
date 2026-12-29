@@ -11,6 +11,7 @@ import { CHOICE_LABEL_MAX, CHOICE_MAX, CHOICE_MIN, HOME_CHANNEL, parseSlackTimes
 import { homeShape, type HomeBody } from '../channels/home-view.ts';
 import { validPersona, type PosterIdentity } from '../channels/persona.ts';
 import { isSlackChannelId, isSlackDmId, isSlackFileId, isSlackTs, isSlackUserId } from '../channels/slack-ids.ts';
+import type { ChannelsHealthReport } from '../channels/health.ts';
 import type { Event } from '../contracts/events.ts';
 import { TaskStore } from '../store/db.ts';
 import type { ExecutorStatus } from '../runtime/task-executor.ts';
@@ -294,8 +295,10 @@ const SLACK_EXTRA: Record<string, { shape: Record<string, (v: unknown) => boolea
 };
 
 const fleetStatus = (profileId: string, slack: SlackBridge | undefined) => ({ coordinator: profileId, bots: slack?.bots?.status() ?? [] });
-type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined };
-async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, { briefings, slack, executor, journal, events }: OptionalRoutes): Promise<void> {
+/** Reads live channel health for `GET /v1/health/channels`; `probe: true` enables bounded external checks. */
+export type ChannelsHealthProvider = (options?: { probe?: boolean }) => Promise<ChannelsHealthReport> | ChannelsHealthReport;
+type OptionalRoutes = { briefings?: BriefingProvider | undefined; slack?: SlackBridge | undefined; channelsHealth?: ChannelsHealthProvider | undefined; executor?: (() => ExecutorStatus) | undefined; journal?: JournalApi | undefined; events?: EventIntake | undefined };
+async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStore, token: string, profileId: string, onError: ErrorObserver, { briefings, slack, channelsHealth, executor, journal, events }: OptionalRoutes): Promise<void> {
   try {
     if (!isAllowedRemote(req.socket.remoteAddress)) { send(res, 403, { error: 'Forbidden' }); return; }
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -319,6 +322,16 @@ async function handle(req: IncomingMessage, res: ServerResponse, store: TaskStor
       send(res, latest ? 200 : 404, latest ?? { error: 'Not found' }); return;
     }
     if (url.pathname.startsWith('/v1/slack/') && slack) { await slackRoute(req, res, url, slack, profileId); return; }
+    if (req.method === 'GET' && url.pathname === '/v1/health/channels') {
+      query(url, ['probe']);
+      const probeParam = url.searchParams.get('probe');
+      if (probeParam !== null && probeParam !== '1' && probeParam !== '0') throw new BadRequest();
+      const report: ChannelsHealthReport = channelsHealth
+        ? await channelsHealth({ probe: probeParam === '1' })
+        : { ok: true, state: 'healthy', slack: { configured: false, state: 'unconfigured' } };
+      send(res, 200, report);
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/v1/fleet') { query(url, []); send(res, 200, fleetStatus(profileId, slack)); return; }
     if (req.method === 'GET' && url.pathname === '/v1/executor' && executor) { query(url, []); send(res, 200, executor()); return; }
     if (journal && url.pathname === '/v1/signals' && (req.method === 'GET' || req.method === 'POST')) {
@@ -396,9 +409,9 @@ export type AssistantServerOptions = OptionalRoutes & {
   store: TaskStore; token: string; profileId: string; onError?: ErrorObserver;
 };
 
-export function createAssistantServer({ store, token, profileId, journal, briefings, slack, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
+export function createAssistantServer({ store, token, profileId, journal, briefings, slack, channelsHealth, executor, events, onError = diagnostic => safeLog(diagnostic.cause ? `assistant HTTP internal request failure (${diagnostic.cause})` : 'assistant HTTP internal request failure') }: AssistantServerOptions): Server {
   if (!text(token) || !text(profileId) || !store.matchesProfile(profileId)) throw new TypeError('Invalid server binding');
-  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, { briefings, slack, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
+  const server = createServer((req, res) => { void handle(req, res, store, token, profileId, onError, { briefings, slack, channelsHealth, executor, journal, events }).catch(error => { reportError(onError, error); res.destroy(); }); });
   server.requestTimeout = 15_000;
   server.headersTimeout = 15_000;
   server.keepAliveTimeout = 10_000; // external: Node's default 5-second timeout can cause ECONNRESET for stalled clients.

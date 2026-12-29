@@ -288,7 +288,7 @@ type Journal = { stop(): void; api: import('./http/server.ts').JournalApi };
 type Briefings = { stop(): void; provider: import('./http/server.ts').BriefingProvider };
 
 
-async function startExtras(config: Config, store: import('./store/db.ts').TaskStore): Promise<{ stop(): void; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; journal?: import('./http/server.ts').JournalApi } } | null> {
+async function startExtras(config: Config, store: import('./store/db.ts').TaskStore): Promise<{ stop(): void; server: { briefings?: import('./http/server.ts').BriefingProvider; slack?: import('./http/server.ts').SlackBridge; channelsHealth?: import('./http/server.ts').ChannelsHealthProvider; journal?: import('./http/server.ts').JournalApi } } | null> {
   let slack: Awaited<ReturnType<typeof startSlack>> | undefined;
   if (config.slack) {
     try { slack = await startSlack(config, config.slack, store); }
@@ -319,7 +319,7 @@ async function startExtras(config: Config, store: import('./store/db.ts').TaskSt
   }
   return {
     stop() { piWatch?.stop(); journal?.stop(); google?.stop(); notices?.stop(); slack?.stop(); },
-    server: { ...(google ? { briefings: google.provider } : {}), ...(slack?.bridge ? { slack: slack.bridge } : {}), ...(journal ? { journal: journal.api } : {}) },
+    server: { ...(google ? { briefings: google.provider } : {}), ...(slack?.bridge ? { slack: slack.bridge } : {}), ...(slack?.channelsHealth ? { channelsHealth: slack.channelsHealth } : {}), ...(journal ? { journal: journal.api } : {}) },
   };
 }
 
@@ -392,10 +392,11 @@ async function startNotifications(config: Config, settings: NotificationsConfig,
 
 
 
-async function startSlack(config: Config, settings: SlackConfig, store: import('./store/db.ts').TaskStore): Promise<{ stop(): void; bridge?: import('./http/server.ts').SlackBridge }> {
+async function startSlack(config: Config, settings: SlackConfig, store: import('./store/db.ts').TaskStore): Promise<{ stop(): void; bridge?: import('./http/server.ts').SlackBridge; channelsHealth: import('./http/server.ts').ChannelsHealthProvider }> {
   const { ChannelLedger } = await import('./channels/inbound.ts');
   const { SlackChannel } = await import('./channels/slack.ts');
   const { SlackSocket } = await import('./channels/slack-socket.ts');
+  const { createSlackChannelHealth } = await import('./channels/health.ts');
   const ledgerPath = join(dirname(config.databasePath), 'channels.sqlite');
   prepareDatabase(ledgerPath);
 
@@ -431,8 +432,12 @@ async function startSlack(config: Config, settings: SlackConfig, store: import('
     const channel = new SlackChannel({ store, ledger, profileId: config.profileId, team: settings.team, appId: settings.appId, log: line => console.log(line), ...(bridge ? { relay: bridge.relay, relayChannels, ...(mentionChannels.size ? { mentionChannels } : {}), heldChannels: new Set(held), ...(bridge.bots ? { bots: bridge.bots } : {}) } : {}) });
     const socket = new SlackSocket({ appToken: settings.appToken, accept: (payload, type) => channel.accept(payload, type), log: line => console.log(line) });
     socket.start();
+    const channelsHealth = createSlackChannelHealth({
+      socketStatus: () => socket.status(),
+      ...(settings.botToken ? { botToken: settings.botToken } : {}),
+    });
     const closers = [socket, botProcesses, ledger, bridge?.bots, bridge?.relay];
-    return { stop() { for (const c of closers) if (c) 'stop' in c ? c.stop() : c.close(); }, ...(bridge ? { bridge } : {}) };
+    return { stop() { for (const c of closers) if (c) 'stop' in c ? c.stop() : c.close(); }, ...(bridge ? { bridge } : {}), channelsHealth };
   } catch (error) {
     botProcesses?.stop();
     openRelay?.close();

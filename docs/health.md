@@ -11,7 +11,25 @@ Quota reads only `provider-failover-state.json` in `PI_CODING_AGENT_DIR` (defaul
 
 `prodHealth.prometheusUrl` (optional) points to a Prometheus. Each of its alerting rules becomes one check: a rule that fires, or a Prometheus that does not answer, wakes the agent once, after two rounds. A recovery wakes nobody. Nothing goes to Slack; the state is in `prometheus-health.json`.
 
-Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; PC and quota route to the operator's DM. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
+Runtime files stay in the profile, outside Git: `prod-health.json`, `pc-health.json`, `quota-health.json`, `assistant-health.json`, `whatsapp-health.json`, and `self-fixes.json`. Production outage notifications route to `#dentai`; PC and quota route to the operator's DM; assistant/Slack and WhatsApp outages wake the agent in the terminal without posting to Slack. A real PC remedy is separate from quota: disk/maintenance failures can start the existing scheduled maintenance task; quota never starts a process.
+
+## Channel health probes and CLI diagnostics
+
+The local assistant server exposes an authenticated loopback endpoint `GET /v1/health/channels`:
+
+- Without `probe=1`, it returns live `SlackSocket` state (`connecting`, `connected`, `reconnecting`, `stopped`), `lastHelloAt`, disconnect/error `reason`, `reconnectAttempts`, and capability summary (`read-only`, `write-capable`, or `degraded`) without making external network calls. When Slack is not configured, it reports `state: "unconfigured"` and stays healthy.
+- With `?probe=1`, it also runs a bounded (<= 5s) Slack `auth.test` call with the configured `botToken`, compares granted `x-oauth-scopes` against `assistant/slack-manifest.json` (including `pins:read`, `pins:write`, and `emoji:read`), and reports missing scopes as `degraded` with remediation steps.
+
+In `/optchat-health` (`defaultMonitors`):
+
+- **Assistente local** (`assistant-health.json`) checks loopback `/v1/tasks?limit=1` and `/v1/health/channels` (local-only, no external Slack calls per tick). A stopped Slack socket (`token_revoked`, `link_disabled`, etc.) marks the assistant unhealthy and wakes the agent in the terminal after two consecutive failures.
+- **WhatsApp (wacli)** (`whatsapp-health.json`) runs a bounded (<= 5s) read-only `wacli --json --read-only auth status` check when `~/.pi/agent/optchat-whatsapp.json` is present, surfacing missing binaries, auth errors, store lock errors, timeouts, and stale/failing sync. When `optchat-whatsapp.json` is absent, it reports `unconfigured` and stays healthy.
+
+Operations CLI (`assistant/scripts/health.mjs`):
+
+- `node assistant/scripts/health.mjs [--config <path>]`: default fast, local-only check (zero external network calls).
+- `node assistant/scripts/health.mjs --probe [--config <path>]`: also queries `GET /v1/health/channels?probe=1` and runs the read-only WhatsApp `wacli` check. Exits `1` when Slack Socket Mode is stopped, Slack `auth.test` fails, or WhatsApp `wacli` auth/store/sync fails.
+- `node assistant/scripts/health.mjs --doctor [--config <path>]`: strictly read-only diagnostics covering config privacy (`checkConfigPrivacy` without crashing on `config_not_private`), config schema validity, stale `assistant-service.json` or `assistant-service.lock` files, port availability, Slack scopes/transport, and WhatsApp `wacli` readiness. Never edits files, permissions, or processes, and emits structured findings with copyable fix commands.
 
 Validation: inspect `.pi/checks.json`, then run the `quota-health` recipe. It uses disposable cache/profile files to verify boundary cases, registered routing, persistence, recovery and summary output without provider calls. Reload is needed to activate changed monitor registration; a passing offline check is not proof of live scheduling or Slack delivery.
 
