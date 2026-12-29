@@ -87,3 +87,15 @@ test('a turn goes on from the last request word for word, tells each turn once, 
   assert.deepEqual(last.slice(0, more.length), more, 'every later request adds at the end');
   assert.deepEqual([HIS, 'and the second question', '[shell s2]'].map(text => times(last, text)), [1, 1, 1]);
 });
+
+test('what reaches the memory outside a turn is told once to the next one, also when that one goes on from the last request', { timeout: 60_000 }, async t => {
+  const append = t.mock.method(Memory.prototype, 'append');
+  const c = await chat(t, (n, api) => { if (n === 2) (append.mock.calls.at(-1)!.this as Memory).append('work', 'the invented worker finished the draft mid-turn'); return n === 2; });
+  await c.say(HIS);
+  (append.mock.calls.at(-1)!.this as Memory).append('work', 'the invented worker left a quiet note');
+  await c.say('and the second question'); await c.say('and the third');
+  const [first, second, , third] = c.requests as [AgentMessage[], AgentMessage[], AgentMessage[], AgentMessage[]];
+  assert.deepEqual(second.slice(0, first.length), first, 'the second turn went on');
+  assert.deepEqual([times(second, 'left a quiet note'), times(third, 'left a quiet note'), times(third, 'finished the draft mid-turn')], [1, 1, 1]);
+  assert.equal(third.filter(m => viewFromContext([m])).length, 1, 'one view');
+});

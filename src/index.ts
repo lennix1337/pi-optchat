@@ -312,11 +312,14 @@ export default function optchat(host: ExtensionAPI) {
   /** The last request's messages after its head, and how many of the run's they told: the next turn may go on from them. */
   let sent: { messages: AgentMessage[]; told: number; model: string; at: number } | undefined;
   /** The earlier turns this one goes on from, exactly as sent; the first holds the view. `state` is this turn's own, once built. */
-  let carried: { turns: AgentMessage[]; from: number; state?: string } | undefined;
+  let carried: { turns: AgentMessage[]; from: number; outside: string; state?: { operations: string; text: string } } | undefined;
+  /** Memory lines the runs did not write (a worker's quiet message, a Slack event) and no view or turn has told yet. */
+  let outside: number[] = [], noticed = 0;
+  const noticeOutside = (memory: Memory) => { for (; noticed < memory.root.length; noticed++) outside.push(noticed); };
   let view: string | undefined;
   /** While an automatic turn runs on the brief view (brief-view.ts), the message it began after; `viewed` is how many messages the last view told. */
   let brief: number | undefined, viewed = 0;
-  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
+  const captureView = (memory: Memory, count = memory.root.length) => { viewed = count; noticeOutside(memory); outside = outside.filter(i => i >= count); return brief === undefined ? viewUpTo(memory, count) : briefView(memory, brief, count); };
   /** The first memory message of the run's last model reply: a refresh sends that step whole, so its view ends here and waits for no summary past it. */
   let stepAt = 0;
   /** The status line sent after each input of this run. It stays there: a line taken back changes what came before the reply that
@@ -505,10 +508,12 @@ export default function optchat(host: ExtensionAPI) {
     if (!active) return;
     while (logged < run.length) {
       const message = run[logged];
+      noticeOutside(active.memory);
       const carried = bundled.get(message);
-      if (carried) { logBundle(active, message, carried); receipts.delete(message); logged++; continue; }
+      if (carried) { logBundle(active, message, carried); noticed = active.memory.root.length; receipts.delete(message); logged++; continue; }
       const receipt = receipts.get(message);
       if (!isReplayedReport(message, receipt)) logMessage(active.memory, message, receipt, fullToolResults.get(message), slack.memoryKey(message));
+      noticed = active.memory.root.length;
       logged++;
       if (receipt && !receipt.startsWith(REPORT_RECEIPT)) active.inbox.acknowledge(receipt);
       receipts.delete(message);
@@ -773,7 +778,7 @@ export default function optchat(host: ExtensionAPI) {
       await checkpoint(old.dir);
     } finally {
       await old.crew.closeAll(); await old.memory.close(); old.usage.close(); await old.unlock(); active = undefined;
-      run = []; previous = []; sent = undefined; carried = undefined; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
+      run = []; previous = []; sent = undefined; carried = undefined; outside = []; noticed = 0; logged = 0; keep = 0; view = undefined; focusView = undefined; lastRequestAt = undefined; runStarted = false; receipts.clear(); prompt = ''; idle = () => true;
       records = undefined;
       untitle?.(); untitle = undefined; title.clear(); working = false;
     }
@@ -1206,8 +1211,11 @@ export default function optchat(host: ExtensionAPI) {
   };
   const goOn = (last: NonNullable<ReturnType<typeof lastTurns>>, ctx: ExtensionContext) => {
     const cold = Date.now() - last.at >= COLD_MS, widens = last.brief !== undefined && brief === undefined;
-    if (cold || widens || last.model !== `${ctx.model?.provider}/${ctx.model?.id}` || active!.config.previousExchange || active!.memory.hasHidden) return;
-    carried = { turns: last.turns, from: active!.memory.root.length };
+    if (cold || widens || last.model !== `${ctx.model?.provider}/${ctx.model?.id}` || active!.config.previousExchange || active!.memory.hasHidden || stableHead.grown) return;
+    const { memory } = active!;
+    noticeOutside(memory);
+    carried = { turns: last.turns, from: memory.root.length, outside: outside.length ? `Since the last turn, also in memory:\n${memory.render(outside.map(i => ({ l: 0, i })))}` : '' };
+    outside = [];
     ({ view, focusView, viewed, brief, epoch: viewEpoch } = last);
   };
   const startRun = (ctx: ExtensionContext) => {
@@ -1395,7 +1403,8 @@ export default function optchat(host: ExtensionAPI) {
       if (current.startsWith(PROMPT.slice(0, 40))) prompt = current;
       const system = stateless(promptFor(prompt, a.config));
       const place = system.state, stateNow = () => {
-        if (carried?.state !== undefined) return carried.state;
+        const operations = a.operations.context();
+        if (carried?.state?.operations === operations) return carried.state.text;
         if (records?.epoch !== viewEpoch || carried) {
           const operationalStarted = performance.now();
           const operational = readOperationalState(join(a.dir, 'operational-state.json'));
@@ -1403,8 +1412,10 @@ export default function optchat(host: ExtensionAPI) {
           records = { epoch: viewEpoch, text: [digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
           a.metrics.record('operational', performance.now() - operationalStarted);
         }
-        const text = [place, a.operations.context(), records.text].filter(Boolean).join('\n\n');
-        return carried ? carried.state = `Now, in place of the state above:\n\n${text}` : text;
+        const text = [place, operations, records.text].filter(Boolean).join('\n\n');
+        if (!carried) return text;
+        carried.state = { operations, text: [carried.outside, `Now, in place of the state above:\n\n${text}`].filter(Boolean).join('\n\n') };
+        return carried.state.text;
       };
       system.state = stateNow();
       const window = ctx.model?.contextWindow;
