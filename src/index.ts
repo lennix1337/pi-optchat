@@ -102,7 +102,7 @@ import { withoutBridgeNotes } from './slack-policy.ts';
 import { operationalStateTool } from './operational-tool.ts';
 import { boardWaiting, readCommitments, registerCommitments, waitingItems } from './commitments.ts';
 import { latestOperatorMessage, operatorSaid } from './operator-words.ts';
-import { registerCorrections } from './corrections.ts';
+import { frictionOfDay, registerCorrections } from './corrections.ts';
 import { SKILL_INVOCATION_TYPE, skillInvocationNote } from './skill-invocation.ts';
 import { cleanClosedOnce, closedConflictsOf, misattributed } from './closed-conflicts.ts';
 import { retrySummary } from './summary-retry.ts';
@@ -135,14 +135,13 @@ import { OutputStore } from './output-store.ts';
 import { OutputContext, outputReadTool } from './output-context.ts';
 import { PerformanceMetrics, registerPerformance, performanceTool } from './performance.ts';
 import { heapReportTool, noteReload, reloadCount } from './heap-report.ts';
-import { logBackgroundFailure, registerExecLog } from './exec-log.ts';
+import { logBackgroundFailure, readExecLog, registerExecLog } from './exec-log.ts';
 import { worktreeOf } from './crew-accept.ts';
 import { profilePhase, type ProfilePhase } from './profile-phase.ts';
 import { housekeepingBoundary } from './housekeeping.ts';
 import { loadedCodeProbe, mergedCode, pullPackages } from './loaded-code-health.ts';
 import { HOLD_MAX_MS, RELOAD_RESUME, registerSelfReload, reloadLease } from './self-reload.ts';
-import { markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
-import { resolveToolDir } from './tool-forge.ts';
+import { blockedOfDay, markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { MachineService, machineService, machineTool } from './machine-service.ts';
 import { Collector, Situation } from './situation.ts';
@@ -710,11 +709,11 @@ export default function optchat(host: ExtensionAPI) {
       const now = Date.now();
       if (!retroDue(profile.dir, now, at)) return;
       try { markRetro(profile.dir, now); } catch (error) { ctx.ui.notify(`Daily retro could not be recorded: ${errorText(error)}`, 'warning'); return; }
-      const toolDir = resolveToolDir(own()?.config.forgeToolDir, getAgentDir());
       const tasks = Array.from(profile.children.history.records.values(), ({ id, task, state, ended, patrol }) => ({ id, title: goalOf(task), state, ended, patrol }));
-      const forge = prepareRetroForge(profile.dir, { toolDir: toolDir.path, displayToolDir: toolDir.display, now, tasks },
+      const forge = prepareRetroForge(profile.dir, { toolDir: own()?.config.forgeToolDir?.trim(), now, tasks },
         error => ctx.ui.notify(`Daily retro could not save skill proposals: ${errorText(error)}`, 'warning'));
-      void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder))).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
+      void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder),
+        { friction: frictionOfDay(profile.memory.root, now, i => profile.memory.isHidden(i)), blocked: blockedOfDay(readExecLog(profile.dir), now) })).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
     }, 60_000);
     retroTimer.unref?.();
   };

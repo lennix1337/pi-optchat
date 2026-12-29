@@ -1,9 +1,11 @@
 import { join } from 'node:path';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { Entry as Message } from './memory.ts';
 import { FROM_SLACK } from './message-kind.ts';
 import { typedWords } from './operator-words.ts';
 import { isNudge } from './slack-metrics.ts';
 import { appendRecent, readJsonl } from './store.ts';
+import { clipLine } from './text-clip.ts';
 
 /**
  * Every message of friction (he chases, repeats himself or corrects) is logged for the weekly scoreboard with its time,
@@ -61,6 +63,19 @@ export function frictionWeek(dir: string, since: number): Friction & { recording
   const all = readJsonl<Entry>(join(dir, CORRECTIONS), e => Number.isFinite(e.at) && CAUSES.includes(e.cause as Cause)), week = noFriction();
   for (const e of all) if (e.at >= since && e.origin === 'slack') week[e.cause!]++;
   return { ...week, ...all.length ? { recordingSince: Math.min(...all.map(e => e.at)) } : {} };
+}
+
+const FRICTION_LINES = 25;
+/** His messages of friction in the 24 h before `now`, oldest first, each with the id that opens it; the newest ones when there are more than fit. */
+export function frictionOfDay(root: readonly Message[], now: number, hidden?: (i: number) => boolean): string[] {
+  const lines: string[] = [];
+  for (let i = root.length - 1; i >= 0 && lines.length < FRICTION_LINES && Date.parse(root[i]!.date) >= now - 86_400_000; i--) {
+    const entry = root[i]!;
+    if (entry.kind !== 'user' || entry.origin || hidden?.(i)) continue;
+    const words = typedWords(entry.text)?.replace(FROM_SLACK, ''), cause = words && frictionOf(words);
+    if (cause) lines.push(`${i} \u00b7 ${new Date(entry.date).toTimeString().slice(0, 5)} \u00b7 ${cause}: ${clipLine(words, 160)}`);
+  }
+  return lines.reverse();
 }
 
 /** Logs the operator's messages of friction. */
