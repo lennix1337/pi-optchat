@@ -42,7 +42,7 @@ import { packReports } from './report-bundle.ts';
 import { knownProviders, pickWakeRoute } from './wake-route.ts';
 import { createCompressor, resolveModel } from './compactor.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
-import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, workerRoutes, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
+import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, compactorFor, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, workerRoutes, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
 import { LEAN_PROMPT, PROMPT, TURN_PROMPT } from './recipe-prompt.ts';
 import { skillsList } from './skills-list.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, NAVIGATION_DOC, SEARCH_DOC, TURN_REFRESHED } from './prompts.ts';
@@ -819,7 +819,7 @@ export default function optchat(host: ExtensionAPI) {
       let opened: Memory | undefined;
       const credited = misattributed(i => opened?.root[i]?.kind);
       const closed = () => [...listed(), credited];
-      const compress = createCompressor(ctx.modelRegistry, () => modelFor(config, 'compactor', main), (message, attribution) => {
+      const compress = createCompressor(ctx.modelRegistry, level => compactorFor(config, main, level), (message, attribution) => {
         usage.compression(message, 'compactor', sessionId, attribution);
         status(ctx);
       }, () => config.summaryAcceptBytes, shared, diagnostic => {
@@ -1842,7 +1842,7 @@ export default function optchat(host: ExtensionAPI) {
           if (!job) return;
         }
         if (!closed) { await a.memory.close('import'); closed = true; }
-        const compress = createCompressor(ctx.modelRegistry, () => modelFor(a.config, 'compactor', main), message => {
+        const compress = createCompressor(ctx.modelRegistry, level => compactorFor(a.config, main, level), message => {
           a.usage.compression(message, 'import', ctx.sessionManager.getSessionId());
         }, () => a.config.summaryAcceptBytes, shared);
         const completed = await showProgress(ctx, job, (signal, progress) => runImport(a.dir, compress, signal, a.config.importJobs, progress), signal);
