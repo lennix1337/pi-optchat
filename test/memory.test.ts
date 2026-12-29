@@ -177,7 +177,7 @@ test('policy refusals block a node across appends and reopen until explicitly re
     memory.append('user', 'second '.repeat(120));
     await memory.settle(AbortSignal.timeout(2000));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(calls, ['0:0', '0:1', '1:0'], 'a new message retries transient failures, not a policy refusal');
+    assert.deepEqual(calls, ['0:0', '0:1'], 'a new message retries transient failures, not a policy refusal');
     assert.deepEqual(memory.root.map(entry => entry.text), ['first '.repeat(120), 'second '.repeat(120)]);
     assert.equal(memory.progress().retryIn, undefined, 'terminal nodes have no retry countdown');
     assert.match(memory.lastError ?? '', /explicit retry required/);
@@ -193,17 +193,17 @@ test('policy refusals block a node across appends and reopen until explicitly re
     memory = new Memory(dir, compress, text => warnings.push(text), 128_000, 8, 1);
     await memory.settle(AbortSignal.timeout(2000));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(calls, ['0:0', '0:1', '1:0'], 'the terminal blocks survive reopening');
+    assert.deepEqual(calls, ['0:0', '0:1'], 'the terminal blocks survive reopening');
     assert.equal(await memory.retryRefused({ l: 0, i: 0 }), true, 'an explicit user action resets exactly that node');
     await memory.settle(AbortSignal.timeout(2000));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(calls, ['0:0', '0:1', '1:0', '0:0']);
+    assert.deepEqual(calls, ['0:0', '0:1', '0:0']);
     await memory.close();
 
     memory = new Memory(dir, compress, text => warnings.push(text), 128_000, 8, 1);
     await memory.settle(AbortSignal.timeout(2000));
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(calls, ['0:0', '0:1', '1:0', '0:0'], 'a refusal after explicit retry is terminal again after restart');
+    assert.deepEqual(calls, ['0:0', '0:1', '0:0'], 'a refusal after explicit retry is terminal again after restart');
     assert.equal(memory.root.length, 2, 'all originals remain available');
   } finally { await memory.close(); removeDir(dir); }
 });
@@ -235,7 +235,7 @@ test('the merges built above a refused message are kept after an undo and a reop
   try {
     for (let i = 0; i < 9; i++) memory.append('user', `message ${i} ${'text '.repeat(120)}`);
     await quiet();
-    assert.deepEqual(['1:1', '2:0', '3:0'].filter(line => !merges.includes(line)), []);
+    assert.deepEqual(['2:0', '3:0'].filter(line => !merges.includes(line)), []);
     memory.undo(1);
     await quiet();
     await memory.close();
@@ -257,6 +257,25 @@ test('more refused messages and merges than parallel summaries do not stop the l
     for (let i = 0; i < 100 && !memory.node({ l: 4, i: 0 }); i++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.ok(memory.node({ l: 4, i: 0 }), 'the merge above every refused line is built');
     assert.match(memory.node({ l: 1, i: 2 })!.text, /message 4 .*message 5 /, 'a refused merge keeps the start of both halves');
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('text a model refused never goes back to one, so one refusal does not spread to the messages after it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-spread-')); let refusals = 0;
+  const memory = new Memory(dir, async ({ context, source, result = '', call }) => {
+    const sent = context + source + result + (call?.text ?? '');
+    if (sent.includes('FLAGGED') || (refusals > 1 ? sent : source).match(/LEFT[^]*RIGHT/)) { refusals++; throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' }); }
+    return source.split('\n').map(line => line.slice(0, 260)).join(' ');
+  }, () => {}, 20_000);
+  try {
+    for (let i = 0; i < 48; i++) {
+      memory.append('user', `${{ 0: 'FLAGGED', 8: 'LEFT', 9: 'RIGHT' }[i] ?? ''} message ${i} ${'text '.repeat(120)}`);
+      await memory.settle(AbortSignal.timeout(2000), 'turn');
+      while (memory.active) await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    for (let i = 0; i < 200 && !memory.node({ l: 4, i: 2 }); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(refusals, 2, 'the message and the merge, once each');
+    assert.equal(memory.pending, 1);
   } finally { await memory.close(); removeDir(dir); }
 });
 

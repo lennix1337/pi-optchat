@@ -36,8 +36,9 @@ function isToolEntry(e?: Entry) {
   }
 }
 export interface Part { l: number; i: number }
-/** `revised`: a later record that replaces a built line's text (Memory.revise); the first record of a part builds it. */
-export interface Summary extends Part { text: string; size: number; revised?: true }
+/** `revised`: a later record that replaces a built line's text; the first record of a part builds it.
+ * `refused`: a merge the model refused; its text is the start of both halves, shown in the view and never sent to a compactor. */
+export interface Summary extends Part { text: string; size: number; revised?: true; refused?: true }
 /** `part` is the node to build: a message's leaf, or the merge of its two halves. A tool result can carry the call it answers;
  * a call can carry its output once available, so its summary preserves what it found. */
 export interface Compression { context: string; source: string; part: Part; historical?: boolean; result?: string; call?: { i: number; text: string }; revise?: string; days?: [first: string, last: string][] }
@@ -46,9 +47,11 @@ export type Compressor = ((input: Compression, signal: AbortSignal) => Promise<s
 const key = ({ l, i }: Part) => l * 2 ** 40 + i;
 const POLICY_REFUSAL = 'OPTCHAT_POLICY_REFUSAL' as const;
 const UNBUILT = '(not summarized yet: zoom it)';
+const WITHHELD = '(the model refused this text: zoom it)';
 const HEAD = 400;
 export const start = ({ l, i }: Part) => i * 2 ** l;
 export const end = (part: Part) => start(part) + 2 ** part.l;
+const parentOf = ({ l, i }: Part): Part => ({ l: l + 1, i: Math.floor(i / 2) });
 export const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 
 const RESULT = 12_000;
@@ -542,6 +545,9 @@ export class Memory {
   private readonly busy = new Map<number, Promise<void>>();
   private readonly retryAt = new Map<number, number>();
   private readonly terminal = new Map<number, typeof POLICY_REFUSAL>();
+  /** Refused messages asked again by hand and not answered yet. */
+  private readonly retried = new Set<number>();
+  private readonly refusedMerges = new Set<number>();
   private readonly reported = new Set<number>();
   /** Messages without their node, and merges whose halves are built, oldest first, so the scheduler never scans the tree for work (recipe §4). */
   private readonly unbuilt = new Set<number>();
@@ -712,27 +718,38 @@ export class Memory {
   }
   private *loadTree(records: unknown[]): Generator<void, void> {
     const revisions: (Summary | ColdSummaryRecord)[] = [], originals: (Summary | ColdSummaryRecord)[] = [], terminal: TerminalRecord[] = [];
+    const asked = new Set<number>(), outdated = new Set<number>();
     for (let i = 0; i < records.length; i++) {
       const value = records[i];
-      if (isSummary(value) || isColdSummary(value)) { if (value.revised) revisions.push(value); else originals.push(value); }
-      else if (isTerminalRecord(value)) terminal.push(value);
+      if (isSummary(value) || isColdSummary(value)) {
+        if (value.revised) revisions.push(value); else originals.push(value);
+        if (asked.size) outdated.delete(key(value));
+        if (value.l === 0 && asked.has(value.i)) for (let p = parentOf(value); p.l < MAX_TREE_LEVEL; p = parentOf(p)) outdated.add(key(p));
+      } else if (isTerminalRecord(value)) { terminal.push(value); if (value.l === 0 && value.type === 'retry') asked.add(value.i); }
       else this.warn('Skipped an invalid OptChat summary record.');
       if ((i & 255) === 0) yield;
     }
     yield* sortSteps(originals, (a, b) => a.l - b.l || a.i - b.i);
     const refused = new Set<number>();
-    for (const record of terminal) { if (record.type === 'terminal') refused.add(key(record)); else refused.delete(key(record)); }
+    for (const record of terminal) refused.add(key(record));
     yield* this.loadSummaries(originals, refused);
     originals.length = 0;
     for (let i = 0; i < revisions.length; i++) {
       if ((i & 255) === 0) yield;
       const value = revisions[i];
       if (!this.tree.hasPart(value.l, value.i) || (!isColdSummary(value) && !value.text.trim())) { this.warn('Skipped a revision of a missing OptChat summary.'); continue; }
+      this.markRefused(value, value.refused);
       if (isColdSummary(value) && this.store.hasNode?.(value.l, value.i)) this.tree.setCold(value.l, value.i, value.size);
       else this.tree.set(key(value), { l: value.l, i: value.i, text: isColdSummary(value) ? this.store.nodeText!(value.l, value.i) : value.text, size: isColdSummary(value) ? value.size : lineBytes(value.text) });
     }
     yield* this.loadTerminalRecords(terminal);
+    for (const i of asked) {
+      let part: Part = { l: 0, i };
+      while (part.l < MAX_TREE_LEVEL && !outdated.has(key(part))) part = parentOf(part);
+      if (this.tree.hasPart(part.l, part.i)) this.merges.set(key(part), part);
+    }
   }
+  private markRefused(part: Part, refused?: boolean) { if (refused) this.refusedMerges.add(key(part)); else this.refusedMerges.delete(key(part)); }
   private *loadSummaries(summaries: (Summary | ColdSummaryRecord)[], refused: ReadonlySet<number>): Generator<void, void> {
     const built = (l: number, i: number) => this.tree.hasPart(l, i) || refused.has(key({ l, i }));
     for (let i = 0; i < summaries.length; i++) {
@@ -743,6 +760,7 @@ export class Memory {
         this.warn('Skipped an incomplete or invalid OptChat summary record.');
         continue;
       }
+      this.markRefused(value, value.refused);
       if (isColdSummary(value) && this.store.hasNode?.(value.l, value.i)) this.tree.setCold(value.l, value.i, value.size);
       else this.tree.set(key(value), isColdSummary(value)
         ? { l: value.l, i: value.i, text: this.store.nodeText!(value.l, value.i), size: value.size }
@@ -758,8 +776,8 @@ export class Memory {
         this.warn('Skipped an invalid OptChat terminal record.');
         continue;
       }
-      if (value.type === 'terminal') this.terminal.set(key(part), value.code);
-      else this.terminal.delete(key(part));
+      if (value.type === 'terminal') { this.terminal.set(part.i, value.code); this.retried.delete(part.i); }
+      else { this.terminal.delete(part.i); if (!this.tree.has(part.i)) this.retried.add(part.i); }
     }
     for (const id of this.terminal.keys()) { if (this.tree.has(id)) this.terminal.delete(id); yield; }
     if (this.terminal.size) this.lastError = 'Summary blocked by policy refusal; explicit retry required.';
@@ -842,7 +860,9 @@ export class Memory {
   }
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
+    const queued = [...this.merges.values()];
     this.unbuilt.clear(); this.merges.clear(); this.unbuiltHotBytes = 0;
+    for (const part of queued) if (this.hasNode(part.l, part.i)) this.merges.set(key(part), part);
     for (let i = 0, step = 0; i < this.root.length;) {
       if ((step++ & 255) === 0) yield;
       if (this.isHidden(i)) { i++; continue; }
@@ -955,14 +975,19 @@ export class Memory {
     if (this.failed) throw new Error(`Memory could not be saved: ${this.failed}`);
     await this.writeTerminal(part, 'retry');
     if (this.failed) return false;
-    this.terminal.delete(id); this.reported.delete(id);
+    this.terminal.delete(id); this.reported.delete(id); this.retried.add(part.i);
     this.unbuilt.add(part.i);
     if (!this.terminal.size && !this.retryAt.size) this.lastError = undefined;
     this.schedule(); this.events.emit('change');
     return true;
   }
   private unbuiltText(i: number) { return unbuiltHead(this.root[i].text); }
-  private text(part: Part) { return this.node(part)?.text ?? (part.l === 0 ? this.unbuiltText(part.i) : UNBUILT); }
+  private withheld(i: number) { return this.terminal.has(i) || this.retried.has(i); }
+  /** What a compactor reads for a part: text a model refused never goes back to one. */
+  private text(part: Part) {
+    const node = this.refusedMerges.has(key(part)) ? undefined : this.node(part);
+    return node?.text ?? (part.l ? WITHHELD : `${this.root[part.i].kind}: ${WITHHELD}`);
+  }
   /** Runs a store write at once when none is running, so a store that finishes its writes as it returns (FileStore) throws here
    * as before; otherwise after the running ones, so writes land in the order Memory makes them. Returns the queued write, settled
    * through `failed`, unless it finished at once. */
@@ -1102,7 +1127,7 @@ export class Memory {
     }
     let ahead = 0;
     for (const i of this.unbuilt) {
-      if (this.terminal.has(key({ l: 0, i }))) continue;
+      if (this.terminal.has(i)) continue;
       if (ahead++ === this.jobs) break;
       if (this.busy.size >= this.jobs) return;
       if (!this.flushing && this.awaitingResult(i)) continue;
@@ -1134,7 +1159,7 @@ export class Memory {
       : error instanceof Error ? error.message : String(error);
     if (!this.reported.has(id)) { this.reported.add(id); this.warn(`Compactor ${start(part)}+${2 ** part.l}: ${this.lastError}`); }
     if (refused) {
-      this.terminal.set(id, POLICY_REFUSAL); this.retryAt.delete(id);
+      this.terminal.set(id, POLICY_REFUSAL); this.retryAt.delete(id); this.retried.delete(id);
       if (this.canPersist(part)) await this.writeTerminal(part, 'terminal');
       this.queueParent(part);
     } else {
@@ -1173,7 +1198,7 @@ export class Memory {
     for (const part of [...this.view]) {
       const node = this.node(part), note = node && stale(node.text);
 
-      if (!node || note === undefined || part.l === 0 && node.text === `${this.root[part.i].kind}: ${this.root[part.i].text}`) continue;
+      if (!node || this.refusedMerges.has(key(part)) || note === undefined || part.l === 0 && node.text === `${this.root[part.i].kind}: ${this.root[part.i].text}`) continue;
       let text = (await this.compress({ context: `${VIEW_OPEN}</chat>`, source: node.text, part, revise: note }, signal)).trim();
       if (text && part.l === 0) text = labeled(this.root[part.i].kind, text);
       if (projection.aborted) break;
@@ -1209,11 +1234,13 @@ export class Memory {
   private async build(part: Part, signal: AbortSignal) {
     const leaf = part.l === 0 ? this.root[part.i] : undefined;
     const leafText = leaf ? (leaf.kind === 'echo' ? scrubSecrets(leaf.text) : leaf.text) : '';
-    const source = leaf ? `${leaf.kind}: ${leafText}`
-      : [0, 1].map(offset => this.text({ l: part.l - 1, i: 2 * part.i + offset })).join('\n');
+    const halves = () => [0, 1].map(offset => this.text({ l: part.l - 1, i: 2 * part.i + offset })).join('\n');
+    const source = leaf ? `${leaf.kind}: ${leafText}` : halves();
+    const before = this.nodeSize(part.l, part.i);
+    let refused = false;
     const mergeSource = part.l > 0 ? [0, 1].map(offset => flat(this.text({ l: part.l - 1, i: 2 * part.i + offset }))).join('\n')
       : leaf?.kind === 'echo' ? cap(source) : source;
-    const rawResult = leaf?.kind === 'tool' ? this.resultOf(part.i) : undefined;
+    const rawResult = leaf?.kind === 'tool' && !this.withheld(this.resultEntry(part.i)?.i ?? -1) ? this.resultOf(part.i) : undefined;
     const result = rawResult === undefined ? undefined : scrubSecrets(rawResult);
     const call = part.l === 0 ? this.callOf(part.i) : undefined;
     const compressed = () => this.compress({ context: this.compactionView(part), source: mergeSource, part,
@@ -1222,23 +1249,31 @@ export class Memory {
       ...(result === undefined ? {} : { result: cap(result, RESULT) }),
       ...(call ? { call: { i: call.i, text: cap(`tool: ${call.text}`, 4000) } } : {}) }, signal);
     let text = bytes(source) <= NODE ? source : (await compressed().catch(error => {
-      if (part.l && isPolicyRefusal(error)) return refusedMerge(mergeSource);
-      throw error;
+      if (!part.l || !isPolicyRefusal(error)) throw error;
+      refused = true;
+      return refusedMerge(mergeSource);
     })).trim();
 
     if (text && part.l === 0 && text !== source) text = labeled(this.root[part.i].kind, text);
     if (signal.aborted) return;
     if (!text) throw new Error('Compactor returned an empty summary.');
+    if (part.l && halves() !== source) return;
     const node = { ...part, text, size: lineBytes(text) };
 
     if (this.canPersist(part)) {
-      const written = this.enqueue(() => this.store.appendNode(node), error => { throw error; });
+      const record: Summary = { ...node, ...(before === undefined ? {} : { revised: true }), ...(refused ? { refused } : {}) };
+      const written = this.enqueue(() => this.store.appendNode(record), error => { throw error; });
       if (written) await written;
       this.tree.set(key(part), node);
     } else this.projected.set(key(part), node);
+    this.markRefused(part, refused);
+    if (before !== undefined) { this.chat.resized(part, node.size - before); this.compaction.resized(part, node.size - before); }
     if (signal.aborted) return;
     this.quotaCooldownUntil = 0; this.quotaProbing = false;
-    this.retryAt.delete(key(part)); this.merges.delete(key(part)); this.queueParent(part);
+    this.retryAt.delete(key(part)); this.merges.delete(key(part));
+    const parent = parentOf(part), answered = !part.l && this.retried.delete(part.i);
+    if ((answered || before !== undefined) && this.hasNode(parent.l, parent.i)) this.merges.set(key(parent), parent);
+    else this.queueParent(part);
     if (!part.l) {
       const wasUnbuilt = this.unbuilt.delete(part.i); this.chat.built(part.i); this.compaction.built(part.i);
       const leafEntry = this.root[part.i];
@@ -1259,15 +1294,24 @@ export class Memory {
     let calls = results;
     while (this.root[calls - 1]?.kind === 'tool') calls--;
     const call = calls + i - results < results ? this.root[calls + i - results] : undefined;
-    return call && !this.isHidden(call.i) && this.root[i].text.startsWith(`${call.text.split(' ', 1)[0]}:`) ? call : undefined;
+    return call && !this.withheld(call.i) && !this.isHidden(call.i) && this.root[i].text.startsWith(`${call.text.split(' ', 1)[0]}:`) ? call : undefined;
   }
   /** The compactions' view ends before the first unbuilt line so an unbuilt placeholder cannot distort a summary. */
   private compactionView(part: Part) {
     const boundary = part.l === 0 ? start(part) : end(part), lines: string[] = [];
-    for (const p of this.compaction.parts) { if (end(p) > boundary || !this.node(p)) break; lines.push(`${start(p)}+${2 ** p.l}|${flat(this.text(p))}`); }
+    for (const p of this.compaction.parts) {
+      if (end(p) > boundary) break;
+      if (p.l === 0 && this.terminal.has(p.i) || this.insideRefused(p)) continue;
+      if (!this.node(p)) break;
+      lines.push(`${start(p)}+${2 ** p.l}|${flat(this.text(p))}`);
+    }
     return `${VIEW_OPEN}${lines.join('\n')}\n</chat>`;
   }
-  private settled(l: number, i: number) { return this.hasNode(l, i) || l === 0 && this.terminal.has(key({ l, i })); }
+  private insideRefused(part: Part) {
+    if (this.refusedMerges.size) for (let p = part; p.l < MAX_TREE_LEVEL; p = parentOf(p)) if (this.refusedMerges.has(key(p))) return true;
+    return false;
+  }
+  private settled(l: number, i: number) { return this.hasNode(l, i) || l === 0 && this.terminal.has(i); }
   private queueParentPart(l: number, i: number) {
     const pL = l + 1, pI = Math.floor(i / 2);
     const span = 2 ** pL, pStart = pI * span;
@@ -1325,8 +1369,8 @@ export class Memory {
     return alignedBlocks(id, to).map(block => {
       if (block.n > 1 || offset !== undefined) return this.zoom(block.id, block.n, offset);
       const node = this.node({ l: 0, i: block.id });
-      if (!node) throw new Error('This range is not summarized yet.');
-      return `${block.id}+1|${flat(node.text)}`;
+      if (!node && !this.withheld(block.id)) throw new Error('This range is not summarized yet.');
+      return `${block.id}+1|${flat(node?.text ?? this.unbuiltText(block.id))}`;
     }).join('\n');
   }
   /** n = 1 gives the message whole, or, when it is longer than `limit` or `offset` is given, the page of up to `limit` characters from `offset`. */
@@ -1354,8 +1398,8 @@ export class Memory {
     const l = Math.log2(n) - 1, i = 2 * id / n;
     return [0, 1].map(offset => {
       const part = { l, i: i + offset }, node = this.node(part);
-      if (!node) throw new Error('This range is not summarized yet.');
-      return `${start(part)}+${2 ** l}|${flat(node.text)}`;
+      if (!node && (l || !this.withheld(part.i))) throw new Error('This range is not summarized yet.');
+      return `${start(part)}+${2 ** l}|${flat(node?.text ?? this.unbuiltText(part.i))}`;
     }).join('\n');
   }
   /** Reads message texts one after another for a long scan, giving the event loop a turn every 5 ms, so even several scans at

@@ -177,13 +177,13 @@ function textless(value: unknown) {
   return { ...rest, size: Buffer.byteLength(`${record.kind}: ${text}`) };
 }
 /** A summary record without its text and with its `size`, or undefined if not a non-empty summary. */
-export interface ColdSummaryRecord { l: number; i: number; size: number; revised?: true; text?: never }
+export interface ColdSummaryRecord { l: number; i: number; size: number; revised?: true; refused?: true; text?: never }
 export function coldSummary(value: unknown): ColdSummaryRecord | undefined {
-  const record = value as { l?: unknown; i?: unknown; text?: unknown; revised?: unknown } | null;
+  const record = value as { l?: unknown; i?: unknown; text?: unknown; revised?: unknown; refused?: unknown } | null;
   if (!record || !Number.isSafeInteger(record.l) || !Number.isSafeInteger(record.i) || typeof record.text !== 'string') return undefined;
   if (!record.text.trim()) return undefined;
   const size = Buffer.byteLength(record.text.replace(/[\r\n]+/g, ' '), 'utf8');
-  return { l: record.l as number, i: record.i as number, size, ...(record.revised === true ? { revised: true as const } : {}) };
+  return { l: record.l as number, i: record.i as number, size, ...(record.revised === true ? { revised: true as const } : {}), ...(record.refused === true ? { refused: true as const } : {}) };
 }
 const logNames = (dir: string) => existsSync(dir) ? readdirSync(dir).filter(n => n.endsWith('.jsonl')).sort() : [];
 function records(dir: string, warn: (s: string) => void, located: Located) {

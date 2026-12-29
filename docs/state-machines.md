@@ -111,7 +111,8 @@ One node (a message summary or a merge) is in exactly one of these states, deriv
 Events: `append` (clears all retry waits, keeps refusals), a failed build (`handleFailure`), a policy refusal, `retryRefused`
 (explicit operator action), `close`. Timers: one `retryTimer` re-runs `pump` when the earliest wait is due.
 Invariants: a refused node is never in `retryAt`; `loadTerminalRecords` drops refusals whose node exists; `pump` skips busy,
-refused and waiting nodes, and refused ones take no place in its look-ahead; a refused merge is built from the start of both halves;
+refused and waiting nodes, and refused ones take no place in its look-ahead; a refused merge is built from the start of both halves
+and marked `refused`; `text` and `compactionView` never give refused text to a compactor; an answered `retryRefused` rebuilds the ancestors;
 the quota wait ends when `Compressor.route` changes; `close` aborts the controller, clears the timer and waits for `busy` and `writing`.
 Findings:
 - P3 (catalogued). `retryTimer` is not `unref`'d (:383, :397); a headless run that exits with a failed node waits up to
