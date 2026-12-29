@@ -545,7 +545,9 @@ export class Memory {
   private readonly busy = new Map<number, Promise<void>>();
   private readonly retryAt = new Map<number, number>();
   private readonly terminal = new Map<number, typeof POLICY_REFUSAL>();
-  /** Refused messages asked again by hand and not answered yet. */
+  /** Refusals of temporary lines: nothing on disk tells of them, so a change of visibility asks again. */
+  private readonly temporaryRefusals = new Set<number>();
+  /** Refused messages asked again by hand whose summary is not stored yet. */
   private readonly retried = new Set<number>();
   private readonly refusedMerges = new Set<number>();
   /** Stored merges older than a line below them; one that covers a hidden message waits until it is visible again. */
@@ -868,6 +870,8 @@ export class Memory {
   }
   private *rebuildProjection(): Generator<void, void> {
     this.chat.reset(); this.compaction.reset(); this.projected.clear();
+    for (const id of this.temporaryRefusals) this.terminal.delete(id);
+    this.temporaryRefusals.clear();
     this.unbuilt.clear(); this.merges.clear(); this.unbuiltHotBytes = 0;
     for (const [id, part] of this.outdated) if (this.canPersist(part)) this.merges.set(id, part);
     for (let i = 0, step = 0; i < this.root.length;) {
@@ -1167,7 +1171,7 @@ export class Memory {
     if (!this.reported.has(id)) { this.reported.add(id); this.warn(`Compactor ${start(part)}+${2 ** part.l}: ${this.lastError}`); }
     if (refused) {
       this.terminal.set(id, POLICY_REFUSAL); this.retryAt.delete(id); this.retried.delete(id);
-      if (this.canPersist(part)) await this.writeTerminal(part, 'terminal');
+      if (this.canPersist(part)) await this.writeTerminal(part, 'terminal'); else this.temporaryRefusals.add(id);
       this.queueParent(part);
     } else {
       const now = Date.now(), quota = quotaError(this.lastError, now);
@@ -1279,7 +1283,8 @@ export class Memory {
     if (signal.aborted) return;
     this.quotaCooldownUntil = 0; this.quotaProbing = false;
     this.retryAt.delete(key(part)); this.merges.delete(key(part));
-    const parent = parentOf(part), answered = !part.l && this.retried.delete(part.i);
+    const parent = parentOf(part), answered = !part.l && this.retried.has(part.i);
+    if (answered && this.canPersist(part)) this.retried.delete(part.i);
     if ((answered || before !== undefined) && this.hasNode(parent.l, parent.i)) this.merges.set(key(parent), parent);
     else this.queueParent(part);
     if (!part.l) {
