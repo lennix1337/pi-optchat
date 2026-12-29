@@ -478,7 +478,7 @@ const params = Type.Object({
   due: Type.Optional(Type.String()),
   dueInMinutes: Type.Optional(Type.Number()),
   supersedes: Type.Optional(Type.String()),
-  project: Type.Optional(Type.String()),
+  project: Type.Optional(Type.String({ description: 'The project it belongs to; leave it out only when it has none.' })),
   choices: Type.Optional(Type.Array(Type.String({ maxLength: CHOICE_MAX }), { maxItems: MAX_CHOICES })),
   links: Type.Optional(Type.Object({
     prs: Type.Optional(Type.Array(Type.String())), runs: Type.Optional(Type.Array(Type.String())), reload: Type.Optional(Type.Boolean()), next: Type.Optional(Type.String()),

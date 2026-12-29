@@ -61,6 +61,8 @@ const QUOTA_BACKOFF_MAX_MS = 15 * 60_000;
 /** The newest messages keep their text in RAM, bounded by both count and UTF-8 bytes; older summarized ones are read back from the store when asked for. */
 export const HOT_TEXTS = 2048;
 export const HOT_TEXT_BYTES = 2 * 1024 * 1024;
+const NATIVE_SEARCH_MIN = 10_000;
+const LOOKUPS_PER_TURN = 16_384;
 const SEARCH_CACHE_QUERIES = 8;
 const SEARCH_CACHE_HITS = 20_000;
 const SEARCH_CACHE_QUERY_CHARS = 256;
@@ -1416,9 +1418,9 @@ export class Memory {
     }).join('\n');
   }
   /** Reads message texts one after another for a long scan, giving the event loop a turn every 5 ms, so even several scans at
-   * once hold it briefly. The memory can change meanwhile: a scan fixes its end first and drops messages hidden by the time it ends. */
-  scanTexts(signal?: AbortSignal, candidate?: (line: string) => boolean) {
-    const cold = this.store.scanReader?.(candidate);
+   * once hold it briefly. `dayFiles` reads old texts a day file at a time, which pays when most lines are wanted. The memory can change meanwhile: a scan fixes its end first and drops messages hidden by the time it ends. */
+  scanTexts(signal?: AbortSignal, candidate?: (line: string) => boolean, dayFiles = true) {
+    const cold = dayFiles ? this.store.scanReader?.(candidate) : undefined;
     let started = performance.now();
     return async (i: number) => {
       if (performance.now() - started >= 5) {
@@ -1450,9 +1452,14 @@ export class Memory {
     return index.hits;
   }
   private async extendHits(needle: string, index: HitIndex, end: number, signal?: AbortSignal) {
-    const read = this.scanTexts(signal, lineMayHold(needle));
+    const mayHold = end - index.scanned >= NATIVE_SEARCH_MIN ? await this.store.linesHolding?.(needle, signal) : undefined;
+    const read = mayHold ? this.scanTexts(signal, undefined, false) : this.scanTexts(signal, lineMayHold(needle));
     for (let i = index.scanned; i < end; i++) {
       this.scans++;
+      if (mayHold) {
+        if (i % LOOKUPS_PER_TURN === 0) await yieldLoop();
+        if (this.root[i] instanceof ColdEntry && !mayHold(i)) continue;
+      }
       const text = await read(i);
       if (text !== undefined && !isMemoryCopy(this.root[i].kind, text) && text.toLowerCase().includes(needle)) index.hits.push(i);
     }

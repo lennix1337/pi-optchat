@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getShellConfig } from '@earendil-works/pi-coding-agent';
 import { runRadar, type HeartbeatPlan, type WakeSummary } from './heartbeat.ts';
 import { formatObligations, type Obligation } from './obligations.ts';
 import { activeGrants, grantCovers, scopeCovers, type OperationalState } from './operational-state.ts';
 import { typedWords } from './operator-words.ts';
+import { atomicWrite } from './store.ts';
 
 /** What the automatic turns work on until it is reached: the goal, the operator's limits, the tasks in order and what each one changed. */
 export const MISSION_FILE = 'mission.md';
@@ -68,6 +69,35 @@ export function readMission(dir: string, now: number): Mission | undefined {
   return mission?.until && day(now) > mission.until ? undefined : mission;
 }
 
+/** Finished tasks and old results, moved out of the plan so that reading it stays cheap. */
+export const MISSION_DONE_FILE = 'mission-done.md';
+const RESULTS_KEPT = 30;
+
+/** Splits a plan into what stays and the lines whose work is over: tasks marked done, and all but the newest results. An indented line goes with the bullet above it. */
+export function splitDone(markdown: string): { plan: string; done: string[] } {
+  const lines = markdown.replaceAll('\r', '').split('\n'), done: string[] = [], plan: string[] = [];
+  const isResult = (line: string) => /^[-*]\s/.test(line);
+  const resultsAt = lines.findIndex(line => /^## +results/i.test(line));
+  let section = '', leaves = false, older = resultsAt < 0 ? 0 : lines.slice(resultsAt).filter(isResult).length - RESULTS_KEPT;
+  for (const line of lines) {
+    if (/^## /.test(line)) { section = line; leaves = false; }
+    else if (/^## +tasks/i.test(section) && /^[-*]\s/.test(line)) leaves = parseTasks(line)[0]?.state === 'done';
+    else if (/^## +results/i.test(section) && isResult(line)) leaves = older-- > 0;
+    else if (!/^\s+\S/.test(line)) leaves = false;
+    (leaves ? done : plan).push(line);
+  }
+  return { plan: plan.join('\n').replace(/\n{3,}/g, '\n\n'), done };
+}
+
+/** Moves the finished lines of the mission to its archive. The archive is written first: a stop in between repeats a line and loses none. */
+export function archiveDone(dir: string): void {
+  if (!existsSync(missionFile(dir))) return;
+  const { plan, done } = splitDone(readFileSync(missionFile(dir), 'utf8'));
+  if (!done.length) return;
+  appendFileSync(join(dir, MISSION_DONE_FILE), `${done.join('\n')}\n`);
+  atomicWrite(missionFile(dir), plan);
+}
+
 /** Whether the mission has a task a wake can take now. */
 export const hasOpenTask = (dir: string, now: number) => !!readMission(dir, now)?.open.length;
 
@@ -105,7 +135,7 @@ How this wake works:
 2. Carry it to where the goal feels it (a live page, a running ad, a published post, a customer who received it) and check it there. A commit or a PR is a step on the way, not the result.
 3. In ${path}, delete its line and add one line at the end of \`## Results\`: date and time, then what changed for him in one plain Portuguese sentence of 70 characters at most (his Home shows only that), then \` — \`, the link, the number before and when to read it again. A check or a reading that changed nothing is not a result: write no line for it.
 4. Take the next task. Go on while there is one you can do; give independent ones to workers at the same time and finish them in this wake.
-5. Fewer than 3 open tasks left: find in the numbers the step that loses the most, and add up to 5 tasks that attack it, most effect first, each with "done when". An experiment changes one thing and names the number that decides it.
+5. Fewer than 3 open tasks left: find in the numbers the step that loses the most, and add up to 5 tasks that attack it, most effect first, each with "done when"; what was already done or refused is in ${MISSION_DONE_FILE}, beside the plan. An experiment changes one thing and names the number that decides it.
 Do not re-measure what the numbers above already say, and do not repeat what the results say was done.
 ${obligations.length ? `\n${formatObligations(obligations)}\n` : ''}${signals ? `\nMoved in his projects since the last wake: act on it only if something in production is broken or it stops the mission; the rest waits for him.\n${signals}\n` : ''}
 Allowed, unattended:
