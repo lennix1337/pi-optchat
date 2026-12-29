@@ -45,18 +45,26 @@ export function quotaWindows(usage: unknown): { w5h?: QuotaWindowRow; w7d?: Quot
 export let quotaHistoryReadBytes = 0;
 
 function fileStamp(path: string): string {
-  try { const s = statSync(path); return `${s.size}:${s.mtimeMs}`; } catch { return ''; }
+  try { const s = statSync(path); return `${s.ino}:${s.size}:${s.mtimeMs}`; } catch { return ''; }
 }
 const historyStamp = (dir: string, file: string) => `${fileStamp(join(dir, `${file}.1`))}|${fileStamp(join(dir, file))}`;
 const lastFetchedCache = new Map<string, { stamp: string; last: Map<string, number> }>();
+const historyCache = new Map<string, { stamp: string; rows: readonly QuotaRow[] }>();
 
 /** Every row of the history, oldest first (the rotated file first); torn lines are skipped. */
-export function readQuotaHistory(dir: string, file = QUOTA_HISTORY_FILE): QuotaRow[] {
-  return readRotatedJsonl<QuotaRow>(
-    join(dir, file),
+export function readQuotaHistory(dir: string, file = QUOTA_HISTORY_FILE): readonly QuotaRow[] {
+  const key = join(dir, file), stamp = historyStamp(dir, file);
+  if (stamp === '|') { historyCache.delete(key); return []; }
+  const cached = historyCache.get(key);
+  if (cached?.stamp === stamp) return cached.rows;
+  const rows = readRotatedJsonl<QuotaRow>(
+    key,
     row => Boolean(row) && typeof row.provider === 'string' && nonnegative(row.fetchedAt) && nonnegative(row.at),
     bytes => { quotaHistoryReadBytes += bytes; },
   ).sort((a, b) => a.fetchedAt - b.fetchedAt || a.at - b.at);
+  if (historyCache.size >= 16 && !historyCache.has(key)) historyCache.delete(historyCache.keys().next().value!);
+  historyCache.set(key, { stamp, rows });
+  return rows;
 }
 
 /**

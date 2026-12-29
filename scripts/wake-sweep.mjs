@@ -61,7 +61,8 @@ export async function collectWakeSweep(commitments, now, run = gh, cancel) {
     let res;
     try {
       const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${SEARCH_QUERY}`, '-f', `q=${SEARCH_Q}`, ...after ? ['-f', `after=${after}`] : []];
-      res = await run(args, signal);
+      // external: gh exits non-zero on any GraphQL error, so a failure of the merge state alone would lose the page.
+      res = await run(args, signal).catch(() => run(args.map(arg => arg.replace(' mergeStateStatus', '')), signal));
       if (!res || typeof res !== 'object' || !Array.isArray(res.data?.search?.nodes)) throw new Error('invalid PR search response');
     } catch {
       if (firstPage) return { lines: sweep({ prs: [], commitments, now }), warnings: ['GitHub PR search unavailable'] };
@@ -70,21 +71,17 @@ export async function collectWakeSweep(commitments, now, run = gh, cancel) {
     }
     firstPage = false;
     const { search } = res.data;
-    let overflow = false;
     for (const node of search.nodes) {
       if (!node || typeof node !== 'object' || typeof node.id !== 'string' || !node.id || !Number.isSafeInteger(node.number)) continue;
       if (seen.has(node.id)) continue;
-      if (prs.length >= MAX_PRS) { overflow = true; break; }
+      if (prs.length >= MAX_PRS) break;
       seen.add(node.id);
       if (!node.mergeStateStatus) missingMergeStatus = true;
       prs.push(node);
     }
     if (res.errors?.length) { incomplete = true; break; }
     const hasNextPage = Boolean(search.pageInfo?.hasNextPage);
-    if (prs.length >= MAX_PRS) {
-      if (hasNextPage || overflow) hitLimit = true;
-      break;
-    }
+    if (prs.length >= MAX_PRS) { hitLimit = true; break; }
     if (!hasNextPage) break;
     const endCursor = typeof search.pageInfo?.endCursor === 'string' && search.pageInfo.endCursor ? search.pageInfo.endCursor : undefined;
     if (!endCursor || endCursor === after) { incomplete = true; break; }
