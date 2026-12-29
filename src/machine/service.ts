@@ -6,6 +6,7 @@ import type { McpSignature } from './attribution.ts';
 import { costCentres, hours, machineInsights, type LedgerRow } from './ledger.ts';
 import { HouseKeeper, houseLines } from './house.ts';
 import { LinuxSampler } from './linux-sampler.ts';
+import { killNotice, MemoryKills } from './memory-kills.ts';
 import type { Sampler, SamplerOptions, SamplerStatus } from './sample.ts';
 import { MachineSense, type MachineNow, type MachineSenseOptions } from './sense.ts';
 import { dataHome } from '../profiles.ts';
@@ -69,6 +70,7 @@ export class MachineService {
   readonly house?: HouseKeeper;
   readonly surveyFailed: (error: unknown) => void;
   private houseTimer?: ReturnType<typeof setInterval>;
+  private kills?: MemoryKills;
   private sampler: Sampler;
   private state: SamplerStatus = { state: 'starting' };
   private constructor(options: ServiceOptions) {
@@ -86,6 +88,8 @@ export class MachineService {
     if (process.platform === 'linux') {
       const house = this.house = HouseKeeper.of(sampler.dir, () => this.sense.processes());
       this.houseTimer = setInterval(() => void house.refresh().catch(options.surveyFailed), HOUSE_CHECK_MS); this.houseTimer.unref();
+      this.kills = new MemoryKills({ dir: sampler.dir, onKill: kill => options.notify(killNotice(kill, this.sense.who(kill.pid))), failed: options.surveyFailed });
+      this.kills.start();
     }
   }
   get status() { return this.state; }
@@ -98,6 +102,7 @@ export class MachineService {
   }
   stop() {
     clearInterval(this.houseTimer);
+    this.kills?.stop();
     this.sampler.stop();
     this.sense.flush();
     if (holder[SERVICE] === this) holder[SERVICE] = undefined;

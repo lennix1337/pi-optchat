@@ -204,6 +204,11 @@ export class MachineSense {
   now(): MachineNow | undefined { return this.last; }
   /** The process table of the last sample. */
   processes(): ProcRow[] { return [...this.procs.values()]; }
+  /** What the last sample knew of a process: its owner and its command, or undefined when it was not there yet. */
+  who(pid: number): string | undefined {
+    const proc = this.procs.get(pid), owner = this.owners.get(pid);
+    return proc && [owner?.group, owner?.detail ?? commandHead(proc.cmd ?? '')].filter(Boolean).join(': ');
+  }
   /** Ledger rows from `since` on, plus the minute not yet written. */
   history(since: number): LedgerRow[] {
     const rows = this.ledger.read(since);
