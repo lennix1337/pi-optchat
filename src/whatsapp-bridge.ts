@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
 import {
@@ -15,7 +15,9 @@ import {
   looksLikeOAuthCode,
   type LoginCompletionEvent,
   type RemoteLoginManager,
+  type ResumePrompt,
 } from './remote-login.ts';
+import { classifyRunFailure, selfRestartPending } from './run-failure.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { finalText } from './slack-bridge.ts';
 import { atomicWrite } from './store.ts';
@@ -360,6 +362,7 @@ export class WhatsAppBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
   private answering = false;
+  private activePrompt: string | undefined;
   private readonly pending = new Set<string>();
   private readonly options: {
     intervalMs: number;
@@ -368,6 +371,8 @@ export class WhatsAppBridge {
     warn: (text: string) => void;
     accepting: () => boolean;
     remoteLogin?: RemoteLoginManager;
+    quotaBack?: () => number | undefined;
+    restarting?: () => boolean;
     transcribe: (audioPath: string) => Promise<string>;
     maxMediaBytes: number;
     allowedRoots?: readonly string[];
@@ -392,10 +397,10 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { clearInterval(this.timer); this.answering = false; }
+  stop(): void { clearInterval(this.timer); this.answering = false; this.activePrompt = undefined; }
 
   /** Marks the current WhatsApp turn as already answered by `whatsapp_send`, suppressing a duplicate final reply. */
-  answered(): void { this.answering = false; }
+  answered(): void { this.answering = false; this.activePrompt = undefined; }
 
   private args(...rest: string[]): string[] { return [...(this.config.account ? ['--account', this.config.account] : []), '--json', ...rest]; }
 
@@ -486,34 +491,57 @@ export class WhatsAppBridge {
     }
   }
 
+  private resumeAfterLogin(prompt: ResumePrompt): void {
+    this.pending.add(prompt.text);
+    this.pi.sendUserMessage(prompt.text, { deliverAs: 'steer' });
+  }
+
   private async handle(dir: string, m: Message): Promise<void> {
     const text = messageText(m);
     const mediaList = extractMedia(m);
     if (!mediaList.length) {
-      const state = this.state();
-      const command = remoteCommand(text, state);
-      if (!command) {
-        const login = this.options.remoteLogin;
-        if (login) {
-          const loginStep = await login.tryConsumeInput(text);
-          if (loginStep) {
-            const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
-              ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
-            await this.send(formatLoginReply(loginStep.text, activeModel));
-            return;
+      let reply: string | undefined;
+      let resumePrompt: ResumePrompt | undefined;
+      let action = 'o comando';
+      try {
+        const state = this.state();
+        const command = remoteCommand(text, state);
+        if (!command) {
+          const login = this.options.remoteLogin;
+          if (login) {
+            action = 'o login';
+            const loginStep = await login.tryConsumeInput(text);
+            if (loginStep) {
+              const activeModel = loginStep.provider && loginStep.text.startsWith('✅')
+                ? await activateLoggedInProvider(loginStep.provider, state) : undefined;
+              reply = formatLoginReply(loginStep.text, activeModel);
+              resumePrompt = loginStep.resumePrompt;
+            } else if (login.activeProvider && looksLikeOAuthCode(text)) {
+              reply = `🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`;
+            }
           }
-          if (login.activeProvider && looksLikeOAuthCode(text)) {
-            await this.send(`🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`);
-            return;
-          }
+        } else {
+          action = `o comando *${command.command.name}*`;
+          const result = await command.command.run(state, command.arg);
+          reply = result.confirm
+            ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.`
+            : result.text;
         }
-        const message = `${WHATSAPP_PREFIX}${text}`;
-        this.pending.add(message);
-        this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+      } catch (error) {
+        const detail = scrubSecrets(error instanceof Error ? error.message : String(error)).trim().slice(0, 240);
+        reply = `⚠️ Não consegui executar ${action}${detail ? `: ${detail}` : ''}. Tente novamente.`;
+      }
+      if (reply !== undefined) {
+        try {
+          await this.send(reply);
+        } finally {
+          if (resumePrompt) this.resumeAfterLogin(resumePrompt);
+        }
         return;
       }
-      const result = await command.command.run(state, command.arg);
-      await this.send(result.confirm ? `${result.text} Troca de conta só com aprovação no Slack (botão Aprovar) ou no terminal; pelo WhatsApp não troco.` : result.text);
+      const message = `${WHATSAPP_PREFIX}${text}`;
+      this.pending.add(message);
+      this.pi.sendUserMessage(message, { deliverAs: 'steer' });
       return;
     }
 
@@ -533,16 +561,42 @@ export class WhatsAppBridge {
     await this.send(text).catch(error => {
       this.options.warn(`WhatsApp login completion not sent: ${error instanceof Error ? error.message : String(error)}`);
     });
+    if (event.ok && event.resumePrompt) this.resumeAfterLogin(event.resumePrompt);
   }
 
   /** Called for every user message of a run; a `[WhatsApp]` one makes this run answer in the chat. */
-  sawUserMessage(text: string): void { if (this.pending.delete(text)) this.answering = true; }
+  sawUserMessage(text: string): void {
+    if (this.pending.delete(text)) {
+      this.answering = true;
+      this.activePrompt = text;
+    }
+  }
 
   async runEnded(messages: readonly AgentMessage[]): Promise<void> {
     if (!this.answering) return;
+    const prompt = this.activePrompt;
     this.answering = false;
-    try { await this.send(finalText(messages) || 'Recebi, mas a execução terminou sem resposta em texto.'); }
-    catch (error) { this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`); }
+    this.activePrompt = undefined;
+    try {
+      let reply = finalText(messages);
+      if (!reply) {
+        const state = this.state();
+        const resumePrompt: ResumePrompt | undefined = prompt ? { text: prompt, thread: null, channel: null } : undefined;
+        reply = await classifyRunFailure(messages, {
+          channel: 'whatsapp',
+          model: () => state.model(),
+          failover: () => state.failover(),
+          quotaBack: this.options.quotaBack,
+          now: this.options.now,
+          restarting: this.options.restarting,
+          remoteLogin: this.options.remoteLogin,
+          resumePrompt,
+        });
+      }
+      await this.send(reply);
+    } catch (error) {
+      this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Only ever to the configured chat. A send is not retried: WhatsApp may already have the message. */
@@ -623,6 +677,7 @@ export function registerWhatsAppBridge(
   const bridge = new WhatsAppBridge(pi, config, dir, state, {
     warn: text => warn(text),
     accepting,
+    restarting: () => selfRestartPending(getAgentDir(), process.pid, Date.now()),
     ...(remoteLogin ? { remoteLogin } : {}),
     ...bridgeOptions,
   });
