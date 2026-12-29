@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,14 +7,9 @@ import { retroPrompt } from '../src/daily-retro.ts';
 import { appendExecLog, readExecLog, registerExecLog, type ExecEntry } from '../src/exec-log.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
 import {
-  analyzeToolForge,
   detectForgeCandidates,
   isMultiStepCommand,
-  listForgedScripts,
   normalizeCommand,
-  resolveToolDir,
-  trackForgedReuse,
-  type ForgedScript,
 } from '../src/tool-forge.ts';
 
 const DAY = 86_400_000;
@@ -164,77 +159,7 @@ test('detectForgeCandidates ranks candidates by count descending, then runs desc
   );
 });
 
-test('trackForgedReuse counts later shell invocations and flags scripts unused for 30+ days for pruning', () => {
-  const home = '/home/tester';
-  const toolDir = `${home}/.pi/agent/bin`;
-  const scripts: ForgedScript[] = [
-    { name: 'pr-status.mjs', path: `${toolDir}/pr-status.mjs`, createdAt: NOW - 40 * DAY },
-    { name: 'stale-used.sh', path: `${toolDir}/stale-used.sh`, createdAt: NOW - 60 * DAY },
-    { name: 'never-used.mjs', path: `${toolDir}/never-used.mjs`, createdAt: NOW - 35 * DAY },
-    { name: 'fresh-script.mjs', path: `${toolDir}/fresh-script.mjs`, createdAt: NOW - 3 * DAY },
-  ];
-  const entries: ExecEntry[] = [
-    bashRow(-45 * DAY, `node ${toolDir}/pr-status.mjs 1`),
-    bashRow(-10 * DAY, 'node ~/.pi/agent/bin/pr-status.mjs 2'),
-    bashRow(-2 * DAY, 'pr-status.mjs 3 | head -n 5'),
-    { at: new Date(NOW - DAY).toISOString(), source: 'tool', name: 'read', target: `${toolDir}/pr-status.mjs`, class: 'ok' },
-    bashRow(-1 * DAY, `cat ${toolDir}/pr-status.mjs`),
-    bashRow(-1 * DAY, 'node /other/dir/pr-status.mjs 4'),
-    bashRow(-32 * DAY, `bash ${toolDir}/stale-used.sh --all`),
-    bashRow(-31 * DAY, `bash ${toolDir}/stale-used.sh --mine`),
-  ];
-
-  const { reuse, prune } = trackForgedReuse(entries, scripts, { now: NOW, home });
-  assert.deepEqual(
-    reuse.map(r => ({ name: r.name, uses: r.uses, prune: r.prune })),
-    [
-      { name: 'pr-status.mjs', uses: 2, prune: false },
-      { name: 'stale-used.sh', uses: 2, prune: true },
-      { name: 'fresh-script.mjs', uses: 0, prune: false },
-      { name: 'never-used.mjs', uses: 0, prune: true },
-    ],
-  );
-  assert.deepEqual(prune.map(p => p.name), ['never-used.mjs', 'stale-used.sh']);
-});
-
-test('analyzeToolForge reads exec-log and tool dir end-to-end without any extra state file', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'forge-profile-'));
-  const bin = mkdtempSync(join(tmpdir(), 'forge-bin-'));
-  try {
-    const activeScript = join(bin, 'summarize-diff.mjs');
-    const oldScript = join(bin, 'legacy-check.sh');
-    writeFileSync(activeScript, '#!/usr/bin/env node\nconsole.log("ok");\n');
-    writeFileSync(oldScript, '#!/usr/bin/env bash\necho old\n');
-    const write = (name: string, body: string) => { const file = join(bin, name); writeFileSync(file, body); return file; };
-    write('launcher.js', "require(path.join(__dirname, 'observer.js'));\n");
-    const observer = write('observer.js', "require('./capture.js'); // like legacy-check\n");
-    const capture = write('capture.js', 'module.exports = {};\n');
-    const pairA = write('pair-a.sh', 'bash pair-b.sh\n'), pairB = write('pair-b.sh', 'bash pair-a.sh\n');
-    const oldTime = new Date(NOW - 35 * DAY);
-    for (const file of [activeScript, oldScript, observer, capture, pairA, pairB]) utimesSync(file, oldTime, oldTime);
-
-    for (let i = 0; i < 6; i++) {
-      appendExecLog(dir, bashRow(-i * DAY, `git status -sb && git diff --stat src/f${i}.ts`, { run: `r${i}` }));
-    }
-    appendExecLog(dir, bashRow(-2 * DAY, `node "${activeScript}" --short`, { run: 'r9' }));
-    appendExecLog(dir, bashRow(-1 * DAY, `node "${activeScript}" --full`, { run: 'r10' }));
-
-    assert.equal(listForgedScripts(bin).length, 7);
-    assert.equal(readExecLog(dir).length, 8);
-
-    const report = analyzeToolForge(dir, { toolDir: bin, now: NOW });
-    assert.equal(report.toolDir, bin);
-    assert.equal(report.candidates.length, 1);
-    assert.equal(report.candidates[0].count, 6);
-    assert.equal(report.reuse.find(s => s.name === 'summarize-diff.mjs')?.uses, 2);
-    assert.deepEqual(report.prune.map(s => s.name).sort(), ['legacy-check.sh', 'pair-a.sh', 'pair-b.sh'], 'a script run, directly or through a chain, by a script still in use is not a prune candidate (25/11: pi-process-observer.js, run by pi-launcher.js, was listed); a stem without its extension or two idle scripts naming each other keep nothing');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(bin, { recursive: true, force: true });
-  }
-});
-
-test('retroPrompt lists only the top 3 forge candidates with tool dir, skill instruction, reuse and prune items', () => {
+test('retroPrompt lists only the top 3 forge candidates with tool dir and skill instruction, and never suggests deleting a script', () => {
   const plain = retroPrompt('2026-11-22');
   assert.doesNotMatch(plain, /forged script|Tool forging/i);
 
@@ -245,24 +170,16 @@ test('retroPrompt lists only the top 3 forge candidates with tool dir, skill ins
       { shape: 'git fetch; git diff <path>', count: 7, runs: 3, example: 'git fetch; git diff src/a.ts' },
       { shape: 'cat <path> | grep err', count: 5, runs: 2, example: 'cat app.log | grep err' },
     ],
-    reuse: [
-      { name: 'pr-status.mjs', path: '/opt/tools/pr-status.mjs', createdAt: NOW - 20 * DAY, uses: 8, lastUsedAt: NOW - DAY, unusedDays: 1, prune: false },
-    ],
-    prune: [
-      { name: 'old-tool.sh', path: '/opt/tools/old-tool.sh', createdAt: NOW - 45 * DAY, uses: 1, lastUsedAt: NOW - 33 * DAY, unusedDays: 33, prune: true },
-    ],
     toolDir: '/opt/tools',
   });
 
   assert.match(text, /tested script under \/opt\/tools/i);
   assert.match(text, /skill/i);
+  assert.doesNotMatch(text, /prune|unused/i);
   assert.match(text, /gh pr view <num> \| jq <str>.*12/);
   assert.match(text, /npm run check && node <path>.*9/);
   assert.match(text, /git fetch; git diff <path>.*7/);
   assert.doesNotMatch(text, /cat <path> \| grep err/);
-  assert.match(text, /pr-status\.mjs.*8/);
-  assert.match(text, /old-tool\.sh.*33/);
-  assert.equal(text.match(/old-tool\.sh/g)?.length, 1);
   assert.ok(text.indexOf('gh pr view <num>') < text.indexOf('Finish with one short Slack DM'));
 
   const withDefaultDir = retroPrompt('2026-11-22', [], {
@@ -296,7 +213,7 @@ test('registerExecLog tags tool entries with a run id that changes across agent_
   }
 });
 
-test('profile config accepts forgeToolDir and resolveToolDir defaults to ~/.pi/agent/bin', () => {
+test('profile config accepts forgeToolDir and refuses a blank one', () => {
   const dir = mkdtempSync(join(tmpdir(), 'forge-cfg-'));
   try {
     saveConfig(dir, { ...defaults, forgeToolDir: '/custom/bin' });
@@ -305,13 +222,6 @@ test('profile config accepts forgeToolDir and resolveToolDir defaults to ~/.pi/a
     assert.equal(loadConfig(dir).forgeToolDir, undefined);
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...defaults, forgeToolDir: '   ' }));
     assert.throws(() => loadConfig(dir), /Invalid profile config/);
-
-    const fallback = resolveToolDir(undefined, '/home/u/.pi/agent', '/home/u');
-    assert.equal(fallback.display, '~/.pi/agent/bin');
-    assert.equal(fallback.path, join('/home/u/.pi/agent', 'bin'));
-    const custom = resolveToolDir('~/my-bin', '/home/u/.pi/agent', '/home/u');
-    assert.equal(custom.display, '~/my-bin');
-    assert.equal(custom.path, join('/home/u', 'my-bin'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

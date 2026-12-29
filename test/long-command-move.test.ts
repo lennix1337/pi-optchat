@@ -20,7 +20,7 @@ function harness(options: { canMove?: () => boolean; graceMs: number; operatorMs
   registerReapingBash(pi, longCommandMover(pi, jobs, {}, options.canMove ?? (() => true), options.graceMs, options.operatorMs));
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'test-session', getSessionFile: () => undefined } };
   return { jobs, reports, bash: tools.get('bash'),
-    call: (command: string, signal?: AbortSignal, id = 'call') => tools.get('bash').execute(id, { command }, signal, undefined, ctx),
+    call: (command: string, signal?: AbortSignal, id = 'call', timeout?: number) => tools.get('bash').execute(id, { command, timeout }, signal, undefined, ctx),
     write: (message: string, source: string) => { for (const handler of inputs) handler({ type: 'input', text: message, source, streamingBehavior: 'steer' }); } };
 }
 
@@ -33,6 +33,21 @@ test('a command still running after the grace returns its background shell ID, a
   assert.equal(moved.details?.id, job.id, 'the result carries the shell ID as data');
   await waitEnded(h.jobs);
   assert.deepEqual(h.reports, ['completed: slow-ok']);
+});
+
+test('a timeout that ends before the move does not kill the command, whose later steps still run; a longer one, or one on a server, still does', { timeout: 40_000 }, async () => {
+  const h = harness({ graceMs: 1_000 });
+  assert.match(text(await h.call(`${slow}; echo tail-ok`, undefined, 'short', 0.5)), /moved to background shell/);
+  await waitEnded(h.jobs);
+  assert.deepEqual(h.reports, ['completed: slow-ok\ntail-ok']);
+  await assert.rejects(h.call('tail -f /dev/null', undefined, 'forever', 0.5), /timed out after 0.5 seconds/);
+  const longer = harness({ graceMs: 200 });
+  await longer.call(endless, undefined, 'longer', 1);
+  await waitEnded(longer.jobs);
+  assert.equal(longer.jobs.list()[0].state, 'failed');
+  assert.match(longer.reports[0], /timed out after 1 seconds/);
+  const inPlace = harness({ graceMs: 1_000, canMove: () => false });
+  await assert.rejects(inPlace.call(endless, undefined, 'in-place', 0.5), /timed out after 0.5 seconds/, 'nothing to move to: the limit is the only bound');
 });
 
 test('a command that ends within the grace returns its own result, and no shell or notice follows', { timeout: 20_000 }, async () => {

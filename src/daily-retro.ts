@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ExecEntry } from './exec-log.ts';
 import { atomicWrite } from './store.ts';
+import { clipLine } from './text-clip.ts';
 import { saveSkillProposals } from './skill-stocktake.ts';
 import { analyzeToolForge, formatForgeRetroLines, type AnalyzeForgeOptions, type ForgeRetroInput, type SkillProposal } from './tool-forge.ts';
 
@@ -41,13 +43,30 @@ export function markRetro(dir: string, now: number) {
   atomicWrite(join(dir, RETRO_FILE), JSON.stringify({ date: localDate(now), startedAt: now }));
 }
 
-export function retroPrompt(date: string, machine: string[] = [], forge?: RetroForgeInput, proposals: string[] = []) {
+const BLOCKED_LINES = 5;
+const BLOCKED = /^(?:Unattended wake:|Run policy \(|Blocked )/;
+/** Calls a guard refused two or more times in the 24 h before `now`, most frequent first: a guard that stops ordered work is a harness defect he never sees. */
+export function blockedOfDay(entries: readonly ExecEntry[], now: number): string[] {
+  const groups = new Map<string, { count: number; tools: Set<string>; last: ExecEntry }>();
+  for (const entry of entries) {
+    if (!entry.detail || !(Date.parse(entry.at) >= now - 86_400_000) || entry.class !== 'refused' && !BLOCKED.test(entry.detail)) continue;
+    const reason = clipLine(entry.detail, 170), group = groups.get(reason) ?? { count: 0, tools: new Set(), last: entry };
+    group.count++; group.tools.add(entry.name); group.last = entry;
+    groups.set(reason, group);
+  }
+  return [...groups].filter(([, { count }]) => count > 1).sort((a, b) => b[1].count - a[1].count).slice(0, BLOCKED_LINES)
+    .map(([reason, { count, tools, last }]) => `${count}x ${[...tools].join(', ')}: ${reason} (last ${new Date(last.at).toTimeString().slice(0, 5)}${last.target ? `, ${clipLine(last.target, 90)}` : ''})`);
+}
+
+export function retroPrompt(date: string, machine: string[] = [], forge?: RetroForgeInput, proposals: string[] = [], day: { friction?: readonly string[]; blocked?: readonly string[] } = {}) {
   return [
     `Daily retro (operator 03/11, standing order), ${date}. Light upkeep (operator 22/12: "uma manutencao diaria leve ao inves de algo gigante"): one problem, one small change.`,
-    'Take the one order of today in this chat that went worst: he chased, corrected or repeated it, or waited too long for it (`npm run -s corrections -- --since 1d` lists the day\'s hits).',
+    'Take the one order of today in this chat that went worst: he chased, corrected or repeated it, or waited too long for it (the list below has the messages; `npm run -s corrections -- --since 1d` counts the known rules broken today).',
     'Find the one line that caused it (the active profile AGENTS.md, a skill, an area memory, harness code) and change that line now, without asking. Deleting or shortening comes first; no new guard, detector or gate.',
     'Check it once, the cheapest direct way; a change to an existing guard or claim check also runs `npm run replay`. Mirror profile changes in dotfiles payload/pi. In autonomy.json, the rules for deploy, production writes, paid runs, messages, consent, publish, force-push, installs, `*` and the default stay his and need his tap.',
     'No such order today, or no line to blame: change nothing and send nothing.',
+    ...day.friction?.length ? ['His messages today that chase, correct or repeat, by word match, so some are not friction (zoom an id to read around it):', ...day.friction.map(line => `- ${line}`)] : [],
+    ...day.blocked?.length ? ['Calls the guards refused more than once today. If one stopped work he had ordered, that guard may be the problem of the day; a real protection stays:', ...day.blocked.map(line => `- ${line}`)] : [],
     ...machine.length ? ['Measured cost centres of the last 24 h on this PC (machine ledger; the `machine` tool has the detail). One of them may be the problem of the day:', ...machine.map(line => `- ${line}`)] : [],
     ...(forge ? formatForgeRetroLines(forge) : []),
     ...skillProposalLines(forge?.savedSkillProposals ?? []),

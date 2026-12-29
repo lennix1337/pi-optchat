@@ -1,7 +1,4 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { commandWords, segments, unquote } from './effect-classifier.ts';
 import { readExecLog, type ExecEntry } from './exec-log.ts';
 import type { RunInfo } from './runs.ts';
@@ -17,19 +14,12 @@ export const FORGE_MIN_COUNT = 5;
 export const FORGE_MIN_RUNS = 2;
 /** Number of top forge candidates included in the daily retro prompt. */
 export const FORGE_TOP = 3;
-/** Inactivity window after which a forged script is listed for pruning. */
-export const FORGE_PRUNE_DAYS = 30;
 /** Idle gap that separates inferred runs when exec-log entries omit `run`. */
 export const FORGE_RUN_GAP_MS = 10 * 60_000;
 
 const DAY_MS = 86_400_000;
 const SKILL_MIN_RUNS = 3;
 const SHELL_TOOLS = new Set(['bash', 'shell_start', 'powershell']);
-const SKIPPED_SCRIPT = /(?:^\.|\.(?:test|spec)\.[^.]+$|\.md$)/i;
-const INTERPRETER = /^(?:pwsh|powershell|bash|sh|zsh|cmd|node|tsx|bun|deno|python3?|ruby|perl)(?:\.exe)?$/i;
-const INTERPRETER_FILE_FLAG = /^-(?:File|f)$/i;
-const INTERPRETER_CODE_FLAG = /^-(?:e|p|c|Command|eval|print)$/i;
-const INTERPRETER_VALUE_FLAG = /^(?:-[rIm]|-(?:ExecutionPolicy|ep|WindowStyle|Version|ConfigurationName|WorkingDirectory|wd|InputFormat|OutputFormat)|--(?:import|require|loader|conditions|env-file|tsconfig))$/i;
 const FILE_WITH_EXT = /^[\w.-]+\.(?:ts|tsx|js|mjs|cjs|json|jsonl|md|txt|log|csv|xml|yml|yaml|toml|sh|ps1|py|sql|html|css|env|cfg|conf|ini|lock|gz|tar|zip|bak|out|err|diff|patch)$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,21 +36,6 @@ export interface ForgeCandidate {
   example: string;
 }
 
-/** A script file discovered in the configured forged-tool directory. */
-export interface ForgedScript {
-  name: string;
-  path: string;
-  createdAt: number;
-}
-
-/** Reuse count and pruning status for one forged script. */
-export interface ForgedScriptUsage extends ForgedScript {
-  uses: number;
-  lastUsedAt?: number;
-  unusedDays: number;
-  prune: boolean;
-}
-
 /** A dry-run skill draft for repeated work in distinct runs. */
 export interface SkillProposal {
   slug: string;
@@ -72,16 +47,12 @@ export interface SkillProposal {
 export interface ForgeReport {
   candidates: ForgeCandidate[];
   skillProposals: SkillProposal[];
-  reuse: ForgedScriptUsage[];
-  prune: ForgedScriptUsage[];
   toolDir: string;
 }
 
-/** Optional input passed to `retroPrompt` to render forging, reuse and pruning guidance. */
+/** Optional input passed to `retroPrompt` to render forging guidance. */
 export interface ForgeRetroInput {
   candidates: readonly ForgeCandidate[];
-  reuse?: readonly ForgedScriptUsage[];
-  prune?: readonly ForgedScriptUsage[];
   toolDir?: string;
 }
 
@@ -94,34 +65,14 @@ export interface DetectForgeOptions {
   runGapMs?: number;
 }
 
-/** Options for `trackForgedReuse`. */
-export interface TrackReuseOptions {
-  now?: number;
-  pruneDays?: number;
-  home?: string;
-}
-
 type SkillTask = Pick<RunInfo, 'id' | 'state' | 'ended' | 'patrol'> & { title: string };
 
 type ProposeSkillsOptions = DetectForgeOptions & { tasks?: Iterable<SkillTask> };
 
 /** Options for `analyzeToolForge`. */
-export interface AnalyzeForgeOptions extends ProposeSkillsOptions, TrackReuseOptions {
+export interface AnalyzeForgeOptions extends ProposeSkillsOptions {
+  /** Where a new script goes, as the retro prompt names it. */
   toolDir?: string;
-  displayToolDir?: string;
-}
-
-/** Default on-disk directory for forged scripts under the Pi agent home. */
-export function defaultToolDir(agentDir = join(homedir(), '.pi', 'agent')): string {
-  return join(agentDir, 'bin');
-}
-
-/** Resolves the configured or default tool directory along with its display path. */
-export function resolveToolDir(configured: string | undefined, agentDir?: string, home = homedir()): { path: string; display: string } {
-  const trimmed = configured?.trim();
-  if (!trimmed) return { path: defaultToolDir(agentDir ?? join(home, '.pi', 'agent')), display: DEFAULT_TOOL_DIR_DISPLAY };
-  const expanded = trimmed === '~' ? home : /^~[/\\]/.test(trimmed) ? join(home, trimmed.slice(2)) : resolve(trimmed);
-  return { path: expanded, display: trimmed };
 }
 
 function stripHeredocs(command: string): string {
@@ -309,107 +260,6 @@ export function detectForgeCandidates(entries: readonly ExecEntry[], options: De
     .map(([shape, data]) => ({ shape, count: data.count, runs: data.runs.size, example: data.example }));
 }
 
-/** Lists forged script files present in `toolDir`, using their earliest filesystem timestamp as creation time. */
-export function listForgedScripts(toolDir: string): ForgedScript[] {
-  if (!existsSync(toolDir)) return [];
-  const scripts: ForgedScript[] = [];
-  for (const entry of readdirSync(toolDir, { withFileTypes: true })) {
-    if (SKIPPED_SCRIPT.test(entry.name)) continue;
-    const full = join(toolDir, entry.name);
-    let stat;
-    try { stat = statSync(full); } catch { continue; }
-    if (!stat.isFile()) continue;
-    const createdAt = stat.birthtimeMs > 0 ? Math.min(stat.birthtimeMs, stat.mtimeMs) : stat.mtimeMs;
-    scripts.push({ name: entry.name, path: full, createdAt });
-  }
-  return scripts.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function normalizeFsPath(filePath: string, home: string): string {
-  const cleanHome = home.replaceAll('\\', '/').replace(/\/+$/, '');
-  const expanded = unquote(filePath).replaceAll('\\', '/').replace(/^~(?=\/|$)/, cleanHome).replace(/^\/([a-z])(?=\/|$)/i, '$1:');
-  const parts: string[] = [];
-  for (const part of expanded.split('/')) {
-    if (part === '.' || (part === '' && parts.length)) continue;
-    if (part === '..' && parts.length > 1) parts.pop();
-    else parts.push(part);
-  }
-  return parts.join('/').toLowerCase().replace(/\/+$/, '');
-}
-
-function invokedTargets(command: string): string[] {
-  const targets: string[] = [];
-  for (const part of segments(command, '')) {
-    const words = commandWords(part.command);
-    if (!words.length) continue;
-    const first = unquote(words[0]);
-    targets.push(first);
-    const base = first.split(/[/\\]/).at(-1) ?? '';
-    if (!INTERPRETER.test(base)) continue;
-    for (let i = 1; i < words.length; i++) {
-      const word = unquote(words[i]);
-      if (INTERPRETER_FILE_FLAG.test(word)) {
-        if (i + 1 < words.length) targets.push(unquote(words[i + 1]));
-        break;
-      }
-      if (INTERPRETER_CODE_FLAG.test(word)) break;
-      if (INTERPRETER_VALUE_FLAG.test(word)) { i++; continue; }
-      if (word.startsWith('-')) continue;
-      targets.push(word);
-      break;
-    }
-  }
-  return targets;
-}
-
-function matchesScript(target: string, scriptNameLower: string, scriptPathLower: string, home: string): boolean {
-  if (/[/\\]/.test(target)) return normalizeFsPath(target, home) === scriptPathLower;
-  return target.toLowerCase() === scriptNameLower;
-}
-
-/** Counts later shell exec-log calls that invoke each forged script and flags scripts unused for `pruneDays` days. */
-export function trackForgedReuse(entries: readonly ExecEntry[], scripts: readonly ForgedScript[], options: TrackReuseOptions = {}): { reuse: ForgedScriptUsage[]; prune: ForgedScriptUsage[] } {
-  const now = options.now ?? Date.now();
-  const pruneDays = options.pruneDays ?? FORGE_PRUNE_DAYS;
-  const pruneMs = pruneDays * DAY_MS;
-  const home = options.home ?? homedir();
-
-  const state = scripts.map(script => ({
-    script,
-    nameLower: script.name.toLowerCase(),
-    pathLower: normalizeFsPath(script.path, home),
-    uses: 0,
-    lastUsedAt: undefined as number | undefined,
-  }));
-
-  for (const entry of entries) {
-    if (entry.source === 'background' || !SHELL_TOOLS.has(entry.name) || typeof entry.target !== 'string') continue;
-    const at = Date.parse(entry.at);
-    if (Number.isNaN(at)) continue;
-    const targets = invokedTargets(entry.target);
-    if (!targets.length) continue;
-    for (const item of state) {
-      if (at < item.script.createdAt) continue;
-      if (!targets.some(target => matchesScript(target, item.nameLower, item.pathLower, home))) continue;
-      item.uses++;
-      if (item.lastUsedAt === undefined || at > item.lastUsedAt) item.lastUsedAt = at;
-    }
-  }
-
-  const reuse: ForgedScriptUsage[] = state.map(item => {
-    const lastActive = item.lastUsedAt ?? item.script.createdAt;
-    const idleMs = Math.max(0, now - lastActive);
-    const unusedDays = Math.floor(idleMs / DAY_MS);
-    return { ...item.script, uses: item.uses, ...(item.lastUsedAt === undefined ? {} : { lastUsedAt: item.lastUsedAt }), unusedDays, prune: idleMs >= pruneMs };
-  }).sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
-
-  const prune = reuse
-    .filter(item => item.prune)
-    .sort((a, b) => (a.lastUsedAt ?? a.createdAt) - (b.lastUsedAt ?? b.createdAt) || a.name.localeCompare(b.name));
-
-  return { reuse, prune };
-}
-
 function proposalEvidence(text: string): string {
   return scrubSecrets(text)
     .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, '[url]')
@@ -479,60 +329,21 @@ export function proposeSkills(entries: readonly ExecEntry[], options: ProposeSki
   ].sort((a, b) => b.runs - a.runs || a.slug.localeCompare(b.slug));
 }
 
-function namesFile(source: string, fileName: string): boolean {
-  return new RegExp(`(?<![\\w.-])${fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(source);
-}
-
-function stillRunByLiveScripts(prune: readonly ForgedScriptUsage[], scripts: readonly ForgedScript[]): Set<string> {
-  const stale = new Set(prune.map(item => item.path));
-  const sources = new Map(scripts.map(script => { try { return [script.path, readFileSync(script.path, 'utf8')] as const; } catch { return [script.path, ''] as const; } }));
-  const live = scripts.filter(script => !stale.has(script.path));
-  const kept = new Set<string>();
-  for (let i = 0; i < live.length; i++) {
-    const source = sources.get(live[i]!.path) ?? '';
-    for (const item of prune) {
-      if (kept.has(item.path) || item.path === live[i]!.path || !namesFile(source, item.name)) continue;
-      kept.add(item.path);
-      live.push(item);
-    }
-  }
-  return kept;
-}
-
-/** Runs candidate detection and forged-script reuse/pruning analysis over a profile's exec log and tool directory. */
+/** Runs candidate detection over a profile's exec log. */
 export function analyzeToolForge(profileDir: string, options: AnalyzeForgeOptions = {}): ForgeReport {
-  const toolDir = options.toolDir ?? defaultToolDir();
   const entries = readExecLog(profileDir);
-  const candidates = detectForgeCandidates(entries, options);
-  const scripts = listForgedScripts(toolDir);
-  const { reuse, prune } = trackForgedReuse(entries, scripts, options);
-  const runByOthers = stillRunByLiveScripts(prune, scripts);
-  return { candidates, skillProposals: proposeSkills(entries, options), reuse, prune: prune.filter(item => !runByOthers.has(item.path)), toolDir: options.displayToolDir ?? options.toolDir ?? DEFAULT_TOOL_DIR_DISPLAY };
+  return { candidates: detectForgeCandidates(entries, options), skillProposals: proposeSkills(entries, options), toolDir: options.toolDir ?? DEFAULT_TOOL_DIR_DISPLAY };
 }
 
-/** Formats top forge candidates, reuse counts and 30-day prune candidates as lines for the daily retro prompt. */
+/** Formats top forge candidates as lines for the daily retro prompt. */
 export function formatForgeRetroLines(report: ForgeRetroInput, limit = FORGE_TOP): string[] {
   const toolDir = report.toolDir ?? DEFAULT_TOOL_DIR_DISPLAY;
   const lines: string[] = [];
   const top = report.candidates.slice(0, limit);
   if (top.length > 0) {
-    lines.push(`Tool forging candidates (top ${top.length} repeated multi-step bash shapes in the last ${FORGE_WINDOW_DAYS} d). Consider a tested script under ${toolDir}; any skill stays a proposal until approved:`);
+    lines.push(`Tool forging candidates (top ${top.length} repeated multi-step bash shapes in the recent call log). Consider a tested script under ${toolDir}; any skill stays a proposal until approved:`);
     for (const candidate of top) {
       lines.push(`- ${candidate.shape} (${candidate.count}x across ${candidate.runs} runs; e.g. \`${candidate.example}\`)`);
-    }
-  }
-  const activeReuse = (report.reuse ?? []).filter(item => item.uses > 0 && !item.prune);
-  if (activeReuse.length > 0) {
-    lines.push(`Forged script reuse (${toolDir}):`);
-    for (const item of activeReuse) {
-      lines.push(`- ${item.name}: ${item.uses} calls`);
-    }
-  }
-  const stale = report.prune ?? [];
-  if (stale.length > 0) {
-    lines.push(`Forged scripts unused for ${FORGE_PRUNE_DAYS}+ days in ${toolDir} (candidates to prune):`);
-    for (const item of stale) {
-      lines.push(`- ${item.name} (${item.uses} calls, unused ${item.unusedDays} d)`);
     }
   }
   return lines;
