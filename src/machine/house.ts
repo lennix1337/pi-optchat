@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, statfsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { atomicWrite, readJsonOr } from '../store.ts';
@@ -7,8 +7,8 @@ import { commandHead } from './attribution.ts';
 import { hasOwnMark, isDescendant } from './own-process.ts';
 import type { ProcRow } from './sample.ts';
 
-/** A folder of the machine: its size and when anything inside it last changed. */
-export interface Room { path: string; kb: number; changed: number }
+/** A folder of the machine: its size, when anything inside it last changed and whether it is a git checkout. */
+export interface Room { path: string; kb: number; changed: number; git?: true }
 export interface Leftover { pid: number; command: string; since: number }
 /** What the machine holds, measured once a day; `before` is the size of each top folder a day earlier. */
 export interface House {
@@ -33,6 +33,7 @@ export interface HouseSources {
   disk: (path: string) => { freeKb: number; totalKb: number };
   procs: () => readonly ProcRow[];
   leftBehind: (pid: number) => boolean;
+  commandOf: (pid: number) => string;
   rebootSince: () => number | undefined;
 }
 
@@ -44,6 +45,7 @@ const realSources = (procs: HouseSources['procs']): HouseSources => ({
   home: homedir(), temp: tmpdir(), now: Date.now, run: realRun, procs,
   disk: path => { const s = statfsSync(path); return { freeKb: s.bavail * s.bsize / 1024, totalKb: s.blocks * s.bsize / 1024 }; },
   leftBehind: pid => hasOwnMark(pid) && !isDescendant(pid),
+  commandOf: pid => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' '); } catch { return ''; } },
   rebootSince: () => existsSync(REBOOT_FLAG) ? statSync(REBOOT_FLAG).mtimeMs : undefined,
 });
 
@@ -67,10 +69,11 @@ export async function surveyHouse(sources: HouseSources, last?: House): Promise<
   const docker = await run('docker', ['system', 'df', '--format', '{{.Type}}: {{.Reclaimable}}'], 60_000) ?? '';
   const isTop = (path: string) => dirname(path) === home || path === temp;
   return {
-    at, ...sources.disk(home), rooms: parseDu(du).filter(room => room.kb >= ROOM_MIN_KB && !tops.includes(room.path) || room.path === temp),
+    at, ...sources.disk(home), rooms: parseDu(du).filter(room => room.kb >= ROOM_MIN_KB && !tops.includes(room.path) || room.path === temp)
+      .map(room => existsSync(join(room.path, '.git')) ? { ...room, git: true as const } : room),
     ...last ? { before: { at: last.at, rooms: Object.fromEntries(last.rooms.filter(({ path }) => isTop(path)).map(({ path, kb }) => [path, kb])) } } : {},
     worktrees: reposWithManyWorktrees(home),
-    leftovers: sources.procs().filter(p => at - p.start > DAY_MS && sources.leftBehind(p.pid)).map(p => ({ pid: p.pid, command: commandHead(p.cmd ?? p.name, 90), since: p.start })),
+    leftovers: sources.procs().filter(p => at - p.start > DAY_MS && sources.leftBehind(p.pid)).map(p => ({ pid: p.pid, command: commandHead(sources.commandOf(p.pid), 90) || p.name, since: p.start })),
     docker: docker.split('\n').filter(line => /[1-9][\d.]*[MG]B/.test(line.split(': ')[1] ?? '')),
     ...sources.rebootSince() === undefined ? {} : { rebootSince: sources.rebootSince() },
   };
@@ -84,12 +87,12 @@ export function houseLines(house: House, home = homedir()): string[] {
   const show = (path: string) => path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
   const top = house.rooms.filter(({ path }) => dirname(path) === home || dirname(path) === '/').sort((a, b) => b.kb - a.kb);
   const cold = house.rooms.filter(({ path, changed }) => !top.some(room => room.path === path && house.rooms.some(inner => dirname(inner.path) === path))
-    && !path.slice(home.length + 1).startsWith('.') && house.at - changed > COLD_DAYS * DAY_MS).sort((a, b) => b.kb - a.kb);
+    && (!path.startsWith(`${home}/.`) || path.startsWith(`${home}/.cache/`)) && house.at - changed > COLD_DAYS * DAY_MS).sort((a, b) => b.kb - a.kb);
   const grown = house.before ? top.map(({ path, kb }) => ({ path, more: kb - (house.before!.rooms[path] ?? 0) })).filter(({ more }) => more >= GROWTH_MIN_KB).sort((a, b) => b.more - a.more) : [];
   return [
     `disk: ${gb(house.freeKb)} free of ${gb(house.totalKb)}; largest: ${top.slice(0, 6).map(room => `${show(room.path)} ${gb(room.kb)}`).join(', ')}`,
     ...grown.length ? [`grew in ${days(house.at - house.before!.at + DAY_MS / 2)}: ${grown.slice(0, 5).map(({ path, more }) => `${show(path)} +${gb(more)}`).join(', ')}`] : [],
-    ...cold.length ? [`untouched for over ${COLD_DAYS} d, ${gb(cold.reduce((sum, room) => sum + room.kb, 0))} in all: ${cold.slice(0, 12).map(room => `${show(room.path)} ${gb(room.kb)} (${days(house.at - room.changed)})`).join(', ')}`] : [],
+    ...cold.length ? [`untouched for over ${COLD_DAYS} d, ${gb(cold.reduce((sum, room) => sum + room.kb, 0))} in all: ${cold.slice(0, 12).map(room => `${show(room.path)} ${gb(room.kb)} (${days(house.at - room.changed)}${room.git ? ', git checkout' : ''})`).join(', ')}`] : [],
     ...house.worktrees.length ? [`git worktrees: ${house.worktrees.map(({ repo, count }) => `${basename(repo)} ${count}`).join(', ')}`] : [],
     ...house.docker.length ? [`docker can free: ${house.docker.join('; ')}`] : [],
     ...house.leftovers.map(({ pid, command, since }) => `left running for ${days(house.at - since)}: pid ${pid} ${command}`),
