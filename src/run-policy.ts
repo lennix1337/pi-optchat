@@ -50,6 +50,12 @@ export type Observed =
   | { source: 'notice'; previous?: RunContext }
   | { source: 'worker'; parent: RunContext; scopes?: readonly string[]; patrol?: boolean; unattended?: boolean };
 
+/**
+ * Whether nobody is there to answer for the current run. A wake stays open while a worker it started still works, so its
+ * flag alone would fence a conversation the operator starts meanwhile: once a run has a context, only that says so.
+ */
+export const isUnattended = (context: RunContext | undefined, waking: boolean): boolean => context ? context.sourceRef === 'wake' : waking;
+
 const NO_BUDGET: BudgetLimits = { runs: 0 };
 const ANY = '*';
 const unattended = (identity: Identity, sourceRef: string): RunContext => ({ ...identity, scopes: [], budget: NO_BUDGET, kind: 'unattended', sourceRef });

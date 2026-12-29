@@ -2020,6 +2020,15 @@ export class SlackBridge {
     }
   }
 
+  /** The ID of a channel given as slack_send takes it (`dm`, a project channel's name, with or without #) or already as an ID. */
+  async channelIdOf(channel: string): Promise<string> {
+    if (SLACK_CHANNEL_ID.test(channel)) return channel;
+    const name = channel.replace(/^#/, '').toLowerCase(), { channels } = await this.listChannels();
+    const found = channels.find(c => name === 'dm' ? c.isIm : !c.isIm && c.name === name);
+    if (!found) throw new Error(`No readable Slack channel "${channel}". Readable: ${channels.map(c => c.isIm ? 'dm' : c.name).join(', ') || 'none'}.`);
+    return found.id;
+  }
+
   /** Lists readable Slack channels via the assistant service. */
   async listChannels(params: { types?: string; limit?: number } = {}): Promise<{ channels: SlackChannelEntry[] }> {
     const owner = this.owner();
@@ -2390,15 +2399,16 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
   });
   pi.registerTool({
     name: 'slack_read', label: 'Read Slack channel or thread history', exposure: 'deferred', defaultActive: false,
-    description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (Slack channel ID such as C0123..., G0123..., or D0123...; use slack_channels to discover IDs). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
+    description: 'Read recent or historical messages from a Slack channel or thread (read-only, up to 200 messages per call). Pass channel (`dm`, a channel name, or a channel ID). Pass thread_ts to read a specific thread, or omit it for channel history. Use before and after (Slack ts or ISO-8601 timestamp) to page through older or newer messages.',
     parameters: Type.Object({
-      channel: Type.String({ pattern: SLACK_CHANNEL_ID.source, description: 'Slack channel ID (e.g. C01234567, G01234567, D01234567).' }),
+      channel: Type.String({ minLength: 1, maxLength: 81, description: '`dm`, a channel name (wakes or #wakes) or a channel ID (C01234567).' }),
       thread_ts: Type.Optional(Type.String({ pattern: SLACK_TS.source, description: 'Thread root timestamp to read replies in a thread; omit for channel history.' })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_HISTORY_MAX, description: 'Maximum messages to return (1-200; default 50 for channel, 20 for thread).' })),
       before: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages before this Slack ts or ISO-8601 timestamp.' })),
       after: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: 'Only return messages after this Slack ts or ISO-8601 timestamp.' })),
     }, { additionalProperties: false }),
-    async execute(_id, params) {
+    async execute(_id, asked) {
+      const params = { ...asked, channel: await bridge.channelIdOf(asked.channel) };
       const { messages, hasMore } = await bridge.readHistory(params);
       if (!messages.length) {
         return { content: [{ type: 'text', text: `No messages found in ${params.thread_ts ? `thread ${params.thread_ts} of ` : ''}${params.channel}.` }], details: { channel: params.channel, ...(params.thread_ts ? { threadTs: params.thread_ts } : {}), count: 0, hasMore } };

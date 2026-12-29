@@ -49,6 +49,9 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
   });
   let session: Awaited<ReturnType<typeof pinnedPi.createAgentSession>>['session'] | undefined;
   let mainCalls = 0, workerStarted = false, released = false, human = false;
+  const deployed = new Set<string>();
+  const tryDeploy = (id: string) => deployed.size < 2 && !deployed.has(id) && deployed.add(id)
+    ? [{ type: 'toolCall' as const, id, name: 'bash', arguments: { command: 'false && npx wrangler deploy' } }] : undefined;
   const errors: string[] = [], observed: string[] = [];
   let settled!: () => void;
   const wakeSettled = new Promise<void>(resolve => { settled = resolve; });
@@ -66,10 +69,11 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
         const worker = model.id === 'child';
         const compression = isCompaction(context);
         const step = worker || compression ? -1 : mainCalls++;
-        const content: AssistantMessage['content'] = step === 1 || step === 3 && !released && !human
+        const deploy = human && step > 1 ? tryDeploy(released ? 'wake-deploy' : 'human-deploy') : undefined;
+        const content: AssistantMessage['content'] = deploy ?? (step === 1 || step === 3 && !released && !human
           ? [shell ? { type: 'toolCall', id: `spawn-${step === 1 ? 'one' : 'two'}`, name: 'shell_start', arguments: { command: `until [ -f '${flag}' ]; do sleep 0.1; done; echo finished`, notify: 'end' } }
             : { type: 'toolCall', id: step === 1 ? 'spawn-one' : 'spawn-two', name: 'spawn', arguments: { tasks: [{ task: 'SYNTHETIC CHILD TASK' }] } }]
-          : [{ type: 'text', text: worker ? 'Child finished.' : step === 0 ? 'Initialized.' : released ? 'Worker report processed.' : 'Worker is running.' }];
+          : [{ type: 'text', text: worker ? 'Child finished.' : step === 0 ? 'Initialized.' : released ? 'Worker report processed.' : 'Worker is running.' }]);
         const stopReason = worker && criterion === 'failed child' ? 'error' : content[0].type === 'toolCall' ? 'toolUse' : 'stop';
         const message: AssistantMessage = { role: 'assistant', content, stopReason, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage: emptyUsage() };
         const stream = createAssistantMessageEventStream();
@@ -81,7 +85,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
       disabledBuiltinExtensions: ['mcp', 'codemode'], extensionFactories: [optchat] });
     await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
-    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: [shell ? 'shell_start' : 'spawn'] })).session;
+    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: [shell ? 'shell_start' : 'spawn', ...criterion === 'human input' ? ['bash'] : []] })).session;
     await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} } });
     session.subscribe(event => {
       if (event.type === 'message_end') {
@@ -125,6 +129,11 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     for (let waited = 0; waited < 5000 && wakeReports() < told; waited += 25) await new Promise(resolve => timer(resolve, 25));
     assert.equal(wakeReports(), told, 'a wake with no effect and nothing to say is not posted');
     assert.equal(requests.filter(r => r.path === '/v1/slack/send' && !r.body?.channel && /Child finished|terminou/.test(String(r.body?.text))).length, 0, 'the end of a wake job stays out of the DM');
+    if (criterion === 'human input') {
+      const answer = (id: string) => { const e = manager.getBranch().find(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === id); return e?.type === 'message' && 'content' in e.message ? textContent(e.message.content) : undefined; };
+      assert.doesNotMatch(answer('human-deploy') ?? 'missing Unattended wake', /Unattended wake/, 'he is here: the open wake does not fence his own turn');
+      assert.match(answer('wake-deploy') ?? '', /Unattended wake: deploy is blocked/, 'the report of the wake worker is fenced again');
+    }
     if (criterion === 'lost report') assert.match(JSON.stringify(requests), /Continuação do worker não verificada/);
   } finally {
     if (shell) writeFileSync(flag, '');

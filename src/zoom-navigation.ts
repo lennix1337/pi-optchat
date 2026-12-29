@@ -142,6 +142,23 @@ function render(memory: Memory, scan: Scan, args: FindArgs) {
 }
 
 /**
+ * The same lookup inside one text, a subagent transcript: at most FIND.excerpts excerpts from `offset` on, in reading order,
+ * each with the offset that opens the page around it, and the offset that continues when there are more.
+ */
+export function findInText(text: string, findText: string, offset = 0): string {
+  if (LONE_SURROGATE.test(findText)) throw new Error('findText must be well-formed text.');
+  const found = spans(text, offset, text.length, fold(findText).text, FIND.excerpts + 1), shown = found.slice(0, FIND.excerpts);
+  const where = `in this transcript${offset ? ` from character ${offset}` : ''} (${text.length} characters)`;
+  if (!shown.length) return `No match of "${findText}" (any case, literal) ${where}.`;
+  const lines = shown.map(([start, stop]) => {
+    const { from, to } = hitAt(text, 0, start, stop);
+    return `character ${start} · offset: ${from}, limit: ${FIND.nextLimit}\n  ${from ? '…' : ''}${flat(text.slice(from, to))}${to < text.length ? '…' : ''}`;
+  });
+  const more = found.length > shown.length ? `\nMore follow: repeat findText with offset ${found[FIND.excerpts][0]}.` : '';
+  return `${shown.length}${more ? '+' : ''} ${found.length === 1 ? 'match' : 'matches'} of "${findText}" ${where}, in reading order. To read around one, repeat the call without findText, with its offset and limit.\n${lines.join('\n')}${more}`;
+}
+
+/**
  * Literal, case-insensitive lookup of `findText` in the original messages id..id+n-1 only, newest first, with at most
  * FIND.excerpts source-located excerpts, each with the exact zoom that reads around it. Work is bounded by FIND.scanChars
  * and FIND.scanMessages; whatever was not searched is named with the exact calls that search it, never counted as no match.
