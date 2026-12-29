@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { brasiliaDayTime, DISK_MIN_GB, MEMORY_MIN_FRACTION } from './pc-health.ts';
+import { DISK_MIN_GB, MEMORY_MIN_FRACTION } from './machine/probes.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import { clipText } from './text-clip.ts';
 
 

@@ -7,7 +7,7 @@ import { Type } from 'typebox';
 import { FULL_OUTPUT_NOTE, FULL_OUTPUT_PARAM, NO_MATCH_TEXT, compactCommand, isEmptyGrepMiss, prepareRtkEnvironment } from './rtk.ts';
 import { SettingsManager, createBashToolDefinition, createLocalBashOperations, getAgentDir, getShellConfig, type BashOperations, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { LONG_COMMAND_NOTE } from './long-commands.ts';
-import { machineService } from './machine-service.ts';
+import { machineService } from './machine/service.ts';
 
 /**
  * Git Bash pipelines outlive Pi's bash timeout on Windows. Each stage is forked and then exec'd, so its

@@ -1,4 +1,4 @@
-import { brasiliaDayTime } from './pc-health.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import { readQuotaState } from './quota-health.ts';
 import { accountLines, authTag, pointLines } from './quota-format.ts';
 import type { Economy } from './quota-economy.ts';

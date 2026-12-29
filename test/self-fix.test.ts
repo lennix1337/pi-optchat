@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pcProbes } from '../src/pc-health.ts';
+import { pcProbes } from '../src/machine/probes.ts';
 import { ProdHealth, registerProdHealth, type Transition } from '../src/prod-health.ts';
 import { applyRemedies, fixLines, readFixes, RETRY_AFTER_MS, type Remedy } from '../src/self-fix.ts';
 import { composeSummary, localInputs } from '../src/slack-reports.ts';

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTrigger, loadLine, tallySession, turnOwner, type SessionEvent } from '../src/machine-turn-share.ts';
+import { classifyTrigger, loadLine, tallySession, turnOwner, type SessionEvent } from '../src/turn-share.ts';
 
 test('classifies user and custom messages, with heartbeat before machine type', () => {
   for (const text of ['[gitwatch] PR', '[optchat-reload-resume] go', '[shell 1] done', '[OptChat claim check] hi']) {

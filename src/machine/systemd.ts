@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { LocalProbe } from './prod-health.ts';
+import type { LocalProbe } from '../prod-health.ts';
 
 export const SERVICE_HEALTH_FILE = 'service-health.json';
 

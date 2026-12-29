@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { brasiliaDayTime } from './pc-health.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import { readQuotaHistory } from './quota-history.ts';
 import { paceForecasts, paceText } from './quota-pace.ts';
 import type { LocalProbe, ProbeResult } from './prod-health.ts';

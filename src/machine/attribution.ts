@@ -1,4 +1,4 @@
-import type { ProcRow, Sample } from './machine-sample.ts';
+import type { ProcRow, Sample } from './sample.ts';
 
 export type OwnerKind = 'host' | 'machine' | 'bash' | 'shell' | 'worker' | 'mcp' | 'own' | 'external' | 'unattributed';
 /** Who a process belongs to. `id` names one call or server; `group` is the cost centre it rolls up into (a worker, an MCP server, a program); `detail` is the command head of the call, for alerts. */

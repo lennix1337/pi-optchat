@@ -8,7 +8,7 @@ import { safeIdentifier } from './diagnostic-metadata.ts';
 import { day, readDay } from './home-day.ts';
 import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
 import { readMission } from './mission.ts';
-import { brasiliaDayTime } from './pc-health.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import { authTypeOf, resetText } from './quota-format.ts';
 import { QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
 import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';

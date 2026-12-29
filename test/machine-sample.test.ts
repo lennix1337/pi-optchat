@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HELPER_SOURCE } from '../src/machine-helper-source.ts';
+import { HELPER_SOURCE } from '../src/machine/windows-helper.ts';
 import { spawn } from 'node:child_process';
-import { ensureHelper, HelperSampler, parseSampleLine, type Sample } from '../src/machine-sample.ts';
+import { ensureHelper, HelperSampler, parseSampleLine, type Sample } from '../src/machine/sample.ts';
 import { tempDir } from './support.ts';
 
 

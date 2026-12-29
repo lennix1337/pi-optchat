@@ -1,5 +1,5 @@
-import { record } from './record.ts';
-import type { LocalProbe } from './prod-health.ts';
+import { record } from '../record.ts';
+import type { LocalProbe } from '../prod-health.ts';
 
 export const PROMETHEUS_HEALTH_FILE = 'prometheus-health.json';
 export const MACHINE_WAKE_NOTE = 'This is a check on a machine you run. If it reports a problem, find the cause and fix it now within your authority, then confirm that it cleared. A recovery needs no action.';

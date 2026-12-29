@@ -143,7 +143,7 @@ import { loadedCodeProbe, mergedCode, pullPackages } from './loaded-code-health.
 import { HOLD_MAX_MS, RELOAD_RESUME, registerSelfReload, reloadLease } from './self-reload.ts';
 import { blockedOfDay, markRetro, prepareRetroForge, retroDue, retroPrompt } from './daily-retro.ts';
 import { ladderProposalLines } from './autonomy-ladder.ts';
-import { MachineService, machineService, machineTool } from './machine-service.ts';
+import { MachineService, machineService, machineTool } from './machine/service.ts';
 import { Collector, Situation } from './situation.ts';
 import { realSources } from './situation-sources.ts';
 

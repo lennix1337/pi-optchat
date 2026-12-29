@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import { constants as osConstants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { HELPER_SOURCE } from './machine-helper-source.ts';
+import { HELPER_SOURCE } from './windows-helper.ts';
 
 /** One process of a sample. `start` is its creation time (Unix ms): with the pid it names one process for good, since pids are reused. */
 export interface ProcRow {

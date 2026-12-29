@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { addCommitment } from '../src/commitments.ts';
-import { tallySession } from '../src/machine-turn-share.ts';
+import { tallySession } from '../src/turn-share.ts';
 import { areaChanged, areaOfRun, areaOfWork } from '../src/projects.ts';
 import { AREAS, writeAreas } from './support.ts';
 import { BackgroundFailures, composeSummary, DailySummary, logSent, prChange, PrWatch, readDay, sessionShares } from '../src/slack-reports.ts';

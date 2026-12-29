@@ -2,12 +2,12 @@ import { readFileSync, statSync } from 'node:fs';
 import { cpus, constants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { Type } from 'typebox';
-import type { McpSignature } from './machine-attribution.ts';
-import { costCentres, hours, machineInsights, type LedgerRow } from './machine-ledger.ts';
-import { HelperSampler, type SamplerStatus } from './machine-sample.ts';
-import { MachineSense, type MachineNow, type MachineSenseOptions } from './machine-sense.ts';
-import { dataHome } from './profiles.ts';
-import type { Situation } from './situation.ts';
+import type { McpSignature } from './attribution.ts';
+import { costCentres, hours, machineInsights, type LedgerRow } from './ledger.ts';
+import { HelperSampler, type SamplerStatus } from './sample.ts';
+import { MachineSense, type MachineNow, type MachineSenseOptions } from './sense.ts';
+import { dataHome } from '../profiles.ts';
+import type { Situation } from '../situation.ts';
 
 const SAMPLE_MS = 5_000;
 

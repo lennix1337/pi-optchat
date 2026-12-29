@@ -1,4 +1,4 @@
-import { classifyTrigger, textOf } from './machine-turn-share.ts';
+import { classifyTrigger, textOf } from './turn-share.ts';
 
 type ToolCall = { type?: string; id?: string; name?: string; arguments?: { command?: unknown; code?: unknown; path?: unknown; action?: unknown } };
 export type WakeEvent = { type?: string; customType?: string; content?: string | { type?: string; text?: string }[]; timestamp?: string; message?: { role?: string; model?: string; content?: string | ToolCall[]; toolCallId?: string; isError?: boolean } };

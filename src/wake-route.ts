@@ -1,5 +1,5 @@
 import type { ModelChoice } from './compactor.ts';
-import { brasiliaDayTime } from './pc-health.ts';
+import { brasiliaDayTime } from './quota-hold.ts';
 import { routeBlock } from './quota-health.ts';
 import { record } from './record.ts';
 

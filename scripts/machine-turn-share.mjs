@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { addLoad, loadLine, tallySession } from '../src/machine-turn-share.ts';
+import { addLoad, loadLine, tallySession } from '../src/turn-share.ts';
 
 let hours = 24, cut;
 for (let i = 2; i < process.argv.length; i++) {
