@@ -1211,7 +1211,7 @@ export default function optchat(host: ExtensionAPI) {
   };
   const goOn = (last: NonNullable<ReturnType<typeof lastTurns>>, ctx: ExtensionContext) => {
     const cold = Date.now() - last.at >= COLD_MS, widens = last.brief !== undefined && brief === undefined;
-    if (cold || widens || last.model !== `${ctx.model?.provider}/${ctx.model?.id}` || active!.config.previousExchange || active!.memory.hasHidden || stableHead.grown) return;
+    if (cold || widens || last.model !== `${ctx.model?.provider}/${ctx.model?.id}` || active!.config.previousExchange || stableHead.grown) return;
     const { memory } = active!;
     noticeOutside(memory);
     carried = { turns: last.turns, from: memory.root.length, outside: outside.length ? `Since the last turn, also in memory:\n${memory.render(outside.map(i => ({ l: 0, i })))}` : '' };
