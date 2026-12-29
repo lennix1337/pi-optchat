@@ -31,7 +31,7 @@ test('readValidatedOutboundFile accepts clean files, symlinks to allowed files, 
   const report = join(dir, 'report.md');
   writeFileSync(report, '# Summary\nAll checks passed.\n');
   const validated = await readValidatedOutboundFile(report, { allowedRoots: [dir], maxBytes: 1024 });
-  assert.equal(validated.path, realpathSync(report));
+  assert.equal(validated.path, realpathSync.native(report));
   assert.equal(validated.name, 'report.md');
   assert.ok(Buffer.isBuffer(validated.bytes));
   assert.equal(validated.bytes.toString('utf8'), '# Summary\nAll checks passed.\n');
@@ -39,7 +39,7 @@ test('readValidatedOutboundFile accepts clean files, symlinks to allowed files, 
   const link = join(dir, 'latest.md');
   symlinkSync(report, link);
   const linked = await readValidatedOutboundFile(link, { allowedRoots: [dir] });
-  assert.equal(linked.path, realpathSync(report));
+  assert.equal(linked.path, realpathSync.native(report));
   assert.equal(linked.name, 'latest.md');
   assert.deepEqual(linked.bytes, validated.bytes);
   assert.equal(DEFAULT_MAX_OUTBOUND_FILE_BYTES, 50 * 1024 * 1024);
@@ -121,8 +121,8 @@ test('openedFileIsValidated detects when an opened descriptor does not match the
   writeFileSync(fileA, 'alpha');
   writeFileSync(fileB, 'beta');
 
-  const realA = realpathSync(fileA);
-  const realB = realpathSync(fileB);
+  const realA = realpathSync.native(fileA);
+  const realB = realpathSync.native(fileB);
   const handle = await open(realA, 'r');
   try {
     const info = await handle.stat();
