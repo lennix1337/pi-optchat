@@ -9,9 +9,9 @@ import { day, readDay } from './home-day.ts';
 import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
 import { readMission } from './mission.ts';
 import { brasiliaDayTime } from './pc-health.ts';
-import { authTypeOf } from './quota-format.ts';
+import { authTypeOf, resetText } from './quota-format.ts';
 import { QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
-import { quotaWindows } from './quota-history.ts';
+import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
 import { asRecord } from './record.ts';
 import { accountLabel } from './remote-login.ts';
 
@@ -86,26 +86,24 @@ function doneToday(dir: string, now: number): string[] {
   return results.slice(-3).reverse().map(line => `✓ ${slackEscape(line[0]!.toUpperCase() + line.slice(1))}`);
 }
 
-function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): { summary: string; lines: string[] } {
+const METER = 5;
+function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): string[] {
   const usage = asRecord(asRecord(state).usageByProvider), lost = asRecord(asRecord(state).invalidatedByProvider), cooldowns = asRecord(asRecord(state).exhaustedUntilByProvider);
   const ids = [...new Set([...Object.keys(usage), ...Object.keys(lost).filter(id => lost[id]), ...Object.keys(cooldowns)])].filter(id => safeIdentifier(id)).sort();
-  const out: string[] = [], lines: string[] = [], live: { name: string; used: number; of: string; read: string }[] = [], spent: number[] = [], early: string[] = [];
-  for (const id of ids) {
+  const window = (label: '5h' | '7d', w: QuotaWindowRow | undefined) => {
+    if (!w) return `\`${label}\` sem leitura`;
+    const open = w.resetAt > now, used = open ? Math.round(w.used) : 0, full = used ? Math.min(METER, Math.max(1, Math.round(used * METER / 100))) : 0;
+    return `\`${label} ${'▰'.repeat(full)}${'▱'.repeat(METER - full)} ${used}%\`${open ? ` até ${resetText(w.resetAt, now)}` : ''}`;
+  };
+  const lines = ids.flatMap(id => {
     const name = accountLabel(id), { w5h, w7d } = quotaWindows(usage[id]), until = routeBlock(state, id, '', now), at = asRecord(usage[id]).fetchedAt;
-    if (lost[id]) { out.push(`🔐 *${name}* sem login: ${authTypeOf(id, state) === 'api_key' ? 'troque a chave com `/login` no terminal' : `mande *login ${id}* na DM`}`); continue; }
-    if (!w5h && !w7d && !until) continue;
-    const read = typeof at === 'number' && now - at > QUOTA_STALE_MS ? `, ${slackAgo(at, 'lida')}` : '';
-    if (until) { spent.push(until); lines.push(`${name}: *esgotada* até ${brasiliaDayTime(until)}`); continue; }
-    const week = w7d && w7d.resetAt > now ? w7d.used : 0, hours = w5h && w5h.resetAt > now ? w5h.used : 0;
-    const over = !read && pace.some(f => f.provider === id && f.verdict === 'over');
-    if (over) early.push(name);
-    live.push(hours > week ? { name, used: hours, of: 'das 5 horas', read } : { name, used: week, of: 'da semana', read });
-    lines.push(`${name}: ${Math.round(week)}% da semana${w7d && w7d.resetAt > now ? `, renova ${brasiliaDayTime(w7d.resetAt)}` : ''}${hours >= 50 ? `; ${Math.round(hours)}% das 5 horas` : ''}${over ? '; acaba antes de renovar' : ''}${read}`);
-  }
-  const top = live.sort((a, b) => b.used - a.used)[0];
-  const summary = top ? `${spent.length || early.length || top.used >= 80 ? '🟡' : '🟢'} Cota: ${spent.length ? `${several(spent.length, 'conta esgotada', 'contas esgotadas')}; ` : ''}${early.length ? `${listed(early)} acaba${early.length > 1 ? 'm' : ''} antes de renovar; ` : ''}a mais usada é ${top.name}, ${Math.round(top.used)}% ${top.of}${top.read}`
-    : spent.length ? `🔴 Cota esgotada até ${brasiliaDayTime(Math.min(...spent))}` : '⚪ Cota sem leitura';
-  return { summary: [...out, summary].join('\n'), lines: [...out, ...lines] };
+    if (lost[id]) return [`🔐 *${name}* sem login: ${authTypeOf(id, state) === 'api_key' ? 'troque a chave com `/login` no terminal' : `mande *login ${id}* na DM`}`];
+    if (!w5h && !w7d && !until) return [];
+    const old = typeof at === 'number' && now - at > QUOTA_STALE_MS, early = !until && !old && pace.some(f => f.provider === id && f.verdict === 'over');
+    const high = [w5h, w7d].some(w => w && w.resetAt > now && w.used >= 80);
+    return [[`${until ? '🔴' : early || high ? '🟡' : '🟢'} *${name}*`, ...w5h || w7d ? [window('5h', w5h), window('7d', w7d)] : [], ...until ? [`esgotada até ${resetText(until, now)}`] : early ? ['acaba antes de renovar'] : [], ...old ? [slackAgo(at, 'lida')] : []].join('  ')];
+  });
+  return lines.length ? lines : ['⚪ Cota sem leitura'];
 }
 
 const URL_IN = /https:\/\/[^\s<>|)]+/;
@@ -126,7 +124,7 @@ function block<T>(title: string, items: readonly T[], format: (item: T) => strin
 
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
 export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
-  const production = homeProduction(dir, now), accounts = quotaLines(quota, now, pace), done = doneToday(dir, now);
+  const production = homeProduction(dir, now), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
   const approvalItems: HomeItem[] = approvals.slice(0, 10).map(({ ts, summary, expires, sessionAllow }) => {
@@ -143,11 +141,10 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
-    status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], accounts.summary, slackAgo(now, 'Conferido')].join('\n'),
+    status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], ...quotaLines(quota, now, pace), slackAgo(now, 'Conferido')].join('\n'),
     details: [
       ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs, pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`),
       ...block('Marcado para depois', work.commitments, c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`),
-      ...block('Cota da semana', accounts.lines, line => line),
     ],
     ...settings ? { settings } : {},
   };

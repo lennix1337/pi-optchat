@@ -48,16 +48,15 @@ test('a site that fails goes to the top with the moment it began; the ones that 
   assert.match(status, /🟢 No ar: site\n/);
 });
 
-test('the quota line names the fullest account and the one that will run out first, turns red only when every account is out, and dates an old reading', () => {
-  const usage = (used: number, more = {}) => ({ fetchedAt: NOW, secondary: { usedPercent: used, resetAt: NOW + 50 * HOUR, ...WEEK }, ...more });
-  const pace = [{ provider: 'agy', verdict: 'over' as const }, { provider: 'openai-codex', verdict: 'under' as const }];
-  const line = (usageByProvider: object) => home({ quota: { usageByProvider }, pace });
-  assert.match(line({ anthropic: usage(6), 'openai-codex': usage(52) }).status, /🟢 Cota: a mais usada é Codex conta 1, 52% da semana\n/);
-  assert.match(line({ anthropic: usage(100), 'openai-codex': usage(52) }).status, /🟡 Cota: 1 conta esgotada; a mais usada é Codex conta 1, 52% da semana\n/);
-  assert.match(line({ anthropic: usage(100) }).status, /🔴 Cota esgotada até 24\/12 22:00\n/);
-  assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).details.join('\n'), /agy conta 1: 49% da semana, renova 24\/12 22:00, <!date\^\d+\^lida \{ago\}/);
-  assert.match(line({ agy: usage(49), 'openai-codex': usage(52) }).status, /🟡 Cota: agy conta 1 acaba antes de renovar; a mais usada é Codex conta 1, 52% da semana\n/);
-  assert.match(line({ agy: usage(49, { fetchedAt: NOW - 9 * HOUR }) }).status, /🟢 Cota: a mais usada é agy conta 1, 49% da semana, <!date/, 'an old reading foretells nothing');
+test('every account shows its 5 h and 7 d windows on the open part of the Home, with what is out, early, high or old', () => {
+  const usage = (h5: number, d7: number, more = {}) => ({ fetchedAt: NOW, primary: { usedPercent: h5, resetAt: NOW + HOUR, windowSeconds: 18_000 }, secondary: { usedPercent: d7, resetAt: NOW + 50 * HOUR, ...WEEK }, ...more });
+  const pace = [{ provider: 'agy', verdict: 'over' as const }];
+  const line = (usageByProvider: object) => home({ quota: { usageByProvider }, pace }).status;
+  assert.match(line({ 'openai-codex': usage(57, 9) }), /🟢 \*Codex conta 1\*  `5h ▰▰▰▱▱ 57%` até 21:00  `7d ▰▱▱▱▱ 9%` até 24\/12 22:00\n/);
+  assert.match(line({ anthropic: usage(100, 73) }), /🔴 \*Claude conta 1\*  `5h ▰▰▰▰▰ 100%`[^\n]*  `7d ▰▰▰▰▱ 73%`[^\n]*  esgotada até 21:00\n/);
+  assert.match(line({ 'openai-codex': usage(85, 9) }), /🟡 \*Codex conta 1\*/);
+  assert.match(line({ agy: usage(2, 49) }), /🟡 \*agy conta 1\*[^\n]*acaba antes de renovar\n/);
+  assert.match(line({ agy: usage(2, 49, { fetchedAt: NOW - 9 * HOUR }) }), /🟢 \*agy conta 1\*  `5h ▰▱▱▱▱ 2%`[^\n]*<!date\^\d+\^lida \{ago\}/, 'an old reading foretells nothing');
 });
 
 test('Rika is free only when nothing of his runs; tests that never ran are not a failure', () => {
