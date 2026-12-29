@@ -117,15 +117,15 @@ export function modelFor(config: ProfileConfig, role: Role, main: MainModel | un
 
   return { provider: main.provider, model: main.model, thinking: 'off' };
 }
-const wakeChoices = (config: ProfileConfig) => [config.wakeModel ?? config.teamModel ?? []].flat();
+function withTeam(own: ModelChoice[], team: ModelChoice[] = []): ModelChoice[] {
+  return [...own, ...team.filter(choice => !own.some(entry => accountGroup(entry.provider) === accountGroup(choice.provider)))];
+}
+const wakeChoices = (config: ProfileConfig) => withTeam([config.wakeModel ?? []].flat(), config.teamModel);
 /** The routes `routeFor` reads: each kind's own entries first, then `teamModel` for the families the kind leaves out. */
 export function workerRoutes(config: ProfileConfig): WorkerRoutes | undefined {
   const { teamModel, workerModels } = config;
   if (!teamModel) return workerModels;
-  return Object.fromEntries(WORKER_KINDS.map(kind => {
-    const own = workerModels?.[kind] ?? [];
-    return [kind, [...own, ...teamModel.filter(choice => !own.some(entry => accountGroup(entry.provider) === accountGroup(choice.provider)))]];
-  }));
+  return Object.fromEntries(WORKER_KINDS.map(kind => [kind, withTeam(workerModels?.[kind] ?? [], teamModel)]));
 }
 /** The model a heartbeat wake switches to: the profile's wakeModel for the main model's provider family, on the account the
  * main model is serving; none (the wake stays on the main model) for a family without one, or when it is the main model already. */
