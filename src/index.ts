@@ -1132,7 +1132,9 @@ export default function optchat(host: ExtensionAPI) {
 
   slack.setWaiting(() => active ? stillWaiting(waitingItems(readCommitments(active.dir), Date.now()), readWatch(active.dir)) : []);
 
-  whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin);
+  whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin, {
+    quotaBack: () => outage?.blockedUntil(),
+  });
 
   registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0,
     registry => active && { chat: active.memory, ask: briefWriter(registry, modelFor(active.config, 'compactor', main), message => active?.usage.compression(message, 'heartbeat', active.sessionId)) }, prs => slack.merged(prs));

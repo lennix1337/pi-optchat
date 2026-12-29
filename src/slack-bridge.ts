@@ -1,5 +1,4 @@
 import { slackMemoryKey, type UndoCommand } from './memory-undo.ts';
-import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -27,7 +26,7 @@ import { missionBrief, missionHome } from './mission-brief.ts';
 import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
-import { quotaResumeArmed, quotaStopText } from './quota-hold.ts';
+import { quotaResumeArmed } from './quota-hold.ts';
 import { atomicWrite } from './store.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE, textContent } from './transcript.ts';
@@ -49,13 +48,21 @@ import {
   RemoteLoginManager,
   accountLabel,
   activateLoggedInProvider,
-  authFailureFromMessages,
   formatLoginReply,
   type AuthStorageLike,
   type LoginChannel,
   type LoginCompletionEvent,
   type ResumePrompt,
 } from './remote-login.ts';
+import {
+  EMPTY_RUN,
+  RESTARTING,
+  SELF_RESTART_DIR,
+  classifyAuthFailure,
+  classifyFailureText,
+  selfRestartPending,
+} from './run-failure.ts';
+export { SELF_RESTART_DIR, selfRestartPending } from './run-failure.ts';
 
 /**
  * The operator's Slack DM as a second door into this chat. The assistant service queues the operator's DMs; this
@@ -102,7 +109,6 @@ const COMMAND_APPROVAL_MS = 10 * 60_000;
 // external: pi-multi-account injects resume prompts after quota, rate-limit or transient provider errors.
 const PROVIDER_RESUME = /^Provider (?:failover|retry|quota recovery) activated:/, RESUME_WINDOW_MS = 30 * 60_000;
 const CONTINUATION = /^(?:Provider (?:failover|retry|quota recovery) activated:|The conversation history above was just compacted automatically)/;
-const EMPTY_RUN = 'Recebi, mas a execução terminou sem resposta em texto (erro ou interrupção). Manda de novo se precisar.';
 
 
 export const slackRequestTimeout = (path: string) => path === '/v1/slack/home' ? 120_000 : path === '/v1/slack/download' ? 75_000 : 20_000;
@@ -273,32 +279,11 @@ export function memoryShapedFinal(messages: readonly AgentMessage[]): boolean {
 }
 
 
-/** external: ~/.pi/agent/bin/pi-restart.js touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
-export const SELF_RESTART_DIR = 'self-restart';
-const SELF_RESTART_FRESH_MS = 2 * 60_000;
-const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua daqui.';
-
-export function selfRestartPending(agentDir: string, pid: number, now: number): boolean {
-  try {
-    const age = now - Math.floor(statSync(join(agentDir, SELF_RESTART_DIR, String(pid))).mtimeMs);
-    return age >= 0 && age < SELF_RESTART_FRESH_MS;
-  } catch {
-    return false;
-  }
-}
-
 function heldText(messages: readonly AgentMessage[], said: readonly string[]): string {
   if (!messages.some(m => (m.role === 'user' || m.role === 'custom') && kindOf(textContent(m.content, false)) === 'claim-check')) return '';
   const reply = finalText(messages.filter(m => m.role === 'assistant' && m.stopReason === 'stop' && finalText([m]) !== ''));
   const sent = withoutQuestions(reply, freeActionQuestions(reply));
   return said.includes(reply) || sent && said.includes(sent) ? '' : reply;
-}
-
-function failure(messages: readonly AgentMessage[], restarting = false, held = ''): string {
-  const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
-  if (last?.stopReason === 'aborted' && restarting) return RESTARTING;
-  const why = last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? ` (${last.stopReason}): ${last.errorMessage ?? 'sem detalhes'}` : '';
-  return held ? `⚠️ Parei no meio, sem terminar de conferir esta resposta${why || '.'}` : why && `⚠️ A execução parou sem resposta${why}`;
 }
 
 export class SlackBridge {
@@ -1700,8 +1685,8 @@ export class SlackBridge {
   }
 
   private failureText(messages: readonly AgentMessage[], held = ''): string {
-    const { failover, quotaBack, now, restarting } = this.options, text = failure(messages, restarting?.(), held);
-    return !text || held || text === RESTARTING ? text : quotaStopText(failover(), process.pid, quotaBack?.(), now()) ?? text;
+    const { failover, quotaBack, now, restarting } = this.options;
+    return classifyFailureText(messages, { failover, quotaBack, now, restarting, held });
   }
 
   /** Sends the run's answer where it belongs, or what he is owed when it has none, and says how its order came out. */
@@ -1732,17 +1717,15 @@ export class SlackBridge {
       }
       let notice = abortCause ? CONTEXT_ABORT : '';
       if (!notice) {
-        const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
-        if (authFail && this.options.remoteLogin) {
-          const resumePrompt: ResumePrompt | undefined = answering.promptText
-            ? { text: answering.promptText, thread: answering.thread, channel: answering.channel, ...(answering.id ? { id: answering.id } : {}), ...(answering.ts ? { ts: answering.ts } : {}) }
-            : undefined;
-          const step = await this.options.remoteLogin.handleAuthFailure(authFail.provider, authFail.errorMessage, resumePrompt);
-          notice = step.text;
-        } else if (authFail) {
-          const label = authFail.provider ? `*${accountLabel(authFail.provider)}* (\`${authFail.provider}\`)` : 'a conta atual';
-          notice = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
-        }
+        const resumePrompt: ResumePrompt | undefined = answering.promptText
+          ? { text: answering.promptText, thread: answering.thread, channel: answering.channel, ...(answering.id ? { id: answering.id } : {}), ...(answering.ts ? { ts: answering.ts } : {}) }
+          : undefined;
+        notice = await classifyAuthFailure(messages, {
+          channel: 'slack',
+          model: this.options.model,
+          remoteLogin: this.options.remoteLogin,
+          resumePrompt,
+        });
       }
       if (!notice && order.resumedOwed) {
         if (!failed && !broke && how === 'done') { this.owed = undefined; return 'done'; }
@@ -1756,14 +1739,12 @@ export class SlackBridge {
     if (!waking) {
       let text = this.owner()?.bot || handoffTurn || whatsapp || repeat && !(this.owed === 'terminal' && last) || !this.options.everyAnswer?.() ? '' : machineOnly ? this.failureText(messages) : last || this.failureText(messages, held);
       if (!whatsapp && this.options.everyAnswer?.() && !last) {
-        const authFail = authFailureFromMessages(messages, this.options.model()?.split('/')[0]);
-        if (authFail && this.options.remoteLogin) {
-          const step = await this.options.remoteLogin.handleAuthFailure(authFail.provider, authFail.errorMessage);
-          text = step.text;
-        } else if (authFail) {
-          const label = authFail.provider ? `*${accountLabel(authFail.provider)}* (\`${authFail.provider}\`)` : 'a conta atual';
-          text = `🔐 *Sessão expirada em ${label}.* Mande *login* aqui na DM ou rode \`/login\` no terminal para reconectar.`;
-        }
+        const authNotice = await classifyAuthFailure(messages, {
+          channel: 'slack',
+          model: this.options.model,
+          remoteLogin: this.options.remoteLogin,
+        });
+        if (authNotice) text = authNotice;
       }
       if (machineOnly && text === this.lastFailure) text = '';
       else this.lastFailure = text;
