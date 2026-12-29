@@ -20,7 +20,7 @@ const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
 
 
-for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retry', 'human input', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
+for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retry', 'human input', 'report in his turn', 'notice in his turn', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'wake-workers-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   let fire: (() => void) | undefined, expireWorker: (() => void) | undefined;
@@ -49,6 +49,8 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
   });
   let session: Awaited<ReturnType<typeof pinnedPi.createAgentSession>>['session'] | undefined;
   let mainCalls = 0, workerStarted = false, released = false, human = false;
+  const his = ['human input', 'report in his turn', 'notice in his turn'].includes(criterion), inTurn = his && criterion !== 'human input';
+  let waited = false;
   const deployed = new Set<string>();
   const tryDeploy = (id: string) => deployed.size < 2 && !deployed.has(id) && deployed.add(id)
     ? [{ type: 'toolCall' as const, id, name: 'bash', arguments: { command: 'false && npx wrangler deploy' } }] : undefined;
@@ -69,8 +71,14 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
         const worker = model.id === 'child';
         const compression = isCompaction(context);
         const step = worker || compression ? -1 : mainCalls++;
-        const deploy = human && step > 1 ? tryDeploy(released ? 'wake-deploy' : 'human-deploy') : undefined;
-        const content: AssistantMessage['content'] = deploy ?? (step === 1 || step === 3 && !released && !human
+        const wait = inTurn && human && step > 1 && deployed.has('human-deploy') && !waited;
+        const deploy = human && step > 1 && !wait ? tryDeploy(released ? 'wake-deploy' : 'human-deploy') : undefined;
+        if (wait) {
+          waited = released = true;
+          if (criterion === 'report in his turn') releases.splice(0).forEach(release => release());
+          else void session!.sendCustomMessage({ customType: 'commitment-next', content: '[commitment c_1] merged. Planned next step: deploy', display: true }, { deliverAs: 'steer' });
+        }
+        const content: AssistantMessage['content'] = wait ? [{ type: 'toolCall', id: 'human-wait', name: 'bash', arguments: { command: 'sleep 2' } }] : deploy ?? (step === 1 || step === 3 && !released && !human
           ? [shell ? { type: 'toolCall', id: `spawn-${step === 1 ? 'one' : 'two'}`, name: 'shell_start', arguments: { command: `until [ -f '${flag}' ]; do sleep 0.1; done; echo finished`, notify: 'end' } }
             : { type: 'toolCall', id: step === 1 ? 'spawn-one' : 'spawn-two', name: 'spawn', arguments: { tasks: [{ task: 'SYNTHETIC CHILD TASK' }] } }]
           : [{ type: 'text', text: worker ? 'Child finished.' : step === 0 ? 'Initialized.' : released ? 'Worker report processed.' : 'Worker is running.' }]);
@@ -85,7 +93,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     const loader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true,
       disabledBuiltinExtensions: ['mcp', 'codemode'], extensionFactories: [optchat] });
     await loader.reload(); const manager = pi.SessionManager.create(dir, join(dir, 'sessions')); manager.appendCustomEntry('optchat.profile', { name: 'fixture' });
-    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: [shell ? 'shell_start' : 'spawn', ...criterion === 'human input' ? ['bash'] : []] })).session;
+    session = (await pi.createAgentSession({ cwd: dir, modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'), settingsManager, resourceLoader: loader, sessionManager: manager, tools: [shell ? 'shell_start' : 'spawn', ...his ? ['bash'] : []] })).session;
     await session.bindExtensions({ mode: 'tui', onError: e => errors.push(e.error), uiContext: { ...session.extensionRunner!.getUIContext(), notify: () => {}, setStatus: () => {} } });
     session.subscribe(event => {
       if (event.type === 'message_end') {
@@ -111,12 +119,12 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     if (criterion === 'Slack final') assert.equal(wakeReports(), 0, 'wake is still in progress, not a final Slack report');
     if (criterion === 'Home idle') assert.notEqual(requests.filter(r => r.path === '/v1/slack/home').at(-1)?.body?.working, false, 'Home must not show idle while this wake is waiting');
     if (criterion === 'empty retry') assert.equal(observed.some(text => text.includes('This wake is about to end without delivering a change')), false, 'owned worker must hold this wake instead of injecting empty retry');
-    if (criterion === 'human input') {
+    if (his) {
       human = true;
       await session.prompt('[Slack] Human input during hold.');
       assert.ok(observed.some(text => text.includes('Human input during hold.')));
       assert.equal(wakeReports(), 0);
-      assert.ok(requests.some(r => r.path === '/v1/slack/send' && r.body?.channel !== 'wakes' && JSON.stringify(r.body).includes('Worker is running.')), 'human receives a reply during the hold');
+      if (!inTurn) assert.ok(requests.some(r => r.path === '/v1/slack/send' && r.body?.channel !== 'wakes' && JSON.stringify(r.body).includes('Worker is running.')), 'human receives a reply during the hold');
     }
     released = true;
     if (criterion === 'lost report') {
@@ -129,7 +137,7 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
     for (let waited = 0; waited < 5000 && wakeReports() < told; waited += 25) await new Promise(resolve => timer(resolve, 25));
     assert.equal(wakeReports(), told, 'a wake with no effect and nothing to say is not posted');
     assert.equal(requests.filter(r => r.path === '/v1/slack/send' && !r.body?.channel && /Child finished|terminou/.test(String(r.body?.text))).length, 0, 'the end of a wake job stays out of the DM');
-    if (criterion === 'human input') {
+    if (his) {
       const answer = (id: string) => { const e = manager.getBranch().find(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === id); return e?.type === 'message' && 'content' in e.message ? textContent(e.message.content) : undefined; };
       assert.doesNotMatch(answer('human-deploy') ?? 'missing Unattended wake', /Unattended wake/, 'he is here: the open wake does not fence his own turn');
       assert.match(answer('wake-deploy') ?? '', /Unattended wake: deploy is blocked/, 'the report of the wake worker is fenced again');
