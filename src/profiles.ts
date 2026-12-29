@@ -11,7 +11,7 @@ import { DEFAULT_SETTINGS, readSettings, type Settings } from './settings.ts';
 import { invalidPlan, invalidRadar, type HeartbeatPlan, type HeartbeatInstructions } from './heartbeat.ts';
 import { invalidPatrol, type PatrolPlan } from './patrol-divert.ts';
 import { invalidTriage } from './wake-signals.ts';
-import { validRoutes, type WorkerRoutes } from './crew.ts';
+import { validRoutes, WORKER_KINDS, type WorkerRoutes } from './crew.ts';
 import { accountGroup } from './account.ts';
 import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
@@ -28,6 +28,8 @@ export type Role = 'compactor' | 'subagent';
 
 /** workerModels: manager mode's routes, one list per worker kind with one entry per provider family (see `routeFor`). */
 export interface ProfileConfig extends Settings { compactor: ModelChoice; subagent: ModelChoice; alternates?: Partial<Record<Role, ModelChoice[]>>; heartbeat?: HeartbeatPlan; heartbeatRadar?: string[]; wakeModel?: ModelChoice | ModelChoice[]; workerModels?: WorkerRoutes;
+  /** The one place that names the everyday model of each provider family: wakes and every worker kind use it unless `wakeModel` or `workerModels` names another for that family. */
+  teamModel?: ModelChoice[];
   /** Whether a wake whose main-model family is out of quota may run on another family's wakeModel (default true; see wakeRoutes). */
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
@@ -115,11 +117,21 @@ export function modelFor(config: ProfileConfig, role: Role, main: MainModel | un
 
   return { provider: main.provider, model: main.model, thinking: 'off' };
 }
+const wakeChoices = (config: ProfileConfig) => [config.wakeModel ?? config.teamModel ?? []].flat();
+/** The routes `routeFor` reads: each kind's own entries first, then `teamModel` for the families the kind leaves out. */
+export function workerRoutes(config: ProfileConfig): WorkerRoutes | undefined {
+  const { teamModel, workerModels } = config;
+  if (!teamModel) return workerModels;
+  return Object.fromEntries(WORKER_KINDS.map(kind => {
+    const own = workerModels?.[kind] ?? [];
+    return [kind, [...own, ...teamModel.filter(choice => !own.some(entry => accountGroup(entry.provider) === accountGroup(choice.provider)))]];
+  }));
+}
 /** The model a heartbeat wake switches to: the profile's wakeModel for the main model's provider family, on the account the
  * main model is serving; none (the wake stays on the main model) for a family without one, or when it is the main model already. */
 export function wakeModelFor(config: ProfileConfig, main: MainModel | undefined): ModelChoice | undefined {
-  if (!main || !config.wakeModel) return undefined;
-  const choices = [config.wakeModel].flat();
+  if (!main) return undefined;
+  const choices = wakeChoices(config);
   const wake = choices.find(choice => choice.provider === main.provider) ?? choices.find(choice => accountGroup(choice.provider) === accountGroup(main.provider));
   if (!wake) return undefined;
   return wake.model === main.model ? undefined : { ...wake, provider: main.provider };
@@ -134,7 +146,7 @@ const familyAccounts = (group: string, providers: string[]) => [...new Set(provi
  * model's, kept on a family without a wake model. wakeModelFor stays the answer for the main account alone.
  */
 export function wakeRoutes(config: ProfileConfig, main: MainModel | undefined, accounts: string[], thinking: ModelChoice['thinking'] = 'off'): ModelChoice[] {
-  const choices = config.wakeModel ? [config.wakeModel].flat() : [];
+  const choices = wakeChoices(config);
   const group = main && accountGroup(main.provider);
   const home = (provider: string, wake: ModelChoice | undefined): ModelChoice =>
     wake ? { ...wake, provider } : { provider, model: main!.model, thinking };
@@ -162,7 +174,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -188,6 +200,7 @@ export function loadConfig(dir: string): ProfileConfig {
   const value: unknown = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
   if (!record(value) || !modelChoice(value.compactor) || !modelChoice(value.subagent) || !alternates(value.alternates)
     || value.wakeModel !== undefined && !(Array.isArray(value.wakeModel) ? value.wakeModel.length > 0 && value.wakeModel.every(modelChoice) : modelChoice(value.wakeModel))
+    || value.teamModel !== undefined && !(Array.isArray(value.teamModel) && value.teamModel.length > 0 && value.teamModel.every(modelChoice))
     || value.wakeRouteAcrossFamilies !== undefined && typeof value.wakeRouteAcrossFamilies !== 'boolean'
     || value.machineTurnsOnWakeModel !== undefined && typeof value.machineTurnsOnWakeModel !== 'boolean'
     || !validPersonalSettings(value)
