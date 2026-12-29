@@ -517,6 +517,11 @@ export class SlackBridge {
   }
   /** The current run answers only machine notices on a Pi nobody watches: its final text goes to no one. */
   get unread(): boolean { return this.machineOnly === true && !this.answering && !this.waking && !!this.options.everyAnswer?.(); }
+  /** The final answer of this run also goes to `channel`, and no Slack message of his opened the run, so nothing told the agent so. */
+  finalFollows(channel: string | null): boolean {
+    if (this.answering) return !this.slackStarted && this.answering.channel === channel;
+    return channel === null && this.machineOnly !== true && !this.continuationOnly && !this.waking && !this.whatsapp && !this.handoff && !this.owner()?.bot && !!this.options.everyAnswer?.();
+  }
   private get midTurn(): boolean { return this.running && !this.options.idle(); }
   runStarted(continuing = false): void { if (!continuing || !this.running) { clearTimeout(this.workTimer); this.workTimer = undefined; if (this.running) this.work = undefined; this.touched = []; } this.running = true; }
   /** What waits for the operator besides approvals; shown on the App Home, working or free. */
@@ -2301,8 +2306,9 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
       bridge.answered(channel);
       const meta = [channelId ? `channelId=${channelId}` : '', ts ? `ts=${ts}` : '', timestamps.length > 1 ? `timestamps=${timestamps.join(',')}` : ''].filter(Boolean);
       const suffix = meta.length ? ` (${meta.join(', ')})` : '';
+      const follows = bridge.finalFollows(channel) ? ` This run's final answer is posted there too: put in it only what this message lacks, never that you sent it. With nothing to add, answer only ${NOTHING_NEW}.` : '';
       return {
-        content: [{ type: 'text', text: `Sent to ${channel ? `Slack #${channel}` : "the operator's Slack DM"}${suffix}.` }],
+        content: [{ type: 'text', text: `Sent to ${channel ? `Slack #${channel}` : "the operator's Slack DM"}${suffix}.${follows}` }],
         details: { channel, ...(channelId ? { channelId } : {}), ts, thread, timestamps },
       };
     },
