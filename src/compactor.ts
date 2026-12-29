@@ -151,9 +151,10 @@ function retryable(error: unknown, trace: CompactorTrace, failures: number, retr
     && (category === 'connection_failure' || category === 'unavailable' || category === 'timeout' || interruptedBeforeResponse);
 }
 // external: Anthropic's permitted targets, in order, when a safety classifier declines a request (docs: refusals-and-fallback).
-const REFUSAL_FALLBACKS = new Map([['anthropic/claude-sonnet-5-6', ['claude-sonnet-5-5', 'claude-sonnet-5']]]);
+const REFUSAL_FALLBACKS = new Map([['anthropic/claude-sonnet-5-6', ['claude-sonnet-5-5', 'claude-sonnet-5']],
+  ['anthropic/claude-opus-5-6', ['claude-opus-5-5', 'claude-opus-5']]]);
 /** The model is asked for 512-byte lines; shared keeps turn prompts/tools aligned and each attempt records metadata only. */
-export function createCompressor(registry: ModelRegistry, choice: () => ModelChoice,
+export function createCompressor(registry: ModelRegistry, choice: (level?: number) => ModelChoice,
   onUsage: (message: AssistantMessage, attribution: UsageAttribution) => void = () => {}, accepted = () => DEFAULT_SETTINGS.summaryAcceptBytes,
   sharedOrRetries: (() => Shared | undefined) | readonly number[] = () => undefined,
   diagnose: (diagnostic: CompactorDiagnostic) => void = () => {}, retryDelays: readonly number[] = [1000, 2000],
@@ -165,10 +166,10 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     const incidentId = createCompactorIncidentId();
     const { sessionId, recoveryIncidentId } = incidentContext();
     const turns = shared(), lean = !!turns?.lean && !input.historical;
-    let selected = choice(), resolved = resolveModel(registry, selected);
+    let selected = choice(input.part.l), resolved = resolveModel(registry, selected);
     for (const until = Date.now() + ACCOUNT_WAIT_MS; !resolved && accountPending(registry, selected) && Date.now() < until;) {
       await sleep(ACCOUNT_POLL_MS, undefined, { signal });
-      selected = choice(); resolved = resolveModel(registry, selected);
+      selected = choice(input.part.l); resolved = resolveModel(registry, selected);
     }
     if (!resolved) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /optchat model.`);
     let model = resolved.model, thinking = reasoningFor(model, selected.thinking);

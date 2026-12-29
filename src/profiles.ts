@@ -30,6 +30,8 @@ export type Role = 'compactor' | 'subagent';
 export interface ProfileConfig extends Settings { compactor: ModelChoice; subagent: ModelChoice; alternates?: Partial<Record<Role, ModelChoice[]>>; heartbeat?: HeartbeatPlan; heartbeatRadar?: string[]; wakeModel?: ModelChoice | ModelChoice[]; workerModels?: WorkerRoutes;
   /** The one place that names the everyday model of each provider family: wakes and every worker kind use it unless `wakeModel` or `workerModels` names another for that family. */
   teamModel?: ModelChoice[];
+  /** The compactor for lines of 16 messages or more (`compactorFor`); absent, `compactor` writes them all. */
+  deepCompactor?: ModelChoice;
   /** Whether a wake whose main-model family is out of quota may run on another family's wakeModel (default true; see wakeRoutes). */
   wakeRouteAcrossFamilies?: boolean;
   /** Use the wake model for eligible machine-notice turns (default true). */
@@ -117,6 +119,13 @@ export function modelFor(config: ProfileConfig, role: Role, main: MainModel | un
 
   return { provider: main.provider, model: main.model, thinking: 'off' };
 }
+const DEEP_LEVEL = 4;
+/** The compactor of a summary at `level` of the tree. A line of 16 messages or more is about one in sixteen, stands for its messages for
+ * months and feeds every line above it, so a profile can give it a stronger choice. Off that choice's provider family it is not used. */
+export function compactorFor(config: ProfileConfig, main: MainModel | undefined, level = 0): ModelChoice {
+  const usual = modelFor(config, 'compactor', main), deep = config.deepCompactor;
+  return deep && level >= DEEP_LEVEL && accountGroup(deep.provider) === accountGroup(usual.provider) ? { ...deep, provider: usual.provider } : usual;
+}
 function withTeam(own: ModelChoice[], team: ModelChoice[] = []): ModelChoice[] {
   return [...own, ...team.filter(choice => !own.some(entry => accountGroup(entry.provider) === accountGroup(choice.provider)))];
 }
@@ -174,7 +183,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -198,7 +207,7 @@ function validPersonalSettings(value: Record<string, unknown>): boolean {
 }
 export function loadConfig(dir: string): ProfileConfig {
   const value: unknown = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
-  if (!record(value) || !modelChoice(value.compactor) || !modelChoice(value.subagent) || !alternates(value.alternates)
+  if (!record(value) || !modelChoice(value.compactor) || !modelChoice(value.subagent) || value.deepCompactor !== undefined && !modelChoice(value.deepCompactor) || !alternates(value.alternates)
     || value.wakeModel !== undefined && !(Array.isArray(value.wakeModel) ? value.wakeModel.length > 0 && value.wakeModel.every(modelChoice) : modelChoice(value.wakeModel))
     || value.teamModel !== undefined && !(Array.isArray(value.teamModel) && value.teamModel.length > 0 && value.teamModel.every(modelChoice))
     || value.wakeRouteAcrossFamilies !== undefined && typeof value.wakeRouteAcrossFamilies !== 'boolean'

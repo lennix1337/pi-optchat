@@ -378,6 +378,7 @@ If `Compactor returned no text` or a stream interruption recurs, keep the matchi
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Compactor model | Haiku 5.5, xhigh | Same as `/optchat model`. Applies to the next summary. |
+| `deepCompactor` (`config.json` only) | none | `{ provider, model, thinking }` for the summaries that cover 16 messages or more, about one in sixteen. They stay in the view for months and feed every line above them, so a stronger choice there costs little. Without it, or while the main model is on another provider family, the compactor model writes them. |
 | Compactor fallbacks | none | Per-provider models for the compactor, one per provider family. Same as `/optchat fallback`. Applies to the next summary. |
 | Subagent model | Opus 5.5, high | Same as `/optchat agents model`. Applies to new subagents. |
 | Subagent fallbacks | none | Per-provider models for subagents, one per provider family. Same as `/optchat agents fallback`. Applies to subagents started after this. |
