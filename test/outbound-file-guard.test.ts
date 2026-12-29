@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +32,7 @@ test('readValidatedOutboundFile accepts clean files, symlinks to allowed files, 
   const report = join(dir, 'report.md');
   writeFileSync(report, '# Summary\nAll checks passed.\n');
   const validated = await readValidatedOutboundFile(report, { allowedRoots: [dir], maxBytes: 1024 });
-  assert.equal(validated.path, realpathSync(report));
+  assert.equal(validated.path, realpathSync.native(report));
   assert.equal(validated.name, 'report.md');
   assert.ok(Buffer.isBuffer(validated.bytes));
   assert.equal(validated.bytes.toString('utf8'), '# Summary\nAll checks passed.\n');
@@ -39,7 +40,7 @@ test('readValidatedOutboundFile accepts clean files, symlinks to allowed files, 
   const link = join(dir, 'latest.md');
   symlinkSync(report, link);
   const linked = await readValidatedOutboundFile(link, { allowedRoots: [dir] });
-  assert.equal(linked.path, realpathSync(report));
+  assert.equal(linked.path, realpathSync.native(report));
   assert.equal(linked.name, 'latest.md');
   assert.deepEqual(linked.bytes, validated.bytes);
   assert.equal(DEFAULT_MAX_OUTBOUND_FILE_BYTES, 50 * 1024 * 1024);
@@ -121,8 +122,8 @@ test('openedFileIsValidated detects when an opened descriptor does not match the
   writeFileSync(fileA, 'alpha');
   writeFileSync(fileB, 'beta');
 
-  const realA = realpathSync(fileA);
-  const realB = realpathSync(fileB);
+  const realA = realpathSync.native(fileA);
+  const realB = realpathSync.native(fileB);
   const handle = await open(realA, 'r');
   try {
     const info = await handle.stat();
@@ -135,4 +136,16 @@ test('openedFileIsValidated detects when an opened descriptor does not match the
   const changedErr = new OutboundFileError('file_changed');
   assert.equal(changedErr.code, 'file_changed');
   assert.equal(changedErr.name, 'OutboundFileError');
+});
+
+test('readValidatedOutboundFile refuses a named pipe without waiting for a writer', { skip: process.platform === 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'outbound-guard-fifo-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pipe = join(root, 'pipe.txt');
+  execFileSync('mkfifo', [pipe]);
+  let waited = false;
+  const release = setTimeout(() => { waited = true; closeSync(openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK)); }, 2_000);
+  await assertRefusal(() => readValidatedOutboundFile(pipe, { allowedRoots: [root] }), 'file_not_regular');
+  clearTimeout(release);
+  assert.equal(waited, false, 'the open waited for a writer');
 });

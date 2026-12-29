@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cardDot, cardText, validHomeCard, type HomeCard } from '../src/channels/home-card.ts';
-import { homeBlocks, homeShape, type HomeBody, type HomeItem } from '../src/channels/home-view.ts';
+import { homeBlocks, homeShape, slackEscape, type HomeBody, type HomeItem } from '../src/channels/home-view.ts';
 import { object } from '../src/contracts/validation.ts';
 import { SlackPoster } from '../src/channels/slack-relay.ts';
 
@@ -207,4 +207,11 @@ test('offline homeBlocks omits approval, choice, stop, and setting controls whil
   assert.match(serialized, /Pergunta pendente/);
   assert.match(serialized, /PRs abertas \(1\)/);
   assert.match(serialized, /https:\/\/example\.com\/pr\/1/);
+});
+
+test('slackEscape escapes &, <, and > in order without double-escaping', () => {
+  assert.equal(slackEscape('plain text'), 'plain text');
+  assert.equal(slackEscape('A & B <C>'), 'A &amp; B &lt;C&gt;');
+  assert.equal(slackEscape('<!channel> <@U123> <https://example.com|x>'), '&lt;!channel&gt; &lt;@U123&gt; &lt;https://example.com|x&gt;');
+  assert.equal(slackEscape('&lt;already&gt; &amp; raw <tag>'), '&amp;lt;already&amp;gt; &amp;amp; raw &lt;tag&gt;');
 });

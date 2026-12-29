@@ -659,6 +659,13 @@ export function slackText(markdown: string): string {
   return markdown.split(/(^```[^\n]*\n[\s\S]*?(?:^```[ \t]*$|$(?![\s\S])))/m).map((piece, at) => at % 2 ? piece : outsideInlineCode(tablesToRecords(piece))).join('');
 }
 
+const UNCONNECTED_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT']);
+
+function neverConnected(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause as { code?: unknown } | undefined : undefined;
+  return typeof cause?.code === 'string' && UNCONNECTED_CODES.has(cause.code);
+}
+
 function parts(text: string): string[] {
   const out: string[] = [];
   let rest = text;
@@ -688,6 +695,13 @@ const USER_CONVERSATIONS_FALLBACK_ERRORS = new Set([
   'slack_method_deprecated',
   'slack_access_denied',
 ]);
+const EPHEMERAL_DM_FALLBACK_ERRORS = new Set([
+  'slack_not_in_channel',
+  'slack_channel_not_found',
+  'slack_user_not_in_channel',
+  'slack_is_archived',
+]);
+const DELAYED_SLASH_DM_PREFIX = '_(Resposta atrasada do `/optchat` entregue na sua DM)_\n\n';
 const SLACK_READ_MAX = 200;
 const THREAD_PAGES_MAX = 10;
 const ALLOWED_CHANNEL_TYPES = new Set(['public_channel', 'private_channel', 'im', 'mpim']);
@@ -790,36 +804,75 @@ export class SlackPoster {
   }
 
   /**
-   * Sends an ephemeral reply visible only to the invoking operator, via Slack's `response_url` (strictly validated
-   * against `https://hooks.slack.com/`) or `chat.postEphemeral`. Secrets are scrubbed before delivery.
+   * Sends an ephemeral reply visible only to the invoking operator, trying Slack's `response_url` (strictly validated
+   * against `https://hooks.slack.com/`) first. The parts it does not take go by `chat.postEphemeral`, and by the
+   * operator DM when the bot cannot post ephemerally to that channel. Secrets are scrubbed before delivery.
    */
-  async sendEphemeral(text: string, options: { channel?: string; user?: string; responseUrl?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; via: 'response_url' | 'ephemeral' }> {
+  async sendEphemeral(text: string, options: { channel?: string; user?: string; responseUrl?: string; choices?: readonly string[] } = {}): Promise<{ parts: number; via: 'response_url' | 'ephemeral' | 'dm' }> {
     const clean = scrubSecrets(text);
-    const chunks = parts(slackText(withoutPlanTags(clean)));
+    const rendered = slackText(withoutPlanTags(clean));
+    const chunks = parts(rendered);
     if (!chunks.length) throw new OutboxRefused('empty_message');
     const choices = options.choices;
     if (choices && !validChoices(choices)) throw new OutboxRefused('invalid_choices');
     if (choices && chunks.at(-1)!.length > SECTION_MAX) chunks.push('Escolha uma opção:');
+    let delivered = 0;
+    let linkError: OutboxRefused | undefined;
     if (options.responseUrl !== undefined) {
       if (!RESPONSE_URL_HOST.test(options.responseUrl)) throw new OutboxRefused('invalid_response_url');
       for (const [index, chunk] of chunks.entries()) {
-        const response = await this.options.fetch(options.responseUrl, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-          body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
-        });
-        if (!response.ok) throw new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+        let response: Response;
+        try {
+          response = await this.options.fetch(options.responseUrl, {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({ response_type: 'ephemeral', text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}) }),
+          });
+        } catch (error) {
+          if (!neverConnected(error)) throw error;
+          linkError = new OutboxRefused('slack_link_unreachable', true);
+          break;
+        }
+        if (!response.ok) {
+          linkError = new OutboxRefused(`slack_http_${response.status}`, response.status === 429 || response.status >= 500);
+          break;
+        }
+        delivered++;
       }
-      return { parts: chunks.length, via: 'response_url' };
+      if (!linkError) return { parts: chunks.length, via: 'response_url' };
+      if (!isSlackChannelId(options.channel) || !isSlackUserId(options.user)) throw linkError;
     }
-    const channel = options.channel;
-    const user = options.user ?? this.options.operator;
+    try {
+      const sent = await this.ephemeralByApi(chunks.slice(delivered), options.channel, options.user ?? this.options.operator, choices);
+      return { ...sent, parts: delivered + sent.parts };
+    } catch (error) {
+      if (linkError?.retryable && error instanceof OutboxRefused && !error.retryable) throw linkError;
+      throw error;
+    }
+  }
+
+  private async ephemeralByApi(chunks: string[], channel: string | undefined, user: string, choices: readonly string[] | undefined): Promise<{ parts: number; via: 'ephemeral' | 'dm' }> {
     if (!isSlackChannelId(channel)) throw new OutboxRefused('unknown_channel');
-    if (!/^[UW][A-Z0-9]{2,20}$/.test(user)) throw new OutboxRefused('invalid_user');
+    if (!isSlackUserId(user)) throw new OutboxRefused('invalid_user');
+    let delivered = 0;
     for (const [index, chunk] of chunks.entries()) {
-      await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
+      try {
+        await this.call(EPHEMERAL_URL, { channel, user, text: chunk, ...(choices && index === chunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
+      } catch (error) {
+        if (user === this.options.operator && error instanceof OutboxRefused && EPHEMERAL_DM_FALLBACK_ERRORS.has(error.message)) break;
+        throw error;
+      }
+      delivered++;
     }
-    return { parts: chunks.length, via: 'ephemeral' };
+    if (delivered === chunks.length) return { parts: delivered, via: 'ephemeral' };
+    const dm = await this.operatorDm();
+    const [first, ...others] = chunks.slice(delivered);
+    const dmChunks = [`${DELAYED_SLASH_DM_PREFIX}${first}`, ...others];
+    if (choices && dmChunks.at(-1)!.length > SECTION_MAX) dmChunks.push('Escolha uma opção:');
+    for (const [index, chunk] of dmChunks.entries()) {
+      await this.call(POST_URL, { channel: dm, text: chunk, ...(choices && index === dmChunks.length - 1 ? { blocks: choiceBlocks(chunk, choices) } : {}), unfurl_links: false });
+    }
+    return { parts: delivered + dmChunks.length, via: 'dm' };
   }
 
   async postDraftReview(id: string, preview: string, expiresAt: number): Promise<{ ts: string; channel: string }> {
