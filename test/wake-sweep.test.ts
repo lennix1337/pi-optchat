@@ -132,10 +132,10 @@ test('mid-pagination failure and partial GraphQL errors stop paging while preser
   let pages = 0;
   const failedLater = await collectWakeSweep([], now, async () => {
     pages++;
-    if (pages === 2) throw new Error('boom');
+    if (pages >= 2) throw new Error('boom');
     return searchPage([{ ...pr, id: 'PR_7', mergeStateStatus: 'DIRTY' }], true, 'c_1');
   });
-  assert.equal(pages, 2);
+  assert.equal(pages, 3, 'the failed page is tried once more, without the merge state');
   assert.deepEqual(failedLater, { lines: [`${url} — DIRTY`], warnings: ['GitHub PR search incomplete'] });
 
   let errorPages = 0;
@@ -176,4 +176,15 @@ test('an external cancel stops the sweep before more gh calls', async () => {
 
 test('the collector budget ends before the heartbeat gives up, so partial results survive', () => {
   assert.ok(BUDGET_MS < SWEEP_MS);
+});
+
+test('wake sweep repeats a page without the merge state when GitHub fails only on it', async () => {
+  const calls: string[][] = [];
+  const result = await collectWakeSweep([], now, async args => {
+    calls.push(args);
+    if (args.some(arg => arg.includes('mergeStateStatus'))) throw new Error('gh: timeout computing mergeStateStatus');
+    return searchPage([{ ...pr, id: 'PR_1', updatedAt: old }]);
+  });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(result, { lines: [`${url} — no update for 60h`], warnings: ['GitHub merge status unavailable for some PRs'] });
 });

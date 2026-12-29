@@ -140,7 +140,7 @@ export class Outbox {
    * A synchronous write whose caller waits for the answer (an HTTP request). Its intent commits as `sending` before
    * `run` starts; the outcome is settled after it. A refusal is terminal here: the caller decides about any retry.
    */
-  async perform<T>(channel: string, kind: string, payload: unknown, run: () => Promise<T>, audit?: (result: T) => unknown): Promise<T> {
+  async perform<T>(channel: string, kind: string, payload: unknown, run: () => Promise<T>): Promise<T> {
     const id = `${kind}:${randomUUID()}`;
     immediate(this.db, () => {
       this.stage({ id, channel, kind, payload });
@@ -149,8 +149,7 @@ export class Outbox {
     let result: T;
     try { result = await run(); }
     catch (error) { this.settle(id, refusalOrUncertain(error, false)); throw error; }
-    const settledPayload = audit ? JSON.stringify(audit(result)) : undefined;
-    this.settle(id, { kind: 'sent' }, settledPayload);
+    this.settle(id, { kind: 'sent' });
     return result;
   }
 
@@ -176,12 +175,12 @@ export class Outbox {
   }
 
   /** Commits the outcome of a claimed row and returns its new state. */
-  private settle(id: string, outcome: Settlement, settledPayload?: string): OutboxState {
+  private settle(id: string, outcome: Settlement): OutboxState {
     return immediate(this.db, () => {
       const row = this.row(id);
       if (row?.state !== 'sending') throw new Error('outbox_not_claimed');
       const now = this.now();
-      if (outcome.kind === 'sent') return this.write(id, 'sent', null, now, settledPayload);
+      if (outcome.kind === 'sent') return this.write(id, 'sent', null, now);
       if (outcome.kind === 'uncertain') return this.write(id, 'uncertain', outcome.reason, now);
       if (outcome.kind === 'failed') return this.write(id, 'failed', outcome.code, now);
       if (row.attempts >= this.maxAttempts) return this.write(id, 'failed', `${outcome.code}:attempts_exhausted`, now);
@@ -191,11 +190,7 @@ export class Outbox {
     });
   }
 
-  private write(id: string, state: OutboxState, reason: string | null, now: number, settledPayload?: string): OutboxState {
-    if (settledPayload !== undefined) {
-      this.db.prepare('UPDATE outbox SET state = ?, reason = ?, payload = ?, updated = ? WHERE profile = ? AND id = ?').run(state, reason, settledPayload, now, this.profileId, id);
-      return state;
-    }
+  private write(id: string, state: OutboxState, reason: string | null, now: number): OutboxState {
     this.db.prepare('UPDATE outbox SET state = ?, reason = ?, updated = ? WHERE profile = ? AND id = ?').run(state, reason, now, this.profileId, id);
     return state;
   }

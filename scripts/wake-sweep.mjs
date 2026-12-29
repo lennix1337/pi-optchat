@@ -61,7 +61,8 @@ export async function collectWakeSweep(commitments, now, run = gh, cancel) {
     let res;
     try {
       const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${SEARCH_QUERY}`, '-f', `q=${SEARCH_Q}`, ...after ? ['-f', `after=${after}`] : []];
-      res = await run(args, signal);
+      // external: gh exits non-zero on any GraphQL error, so a failure of the merge state alone would lose the page.
+      res = await run(args, signal).catch(() => run(args.map(arg => arg.replace(' mergeStateStatus', '')), signal));
       if (!res || typeof res !== 'object' || !Array.isArray(res.data?.search?.nodes)) throw new Error('invalid PR search response');
     } catch {
       if (firstPage) return { lines: sweep({ prs: [], commitments, now }), warnings: ['GitHub PR search unavailable'] };

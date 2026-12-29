@@ -794,7 +794,6 @@ test('SlackPoster.sendEphemeral validates response_url host, scrubs secrets, and
     const outbox = r.relay.outbox.list('sent');
     assert.equal(outbox.length, 1);
     assert.equal(outbox[0]!.kind, 'ephemeral');
-    assert.equal((outbox[0]!.payload as { via?: string }).via, 'ephemeral');
     assert.ok(!JSON.stringify(outbox[0]!.payload).includes(secretToken), 'outbox log scrubs secrets');
   } finally { await new Promise(done => server.close(done)); r.close(); }
 });
@@ -895,12 +894,30 @@ test('SlackPoster.sendEphemeral falls back from expired response_url to chat.pos
   calls.length = 0;
   webhookStatuses = [200, 410];
   ephemeralError = null;
-  const multiPart = 'a'.repeat(4200);
-  await assert.rejects(
-    poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER' }),
-    /slack_http_410/,
+  const multiPart = `${'a'.repeat(3900)}${'z'.repeat(300)}`;
+  assert.deepEqual(
+    await poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER', choices: ['Sim', 'Não'] }),
+    { parts: 2, via: 'ephemeral' },
   );
-  assert.equal(calls.length, 2, 'does not fall back after first chunk already succeeded on response_url');
+  assert.equal(calls.length, 3);
+  const rest = calls[2]!.body as Record<string, unknown>;
+  assert.equal(rest.text, 'z'.repeat(300), 'only the undelivered part takes the other route');
+  assert.ok(Array.isArray(rest.blocks), 'the buttons go with the last part');
+
+  calls.length = 0;
+  webhookStatuses = [200, 429];
+  ephemeralError = 'not_in_channel';
+  assert.deepEqual(await poster.sendEphemeral(multiPart, { responseUrl: webhook, channel: 'C0UNJOINED', user: 'U0OWNER' }), { parts: 2, via: 'dm' });
+  const lastDm = String((calls.at(-1)!.body as Record<string, unknown>).text);
+  assert.ok(lastDm.endsWith('z'.repeat(300)) && !lastDm.includes('aaa'), 'the DM holds only the undelivered part');
+
+  calls.length = 0;
+  webhookStatuses = [429];
+  ephemeralError = 'missing_scope';
+  await assert.rejects(
+    poster.sendEphemeral('x', { responseUrl: webhook, channel: 'C0DENTAI', user: 'U0OWNER' }),
+    (error: Error & { retryable?: boolean }) => error.message === 'slack_http_429' && error.retryable === true,
+  );
 
   const r = relayFixture();
   const server = createAssistantServer({ store: r.f.store, token: TOKEN, profileId: PROFILE, slack: { relay: r.relay, poster, channels: CHANNELS } });
@@ -937,7 +954,6 @@ test('SlackPoster.sendEphemeral falls back from expired response_url to chat.pos
 
     const outbox = r.relay.outbox.list('sent');
     assert.equal(outbox.length, 3);
-    assert.deepEqual(outbox.map(row => (row.payload as { via?: string }).via), ['response_url', 'ephemeral', 'dm']);
     for (const row of outbox) {
       assert.equal(row.kind, 'ephemeral');
       assert.ok(!JSON.stringify(row.payload).includes(secretToken), 'outbox audit scrubs secrets across all delivery paths');
