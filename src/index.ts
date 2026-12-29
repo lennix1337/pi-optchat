@@ -30,7 +30,7 @@ import { hostname } from 'node:os';
 import { getCurrentSystemMessage, getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { DEFER, Memory } from './memory.ts';
+import { DEFER, Memory, type Compression } from './memory.ts';
 import { automaticTurn, briefView, viewUpTo } from './brief-view.ts';
 import { fromMachine, kindOf } from './message-kind.ts';
 import { Focus } from './focus.ts';
@@ -815,11 +815,11 @@ export default function optchat(host: ExtensionAPI) {
         try { writeCompactorDiagnostic(dir, diagnostic); }
         catch (error) { if (!diagnosticsFailed) { diagnosticsFailed = true; ctx.ui.notify(`Could not save compactor diagnostics: ${errorText(error)}`, 'warning'); } }
       }, undefined, () => ({ sessionId, recoveryIncidentId: recoveryIncidents.get(sessionId) }), closed);
-      const memory = await spanned('open:memory', () => Memory.open(memoryDirectory(dir), async (input, signal) => {
+      const memory = await spanned('open:memory', () => Memory.open(memoryDirectory(dir), Object.assign(async (input: Compression, signal: AbortSignal) => {
         const started = performance.now();
         try { return await compress(input, signal); }
         finally { metrics.record('compaction', performance.now() - started); }
-      }, warning => ctx.ui.notify(warning, 'error'), memoryViewBudget(config.contextBudgetK), undefined, undefined, DEFER));
+      }, { route: compress.route }), warning => ctx.ui.notify(warning, 'error'), memoryViewBudget(config.contextBudgetK), undefined, undefined, DEFER));
       openingMemory = memory;
       opened = memory;
       void cleanClosedOnce(dir, memory, closed()).then(changed => { if (changed) ctx.ui.notify(`OptChat rewrote ${changed} memory lines that cited closed conflicts.`, 'info'); },
@@ -832,7 +832,7 @@ export default function optchat(host: ExtensionAPI) {
         usage.compression(message, 'crew', sessionId, attribution);
       }, () => config.summaryAcceptBytes, () => undefined);
       const crew = spanned('open:crew', () => new Crew(join(dir, 'crew'), {
-        compress: pauseOnApiKey(crewCompress, () => resolveModel(ctx.modelRegistry, modelFor(config, 'compactor', main))?.provider, provider => quotaPlan(provider)),
+        compress: Object.assign(pauseOnApiKey(crewCompress, () => resolveModel(ctx.modelRegistry, modelFor(config, 'compactor', main))?.provider, provider => quotaPlan(provider)), { route: crewCompress.route }),
         warn: text => ctx.ui.notify(text, 'warning'), note: text => ctx.ui.notify(text, 'info') }));
       const children = spanned('open:children', () => new Children(memory, ctx.modelRegistry, () => modelFor(config, 'subagent', main), () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}\n\n${renderOperationalContext(readOperationalState(join(dir, 'operational-state.json')))}`,
         deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, operations, recoveryEvent, recoveryIncident: sessionId => recoveryIncidents.get(sessionId), shells, events: pi.events,

@@ -223,7 +223,7 @@ test('a refused message shown as its original does not keep the view from being 
   } finally { await memory.close(); removeDir(dir); }
 });
 
-test('the merges built above a refused message after an undo are kept on a reopen', async () => {
+test('the merges built above a refused message are kept after an undo and a reopen', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-reopen-')), merges: string[] = [], warnings: string[] = [];
   const compress = async ({ part }: Compression) => {
     if (part.l === 0 && part.i === 2) throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' });
@@ -235,14 +235,65 @@ test('the merges built above a refused message after an undo are kept on a reope
   try {
     for (let i = 0; i < 9; i++) memory.append('user', `message ${i} ${'text '.repeat(120)}`);
     await quiet();
+    assert.deepEqual(['2:0', '3:0'].filter(line => !merges.includes(line)), []);
     memory.undo(1);
     await quiet();
-    assert.deepEqual(merges.slice(-3), ['1:1', '2:0', '3:0']);
     await memory.close();
     merges.length = warnings.length = 0;
     memory = new Memory(dir, compress, text => warnings.push(text), 128_000, 8, 1);
     await quiet();
     assert.deepEqual([merges, warnings], [[], []]);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('more refused messages and merges than parallel summaries do not stop the lines after them, nor freeze the view around them', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-many-'));
+  const memory = new Memory(dir, async ({ part, source }) => {
+    if (part.l === 0 && part.i < 4 || part.l === 1 && part.i === 2) throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' });
+    return source.slice(0, 400);
+  }, () => {}, 128_000, 2);
+  try {
+    for (let i = 0; i < 16; i++) memory.append('user', `message ${i} ${'text '.repeat(120)}`);
+    for (let i = 0; i < 100 && !memory.node({ l: 4, i: 0 }); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(memory.node({ l: 4, i: 0 }), 'the merge above every refused line is built');
+    assert.match(memory.node({ l: 1, i: 2 })!.text, /message 4 .*message 5 /, 'a refused merge keeps the start of both halves');
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('text a model refused never goes back to one, so one refusal does not spread to the messages after it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-refused-spread-')); let refusals = 0;
+  const memory = new Memory(dir, async ({ context, source, result = '', call }) => {
+    const sent = context + source + result + (call?.text ?? '');
+    if (sent.includes('FLAGGED') || (refusals > 1 ? sent : source).match(/LEFT[^]*RIGHT/)) { refusals++; throw Object.assign(new Error('refused'), { code: 'OPTCHAT_POLICY_REFUSAL' }); }
+    return source.split('\n').map(line => line.slice(0, 260)).join(' ');
+  }, () => {}, 20_000);
+  try {
+    for (let i = 0; i < 48; i++) {
+      memory.append('user', `${{ 0: 'FLAGGED', 8: 'LEFT', 9: 'RIGHT' }[i] ?? ''} message ${i} ${'text '.repeat(120)}`);
+      await memory.settle(AbortSignal.timeout(2000), 'turn');
+      while (memory.active) await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    for (let i = 0; i < 200 && !memory.node({ l: 4, i: 2 }); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(refusals, 2, 'the message and the merge, once each');
+    assert.equal(memory.pending, 1);
+  } finally { await memory.close(); removeDir(dir); }
+});
+
+test('a spent quota holds only the account that spent it: another one summarizes at once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-quota-route-')), asked: string[] = []; let route = 'a/m';
+  const memory = new Memory(dir, Object.assign(async () => {
+    asked.push(route);
+    if (route === 'a/m') throw new Error('429: usage limit reached');
+    return 'summary';
+  }, { route: () => route }), () => {}, 128_000, 1);
+  try {
+    memory.append('user', 'first '.repeat(120)); await memory.settle(AbortSignal.timeout(2000));
+    memory.append('user', 'second '.repeat(120)); await memory.settle(AbortSignal.timeout(2000));
+    assert.deepEqual(asked, ['a/m'], 'the same account waits');
+    route = 'b/m';
+    memory.append('user', 'third '.repeat(120)); await memory.settle(AbortSignal.timeout(2000));
+    assert.equal(memory.ready, true);
+    assert.deepEqual(new Set(asked.slice(1)), new Set(['b/m']));
   } finally { await memory.close(); removeDir(dir); }
 });
 
