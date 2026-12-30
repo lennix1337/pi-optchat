@@ -345,7 +345,7 @@ fn Trip.check_first(mut t: Trip, o: Opts) -> Option<i64> needs { World } fails {
 }
 /// On Windows `npm` and `pi` are scripts that only `cmd` runs.
 fn shell_ask(program: str, args: Vec<str>, ms: u64) -> Ask {
-    if !(std.path.host_flavor() is .Windows) { return Ask { program: program.clone(), args: args.clone(), ms } }
+    if !on_windows() { return Ask { program: program.clone(), args: args.clone(), ms } }
     let all: Vec<str> = ["/d", "/s", "/c", program.clone()]
     for a in args { all.push(a.clone()) }
     Ask { program: "cmd", args: all, ms }

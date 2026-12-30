@@ -1018,10 +1018,10 @@ test('a quiet wake sends its text nowhere, and with no effect either it posts no
   } finally { f.close(); }
 });
 
-test('wakeEffects reads what ship.mjs, gh and git actually did, and marks the calls that failed', () => {
+test('wakeEffects reads what ship, gh and git actually did, and marks the calls that failed', () => {
   const messages = [
     { role: 'assistant', content: [
-      { type: 'toolCall', id: 's', name: 'bash', arguments: { command: 'cd C:/projetos/Genexus18MCP && node C:/projetos/pi-optchat/scripts/ship.mjs -m x a.cs' } },
+      { type: 'toolCall', id: 's', name: 'bash', arguments: { command: 'cd C:/projetos/Genexus18MCP && ship -m x a.cs' } },
       { type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'cd C:/projetos/Genexus18MCP && gh issue comment 886 --body x' } },
       { type: 'toolCall', id: 'd', name: 'bash', arguments: { command: 'cd C:/projetos/Genexus18MCP && git push -q origin --delete fix/888' } },
       { type: 'toolCall', id: 'w', name: 'write', arguments: { path: 'C:/Users/me/AppData/Local/Temp/pr.md', content: 'x' } },

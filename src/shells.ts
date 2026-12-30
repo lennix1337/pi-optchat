@@ -47,7 +47,7 @@ const outputLimit = 32_000;
 
 const TERMINAL_ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[()*+][ -~]|\u001b[@-_]/g;
 export const plainText = (text: string) => text.replace(TERMINAL_ESCAPES, '');
-/** `build_exit=1`, `rc=2`, or `rc: 3` as ship.mjs prints it: the exit codes a command line echoes after a pipe or `;` hides them from the shell's own status. */
+/** `build_exit=1`, `rc=2`, or `rc: 3` as `ship` prints it: the exit codes a command line echoes after a pipe or `;` hides them from the shell's own status. */
 export function innerExitFailures(output: string): string[] {
   return [...output.matchAll(/^\s*([\w.-]*(?:exit|rc))(?:=|:[ \t]*)([1-9]\d*)\s*$/gim)].map(match => `${match[1]}=${match[2]}`);
 }

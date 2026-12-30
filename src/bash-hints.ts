@@ -4,7 +4,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 
 
-type HintKind = 'edit' | 'read' | 'ripwire' | 'script' | 'tmp' | 'poll' | 'ghauth' | 'du' | 'winpath' | 'ffonly' | 'stashclash' | 'ghlog' | 'ghattempt' | 'pushrejected';
+type HintKind = 'edit' | 'read' | 'ripwire' | 'script' | 'tmp' | 'poll' | 'ghauth' | 'du' | 'winpath' | 'ffonly' | 'stashclash' | 'ghlog' | 'ghattempt' | 'pushrejected' | 'renamed';
 const HINTS: Record<HintKind, string> = {
   edit: 'Hint: use the native edit/write tools for source changes; fewer errors, line endings kept.',
   read: 'Hint: use the native read tool with offset/limit instead of bash sed/cat/head.',
@@ -18,6 +18,7 @@ const HINTS: Record<HintKind, string> = {
   ghlog: 'Hint: no log usually means the job never ran a step (a billing or spending-limit refusal is one possible cause, not proven), not a code failure; check with `gh api repos/<o>/<r>/actions/runs/<id>/jobs -q \'.jobs[]|[.conclusion,(.steps|length)]\'` (0 steps), then read the run annotations for the reason; the local `npm run verify` stands in only when the cause is billing.',
   ghattempt: 'Hint: an empty --log-failed often means a rerun passed and replaced the failed attempt; the failure is still in attempt 1: `gh api repos/<o>/<r>/actions/runs/<id>/attempts/1/jobs -q \'.jobs[]|select(.conclusion=="failure")|.id\'`, then `gh api --allow-escape-sequences repos/<o>/<r>/actions/jobs/<jobId>/logs | grep -A12 "not ok"`.',
   pushrejected: 'Hint: the remote has commits this branch lacks; `git fetch` then `git rebase origin/<branch>` (or merge) and push again, never force-push and never reset away the local commits.',
+  renamed: 'Hint: `ship`, `local-verify`, `revisor-day` and `change-manifest` are commands now, with the same options: `ship -m "…"` instead of `node …/scripts/ship.mjs -m "…"`.',
   du: 'Hint: du walks every file of a Windows tree (node_modules included) and timed out; use `git ls-files | wc -l`, `find . -maxdepth 2` or skip node_modules.',
   ripwire: 'Hint: use the native ripwire tool (map/task/search/symbol/callers/callees/impact/exemplar/edit_check/quality/test_gate); CLI only for other flags.',
 };
@@ -75,6 +76,8 @@ const TIMED_OUT = /timed out after \d+ seconds/;
 const WINDOWS_PROJECT_PATH = /\bC:[\\/]projetos[\\/]/i;
 const PATH_MISS = /MODULE_NOT_FOUND|Cannot find module|No such file or directory|ENOENT|not found/i;
 
+const RENAMED_SCRIPT = /\bnode\s[^\n;&|]*scripts\/(?:ship|local-verify|revisor-day|change-manifest)\.mjs\b/;
+
 const FF_ONLY = /\bgit\b[^\n]*\bmerge\b[^\n]*--ff-only/;
 const FF_REFUSED = /Not possible to fast-forward/;
 const STASH_RESTORE = /\bgit\b[^\n]*\bstash\s+(?:pop|apply)\b/;
@@ -98,6 +101,7 @@ export function bashHint(command: string, ripwireTool: boolean, output = ''): Hi
   if (command.includes('/tmp/') && WINDOWS_TMP_MISS.test(output)) return 'tmp';
   if (SLEEP_POLL.test(command)) return 'poll';
   if (GH_AUTH_STATUS.test(command) && !GH_AUTH_SWITCH.test(command)) return 'ghauth';
+  if (RENAMED_SCRIPT.test(command) && PATH_MISS.test(output)) return 'renamed';
   if (WINDOWS_PROJECT_PATH.test(command) && PATH_MISS.test(output)) return 'winpath';
   if (FF_ONLY.test(command) && FF_REFUSED.test(output)) return 'ffonly';
   if (STASH_RESTORE.test(command) && STASH_CLASH.test(output)) return 'stashclash';

@@ -150,17 +150,18 @@ test('a long command is judged by its whole text, not by the clipped target kept
   call('1', long, '---\n\nCommand exited with code 1');
   call('2', `${'echo step; '.repeat(30)}node check.mjs`, '---\n\nCommand exited with code 1');
   const opened = 'status: not_queued\nbranch: fix/x\npr: 7\nrc: 3\n\nCommand exited with code 3';
-  call('3', `${'echo step; '.repeat(30)}node scripts/ship.mjs -m x --all`, opened);
+  call('3', `${'echo step; '.repeat(30)}ship -m x --all`, opened);
   assert.ok(long.length > 200);
   assert.deepEqual(lines(dir).map(l => l.class), ['ok', 'exit_nonzero', 'ok']);
 });
 
-test('ship.mjs opening a PR whose checks are still pending is a normal wait, not a failed call; refusals still are', () => {
+test('ship opening a PR whose checks are still pending is a normal wait, not a failed call; refusals still are', () => {
   const opened = 'status: not_queued\nbranch: fix/x\npr: 7\nchecks: 0 pass / 2 pending / 0 fail\nauto_merge: not_queued\nrc: 3\n\nCommand exited with code 3';
   assert.equal(isShipWait('node C:/projetos/pi-optchat/scripts/ship.mjs -m x --all', opened), true);
-  assert.equal(isShipWait('node scripts/ship.mjs --all', 'status: refused\nerror: default_branch\nrc: 2\n\nCommand exited with code 2'), false);
+  assert.equal(isShipWait('cd /w && ship -m x --all | tail', opened), true);
+  assert.equal(isShipWait('ship --all', 'status: refused\nerror: default_branch\nrc: 2\n\nCommand exited with code 2'), false);
   assert.equal(isShipWait('node scripts/ship.mjs --all', 'status: not_queued\nrc: 3'), false, 'no PR was opened');
-  assert.equal(isShipWait('echo "status: not_queued pr: 7"', opened), false, 'only ship.mjs speaks for itself');
+  assert.equal(isShipWait('echo "status: not_queued pr: 7"', opened), false, 'only ship speaks for itself');
   const dir = mkdtempSync(join(tmpdir(), 'execlog-'));
   const handlers: Record<string, (e: any) => void> = {};
   registerExecLog({ on: (name: string, fn: any) => { handlers[name] = fn; } } as any, () => dir);
@@ -168,7 +169,7 @@ test('ship.mjs opening a PR whose checks are still pending is a normal wait, not
     handlers.tool_execution_start({ toolCallId: id, toolName: 'bash', args: { command } });
     handlers.tool_execution_end({ toolCallId: id, toolName: 'bash', isError: true, result: { content: [{ type: 'text', text }] } });
   };
-  call('1', 'node scripts/ship.mjs --all -b body', opened);
+  call('1', 'ship --all -b body', opened);
   call('2', 'node scripts/ship.mjs --all', 'status: refused\nerror: default_branch\nrc: 2\n\nCommand exited with code 2');
   assert.deepEqual(lines(dir).map(l => l.class), ['ok', 'exit_nonzero']);
 });

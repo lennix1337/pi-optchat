@@ -4,6 +4,7 @@ import { readHeartbeat, type WakeRecord, type WakeSummary } from './heartbeat.ts
 import { clipText } from './text-clip.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 import { blocks, clock, parseGitCommits, textOf, type WakeMessage } from './wake-report-helpers.ts';
+import { SHIP_CALL } from './revisor-notice.ts';
 
 export { memoryShapedReply };
 
@@ -13,7 +14,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 
 
-const gitEffect = /\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|push)\b|\bship\.mjs\b|\bgh\s+pr\s+merge\b/;
+const gitEffect = new RegExp(`\\bgit\\s+(?:-[cC]\\s+\\S+\\s+)*(?:commit|push)\\b|${SHIP_CALL.source}|\\bgh\\s+pr\\s+merge\\b`);
 const MAX_COMMITS = 20;
 
 

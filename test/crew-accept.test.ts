@@ -157,14 +157,6 @@ test('the Revisor\'s objection reaches the worker once, and nobody loses it: a w
   assert.deepEqual([uncertain.told, uncertain.back], [[], false]);
 });
 
-test('accept runs the real ship.mjs as a child process (no fakes) and reports what it printed', async t => {
-  const fx = acceptFixture(); t.after(fx.close);
-  const r = await runShip(fx.work, ['--help']);
-  assert.equal(r.code, 0);
-  assert.match(r.out, /--title/);
-});
-
-
 function worktreeRepo(commits: number) {
   const { dir, close } = tempDir('accept-wt-');
   const { work: main } = clonedRepo(dir, 'main');

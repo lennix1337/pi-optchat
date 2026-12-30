@@ -24,10 +24,10 @@ fn limit(kind: str) -> u64 needs { std.sys.Env } {
     match kind { "commit" => 1_200_000, "push" => 180_000, "create" => 120_000, _ => 60_000 }
 }
 fn find_gh() -> str needs { std.sys.Env, std.sys.Fs } {
-    let name = if std.path.host_flavor() is .Windows { "gh.exe" } else { "gh" }
+    let name = if on_windows() { "gh.exe" } else { "gh" }
     for dir in std.path.split_paths(var("PATH")) {
         if dir.is_empty() { continue }
-        let file = std.path.normalize_in(std.path.host_flavor(), "$dir/$name")
+        let file = tidy("$dir/$name")
         if exists(file) { return file }
     }
     "gh"

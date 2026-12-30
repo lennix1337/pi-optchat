@@ -1232,7 +1232,7 @@ export class SlackBridge {
   }
 
   /**
-   * Shows what the Revisor said in a ship.mjs output, under his own name: in the thread of the job, else in the PR's when its area shows PRs,
+   * Shows what the Revisor said in a `ship` output, under his own name: in the thread of the job, else in the PR's when its area shows PRs,
    * else nowhere. The author's answer to him goes first (`own`: the worker ran the ship itself, so it wrote it). A pass is worth a post only
    * after an objection. The PR of a job continues in the job's thread. `back`: the points went to the worker, so the job is open again.
    */

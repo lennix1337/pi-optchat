@@ -8,7 +8,7 @@ import { tempDir } from './support.ts';
 
 /** The `crew` call that accepts the worker run, as the manager makes it. */
 export const ACCEPT_CALL = { action: 'accept', run: 'run-1', title: 'feat: x', text: 'Problema, mudança, evidência.' } as const;
-/** What scripts/ship.mjs prints when it opens PR #7 and queues its auto-merge. */
+/** What `ship` prints when it opens PR #7 and queues its auto-merge. */
 export const SHIPPED = { code: 0, out: 'status: queued\nbranch: feat/x\npr: 7\nurl: "https://github.com/acme/app/pull/7"\nauto_merge: queued\nrc: 0\n' };
 /** ship refused before any effect: accept throws. */
 export const REFUSED = { code: 2, out: 'status: refused\nerror: unsafe_argument\nrc: 2\n' };
@@ -28,7 +28,7 @@ const cleanBranch: GitRunner = async (_cwd, [command, ...rest]) => {
 };
 
 /**
- * What the real `crew` tool answers to ACCEPT_CALL for a finished code worker when scripts/ship.mjs prints `out` and exits
+ * What the real `crew` tool answers to ACCEPT_CALL for a finished code worker when `ship` prints `out` and exits
  * `code` (null: killed): the tool result as the session logs it, an error result when accept throws.
  */
 export async function acceptResult(shipped: { code: number | null; out: string }): Promise<{ text: string; isError: boolean }> {

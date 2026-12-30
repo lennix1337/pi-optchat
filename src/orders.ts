@@ -6,6 +6,7 @@ import { slackEscape } from '../assistant/src/channels/home-view.ts';
 import { shellOutcome } from './shell-digest.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
 import { clipLine } from './text-clip.ts';
+import { SHIP_CALL } from './revisor-notice.ts';
 import { phaseOf } from './waiting-board.ts';
 
 /** The profile file with what he is still owed: the jobs his Slack orders started, the cards still open and the order a self reload interrupted. */
@@ -122,7 +123,7 @@ export function jobPost(run: JobRun, talk: JobTalk, text: string, name: string):
   return head + talkPost(text, talk === 'report' ? { told: clean => reportWords(run, clean), reader: MANAGER } : talk === 'note' ? { reader: MANAGER } : { max: talk === 'order' ? ORDER_CHARS : TALK_CHARS, reader: slackEscape(name) });
 }
 
-const PUBLISHING = /\bship\.mjs\b|\bgit\s+push\b|\bgh\s+pr\s+(?:create|merge)\b/, REMOTE_CHECKS = /\bgh\s+(?:run\s+(?:watch|view)|pr\s+checks)\b/;
+const PUBLISHING = new RegExp(`${SHIP_CALL.source}|\\bgit\\s+push\\b|\\bgh\\s+pr\\s+(?:create|merge)\\b`), REMOTE_CHECKS = /\bgh\s+(?:run\s+(?:watch|view)|pr\s+checks)\b/;
 const READING = /^\s*(?:(?:cd|set)\s[^&;\n]+(?:&&|[;\n])\s*)*(?:cat\s+[^>\s]|(?:grep|rg|sed\s+-n|ls|head|tail|wc|find|diff|awk|jq)\b)/;
 const PHASES: Record<string, string> = { testes: 'rodando os testes', git: 'mexendo no git', 'lendo código': 'lendo arquivos', bash: 'rodando comandos', powershell: 'rodando comandos', shell_start: 'rodando comandos', codemode: 'rodando comandos', slack_send: 'te escrevendo', self_reload: 'recarregando o Pi' };
 const TOOLS: readonly [RegExp, string][] = [

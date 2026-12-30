@@ -254,7 +254,7 @@ describe('team actions: states', () => {
 });
 
 describe('team actions: runtime', () => {
-  it('imports and reserves under the plain Node runtime that scripts/ship.mjs uses, with no flags or install', () => {
+  it('imports and reserves under a plain Node runtime, with no flags or install', () => {
     const dir = root();
     mkdirSync(dir, { recursive: true });
     const script = `const { openTeamActions } = await import(${JSON.stringify(MODULE)}); const s = openTeamActions({ dir: ${JSON.stringify(dir)} }); console.log(s.reserve({ action: 'push', target: 't', intentId: 'i' }, { team: 'x', origin: 'y' }).status); s.close();`;

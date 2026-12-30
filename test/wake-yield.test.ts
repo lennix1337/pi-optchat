@@ -45,10 +45,10 @@ test('a wake delivered when something was left done without error; opening a wor
 });
 
 test('ship counts when it ran and something went out: a pipe hides its exit code, not its last line', () => {
-  const ship = 'node scripts/ship.mjs -m "x" 2>&1 | tail -4';
+  const ship = 'cd /w && ship -m "x" 2>&1 | tail -4';
   for (const output of ['status: queued\npr: 7\nrc: 0', 'reason: review_changes\nrc: 3', '']) assert.ok(delivered('bash', { command: ship }, false, output), output);
   for (const output of ['hint: escolha os arquivos\nrc: 2', 'stage: push\nrc: 1\n', 'status: refused\nerror: dirty', 'status: failed\nstage: commit']) assert.ok(!delivered('bash', { command: ship }, false, output), output);
-  for (const command of ['node scripts/ship.mjs --dry-run -m "x" | tail', 'node scripts/ship.mjs -m "x" --dry-run', 'node scripts/ship.mjs --help', 'sed -n 1,9p scripts/ship.mjs', 'git log -3 -- scripts/ship.mjs']) assert.ok(!delivered('bash', { command }), command);
+  for (const command of ['ship --dry-run -m "x" | tail', 'cat ship/prova.mjs', 'node scripts/ship.mjs --dry-run -m "x" | tail', 'node scripts/ship.mjs -m "x" --dry-run', 'node scripts/ship.mjs --help', 'sed -n 1,9p scripts/ship.mjs', 'git log -3 -- scripts/ship.mjs']) assert.ok(!delivered('bash', { command }), command);
   assert.ok(delivered('bash', { command: 'node scripts/ship.mjs --dry-run -m "x" && node scripts/ship.mjs -m "x"' }), 'the real run after the dry one');
 });
 

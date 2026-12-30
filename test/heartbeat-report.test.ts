@@ -102,9 +102,9 @@ test('the cheap check also sees the next mission task as an open job', () => {
   assert.doesNotMatch(beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [] }), /task of the mission/i);
 });
 
-test('a ship.mjs run counts as a delivery: the PR it opened is logged, so the next wake is not told it committed nothing', () => {
+test('a ship run counts as a delivery: the PR it opened is logged, so the next wake is not told it committed nothing', () => {
   const summary = summarizeTurn([
-    assistant([call('1', 'bash', { command: 'node scripts/ship.mjs -m "x" -b "y" src/a.ts 2>&1 | tail -6' })]),
+    assistant([call('1', 'bash', { command: 'ship -m "x" -b "y" src/a.ts 2>&1 | tail -6' })]),
     result('1', 'bash', 'url: "https://github.com/lennix1337/pi-optchat/pull/97"\nstate: OPEN\nauto_merge: queued'),
   ]);
   assert.deepEqual(summary.commits, ['pr https://github.com/lennix1337/pi-optchat/pull/97']);

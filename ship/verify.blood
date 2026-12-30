@@ -58,7 +58,7 @@ fn inside(dir: str, file: str, real: bool) -> bool needs { std.sys.Fs } fails { 
 fn account_home() -> str needs { std.sys.Fs, Account } fails { Refused } {
     let lost = "cannot locate the OS account home directory for local-verify-recipes.json"
     let users = read_file("/etc/passwd") catch { e => fail refused_check("$lost: ${why_of(e, "open", "/etc/passwd")}") }
-    let me = "${Account.uid()}"
+    let me = "${if std.os.target() is .Windows { 0 } else { Account.uid() }}"
     for row in lines_of(users) {
         let parts = std.text.split(row, ":")
         if parts.len() < 7 || parts[2] != me { continue }
@@ -84,7 +84,7 @@ fn external_env(home: str, given: Option<J>, file: str) -> Vec<str> fails { Refu
 
 /// For a repository without a script of its own: what the account's recipes file says for this exact folder.
 fn external_recipe(dir: str) -> Recipe needs { std.sys.Fs, Account } fails { Refused } {
-    if std.path.host_flavor() is .Windows { fail refused_check("external recipes are not supported on Windows; a package.json verification script is required.") }
+    if on_windows() { fail refused_check("external recipes are not supported on Windows; a package.json verification script is required.") }
     let home = account_home()?
     let file = std.path.join(home, ".pi/agent/local-verify-recipes.json")
     let within = "recipes file $file must be outside the repository ($dir)."
@@ -141,7 +141,7 @@ fn verify(args: Vec<str>) -> u8 needs { World, Account } fails { Refused } {
     let own_recipe = package_recipe(dir, false)?
     if own_recipe is .None {
         let top = git_in(dir, ["rev-parse", "--show-toplevel"])?
-        cwd = std.sys.Fs.resolve(top) catch { e => fail Refused { why: why_of(e, "realpath", top), code: 1 } }
+        cwd = tidy(std.sys.Fs.resolve(top) catch { e => fail Refused { why: why_of(e, "realpath", top), code: 1 } })
         if cwd != dir { own_recipe = package_recipe(cwd, true)? }
     }
     let recipe = if own_recipe is .Some(r) { r.clone() } else { external_recipe(cwd)? }

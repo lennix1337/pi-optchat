@@ -45,7 +45,8 @@ struct Ran { code: Option<u8> = .None, signal: u8 = 0, late: bool = false, broke
 /// The same as `execFile` reports it: 127 for what has no exit code, and an error text even when the program wrote none.
 struct Done { code: i64, killed: bool, out: str, err: str, ms: u64 }
 
-fn elapsed(began: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - began) / 1_000_000 }
+/// In milliseconds, rounded up.
+fn elapsed(began: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - began + 999_999) / 1_000_000 }
 
 fn run(a: Ask) -> Ran needs { std.sys.Process, std.sys.Clock } {
     let began = std.sys.Clock.now()
@@ -127,18 +128,21 @@ fn env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
 
 // --- files
 
-fn home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "" }
+fn on_windows() -> bool { std.os.target() is .Windows }
+/// Windows takes both slashes; only one of them goes in what is compared or shown.
+fn slashed(path: str) -> str { if on_windows() { path.replace("\\", "/") } else { path.clone() } }
+fn home() -> str needs { std.sys.Env } { slashed(std.sys.home_dir() ?? "") }
 fn exists(path: str) -> bool needs { std.sys.Fs } {
     let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }
     true
 }
 /// The absolute form of `path`, with no `.`, `..` or slash at the end. Links stay as they are.
 fn absolute(path: str) -> str needs { std.sys.Fs } {
-    if std.path.is_abs(path) { return tidy(path) }
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return tidy(path) }
     tidy(std.path.join(std.sys.Fs.resolve(".") ?? ".", path))
 }
 fn tidy(path: str) -> str {
-    let p = std.path.normalize_in(std.path.host_flavor(), path)
+    let p = slashed(std.path.normalize_in(std.path.host_flavor(), path))
     if p.len() > 1 && p.ends_with("/") { p[0..p.len() - 1].clone() } else { p }
 }
 fn folder_of(path: str) -> str { std.path.parent(path) ?? "." }

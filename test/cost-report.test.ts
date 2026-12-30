@@ -45,7 +45,7 @@ test('report uses the real ledger index, exact turns, worker run IDs and missing
     result('r1', '12:06', 'ship1', `url: "${pr(1)}"\nauto_merge: queued\nrc: 0`),
     result('d1', '12:07', 'deploy', 'RESUMO: abc12345 no ar às 09:07; merge —, deploy 2 min, total 2 min.'), mark('12:08', 'end'),
     mark('12:10', 'start'), message('m2', '12:11', 'assistant', []), mark('12:13', 'end'),
-    mark('12:20', 'start'), message('m3', '12:21', 'assistant', [call('ship2', 'node scripts/ship.mjs')]),
+    mark('12:20', 'start'), message('m3', '12:21', 'assistant', [call('ship2', 'ship -m x a.ts')]),
     result('agy', '12:21', 'agy', '(agy model: gemini-fixture; quota left: 87%; conversation fixture)\n==== worktree /checkout/widget/worktrees/agy-widget branch agy/widget'),
     result('r2', '12:22', 'ship2', `url: "${pr(2)}"\nstatus: merged\nrc: 0`), mark('12:23', 'end'),
     result('d2', '12:24', 'later', 'RESUMO: abc12345 no ar às 09:07; merge —, deploy 2 min, total 2 min.'),

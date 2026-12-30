@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
-// external: node:sqlite is optional; ship.mjs and the assistant service load this file as plain Node with no repo imports, build or install
+// external: node:sqlite is optional; the assistant service loads this file as plain Node with no repo imports, build or install
 const sqlite = (() => { try { return process.getBuiltinModule('node:sqlite'); } catch { return undefined; } })();
 
 export type EffectState = 'reserved' | 'dispatching' | 'confirmed' | 'not_executed' | 'uncertain';

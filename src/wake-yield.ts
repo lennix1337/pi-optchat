@@ -7,7 +7,7 @@ export type WakeYieldSummary = { wakes: number; delivered: number; without: numb
 export type WakeYieldResult = { wakes: Wake[]; summary: WakeYieldSummary };
 export type WakeYieldAccumulator = { push(event: WakeEvent): void; finish(): WakeYieldResult };
 
-const PUBLISHES = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b|\bnode\b[^\n;&|]*\bship\.mjs\b(?![^\n]*--(?:dry-run|help)\b)|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+release\s+create\b|\bnpm\s+publish\b|\bwrangler\b[^\n|;]*\bdeploy\b|\bvercel\b[^\n|;]*--prod|\bpublica[\w-]*\.(?:py|sh|mjs)\b/;
+const PUBLISHES = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b|(?:\bnode\b[^\n;&|]*\bship\.mjs|(?:^|[\n;&|(])\s*(?:[^\s;&|"']*\/)?ship(?=\s|$))(?![^\n]*--(?:dry-run|help)\b)|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+release\s+create\b|\bnpm\s+publish\b|\bwrangler\b[^\n|;]*\bdeploy\b|\bvercel\b[^\n|;]*--prod|\bpublica[\w-]*\.(?:py|sh|mjs)\b/;
 const RESULT = /- \[x\]|## Results|- \d\d\/\d\d /;
 const REFUSED = /^(?:rc: [12]|status: (?:refused|failed))\s*$/m;
 
