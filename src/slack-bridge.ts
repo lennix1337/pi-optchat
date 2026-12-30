@@ -422,7 +422,7 @@ export class SlackBridge {
     idle: () => boolean;
     /** The agents that work now and the tool each one is on. With it, the operator's panel gets its file (src/live-screen.ts). */
     agents?: () => readonly { info: RunInfo; tool?: { name: string; args: unknown } | undefined }[];
-    /** True while pi-restart.js is stopping this Pi: the abort it causes is that restart. */
+    /** True while `pi-restart` is stopping this Pi: the abort it causes is that restart. */
     restarting?: () => boolean;
     /** Notifies listeners when an inbound operator message is recorded, so timers can adjust without polling. */
     onInbound?: (channel: string | null, at: number) => void;

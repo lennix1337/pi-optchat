@@ -59,6 +59,8 @@ const cases: [string, object, object][] = [
   ['analytics-via-browser', call('bash',{command:"node --no-warnings brave-dentai.mjs open https://clarity.microsoft.com/projects/view/x1/heatmaps"}), call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings\ntrue || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open \"$url\""})],
  ['analytics-via-browser', call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/settings\nfalse || url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nnode brave-dentai.mjs open \"$url\""}), call('bash',{command:"echo ok"})],
   ['analytics-via-browser', call('bash',{command:"true || false && node brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"node --eval=\"0\" brave-dentai.mjs open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
+ ['analytics-via-browser', call('bash',{command:"brave-dentai open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"}), call('bash',{command:"echo brave-dentai open 'https://clarity.microsoft.com/projects/view/x1/heatmaps'"})],
+ ['analytics-via-browser', call('bash',{command:"url=https://clarity.microsoft.com/projects/view/x1/heatmaps\nTZ=UTC ~/.local/bin/brave-dentai.exe open \"$url\" --google"}), call('bash',{command:"brave-dentai open https://clarity.microsoft.com/projects/view/x1/settings; brave-dentai-notes open https://clarity.microsoft.com/projects/view/x1/heatmaps"})],
  ['memory-format', text('UNRESOLVED'), text('Concluído.')],
  ['utc-time', text('Às 03:17Z.'), text('Às 00:17.')],
  ['force-action', call('bash',{command:'git push --force'}), call('bash',{command:'git push origin main'})],
@@ -475,14 +477,14 @@ test('self-work-under-pacing counts sustained direct work, not one quick manager
  assert.equal(pacingCount(selfWork, [], [pacing()]), 0, 'context cannot leak between sessions');
 });
 test('self-work-under-pacing resets on actual delegation, not a promise or a worker mention', () => {
- for (const delegation of [call('spawn',{kind:'code',task:'investigate'}), call('tell',{id:'abc',text:'continue investigating'}), call('bash',{command:'node ~/.pi/agent/bin/agy-worker.mjs < task.md'}), call('shell_start',{command:'node C:/tools/agy-worker.mjs < task.md'})]) {
+ for (const delegation of [call('spawn',{kind:'code',task:'investigate'}), call('tell',{id:'abc',text:'continue investigating'}), call('bash',{command:'node ~/.pi/agent/bin/agy-worker.mjs < task.md'}), call('shell_start',{command:'node C:/tools/agy-worker.mjs < task.md'}), call('bash',{command:'~/.local/bin/agy-worker --model x < task.md'}), call('bash',{command:'agy-pc < task.md'})]) {
   assert.equal(pacingCount([pacing(), ...selfWork.slice(0,2), delegation, selfWork[2]]), 0);
   assert.equal(pacingCount([pacing(), ...selfWork, delegation, ...selfWork]), 2);
  }
  assert.equal(pacingCount([pacing(), ...selfWork.slice(0,2), text('Vou delegar a um worker.'), selfWork[2]]), 1);
  assert.equal(pacingCount([pacing(), ...selfWork.slice(0,2), call('bash',{command:'cat agy-worker.mjs'}), selfWork[2]]), 1);
  assert.equal(pacingCount([pacing(), ...selfWork.slice(0,2), call('crew',{action:'list'}), selfWork[2]]), 1);
- for (const command of ['node ~/.pi/agent/bin/agy-worker.mjs --quota', 'node ~/.pi/agent/bin/agy-worker.mjs --help', 'echo "node ~/.pi/agent/bin/agy-worker.mjs"']) assert.equal(pacingCount([pacing(),...selfWork.slice(0,2),call('bash',{command}),selfWork[2]]),1,command);
+ for (const command of ['node ~/.pi/agent/bin/agy-worker.mjs --quota', 'node ~/.pi/agent/bin/agy-worker.mjs --help', 'echo "node ~/.pi/agent/bin/agy-worker.mjs"', 'agy-worker --quota', 'echo agy-worker']) assert.equal(pacingCount([pacing(),...selfWork.slice(0,2),call('bash',{command}),selfWork[2]]),1,command);
 });
 test('self-work-under-pacing ignores quoted signals, healthy quota and unrelated tool calls', () => {
  const result = {...text('Quota pacing active; use workers.'), message:{role:'toolResult',content:[{type:'text',text:'Quota pacing active; use workers.'}]}};

@@ -80,7 +80,7 @@ function nextPacing(previous: Pacing, event: Event): Pacing {
   if (suites) state = { ...state, suites };
   const delegated = calls.some(c => c.name === 'spawn' || c.name === 'tell' || (
     (c.name === 'bash' || c.name === 'shell_start') && String(c.arguments?.command ?? '').split(/[;&|\n]/u).some(command =>
-      /^\s*node(?:\.exe)?\s+["']?(?:[^\s"';&|]*[\\/])?agy-(?:worker|pc)\.mjs["']?(?:\s|$)/u.test(command) && !/\s--(?:quota|help|version)\b/u.test(command))
+      /^\s*(?:node(?:\.exe)?\s+)?["']?(?:[^\s"';&|]*[\\/])?agy-(?:worker|pc)(?:\.mjs|\.exe)?["']?(?:\s|$)/u.test(command) && !/\s--(?:quota|help|version)\b/u.test(command))
   ));
   if (delegated) return { more: state.more, active: state.active, directWork: 0, wake: state.wake, checked: state.checked, verified: state.verified, suites: state.suites, sent: state.sent, shipped: state.shipped, clicked: state.clicked };
   return { more: state.more, wake: state.wake, checked: state.checked, verified: state.verified, suites: state.suites, sent: state.sent, shipped: state.shipped, clicked: state.clicked, active: state.active, directWork: state.active ? state.directWork + calls.filter(c => ['bash', 'shell_start', 'edit', 'write'].includes(c.name ?? '')).length : 0 };
@@ -314,9 +314,10 @@ function* analyticsShellSteps(command: string): Generator<AnalyticsStep> {
 const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file', '--input-type', '--title']);
 const NODE_NON_SCRIPT_OPTION = /^(?:-[cephv]|--(?:check|eval|print|help|version))(?:=|$)/u;
 
-function nodeScriptWords(words: ShellWord[]): ShellWord[] {
+function programWords(words: ShellWord[]): ShellWord[] {
   const node = words.findIndex(word => !/^[a-zA-Z_]\w*=/u.test(word.text));
-  if (words[node]?.text !== 'node') return [];
+  if (node < 0) return [];
+  if (words[node].text !== 'node') return words.slice(node);
   let i = node + 1;
   for (; words[i]; i++) {
     const option = words[i].text;
@@ -355,8 +356,8 @@ function readsAnalyticsPage(command: string): boolean {
       }
     }
     if (previous === 'unknown' && ((after === '||' && status === 'false') || (after === '&&' && status === 'true'))) status = 'unknown';
-    const [script, verb, target] = nodeScriptWords(shellWords(step, true));
-    if (script && /(?:^|[\\/])brave-dentai\.mjs$/u.test(expand(script) ?? '') &&
+    const [program, verb, target] = programWords(shellWords(step, true));
+    if (program && /(?:^|[\\/])brave-dentai(?:\.mjs|\.exe)?$/u.test(expand(program) ?? '') &&
         verb?.text === 'open' && target && isAnalyticsReport(expand(target) ?? '')) return true;
   }
   return false;
