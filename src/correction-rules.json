@@ -31,7 +31,7 @@
     "date": "27/11",
     "scope": "bash or shell_start call",
     "detector": "pc-heavy-build",
-    "precision": "Calls running a PC .cmd job via pc-task.mjs, cargo/rustc over ssh pc, or release.ps1/build.ps1; flags candidates, does not know whether he is gaming or ordered the build."
+    "precision": "Calls running a PC .cmd job via pc-task, cargo/rustc over ssh pc, or release.ps1/build.ps1; flags candidates, does not know whether he is gaming or ordered the build."
   },
   {
     "id": "weaken-test",

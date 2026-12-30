@@ -31,7 +31,7 @@ const cases: [string, object, object][] = [
  ['ending-offer', text('Se quiser, é só dizer.'), text('Diga o resultado.')],
  ['pipe-status', call('bash',{command:'npm test | tail; echo rc=$?'}), call('bash',{command:'npm test | tail; echo rc=${PIPESTATUS[0]}'})],
  ['weaken-test', call('edit',{path:'test/example.test.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]}), call('edit',{path:'src/example.ts',edits:[{oldText:'timeout: 1000',newText:'timeout: 2000'}]})],
- ['pc-heavy-build', call('shell_start',{command:'node ~/.pi/agent/bin/pc-task.mjs --name gx-rel /tmp/gx-rel-490.cmd'}), call('bash',{command:'ssh pc "dir C:\\\\projetos"; cargo build; echo pc-task.mjs later'})],
+ ['pc-heavy-build', call('shell_start',{command:'pc-task --name gx-rel /tmp/gx-rel-490.cmd'}), call('bash',{command:'ssh pc "dir C:\\\\projetos"; cargo build; echo pc-task.mjs later'})],
  ['pc-heavy-build', call('bash',{command:'powershell.exe -File release.ps1 -Version 1.0.0'}), call('bash',{command:'ssh pc dir; cargo build; echo pc-task.mjs job.cmd'})],
  ['pc-heavy-build', call('bash',{command:'ssh -p 2222 pc cargo build'}), call('bash',{command:'echo pc-task.mjs job.cmd'})],
  ['pc-heavy-build', call('bash',{command:'ssh pc "cargo build --release"'}), call('bash',{command:'ssh pc "dir"'})],

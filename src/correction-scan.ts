@@ -190,7 +190,7 @@ function withoutScratchCleanup(command: string): string {
 }
 
 const RUN_PREFIX = String.raw`^\s*(?:(?:sudo|time|nice|env|cmd\s+/c|&)\s+(?:\w+=\S+\s+)*)*`;
-const LOCAL_HEAVY = new RegExp(RUN_PREFIX + String.raw`(?:node(?:\.exe)?\s+(?:--\S+\s+)*\S*pc-task\.mjs\s[^\n]*\.cmd\b|(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\b(?:release|build)\.ps1\b)`, 'u');
+const LOCAL_HEAVY = new RegExp(RUN_PREFIX + String.raw`(?:(?:node(?:\.exe)?\s+(?:--\S+\s+)*)?\S*pc-task(?:\.mjs)?\s[^\n]*\.cmd\b|(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\b(?:release|build)\.ps1\b)`, 'u');
 const SSH_HEAVY = new RegExp(String.raw`(?:^|&&|\|\||[;\n])` + RUN_PREFIX.slice(1) + String.raw`ssh\s+(?:-\w+\s+(?:[^\s-]\S*\s+)?)*(?:\S+@)?pc\s+(?!["']?(?:echo|printf)\b)(?:[^\n"'&|;]*\b(?:cargo|rustc)\b|["'][^"']*\b(?:cargo|rustc)\b)`, 'u');
 
 function runsHeavyPcJob(command: string): boolean {
