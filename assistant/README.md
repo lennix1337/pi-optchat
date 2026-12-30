@@ -254,7 +254,7 @@ These scripts operate the manual server above for one private config. They need 
 
 `"notifications":{"local":true}` in the server config is the operator's consent to local notices; `false` revokes it. The service (`assistant/blood/notices.blood`) reads the task log from a cursor stored in `notifications.sqlite` next to the database: the first start begins at the end of history and a restart does not repeat. A notice is `{id, channel, category, ref}` only, and its id is task + revision, so an event replayed after a crash is a no-op. Without consent it is `suppressed`. Linux has no local toast, so with consent a notice is listed and not shown.
 
-Checks: `assistant-ops` (disposable homes, loopback, test-spawned processes only) and `assistant-ops-mutations` (ownership, foreign port, autostart dry run, GCM tag, restore fences).
+Checks: `assistant-ops` (disposable homes, loopback, test-spawned processes only) and `assistant-ops-mutations` (ownership, autostart dry run, GCM tag, restore fences).
 
 ## Verification
 

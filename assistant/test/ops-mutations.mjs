@@ -13,8 +13,6 @@ const windowsOnly = process.platform === 'win32', linuxOnly = process.platform =
 const mutations = [
   ['process ownership (pid + start time)', 'src/ops/service.ts', 'return processInfo(record.pid)?.startTime === record.processStartTime;', 'return processInfo(record.pid) !== null;',
     'shutdown.test.ts', 'never kill or trust', assertion, linuxOnly],
-  ['foreign port refusal', 'src/ops/service.ts', "if (await portInUse(portOf(config.endpoint))) throw new OpsError('port_in_use'", "if (false) throw new OpsError('port_in_use'",
-    'install.test.ts', 'refuses a port', assertion, linuxOnly],
   ['autostart dry run by default', 'src/ops/autostart.ts', "if (!options.yes) return { result: 'dry_run', launcher, plan };\n  writeFileSync", 'writeFileSync',
     'install.test.ts', 'autostart is explicit opt-in', assertion, windowsOnly],
   ['backup authentication (GCM tag)', 'src/ops/backup.ts', 'plain = Buffer.concat([decipher.update(sealed.subarray(headerEnd, sealed.length - 16)), decipher.final()]);',

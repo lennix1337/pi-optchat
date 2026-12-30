@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
-import { noService, pause, startService, type Service } from './service-host.ts';
+import { noService, pause, startService, until, type Service } from './service-host.ts';
 
 const context = (sourceEventId: string) => ({ sessionId: 'session', channelId: 'channel', runId: 'run', sourceEventId, evidenceReference: 'evidence' });
 const task = { version: 1, profileId: 'profile', taskId: "id/' OR 1=1", title: 'task', status: 'queued', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: 'source-1' };
@@ -103,6 +103,7 @@ test('a database failure yields one safe diagnostic and 500, and the service goe
   try {
     const response = await read();
     assert.equal(response.status, 500); assert.equal(await response.text(), '{"error":"Internal error"}');
+    await until(() => service.output().includes('internal request failure'), 'the diagnostic');
     assert.equal(service.output().match(/internal request failure/g)?.length, 1); assert.doesNotMatch(service.output(), /PRIVATE-RESPONSE|test-secret/);
     db.exec('ALTER TABLE away RENAME TO tasks');
     assert.equal((await read()).status, 200);
