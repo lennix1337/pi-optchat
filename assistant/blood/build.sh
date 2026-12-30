@@ -4,10 +4,10 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-version=0.0.27
+version=0.0.28
 case "$(uname -s)-$(uname -m)" in
-  Linux-aarch64) name=linux-arm64 sum=ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8 ;;
-  Linux-x86_64) name=linux-x86_64 sum=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a ;;
+  Linux-aarch64) name=linux-arm64 sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+  Linux-x86_64) name=linux-x86_64 sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
   *) echo "the service is built and runs only on Linux (arm64, x86_64)" >&2; exit 1 ;;
 esac
 mkdir -p bin
