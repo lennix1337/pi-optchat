@@ -126,6 +126,9 @@ test('paid model calls, discards, deletes and global installs are recognised; in
   assert.deepEqual(classifyEffects({ tool: 'subagent', input: { action: 'list' }, cwd: '' }, repo), []);
   assert.deepEqual(effects('git reset --hard origin/main', 'C:/projetos/dotfiles'), ['discard c:/projetos/dotfiles']);
   assert.deepEqual(effects('pwsh -Command "& ./Invoke-PcMaintenance.ps1 -Steps Worktrees -Apply"'), ['discard pc-maintenance']);
+  assert.deepEqual(effects('tarefas-pc manutencao -Steps Worktrees -Apply'), ['discard pc-maintenance']);
+  assert.deepEqual(effects('pwsh -Command "& C:/Users/x/.local/bin/tarefas-pc.exe worktrees -Repo C:/p/r -Apply -IncludeDirty"'), ['discard worktree-cleanup']);
+  assert.deepEqual(effects('tarefas-pc manutencao; tarefas-pc worktrees -Repo C:/p/r -Apply:$false; tarefas-pc vazamentos -Report'), []);
   assert.deepEqual(effects('rm -rf C:/projetos/old-thing'), ['recursive-delete c:/projetos/old-thing']);
   assert.deepEqual(effects('rm -rf /tmp/radmut'), []);
 
