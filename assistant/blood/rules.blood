@@ -88,7 +88,13 @@ pub fn swap(m: regex.PcreMatcher, bytes: [u8], make: ([u8], [Option<regex.Span>]
     let kept: u64 = 0
     let at: u64 = 0
     while at <= bytes.len() {
-        let .Some(spans) = m.captures_at_scratch(bytes, at, mut scratch) else { break }
+        // A text too costly to search is not passed on unchecked.
+        let hit = m.try_captures_at_scratch(bytes, at, mut scratch) catch { _ => {
+            out.push_bytes(bytes[kept..at])
+            out.push_str("[segredo:sem conferência]")
+            return std.bytes.Bytes.into_vec(move out)
+        } }
+        let .Some(spans) = hit else { break }
         let .Some(whole) = spans[0] else { break }
         if make(bytes, spans) is .Some(new) {
             out.push_bytes(bytes[kept..whole.lo])

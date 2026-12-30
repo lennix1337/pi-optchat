@@ -130,10 +130,11 @@ fn plain_value(r: Rules, value: str) -> bool {
     if v.len() >= 2 && (v.starts_with("\"") && v.ends_with("\"") || v.starts_with("'") && v.ends_with("'")) { v = trimmed(v[1..v.len() - 1]) }
     if units(v) < 4 || all_bytes(v, 1, 100_000, { b => is_digit(b) }) || found(r.placeholder, v) { return true }
     if v.starts_with("$$") || (v.starts_with("<") && v.ends_with(">")) { return true }
-    if v.starts_with("/") || v.starts_with("./") || v.starts_with("../") || v.starts_with("~/") || (v.len() > 2 && v[1..].starts_with(":\\")) { return true }
+    if v.starts_with("/") || v.starts_with("./") || v.starts_with("../") || v.starts_with("~/") || drive_path(bytes_of(v)) { return true }
     let low = std.text.ascii_lower_str(v)
     (low.starts_with("http://") || low.starts_with("https://")) && !found(r.login, v)
 }
+fn drive_path(b: [u8]) -> bool { b.len() > 2 && (is_lower(b[0]) || is_upper(b[0])) && b[1] == ':' && b[2] == '\\' }
 fn is_uuid(v: str) -> bool {
     if v.len() != 36 { return false }
     let b = bytes_of(v)

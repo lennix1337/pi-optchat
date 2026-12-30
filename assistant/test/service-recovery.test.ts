@@ -70,3 +70,23 @@ test('the databases stay the ones the TypeScript task store reads and writes', {
     assert.equal((await read(service, `/v1/tasks/${task!.taskId}`)).status, 'queued', 'both see each other while the service runs');
   } finally { store.close(); }
 }));
+
+test('a reader that outlasts the wait costs one event, not every later one', { skip: noService, timeout: 60_000 }, () => rig(async ({ slack, start, read, database }) => {
+  const service = await start();
+  const reader = new DatabaseSync(database.replace(/tasks\.sqlite$/, 'slack-relay.sqlite'), { readOnly: true });
+  try {
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) FROM outbox').get();
+    assert.equal(await slack.event('events_api', message('E1', 'during')), null, 'left for Slack to send again');
+    await pause(2500);
+    reader.exec('COMMIT');
+    assert.equal(await slack.event('events_api', message('E2', 'after')), true);
+  } finally { reader.close(); }
+  assert.deepEqual((await read(service)).messages.map((m: any) => m.text), ['after']);
+}));
+
+test('a secret that opens with a letter of several bytes is masked and the service stays up', { skip: noService, timeout: 60_000 }, () => rig(async ({ slack, start, read }) => {
+  const service = await start();
+  assert.deepEqual(await read(service, '/v1/slack/update', { channel: 'D0OWNER', ts: '1793000000.000100', text: 'DB_PASSWORD=••••••••\nAPI_TOKEN=“çabcdef”' }), { ok: true });
+  assert.equal((slack.calls.at(-1)!.sent as { text: string }).text, 'DB_PASSWORD=[segredo:env]\nAPI_TOKEN=[segredo:env]');
+  assert.deepEqual((await read(service)).messages, []);
+}));

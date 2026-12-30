@@ -119,10 +119,25 @@ fn dispatch(a: App, st: view Shared<Mutex<State>>, at: u64) needs { World } {
         let next = locked(st) { mut s => next_effect(s.relay, who) ?? .None }
         if next is .Some(when) { let _ = a.bells[at].acquire_timeout(1, std.time.millis(std.num.max(when - now_ms(), 1))) } else { a.bells[at].acquire(1) }
         while a.bells[at].try_acquire_one() {}
-        let due = locked(st) { mut s => due_effects(s.relay, who) ?? [] }
-        for d in due {
-            let mine = locked(st) { mut s => if s.closing { false } else { claim(s.relay, who, d.id) ?? false } }
-            if !mine { continue }
+        let due = locked(st) { mut s => try { due_effects(s.relay, who)? } }
+        let stuck = false
+        let pending: Vec<Due> = match move due {
+            .Ok(list) => list
+            .Err(_) => {
+                stuck = true
+                []
+            }
+        }
+        for d in pending {
+            let mine = locked(st) { mut s => if s.closing { Result<bool, SqlError>.Ok(false) } else { try { claim(s.relay, who, d.id)? } } }
+            match mine {
+                .Ok(true) => ()
+                .Ok(false) => continue
+                .Err(_) => {
+                    stuck = true
+                    continue
+                }
+            }
             let p = d.payload
             let done = try { match d.kind {
                 "receipt" => { let _ = post(a, st, at, Post { text: p.text("text"), thread: p.str_at("thread"), channel: p.str_at("destination") })? }
@@ -139,6 +154,8 @@ fn dispatch(a: App, st: view Shared<Mutex<State>>, at: u64) needs { World } {
             all
         }
         for id in retired { retire_on_home(a, st, id) }
+        // What is due stays due while the database refuses the change.
+        if stuck { nap(5000) }
     }
 }
 

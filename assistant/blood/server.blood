@@ -397,7 +397,7 @@ fn run_extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J, ch
             fine
         }
         "delete" => {
-            mark(a, st, at, "chat.delete", channel, ts, "ts", [], ["slack_message_not_found"])?
+            mark(a, st, at, "chat.delete", channel, ts, "ts", [], [])?
             fine
         }
         "react" => {

@@ -129,7 +129,11 @@ pub fn Db.together<T>(db: Db, body: () -> Result<T, SqlError> from { body }) -> 
     db.exec("BEGIN IMMEDIATE")?
     match move body() {
         .Ok(value) => {
-            db.exec("COMMIT")?
+            // A reader that holds the file longer than the wait refuses the commit and leaves the transaction open.
+            db.exec("COMMIT") catch { e => {
+                db.exec("ROLLBACK") ?? ()
+                fail e
+            } }
             value
         }
         .Err(e) => {
