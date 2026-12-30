@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { noService, program } from './service-host.ts';
 
 const fixtureAcl = `$ErrorActionPreference='Stop'
@@ -89,7 +89,8 @@ test('native boundary refuses hard-linked configuration, database, and sidecar',
     const config = join(root, 'config'), db = join(root, 'db'), alias = join(root, 'alias');
     writeFileSync(config, JSON.stringify({ version: 1, profileId: 'privacy', databasePath: db, endpoint: 'http://127.0.0.1:45671', token: 'privacy-secret' })); linkSync(config, alias);
     assert.throws(() => checkConfigPrivacy(config));
-    const result = run(config); assert.equal(result.status, 1); assert.match(result.stderr, /privacy/i); assert.equal(existsSync(db), false);
+    if (!noService) { const result = run(config); assert.equal(result.status, 1); assert.match(result.stderr, /privacy/i); }
+    assert.equal(existsSync(db), false);
     unlinkSync(alias);
     writeFileSync(db, '', { mode: 0o600 }); linkSync(db, alias);
     assert.throws(() => prepareDatabase(db)); unlinkSync(alias);
