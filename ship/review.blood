@@ -619,7 +619,7 @@ fn Judge.review(j: Judge, c: Change) -> Verdict needs { std.sys.Env, std.sys.Fs,
         let line: u64 = 0
         for text in rows_of(m.text) {
             line += 1
-            rows.push(Added { file: "Commit ${cut(m.sha, 12)}", line, text })
+            rows.push(Added { file: "Commit ${cut(m.sha, 12)}", line, text: text.clone() })
         }
     }
     let local = j.path_findings(c)?
@@ -627,7 +627,7 @@ fn Judge.review(j: Judge, c: Change) -> Verdict needs { std.sys.Env, std.sys.Fs,
     for f in j.evidence_findings(rows, delivered, body, c)? { local.push(f.clone()) }
     if !c.skip.is_empty() && hit(j.r.pii, c.skip)? { local.push(point("skip_reason_pii", "blocker", .None, "O motivo de --skip-review contém dados pessoais.", "Informe o motivo sem dados pessoais.", .None)) }
     for i in past..rows.len() {
-        if scrub(j.r.scrub, rows[i].text) != rows[i].text { local.push(point("secret_content", "blocker", .Some(rows[i].file), "Possível credencial na mensagem de commit.", "Reescreva a mensagem sem a credencial e rotacione se necessário.", .Some(rows[i].line.to_f64()))) }
+        if scrub(j.r.scrub, rows[i].text) != rows[i].text { local.push(point("secret_content", "blocker", .Some(rows[i].file.clone()), "Possível credencial na mensagem de commit.", "Reescreva a mensagem sem a credencial e rotacione se necessário.", .Some(rows[i].line.to_f64()))) }
     }
     if has_severity(local, "blocker") { return Verdict { verdict: "block", findings: j.distinct_findings(local)? } }
 

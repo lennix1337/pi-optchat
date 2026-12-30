@@ -247,7 +247,7 @@ fn Trip.ship_pr(mut t: Trip, o: Opts, id: str) -> u8 needs { World } fails { Sto
         t.cancel(o, .Some(p))?
         fail e
     } }
-    let v = t.review(o, c, .Some(p))?
+    let v = t.review(o, c, .Some(p.clone()))?
     if o.dry_run { return t.say("dry_run", [("plan", s("Revisor (prévia determinística) > ${if v.verdict == "changes" { "não enfileirar" } else { "ver checks para auto-merge" }}"))]) }
     t.confirm(p, "a PR mudou durante a revisão; revise novamente")?
     let words = t.publish_review(p, v, p.title, p.body)?
@@ -409,7 +409,7 @@ fn Trip.review_branch(mut t: Trip, o: Opts, p: Plan) -> (str, Verdict) needs { W
         fail refusal("review_history_unavailable", "o histórico ou a árvore proposta contém um patch binário não revisável; nada foi enviado")
     }
     let paths: Vec<Touched> = []
-    for file in std.text.split(past_names, "\u{0}") { if !file.is_empty() { paths.push(Touched { file, deleted: false }) } }
+    for file in std.text.split(past_names, "\u{0}") { if !file.is_empty() { paths.push(Touched { file: file.clone(), deleted: false }) } }
     for data in [names, staged] { for q in status_paths(data) { paths.push(q.clone()) } }
     let parts = std.text.split(words, "\u{0}")
     let list: Vec<Message> = []
@@ -655,8 +655,8 @@ fn Trip.ship_branch(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
     }
     set(mut t.lines, "pr", .Num(pr.number))
     set(mut t.lines, "url", text_or_null(pr.url))
-    t.record(o, branch, .Some(pr))
-    if v.verdict == "changes" { return t.report(pr.id(), Merge { auto: "not_queued", reason: "review_changes", pr: .Some(pr) }, o.subscriber) }
+    t.record(o, branch, .Some(pr.clone()))
+    if v.verdict == "changes" { return t.report(pr.id(), Merge { auto: "not_queued", reason: "review_changes", pr: .Some(pr.clone()) }, o.subscriber) }
     if o.no_auto { return t.say("pr_open", [("gitwatch", s(follow(or_empty(pr.url), o.subscriber))), ("state", s(pr.state)), ("url", text_or_null(pr.url)), ("auto_merge", s("skipped")), ("next", s("ship --pr ${pr.id()} quando quiser enfileirar"))]) }
     let m = t.auto_merge(pr.id(), o.wait, reviewed, words)?
     t.report(pr.id(), m, o.subscriber)
