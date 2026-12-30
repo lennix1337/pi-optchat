@@ -1104,15 +1104,16 @@ export class Children {
     });
   }
   /** A parked worker resumes in its own worktree, so Git refuses to remove it, even with --force, until the worker is back or ends. True when this call took the lock: one someone else holds stays theirs. */
+  // external: Windows refuses to remove a folder that is some process's working directory, so git runs from its parent.
   private async lockCheckout(run: RunInfo) {
     if (!linkedWorktree(run.cwd)) return false;
-    const { code } = await runGit(run.cwd, ['worktree', 'lock', '--reason', `worker ${run.id} waits for quota`, run.cwd]).catch(() => ({ code: 1 }));
+    const { code } = await runGit(dirname(run.cwd), [`--git-dir=${join(run.cwd, '.git')}`, 'worktree', 'lock', '--reason', `worker ${run.id} waits for quota`, run.cwd]).catch(() => ({ code: 1 }));
     if (code !== 0) this.warn(`Git did not lock the worktree of parked ${run.id} (already locked, or git failed): ${run.cwd}`);
     return code === 0;
   }
   private unlockCheckout(run: RunInfo) {
     const failed = () => this.warn(`Could not unlock the worktree of ${run.id}: git worktree unlock ${run.cwd}`);
-    void runGit(run.cwd, ['worktree', 'unlock', run.cwd]).then(({ code }) => { if (code !== 0) failed(); }, failed);
+    void runGit(dirname(run.cwd), [`--git-dir=${join(run.cwd, '.git')}`, 'worktree', 'unlock', run.cwd]).then(({ code }) => { if (code !== 0) failed(); }, failed);
   }
   private savePark(run: RunInfo) {
     const parked = run.parked!;
