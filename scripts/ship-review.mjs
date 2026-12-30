@@ -370,9 +370,10 @@ function reviewerCommand(model, source, env) {
     return { command: process.execPath, args: [worker, '--model', model], cwd: dirname(worker) };
   }
   if (model.startsWith('agy/')) {
-    const worker = resolve(env.SHIP_REVIEW_AGY_PC || join(dirname(source), 'agy-pc.mjs'));
+    const worker = resolve(env.SHIP_REVIEW_AGY_PC || join(homedir(), '.local', 'bin', 'agy-pc'));
     const name = `ship-review-${process.pid}-${randomBytes(6).toString('hex')}`;
-    return { command: process.execPath, args: [worker, '--ask', '--name', name, '--model', model.slice(4), '--timeout', '240'], cwd: dirname(worker), timeout: 300_000 };
+    const args = ['--ask', '--name', name, '--model', model.slice(4), '--timeout', '240'], script = worker.endsWith('.mjs');
+    return { command: script ? process.execPath : worker, args: script ? [worker, ...args] : args, cwd: dirname(worker), timeout: 300_000 };
   }
   return { command: 'pi', args: ['--print', '--model', model, ...PI_REVIEW_FLAGS], cwd: dirname(source), shell: process.platform === 'win32' };
 }
