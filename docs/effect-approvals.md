@@ -41,7 +41,7 @@ itself, never from the conversation, so a misread "sim" cannot widen it.
   checked-out branch), `force-push`, `merge` (`gh pr merge`), `publish` (package publish, `gh release create`,
   `gh repo create|delete`, `release.ps1`/`publish.ps1`), `deploy`, `production-write`, `paid` (targets `subagent`
   or `model-run`; a local script whose source builds a model runtime or provider client counts as `model-run`),
-  `discard` (hard reset, forced clean, branch -D, remote branch delete, `Invoke-PcMaintenance|WorktreeCleanup -Apply`
+  `discard` (hard reset, forced clean, branch -D, remote branch delete, `tarefas-pc manutencao|worktrees -Apply` and the older `Invoke-PcMaintenance|WorktreeCleanup -Apply`
   with targets `pc-maintenance` / `worktree-cleanup`), `recursive-delete`, `global-install`, `process-kill`
   (`taskkill`, `kill`, `pkill`/`killall`, `Stop-Process`, `wmic ... delete`; targets `pid:N`, `name:x` or `process`;
   `kill -0`/`-l` only look); `*` matches any.

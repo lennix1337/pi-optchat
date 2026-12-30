@@ -304,6 +304,11 @@ function* interpreterEffects(w: string[], lower: string, dir: string, repo: Asyn
 function* namedScriptEffects(script: string, w: string[], dir: string, repo: AsyncRepo): Evaluation<Effect[]> {
   const name = script.split(/[/\\]/).at(-1)!;
   if (/^invoke-(?:pcmaintenance|worktreecleanup)/i.test(name)) return w.some(arg => /^-Apply$/i.test(arg)) ? [{ action: 'discard', targets: [maintenanceTarget(name)] }] : [];
+  if (/^tarefas-pc(?:\.exe)?$/i.test(name)) {
+    const task = w.map(unquote).find(arg => /^(?:manutencao|worktrees)$/i.test(arg))?.toLowerCase();
+    const applies = w.some(arg => /^--?Apply(?::(?!\$?false$).*)?$/i.test(unquote(arg)));
+    return task && applies ? [{ action: 'discard', targets: [task === 'manutencao' ? 'pc-maintenance' : 'worktree-cleanup'] }] : [];
+  }
   if (w.some(isDryRun)) return [];
   if (isDeployScript(script)) return [{ action: 'deploy', targets: yield* repoTargets(dir, repo, w) }];
   if (isReleaseScript(script)) return [{ action: 'publish', targets: yield* repoTargets(dir, repo, w) }];
