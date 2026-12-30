@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import {
   assertCleanBaseline, assertContainerIsolation, assertSubscriptionAccount, createContainerExecTool, clipped,
   cleanupTaskResources, dockerRunArgs, inspectPiAccount, loadOpenHumanTask, BENCHMARK_MODEL, runWithTaskTimeout,
-  stopTaskContainer, TaskContainerSetupError, validateStartedTaskContainer, SWE_TASK_TIMEOUT_MS, writeRunReceipt,
+  stopTaskContainer, TaskContainerSetupError, validateStartedTaskContainer, writeRunReceipt,
 } from './pi-account-benchmark.ts';
 
 const fixtureImage = 'swebench/sweb.eval.x86_64.django_1776_django-11099:latest';

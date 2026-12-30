@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import { IncompletePrHistory, remoteHistory } from '../scripts/ship-pr-history.mjs';
 import { reviewRounds } from '../scripts/ship-review.mjs';
 import { REVISOR_DAY, BODY, git, fixture, envFor, ship, commitFile, remoteSha, localSha, historicalValue, syntheticPassword, openFixturePr, OFFER_DIFF } from './ship-fixture.ts';

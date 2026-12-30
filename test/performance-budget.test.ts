@@ -4,7 +4,6 @@ import {
   PERFORMANCE_BUDGETS,
   assembleOfflineContext,
   createOfflineMemory,
-  runPerformanceBenchmark,
 } from './performance-benchmark.ts';
 
 test('real OptChat schemas and assembled offline context stay within deterministic byte/token budgets', async () => {
