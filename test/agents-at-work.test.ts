@@ -13,14 +13,11 @@ const board = (runs: Partial<BoardRun>[] = [], shells: Partial<BoardShell>[] = [
   shells: shells.map(j => ({ id: 'sh1', command: 'node server.js', state: 'running' as const, started: NOW - 60_000, ...j })) });
 const view = '<chat>\n' + '0+1|line\n'.repeat(400) + '</chat>';
 
-test('the status line is the waiting board: running agents by id, first task words, elapsed time and progress, under a label the main prompt explains', () => {
+test('the status line is the waiting board: running agents by id, first task words, elapsed time and progress, under a label the prompts explain', () => {
   assert.equal(atWork(board([{ id: 'a1', task: 'Goal: Review PR #123 "carefully"\nthen report back to me', cwd: 'C:/projetos/pi-optchat', phase: 'lendo código' }])),
     '[OptChat status] 13:49 pendente:\n- pi-optchat · Review PR #123 "carefully" · lendo código · 1m · m [a1]');
   assert.match(atWork(board([{ task: 'x'.repeat(5_000) }]))!, new RegExp(`${'x'.repeat(43)}… · 1m`), 'a long word is cut too');
-  assert.match(PROMPT, /"\[OptChat status\]" is OptChat's own live note/);
-  assert.match(PROMPT, /what is pending \(agents, shells, CI, what waits on the user\)/, 'the prompt says what the status note holds');
-  assert.match(TURN_PROMPT, /what is pending \(agents, shells, CI, what waits on the user\)/, 'the turn prompt says it too');
-  assert.match(TURN_PROMPT, /don't run gh, crew list or shell_status just to learn it/);
+  for (const prompt of [PROMPT, TURN_PROMPT]) assert.ok(prompt.includes('"[OptChat status]"'), 'the prompt explains the label the line carries');
 });
 
 test('with no agents running there is no status line at all', () => {

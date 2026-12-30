@@ -5,3 +5,4 @@ export function promptFor(input: { title?: string; body?: string; head?: string;
 export function reviewRounds(body: string | null | undefined): number;
 export function keepReview(body: string | null | undefined, previous: string | null | undefined): string;
 export function capRounds<T extends { verdict: string; findings: ReviewFinding[] }>(result: T, round: number): T & { round: number };
+export function reviewChange(change: { diff?: string; paths?: { file: string; deleted: boolean }[]; body?: string; dryRun?: boolean; skipReason?: string; allowRules?: boolean; tree?: string; env?: NodeJS.ProcessEnv }): Promise<{ verdict: string; findings: ReviewFinding[]; model?: string }>;

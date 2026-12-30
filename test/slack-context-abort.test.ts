@@ -12,7 +12,7 @@ import { estimatedContextTokens, inputTokenBudget } from '../src/run-context.ts'
 import { SELF_RESTART_DIR } from '../src/slack-bridge.ts';
 import { textContent } from '../src/transcript.ts';
 import { assistantMessage } from './messages.ts';
-import { tempDir } from './support.ts';
+import { heldInbox, tempDir } from './support.ts';
 
 const endpoint = 'http://127.0.0.1:38123';
 const original = 'Original de teste. '.repeat(1_000);
@@ -50,7 +50,10 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     assert.equal(url.origin, endpoint, 'the fake Slack transport forbids external requests');
-    if (url.pathname === '/v1/slack/inbox') return Response.json({ messages: inbox.splice(0) });
+    if (url.pathname === '/v1/slack/inbox') {
+      await heldInbox(() => inbox.length > 0, init?.signal);
+      return Response.json({ messages: inbox.splice(0) });
+    }
     if (url.pathname === '/v1/slack/send') sends.push(JSON.parse(String(init?.body)));
     return Response.json({ parts: 1, ts: '9.1', channel: 'CH123', text: 'Assunto de teste' });
   });

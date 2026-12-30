@@ -11,7 +11,7 @@ import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profi
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { SLACK_EVENT_TYPE, textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { isCompaction, removeDir } from './support.ts';
+import { heldInbox, isCompaction, removeDir } from './support.ts';
 
 const agentDir = process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-slack-passive-agent-'));
 after(() => removeDir(agentDir));
@@ -32,10 +32,13 @@ test('enabled passive Slack lifecycle event arriving while idle starts zero turn
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk as Buffer));
-    req.on('end', () => {
+    req.on('end', async () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (url.pathname === '/v1/slack/inbox') {
         const after = Number(url.searchParams.get('after') ?? '0');
+        const gone = new AbortController();
+        res.on('close', () => gone.abort());
+        try { await heldInbox(() => inbox.some(m => Number(m.seq) > after), gone.signal); } catch { return; }
         const messages = inbox.filter(m => Number(m.seq) > after);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ messages }));

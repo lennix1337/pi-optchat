@@ -21,19 +21,19 @@ test('local journey: a separate host process delivers one scripted briefing, and
     const now = Date.now();
     const at = (ms: number) => ({ kind: 'interval' as const, minutes: 1, anchor: now + ms - 60_000 });
     routines.create({ id: 'morning', profileId: 'p', kind: 'brief', schedule: at(2_000), capabilities: ['read.calendar'], authorization: 'grant-1' });
-    routines.create({ id: 'evening', profileId: 'p', kind: 'brief', schedule: at(7_000), capabilities: ['read.calendar'], authorization: 'grant-1' });
+    routines.create({ id: 'evening', profileId: 'p', kind: 'brief', schedule: at(5_000), capabilities: ['read.calendar'], authorization: 'grant-1' });
     routines.resume('morning', 'operator');
     routines.resume('evening', 'operator');
     assert.ok(routines.get('evening').nextRunAt! > Date.now(), 'evening is active and scheduled');
 
-    const child = spawn(process.execPath, [host, dir, '10000'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    const child = spawn(process.execPath, [host, dir, '7000'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let stderr = ''; child.stderr.on('data', chunk => { stderr += chunk; });
     const exited = new Promise<number | null>(resolve => child.on('exit', resolve));
 
 
     for (let i = 0; i < 80 && !lines(dir, 'tui.log').length; i++) await sleep(100);
     assert.equal(lines(dir, 'tui.log').length, 1, `morning delivered within 8s: ${stderr}`);
-    assert.ok(Date.now() < now + 7_000, 'the pause happens before the evening slot');
+    assert.ok(Date.now() < now + 5_000, 'the pause happens before the evening slot');
     routines.pause('evening');
     assert.equal(await exited, 0, stderr);
 

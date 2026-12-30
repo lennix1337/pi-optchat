@@ -1,49 +1,26 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { after } from 'node:test';
+import { clonedRepo, git, IDENTITY } from './git-fixture.ts';
 import { tempDir } from './support.ts';
+
+export { git };
 
 const SHIP = fileURLToPath(new URL('../scripts/ship.mjs', import.meta.url));
 const FAKE_GH = fileURLToPath(new URL('./fixtures/fake-gh.mjs', import.meta.url));
 export const FAKE_REVISOR = fileURLToPath(new URL('./fixtures/fake-revisor.mjs', import.meta.url));
 export const REVISOR_DAY = fileURLToPath(new URL('../scripts/revisor-day.mjs', import.meta.url));
-const IDENTITY = { GIT_AUTHOR_NAME: 'Ship Test', GIT_AUTHOR_EMAIL: 'ship@test.invalid', GIT_COMMITTER_NAME: 'Ship Test', GIT_COMMITTER_EMAIL: 'ship@test.invalid' };
 export const BODY = ['-b', 'Problema: a.txt faltava. Mudança: cria a.txt. Evidência: teste.'];
 export const PENDING_CI = [{ __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS', conclusion: null }];
 
 export type Fixture = { dir: string; work: string; origin: string; bin: string; statePath: string; logPath: string; setGh(patch: Record<string, unknown>): void; ghCalls(): string[][]; close(): void };
 type Ship = { code: number | null; out: Record<string, string>; raw: string; err: string };
 
-export function git(cwd: string, args: string[]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...IDENTITY } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-let template: ReturnType<typeof tempDir> | undefined;
-after(() => template?.close());
-function seedOrigin() {
-  if (template) return join(template.dir, 'origin.git');
-  const { dir } = template = tempDir('ship-template-');
-  const seed = join(dir, 'seed'), origin = join(dir, 'origin.git');
-  git(dir, ['init', '-q', '-b', 'main', seed]);
-  writeFileSync(join(seed, 'README.md'), 'seed\n');
-  git(seed, ['add', '-A']);
-  git(seed, ['commit', '-q', '-m', 'seed']);
-  git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
-  git(seed, ['push', '-q', origin, 'main']);
-  return origin;
-}
-
 export function fixture(): Fixture {
   const { dir, close } = tempDir('ship-');
-  const origin = join(dir, 'origin.git'), work = join(dir, 'work'), bin = join(dir, 'bin');
-  cpSync(seedOrigin(), origin, { recursive: true });
-  git(dir, ['clone', '-q', origin, work]);
-  git(work, ['switch', '-q', '-c', 'feat/x']);
+  const { origin, work } = clonedRepo(dir, 'feat/x'), bin = join(dir, 'bin');
 
   mkdirSync(bin);
   const shim = `${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_GH)}`;

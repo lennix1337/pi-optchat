@@ -14,13 +14,13 @@ import { RUN_CONTEXT } from '../src/run-policy.ts';
 import { textContent, withoutFullChat } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { WORKER_DELIVERY_MS, WORKER_WAIT_MS } from '../src/wake-workers.ts';
-import { isCompaction, removeDir } from './support.ts';
+import { heldInbox, isCompaction, removeDir } from './support.ts';
 
 const pi: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
 
 
-for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retry', 'human input', 'report in his turn', 'notice in his turn', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
+for (const criterion of ['end of the wake', 'human input', 'report in his turn', 'notice in his turn', 'failed child', 'lost report', 'end before its own shell'] as const) test(`owned wake worker: no premature ${criterion}`, { timeout: 60_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'wake-workers-')), previous = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   let fire: (() => void) | undefined, expireWorker: (() => void) | undefined;
@@ -115,10 +115,12 @@ for (const criterion of ['second spawn', 'Slack final', 'Home idle', 'empty retr
       assert.equal(observed.some(text => text.includes('This wake is about to end')), false, 'its shell still runs: the wake is working, not idle');
       assert.equal(wakeReports(), 0);
     }
-    if (criterion === 'second spawn') assert.equal(manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'spawn-two').length, 0, 'retry must not lead to a second spawn');
-    if (criterion === 'Slack final') assert.equal(wakeReports(), 0, 'wake is still in progress, not a final Slack report');
-    if (criterion === 'Home idle') assert.notEqual(requests.filter(r => r.path === '/v1/slack/home').at(-1)?.body?.working, false, 'Home must not show idle while this wake is waiting');
-    if (criterion === 'empty retry') assert.equal(observed.some(text => text.includes('This wake is about to end without delivering a change')), false, 'owned worker must hold this wake instead of injecting empty retry');
+    if (criterion === 'end of the wake') {
+      assert.equal(manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolCallId === 'spawn-two').length, 0, 'retry must not lead to a second spawn');
+      assert.equal(wakeReports(), 0, 'wake is still in progress, not a final Slack report');
+      assert.notEqual(requests.filter(r => r.path === '/v1/slack/home').at(-1)?.body?.working, false, 'Home must not show idle while this wake is waiting');
+      assert.equal(observed.some(text => text.includes('This wake is about to end without delivering a change')), false, 'owned worker must hold this wake instead of injecting empty retry');
+    }
     if (his) {
       human = true;
       await session.prompt('[Slack] Human input during hold.');
@@ -168,6 +170,7 @@ async function shellWake(t: TestContext, say: (last: string) => Reply | Promise<
     const url = new URL(String(input)), body = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (url.origin !== 'http://127.0.0.1:38123') throw new Error('external fetch forbidden');
     if (url.pathname === '/v1/slack/send' && body.channel === 'wakes') posts.push(body.text);
+    if (url.pathname === '/v1/slack/inbox') await heldInbox(() => inbox.length > 0, init?.signal);
     return Response.json(url.pathname === '/v1/slack/inbox' ? { messages: inbox.splice(0) } : { parts: 1, ts: '1.1', channel: 'D1' });
   });
   const until = async (ready: () => boolean, what: string) => {

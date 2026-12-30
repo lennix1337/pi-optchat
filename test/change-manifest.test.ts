@@ -4,18 +4,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { clonedRepo, git, IDENTITY } from './git-fixture.ts';
 import { tempDir } from './support.ts';
 
 const SHIP = fileURLToPath(new URL('../scripts/ship.mjs', import.meta.url));
 const MANIFEST_CLI = fileURLToPath(new URL('../scripts/change-manifest.mjs', import.meta.url));
 const FAKE_GH = fileURLToPath(new URL('./fixtures/fake-gh.mjs', import.meta.url));
 const FAKE_REVISOR = fileURLToPath(new URL('./fixtures/fake-revisor.mjs', import.meta.url));
-const IDENTITY = {
-  GIT_AUTHOR_NAME: 'Manifest Test',
-  GIT_AUTHOR_EMAIL: 'manifest@test.invalid',
-  GIT_COMMITTER_NAME: 'Manifest Test',
-  GIT_COMMITTER_EMAIL: 'manifest@test.invalid',
-};
 const BODY = ['-b', 'Problema: prefixo alto. Mudança: reduz payload. Evidência: bench.'];
 const PENDING_CI = [{ __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS', conclusion: null }];
 
@@ -33,29 +28,12 @@ type Fixture = {
 
 type ShipResult = { code: number | null; out: Record<string, string>; raw: string; err: string };
 
-function git(cwd: string, args: string[]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...IDENTITY } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
 function fixture(): Fixture {
   const { dir, close } = tempDir('manifest-');
-  const seed = join(dir, 'seed');
-  const origin = join(dir, 'origin.git');
-  const work = join(dir, 'work');
+  const { origin, work } = clonedRepo(dir, 'feat/improve');
   const bin = join(dir, 'bin');
   const optchatHome = join(dir, 'optchat-home');
   const manifestPath = join(optchatHome, 'profiles', 'default', 'change-manifest.json');
-
-  git(dir, ['init', '-q', '-b', 'main', seed]);
-  writeFileSync(join(seed, 'README.md'), 'seed\n');
-  git(seed, ['add', '-A']);
-  git(seed, ['commit', '-q', '-m', 'seed']);
-  git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
-  git(seed, ['push', '-q', origin, 'main']);
-  git(dir, ['clone', '-q', origin, work]);
-  git(work, ['switch', '-q', '-c', 'feat/improve']);
 
   mkdirSync(bin);
   const shim = `${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_GH)}`;

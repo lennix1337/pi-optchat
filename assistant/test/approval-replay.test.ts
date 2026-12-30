@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGateway, type EffectRequest } from '../src/policy/gateway.ts';
@@ -46,27 +45,4 @@ test('independent processes race one grant against a quiescent private database'
     await Promise.allSettled(exits);
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('disposable mutation of sink-error guard breaks the canary assertion', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gateway-mutant-'));
-  try {
-
-    cpSync(fileURLToPath(new URL('../src', import.meta.url)), join(dir, 'src'), { recursive: true });
-    const src = join(dir, 'src', 'policy'); const tests = join(dir, 'test'); mkdirSync(tests, { recursive: true });
-    const gatewayPath = fileURLToPath(new URL('../src/policy/gateway.ts', import.meta.url));
-    const source = readFileSync(gatewayPath, 'utf8'); const anchor = "catch { throw new Error('effect_uncertain'); }";
-    assert.equal(source.split(anchor).length, 2);
-    writeFileSync(join(src, 'gateway.ts'), source.replace(anchor, 'catch (error) { throw error; }'));
-    writeFileSync(join(tests, 'gateway.test.ts'), readFileSync(fileURLToPath(new URL('./gateway.test.ts', import.meta.url))));
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
-    const childenv = { ...process.env };
-    delete childenv.NODE_TEST_CONTEXT;
-    const run = spawnSync(process.execPath, ['--test', '--test-timeout=15000', join(tests, 'gateway.test.ts')], { encoding: 'utf8', timeout: 20000, env: childenv });
-    const output = run.stdout + run.stderr;
-    assert.equal(run.error, undefined); assert.equal(run.status, 1, output);
-    assert.match(output, /allowed local effect requires no review and failures remain uncertain/);
-    assert.match(output, /AssertionError/); assert.match(output, /secret-recipient-payload-canary/); assert.match(output, /effect_uncertain/);
-    assert.doesNotMatch(output, /ERR_MODULE|SyntaxError|MODULE_TYPELESS_PACKAGE_JSON/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

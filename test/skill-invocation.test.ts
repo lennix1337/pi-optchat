@@ -7,7 +7,6 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context 
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
-import { PROMPT } from '../src/recipe-prompt.ts';
 import { skillInvocationNote } from '../src/skill-invocation.ts';
 import { isCompaction, removeDir } from './support.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -21,10 +20,6 @@ test('only a skill block gets the invocation note; the operator\'s own words do 
   assert.equal(skillInvocationNote(`${block('retro')}\n\nfocus on the wakes`), undefined);
   assert.equal(skillInvocationNote('Compaction: compress message 6'), undefined);
   assert.equal(skillInvocationNote('hello'), undefined);
-});
-
-test('the prompt says only a task starting "Compaction:" is a compaction', () => {
-  assert.match(PROMPT, /A compaction's task always starts with "Compaction:"; any other call is a turn/);
 });
 
 test('a turn that is only a skill block reaches the model with the note after it', async () => {

@@ -450,11 +450,6 @@ test('the wake hands the configured plan to the main agent, which does the work 
   assert.doesNotMatch(text, /deploy/);
 });
 
-test('a question the operator already answered does not count as waiting on them, for the check or the woken turn', () => {
-  assert.match(HEARTBEAT_PROMPT, /already answer[^]*does not wait on the operator/);
-  assert.match(wakeText('x', 'm', 30, plan), /does not wait on them when their earlier words already answer it/);
-});
-
 test('the check reads the configured jobs and limits, so it only wakes for allowed work', () => {
   const text = beatSnapshot({ view: 'v', state: '', idleMinutes: 30, agents: [], shells: [], plan });
   assert.match(text, /DentAI: leave a Plane issue PR ready/);

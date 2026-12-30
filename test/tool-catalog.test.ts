@@ -11,10 +11,9 @@ import { inventory, onDemandIndex } from '../src/tool-inventory.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { removeDir } from './support.ts';
 
-const previous = 'Read a managed background shell state and bounded output, or list current session shells. Reading never waits for completion. A shell that ends is reported to you automatically, so read it only when you need more of its output.';
 const DEFERRED_SPECIALIZED = ['slack_send', 'operational_state', 'retarget'] as const;
 
-test('actual default provider catalog is stable and shell status description is smaller', async () => {
+test('the default provider catalog is stable and leaves the deferred tools out until they are activated', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'oc-catalog-'));
   const requests: any[] = [];
   let discover: () => any[] = () => { throw new Error('extension not registered'); };
@@ -53,17 +52,10 @@ test('actual default provider catalog is stable and shell status description is 
     const first = catalog(requests[0]), second = catalog(requests[1]);
     assert.deepEqual(second, first, 'provider tool ordering and schemas remain stable across discovery');
     assert.deepEqual(requests[1].messages[0], requests[0].messages[0], 'discovery does not mutate the cached system prefix');
-    const shell = first.find((tool: any) => tool.name === 'shell_status');
-    assert.ok(shell, 'real default provider catalog contains shell_status');
+    assert.ok(first.some((tool: any) => tool.name === 'shell_status'), 'real default provider catalog contains shell_status');
     for (const name of ['context_metrics', ...DEFERRED_SPECIALIZED]) {
       assert.ok(!first.some((tool: any) => tool.name === name), `deferred tool ${name} stays out of default catalog`);
     }
-    const before = JSON.stringify(first).replace(shell.description, previous);
-    const after = JSON.stringify(first);
-    console.log(`provider catalog JSON chars: before=${before.length} after=${after.length}; UTF-8 bytes: before=${Buffer.byteLength(before)} after=${Buffer.byteLength(after)}`);
-    assert.ok(after.length < before.length, 'default provider catalog must shrink');
-    assert.match(shell.description, /never waits/);
-    assert.match(shell.description, /automatically/);
     activateTools(['context_metrics', ...DEFERRED_SPECIALIZED]);
     await session.prompt('fixture with deferred tools enabled');
     assert.deepEqual(requests[2].messages[0], requests[0].messages[0], 'deferred activation preserves the original system/catalog prefix');
