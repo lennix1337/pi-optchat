@@ -76,18 +76,17 @@ fn Trip.view(mut t: Trip, ref: str) -> View needs { World } fails { Stop } {
         low = lower(d.err)
     }
     if d.code == 0 {
-        if parsed(d.out) is .Some(j) {
-            // A list this program cannot count is never "no check failed".
-            let checks = j.get("statusCheckRollup")
-            if !(checks is .Null) && (!(checks is .Arr(_)) || checks.items().find_index({ c => !c.is_object() }) is .Some(_)) { fail internal("o gh devolveu os checks da PR num formato desconhecido") }
-            return .Is(pr_of(j))
-        }
+        if parsed(d.out) is .Some(j) { return .Is(pr_of(j)) }
         return .Failed(Done { err: "gh devolveu JSON inválido", ..d })
     }
     if has_any(low, ["no pull request found", "no pull requests found"]) { return .Missing }
     .Failed(d)
 }
 
+/// A list this program cannot count is never "no check failed". Asked only where the checks decide: a review that objects cancels the queue before that.
+fn countable(p: Pr) fails { Stop } {
+    if !(p.checks is .Null) && (!(p.checks is .Arr(_)) || p.checks.items().find_index({ c => !c.is_object() }) is .Some(_)) { fail internal("o gh devolveu os checks da PR num formato desconhecido") }
+}
 struct Checks { total: u64 = 0, pass: u64 = 0, pending: u64 = 0, failed: Vec<str> = [] }
 fn count_checks(rollup: J) -> Checks {
     let out = Checks {}
@@ -141,6 +140,7 @@ fn Trip.settle(mut t: Trip, id: str, seconds: f64) -> View needs { World } fails
     while true {
         let v = t.view(id)?
         let .Is(p) = v else { return v }
+        countable(p)?
         let unsettled = p.state == "OPEN" && !p.queued() && (p.merge_state == "UNKNOWN" || (p.merge_state == "CLEAN" && p.checks.items().is_empty()))
         let now = std.sys.Clock.now()
         if !unsettled || now >= until { return v }

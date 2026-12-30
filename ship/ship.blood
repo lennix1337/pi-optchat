@@ -71,7 +71,8 @@ fn Trip.say(t: Trip, status: str, more: Vec<(str, J)>) -> u8 needs { std.sys.Std
 }
 fn s(text: str) -> J { .Str(text.clone()) }
 
-fn Trip.report(mut t: Trip, id: str, m: Merge, subscriber: Option<str>) -> u8 needs { World } {
+fn Trip.report(mut t: Trip, id: str, m: Merge, subscriber: Option<str>) -> u8 needs { World } fails { Stop } {
+    if m.pr is .Some(p) { countable(p)? }
     let known = t.lines.find_index({ l => l.key == "url" })
     let url = if m.pr is .Some(p) { or_empty(p.url) } else { "" }
     if url.is_empty() { if known is .Some(i) { url = t.lines[i].value.as_text() } }
@@ -145,18 +146,20 @@ fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict n
     let (v, findings, kept) = match tried {
         .Ok(r) => r.clone()
         .Err(e) => {
-            if e.unread is .Some(text) { if !t.judge.is_empty() {
-                let still = if queued is .Some(p) { if p.queued() { " O auto-merge que já estava na fila continua." } else { "" } } else { "" }
-                fail refusal("text_not_checked", "não consegui conferir ${t.judge[0].place_of(change, text)}: é repetida ou longa demais para a busca de segredos. Divida essa linha e rode de novo. Nada foi enviado.$still")
-            } }
             t.cancel(o, queued)?
+            if e.unread is .Some(text) { if !t.judge.is_empty() {
+                fail refusal("text_not_checked", "não consegui conferir ${t.judge[0].place_of(change, text)}: é repetida ou longa demais para a busca de segredos. Divida essa linha e rode de novo. Nada foi enviado.")
+            } }
             fail refusal("review_unavailable", e.why)
         }
     }
     if c.dry_run && !o.dry_run { return t.verdict_of(o, v, findings)? }
     set_text(mut t.lines, "review", v.verdict)
     if !v.model.is_empty() {
-        if !t.ledger.is_empty() { replace_file(t.ledger, "$kept\n") catch { e => fail internal(why_of(e, "open", t.ledger)) } }
+        if !t.ledger.is_empty() { replace_file(t.ledger, "$kept\n") catch { e => {
+            if v.verdict != "approve" { t.cancel(o, queued)? }
+            fail internal(why_of(e, "open", t.ledger))
+        } } }
         set_text(mut t.lines, "review_model", v.model)
         set(mut t.lines, "review_round", .Num(v.round.to_f64()))
         set(mut t.lines, "review_previous", if stopped_last(body) { s("stopped") } else { .Null })
@@ -242,7 +245,7 @@ fn Trip.ship_pr(mut t: Trip, o: Opts, id: str) -> u8 needs { World } fails { Sto
         .Failed(d) => fail failure("pr_lookup", d, "gh pr view falhou antes da revisão")
         .Missing => fail refusal("pr_not_found", "não encontrei a PR para revisar")
     }
-    if p.state != "OPEN" { return t.report(id, if p.state == "MERGED" { Merge { auto: "merged", pr: .Some(p) } } else { Merge { auto: "not_queued", reason: "pr_closed", pr: .Some(p) } }, o.subscriber) }
+    if p.state != "OPEN" { return t.report(id, if p.state == "MERGED" { Merge { auto: "merged", pr: .Some(p) } } else { Merge { auto: "not_queued", reason: "pr_closed", pr: .Some(p) } }, o.subscriber)? }
     let url = or_empty(p.url)
     let end = url.rfind("/pull/") ?? url.len()
     if end < url.len() { if digits_only(url[end + 6..]) { url = url[0..end].clone() } }
@@ -255,9 +258,9 @@ fn Trip.ship_pr(mut t: Trip, o: Opts, id: str) -> u8 needs { World } fails { Sto
     if o.dry_run { return t.say("dry_run", [("plan", s("Revisor (prévia determinística) > ${if v.verdict == "changes" { "não enfileirar" } else { "ver checks para auto-merge" }}"))]) }
     t.confirm(p, "a PR mudou durante a revisão; revise novamente")?
     let words = t.publish_review(p, v, p.title, p.body)?
-    if v.verdict == "changes" { return t.report(id, Merge { auto: "not_queued", reason: "review_changes", pr: .Some(p) }, o.subscriber) }
+    if v.verdict == "changes" { return t.report(id, Merge { auto: "not_queued", reason: "review_changes", pr: .Some(p) }, o.subscriber)? }
     let m = t.auto_merge(id, o.wait, p.head, words)?
-    t.report(id, m, o.subscriber)
+    t.report(id, m, o.subscriber)?
 }
 
 // --- `ship --sync`
@@ -665,10 +668,10 @@ fn Trip.ship_branch(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
     set(mut t.lines, "pr", .Num(pr.number))
     set(mut t.lines, "url", text_or_null(pr.url))
     t.record(o, branch, .Some(pr.clone()))
-    if v.verdict == "changes" { return t.report(pr.id(), Merge { auto: "not_queued", reason: "review_changes", pr: .Some(pr.clone()) }, o.subscriber) }
+    if v.verdict == "changes" { return t.report(pr.id(), Merge { auto: "not_queued", reason: "review_changes", pr: .Some(pr.clone()) }, o.subscriber)? }
     if o.no_auto { return t.say("pr_open", [("gitwatch", s(follow(or_empty(pr.url), o.subscriber))), ("state", s(pr.state)), ("url", text_or_null(pr.url)), ("auto_merge", s("skipped")), ("next", s("ship --pr ${pr.id()} quando quiser enfileirar"))]) }
     let m = t.auto_merge(pr.id(), o.wait, reviewed, words)?
-    t.report(pr.id(), m, o.subscriber)
+    t.report(pr.id(), m, o.subscriber)?
 }
 
 fn ship_main(args: Vec<str>) -> u8 needs { World } {
