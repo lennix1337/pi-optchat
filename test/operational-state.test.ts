@@ -9,7 +9,7 @@ import { withTempDir } from './support.ts';
 const withDirectory = (run: (directory: string) => void) => withTempDir('optchat-operational-state-', run);
 
 const limit: OperationalUpdate = { kind: 'authorization', text: 'Finish the authorized test task.', sourceMessageId: 'message-10' };
-const older = (kind: 'objective' | 'decision' | 'constraint', text: string, sourceMessageId: string) =>
+const older = (kind: 'authorization' | 'objective' | 'decision' | 'constraint', text: string, sourceMessageId: string) =>
   ({ id: `op_${createHash('sha256').update(JSON.stringify({ kind, text, sourceMessageId })).digest('hex').slice(0, 24)}`, kind, text, sourceMessageId, createdAt: '2026-01-01T00:00:00.000Z' });
 
 test('updates are durable, idempotent, and preserve explicit supersession lineage', () => withDirectory(directory => {
@@ -279,6 +279,6 @@ test('a full log makes room by dropping its oldest record of an older kind, so t
 
 test('a full log with nothing stale still refuses', () => withTempDir('optchat-opstate-full-', directory => {
   const file = join(directory, 'operational-state.json');
-  for (let i = 0; i < MAX_OPERATIONAL_ENTRIES; i++) updateOperationalState(file, { kind: 'authorization', text: `decision ${i}`, sourceMessageId: String(i) });
+  writeFileSync(file, JSON.stringify({ version: 1, entries: Array.from({ length: MAX_OPERATIONAL_ENTRIES }, (_, i) => older('authorization', `decision ${i}`, String(i))) }));
   assert.throws(() => updateOperationalState(file, { kind: 'authorization', text: 'one more', sourceMessageId: '999' }), new RegExp(`entry limit ${MAX_OPERATIONAL_ENTRIES} reached`));
 }));

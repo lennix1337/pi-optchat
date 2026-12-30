@@ -4,28 +4,24 @@ import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { fromTemplate, git } from './git-fixture.ts';
 import { tempDir } from './support.ts';
 
 
 const SCRIPT = fileURLToPath(new URL('../scripts/worktree.mjs', import.meta.url));
-const ID = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' };
-
-function git(cwd: string, args: string[]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...ID } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
 function fixture(withModules = true) {
   const { dir, close } = tempDir('worktree-');
-  const origin = join(dir, 'origin.git');
   const work = join(dir, 'work');
-  git(dir, ['init', '--bare', '-b', 'main', origin]);
-  git(dir, ['clone', origin, work]);
-  writeFileSync(join(work, 'a.txt'), 'a\n');
-  git(work, ['add', '.']);
-  git(work, ['commit', '-m', 'first']);
-  git(work, ['push', 'origin', 'HEAD:main']);
-  git(work, ['remote', 'set-head', 'origin', 'main']);
+  fromTemplate('worktree', dir, root => {
+    const remote = join(root, 'origin.git'), clone = join(root, 'work');
+    git(root, ['init', '-q', '--bare', '-b', 'main', remote]);
+    git(root, ['clone', '-q', remote, clone]);
+    writeFileSync(join(clone, 'a.txt'), 'a\n');
+    git(clone, ['add', '.']);
+    git(clone, ['commit', '-q', '-m', 'first']);
+    git(clone, ['push', '-q', 'origin', 'HEAD:main']);
+    git(clone, ['remote', 'set-head', 'origin', 'main']);
+  });
   if (withModules) { mkdirSync(join(work, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(work, 'node_modules', 'pkg', 'i.js'), '1'); }
   return { work, close, run: (args: string[], cwd = work) => { const r = spawnSync('node', [SCRIPT, ...args], { cwd, encoding: 'utf8' }); return { code: r.status, out: r.stdout }; } };
 }

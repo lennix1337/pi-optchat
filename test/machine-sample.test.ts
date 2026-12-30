@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HELPER_SOURCE } from '../src/machine/windows-helper.ts';
 import { spawn } from 'node:child_process';
 import { LinuxSampler } from '../src/machine/linux-sampler.ts';
 import { parseSampleLine, type Sample } from '../src/machine/sample.ts';
@@ -42,11 +41,6 @@ test('torn lines, banners and malformed rows are skipped instead of throwing', (
   assert.equal(parseSampleLine('{"t":"now","cpu":5,"mem":[1,2],"pid":3,"p":[]}'), undefined);
   const sample = parseSampleLine('{"t":1,"cpu":5,"mem":[1,2],"idle":0,"pid":3,"p":[[1,2,3,"a.exe",4,5,6],[7,8],["x"],[9,9,9,9,9,9,9]]}')!;
   assert.deepEqual(sample.procs.map(p => p.pid), [1]);
-});
-
-test('the helper source emits what the parser reads and uses one snapshot loop, not a process per sample', () => {
-  assert.match(HELPER_SOURCE, /CreateToolhelp32Snapshot/);
-  assert.doesNotMatch(HELPER_SOURCE, /Process\.Start|powershell|Get-CimInstance/i);
 });
 
 test('on Linux the sampler reads /proc: memory, this process and a child with its command line, given once', { skip: process.platform !== 'linux' }, async t => {

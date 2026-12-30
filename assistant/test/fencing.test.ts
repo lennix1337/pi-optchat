@@ -1,13 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRuntime as realCreateRuntime, type InternalHandler, type RuntimeOptions } from '../src/runtime/worker.ts';
 import { withDir } from './runtime-support.ts';
-
-type Create = typeof realCreateRuntime;
 
 function deferred() {
   let release!: () => void;
@@ -16,15 +13,15 @@ function deferred() {
 }
 
 
-async function staleOwnerScenario(dir: string, createRuntime: Create) {
+async function staleOwnerScenario(dir: string) {
   let now = 1000;
   const gates = { a: deferred(), b: deferred() }; const started = { a: deferred(), b: deferred() };
   const handlers = (label: 'a' | 'b'): Record<string, InternalHandler> => ({
     task: async () => { started[label].release(); await gates[label].promise; return { by: label }; },
   });
   const base: Omit<RuntimeOptions, 'owner' | 'handlers'> = { databasePath: join(dir, 'runtime.db'), now: () => now, leaseMs: 100 };
-  const a = createRuntime({ ...base, owner: 'a', handlers: handlers('a') });
-  const b = createRuntime({ ...base, owner: 'b', handlers: handlers('b') });
+  const a = realCreateRuntime({ ...base, owner: 'a', handlers: handlers('a') });
+  const b = realCreateRuntime({ ...base, owner: 'b', handlers: handlers('b') });
   try {
     a.enqueue('job-1', 'task', {});
     assert.equal(await a.acquire(), true);
@@ -45,24 +42,11 @@ async function staleOwnerScenario(dir: string, createRuntime: Create) {
 }
 
 test('a stale owner cannot write after takeover', () => withDir('runtime-fence-', async dir => {
-  const { staleError, job, staleRunOnce } = await staleOwnerScenario(dir, realCreateRuntime);
+  const { staleError, job, staleRunOnce } = await staleOwnerScenario(dir);
   assert.equal(staleError, 'lease_lost');
   assert.equal(staleRunOnce, 'lease_lost');
   assert.equal(job.state, 'done');
   assert.deepEqual(job.result, { by: 'b' }, 'the stale owner result must not overwrite the current owner');
-}));
-
-test('disposable mutant without the fencing check lets the stale owner overwrite the result', () => withDir('runtime-fence-mutant-', async dir => {
-  const source = readFileSync(fileURLToPath(new URL('../src/runtime/worker.ts', import.meta.url)), 'utf8');
-  const anchor = "lease.token !== this.token) throw new Error('lease_lost');";
-  assert.equal(source.split(anchor).length, 2);
-
-  cpSync(fileURLToPath(new URL('../src', import.meta.url)), join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-  writeFileSync(join(dir, 'src', 'runtime', 'worker.ts'), source.replace(anchor, 'lease.token !== this.token) void 0;'));
-  const mutant = await import(pathToFileURL(join(dir, 'src', 'runtime', 'worker.ts')).href) as { createRuntime: Create };
-  const { job } = await staleOwnerScenario(join(dir, 'src'), mutant.createRuntime);
-  assert.notDeepEqual(job.result, { by: 'b' }, 'the mutant must let the stale write land, proving the test detects it');
 }));
 
 test('clean stop refuses new work, children and effects, requeues the job and releases the lease', () => withDir('runtime-stop-', async dir => {

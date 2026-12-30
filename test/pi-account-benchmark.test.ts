@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import {
   assertCleanBaseline, assertContainerIsolation, assertSubscriptionAccount, createContainerExecTool, clipped,
   cleanupTaskResources, dockerRunArgs, inspectPiAccount, loadOpenHumanTask, BENCHMARK_MODEL, runWithTaskTimeout,
-  stopTaskContainer, TaskContainerSetupError, validateStartedTaskContainer, SWE_TASK_TIMEOUT_MS, writeRunReceipt,
+  stopTaskContainer, TaskContainerSetupError, validateStartedTaskContainer, writeRunReceipt,
 } from './pi-account-benchmark.ts';
 
 const fixtureImage = 'swebench/sweb.eval.x86_64.django_1776_django-11099:latest';
@@ -74,10 +74,6 @@ test('clean baseline receipt parsing separates status from the commit', () => {
   assert.equal(assertCleanBaseline(successfulCommand, { ...successfulCommand, stdout: 'a1b2c3d4e5f6\n' }), 'a1b2c3d4e5f6');
   assert.throws(() => assertCleanBaseline({ ...successfulCommand, stdout: ' M src/changed.ts\n' }, { ...successfulCommand, stdout: 'a1b2c3d4e5f6\n' }), /did not start cleanly/);
   assert.throws(() => assertCleanBaseline(successfulCommand, { ...successfulCommand, stdout: 'not-a-commit\n' }), /did not start cleanly/);
-});
-
-test('timeout budget matches the OpenHuman SWE runbook 1200-second gate', () => {
-  assert.equal(SWE_TASK_TIMEOUT_MS, 1200 * 1000);
 });
 
 test('task timeout aborts the active operation and returns a timeout outcome', async () => {

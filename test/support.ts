@@ -2,6 +2,7 @@ import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Area } from '../src/projects.ts';
 import type { ShellJob, ShellJobs } from '../src/shells.ts';
 
@@ -38,6 +39,14 @@ export function removeDir(path: string) {
 export function tempDir(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   return { dir, close: () => removeDir(dir) };
+}
+
+/** Holds a fake Slack inbox request until `ready`, as the assistant's long poll does; an empty answer at once makes the bridge wait 3 s to ask again. */
+export async function heldInbox(ready: () => boolean, signal?: AbortSignal | null) {
+  for (const deadline = performance.now() + 15_000; !ready() && performance.now() < deadline;) {
+    signal?.throwIfAborted();
+    await delay(10, undefined, { ref: false });
+  }
 }
 
 /** Resolves once a managed shell has ended. */

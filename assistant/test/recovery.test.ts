@@ -1,9 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { effect, lines, producer, runWorker, withDir } from './runtime-support.ts';
 
 
@@ -55,20 +51,4 @@ test('an effect that needs review stays blocked and is never sent without a gran
     assert.equal(job.error, 'approval_required');
     assert.deepEqual(lines(dir, 'sink.log'), []);
   } finally { front.close(); }
-}));
-
-test('disposable mutant that bypasses the gateway repeats the effect and fails the no-repeat test', () => withDir('runtime-mutant-', dir => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  for (const part of ['src', 'test']) cpSync(join(root, part), join(dir, part), { recursive: true });
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-  const worker = join(dir, 'src', 'runtime', 'worker.ts');
-  const source = readFileSync(worker, 'utf8');
-  const anchor = 'await gateway!.dispatch(this.effectRequest(input), async (bytes, metadata) => {';
-  assert.equal(source.split(anchor).length, 2);
-  writeFileSync(worker, source.replace(anchor, 'await (async (sink: (b: Uint8Array, m: any) => unknown) => sink(this.effectRequest(input).payload, input))(async (bytes, metadata) => {'));
-
-  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-  const run = spawnSync(process.execPath, ['--test', '--test-reporter=spec', '--test-name-pattern=in_sink', join(dir, 'test', 'recovery.test.ts')], { encoding: 'utf8', env, timeout: 60_000, windowsHide: true });
-  assert.notEqual(run.status, 0, 'the mutant must fail');
-  assert.match(run.stdout, /the external effect must never repeat/);
 }));

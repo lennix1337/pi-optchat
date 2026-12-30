@@ -11,7 +11,7 @@ import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profi
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { SLACK_EVENT_TYPE, textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
-import { isCompaction, removeDir } from './support.ts';
+import { heldInbox, isCompaction, removeDir } from './support.ts';
 
 const agentDir = process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-slack-passive-agent-'));
 after(() => removeDir(agentDir));
@@ -26,23 +26,26 @@ test('enabled passive Slack lifecycle event arriving while idle starts zero turn
   const oldHome = process.env.OPTCHAT_HOME;
   process.env.OPTCHAT_HOME = dir;
   const mainRequests: Context[] = [];
-  const homeBodies: { run?: unknown }[] = [];
+  let homes = 0, lastHomeAt = 0;
   const inbox: Record<string, unknown>[] = [];
   const token = 'a'.repeat(64);
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk as Buffer));
-    req.on('end', () => {
+    req.on('end', async () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (url.pathname === '/v1/slack/inbox') {
         const after = Number(url.searchParams.get('after') ?? '0');
+        const gone = new AbortController();
+        res.on('close', () => gone.abort());
+        try { await heldInbox(() => inbox.some(m => Number(m.seq) > after), gone.signal); } catch { return; }
         const messages = inbox.filter(m => Number(m.seq) > after);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ messages }));
         return;
       }
       if (url.pathname === '/v1/slack/home') {
-        homeBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as { run?: unknown });
+        homes++; lastHomeAt = performance.now();
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         return;
@@ -104,7 +107,8 @@ test('enabled passive Slack lifecycle event arriving while idle starts zero turn
     await session.prompt('First turn.');
     await session.agent.waitForIdle();
     const turnsAfterFirst = mainRequests.length;
-    const homesBefore = homeBodies.length;
+    await until(() => homes > 0 && performance.now() - lastHomeAt > 1_000, 'App Home settles after the first turn');
+    const homesBefore = homes;
     assert.equal(session.isStreaming, false);
 
     inbox.push({
@@ -116,7 +120,7 @@ test('enabled passive Slack lifecycle event arriving while idle starts zero turn
     await sleep(300);
     assert.equal(mainRequests.length, turnsAfterFirst, 'passive Slack notice starts zero turns on the primary model');
     assert.equal(session.isStreaming, false);
-    assert.equal(homeBodies.length, homesBefore, 'passive Slack notice does not refresh App Home');
+    assert.equal(homes, homesBefore, 'passive Slack notice does not refresh App Home');
 
     const branchNotices = manager.getBranch().filter(e => e.type === 'custom_message' && e.customType === SLACK_EVENT_TYPE);
     assert.equal(branchNotices.length, 1, 'passive Slack notice is recorded in the session branch');

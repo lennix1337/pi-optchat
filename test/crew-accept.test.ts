@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acceptRun, reportAppendix, runShip, workCheckout, worktreeOf, type GitRunner, type ShipRunner } from '../src/crew-accept.ts';
@@ -8,25 +7,12 @@ import { parseShip } from '../src/revisor-notice.ts';
 import { addCommitment, readCommitments, updateCommitment } from '../src/commitments.ts';
 import { Crew, crewTool } from '../src/crew.ts';
 import type { RunInfo } from '../src/runs.ts';
+import { clonedRepo, git } from './git-fixture.ts';
 import { tempDir } from './support.ts';
-
-const IDENTITY = { GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@test.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@test.invalid' };
-function git(cwd: string, args: string[]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...IDENTITY } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
 
 function repo(commits: number) {
   const { dir, close } = tempDir('accept-');
-  const seed = join(dir, 'seed'), origin = join(dir, 'origin.git'), work = join(dir, 'work');
-  git(dir, ['init', '-q', '-b', 'main', seed]);
-  writeFileSync(join(seed, 'README.md'), 'seed\n');
-  git(seed, ['add', '-A']); git(seed, ['commit', '-q', '-m', 'seed']);
-  git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
-  git(seed, ['push', '-q', origin, 'main']);
-  git(dir, ['clone', '-q', origin, work]);
-  git(work, ['switch', '-q', '-c', 'feat/x']);
+  const { work } = clonedRepo(dir, 'feat/x');
   for (let i = 1; i <= commits; i++) { writeFileSync(join(work, `f${i}.txt`), `${'line\n'.repeat(i)}`); git(work, ['add', '-A']); git(work, ['commit', '-q', '-m', `feat: change ${i}`]); }
   return { dir, work, close };
 }
@@ -181,13 +167,7 @@ test('accept runs the real ship.mjs as a child process (no fakes) and reports wh
 
 function worktreeRepo(commits: number) {
   const { dir, close } = tempDir('accept-wt-');
-  const seed = join(dir, 'seed'), origin = join(dir, 'origin.git'), main = join(dir, 'main');
-  git(dir, ['init', '-q', '-b', 'main', seed]);
-  writeFileSync(join(seed, 'README.md'), 'seed\n');
-  git(seed, ['add', '-A']); git(seed, ['commit', '-q', '-m', 'seed']);
-  git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
-  git(seed, ['push', '-q', origin, 'main']);
-  git(dir, ['clone', '-q', origin, main]);
+  const { work: main } = clonedRepo(dir, 'main');
   appendFileSync(join(main, '.git', 'info', 'exclude'), '.worktrees/\n');
   const work = join(main, '.worktrees', 'job');
   git(main, ['worktree', 'add', '-q', '-b', 'fix/job', work, 'origin/main']);

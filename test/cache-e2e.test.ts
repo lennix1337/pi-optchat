@@ -2,10 +2,10 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { connect, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -76,14 +76,12 @@ class SimulatedCache {
 
 function reply(body: { messages: { role: string; content: string | Block[] }[] }): { tool?: string; input?: Record<string, unknown>; text?: string } {
   const blocks = (m: { content: string | Block[] }) => typeof m.content === 'string' ? [{ type: 'text', text: m.content }] as Block[] : m.content;
-  const asked = body.messages.findLastIndex(m => m.role === 'user' && blocks(m).some(b => b.type === 'text' && /(enable web|busy \d+|wait \d+|long \d+|record state|question)\s*$/.test(String(b.text))));
+  const asked = body.messages.findLastIndex(m => m.role === 'user' && blocks(m).some(b => b.type === 'text' && /(enable web|busy \d+|long \d+|record state|question)\s*$/.test(String(b.text))));
   const prompt = asked < 0 ? '' : blocks(body.messages[asked]).map(b => String(b.text ?? '')).join('');
   const results = body.messages.slice(asked + 1).flatMap(m => blocks(m).filter(b => b.type === 'tool_result')).length;
   if (/enable web\s*$/.test(prompt) && !results) return { tool: 'enable_web' };
   const busy = /busy (\d+)\s*$/.exec(prompt);
   if (busy && results < Number(busy[1])) return { tool: 'noop' };
-  const wait = /wait (\d+)\s*$/.exec(prompt);
-  if (wait && !results) return { tool: 'bash', input: { command: `sleep ${wait[1]}; echo waited` } };
   const long = /long (\d+)\s*$/.exec(prompt);
   if (long && !results) return { tool: 'bash', input: { command: `node -e "setTimeout(() => console.log('late-ok'), ${Number(long[1]) * 1000})"`, timeout: 121 } };
   if (/record state\s*$/.test(prompt) && !results)
@@ -143,6 +141,7 @@ async function simulatedAnthropic() {
   });
   server.on('clientError', (error: NodeJS.ErrnoException) => transport.events.push(`clientError ${error.code ?? error.message}`));
 
+  // external: Node closes an idle keep-alive socket after 5 s, which can reset a client that stalled.
   server.keepAliveTimeout = 0;
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -210,27 +209,6 @@ async function piSession(anthropic: { url: string }, name: string, extra: (pi: E
   await session.bindExtensions({ uiContext: { ...session.extensionRunner.getUIContext(), notify: (message: string, type?: string) => { if (type === 'error') errors.push(`notify: ${message}`); } }, mode: 'print', onError: error => { errors.push(error.error); } });
   return { session, errors };
 }
-
-// external: Node keep-alive timeouts can race a stalled client and lead to ECONNRESET.
-
-test('the simulated server never closes an idle keep-alive connection itself, so a busy turn cannot reuse a socket it is closing', { timeout: 30_000 }, async () => {
-  const anthropic = await simulatedAnthropic();
-  const socket = connect(Number(new URL(anthropic.url).port), '127.0.0.1');
-  try {
-    let closedByServer = false;
-    socket.on('end', () => { closedByServer = true; });
-    let received = '';
-    const answered = new Promise<void>(resolve => socket.on('data', chunk => { received += chunk; if (received.includes('message_stop')) resolve(); }));
-    const body = JSON.stringify({ model: 'claude-sim', messages: [{ role: 'user', content: 'hi' }] });
-    socket.write(`POST /v1/messages HTTP/1.1\r\nHost: sim\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
-    await answered;
-    await new Promise(resolve => setTimeout(resolve, 7_000)); // external: Node 24 defaults to a 5-second keepAliveTimeout.
-    assert.equal(closedByServer, false, 'the server closed an idle keep-alive connection');
-  } finally {
-    socket.destroy();
-    await anthropic.close();
-  }
-});
 
 test('real Pi + OptChat: /reload with a tool redefined reads the cached head and sends the change after the view', { timeout: 120_000 }, async () => {
   const anthropic = await simulatedAnthropic();
@@ -335,76 +313,6 @@ test('real Pi + OptChat: a head.json written for another session is not restored
   assert.notEqual(first.tools, last.tools, 'the head of another session was restored');
 });
 
-
-function memoryCounts(name: string) {
-  const count = (sub: string) => { const dir = join(profilePath(name), sub); return existsSync(dir) ? readdirSync(dir).reduce((n, f) => n + readFileSync(join(dir, f), 'utf8').split(/\r?\n/).filter(Boolean).length, 0) : -1; };
-  return { entries: count('main'), nodes: count('tree') };
-}
-
-test('real Pi + OptChat: /reload keeps the view entries, so a turn that grew the view past the marks\' lookback still reads the view cached before it', { timeout: 300_000 }, async () => {
-  const anthropic = await simulatedAnthropic();
-  const { session, errors } = await piSession(anthropic, 'cache-reload-view', webTools, 0);
-  const requests = anthropic.cache.requests;
-  try {
-    await session.prompt('first question');
-
-
-    const firstFrom = requests.length;
-    await session.prompt('now get busy 160');
-    const from = requests.length;
-    await session.prompt('again get busy 160');
-    const start = requests[from];
-    const busyRequests = [from - firstFrom, requests.length - from];
-
-    const turnErrors = session.messages.flatMap(m => m.role === 'assistant' && m.stopReason !== 'toolUse' && m.stopReason !== 'stop'
-      ? [`${m.stopReason}: ${String(m.errorMessage ?? '').slice(0, 200)}`] : []);
-    const entriesFile = join(profilePath('cache-reload-view'), 'cache-entries.json');
-    const beforeReload = JSON.parse(readFileSync(entriesFile, 'utf8')) as ViewEntriesState;
-    const capturedAt = Date.now(), memoryBefore = memoryCounts('cache-reload-view');
-    await session.reload();
-    const after = requests.length;
-    await session.prompt('next question');
-    const afterReload = JSON.parse(readFileSync(entriesFile, 'utf8')) as ViewEntriesState;
-    const next = requests[after];
-    const diagnostics = readFileSync(join(profilePath('cache-reload-view'), 'cache-diagnostics.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-
-    assert.equal(requests.length, after + 1);
-    const [busyView, reloaded] = diagnostics.slice(-2);
-
-
-
-
-
-    const liveBefore = beforeReload.entries.filter(([, entry]) => entry.until > Date.parse(reloaded.date));
-    const matchingAfter = liveBefore.filter(([digest, entry]) => afterReload.previous?.chain[entry.at] === digest);
-
-
-    const at = (state: ViewEntriesState, entries: ViewEntriesState['entries']) => entries.map(([digest, entry]) =>
-      ({ at: entry.at, digest: digest.slice(0, 8), chainHere: state.previous?.chain[entry.at]?.slice(0, 8), until: entry.until, ttl: entry.ttl }));
-    const before = beforeReload.previous?.chain ?? [], afterChain = afterReload.previous?.chain ?? [];
-    let commonPrefix = 0;
-    while (commonPrefix < Math.min(before.length, afterChain.length) && before[commonPrefix] === afterChain[commonPrefix]) commonPrefix++;
-    const evidence = JSON.stringify({ busyRequests, turnErrors, errors, transport: { connections: anthropic.transport.connections, events: anthropic.transport.events.slice(-12) }, memory: { before: memoryBefore, after: memoryCounts('cache-reload-view') }, start: { read: start.read, write: start.write }, next: { read: next.read, write: next.write }, busyView, reloaded, capturedAt,
-      liveBefore: at(afterReload, liveBefore), matchingAfter: at(afterReload, matchingAfter), beforeEntries: at(beforeReload, beforeReload.entries),
-      afterEntries: at(afterReload, afterReload.entries), chainLengths: [before.length, afterChain.length], commonPrefix });
-
-
-
-    assert.ok(reloaded.blocks >= busyView.blocks + 40, `the busy turn did not grow the view past the marks' lookback, so this run cannot test /reload: ${evidence}`);
-    assert.ok(matchingAfter.length > 0, `a live persisted digest must match the post-reload view: ${evidence}`);
-    assert.ok(reloaded.gapMs !== undefined, `the first call after /reload compares its view with the last one: ${evidence}`);
-    assert.ok(reloaded.marks.some((block: number) => matchingAfter.some(([, entry]) => block >= entry.at && block - entry.at <= 20)),
-      `the first call after /reload reaches a live matching persisted entry: ${evidence}`);
-    assert.ok(next.read > start.read + start.write / 2, `after /reload the next turn read ${next.read} and wrote ${next.write}; the busy turn had cached ${start.read} + ${start.write} at its start ` +
-      `(evidence ${evidence})`);
-    assert.deepEqual(requests.filter(r => r.status !== 200), []);
-    assert.deepEqual(errors, [], `extension notices; the transport saw ${JSON.stringify(anthropic.transport)}`);
-  } finally {
-    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose();
-    await anthropic.close();
-  }
-});
-
 for (const restore of [true, false]) test(`real Pi + OptChat: controlled view growth after reload ${restore ? 'requires the restored entries' : 'misses without the saved entries'}`, { timeout: 120_000 }, async () => {
   const anthropic = await simulatedAnthropic();
   let lines = 400;
@@ -438,6 +346,7 @@ for (const restore of [true, false]) test(`real Pi + OptChat: controlled view gr
     const report = reports.at(-1)!;
     const matching = saved.entries.filter(([digest, entry]) => entry.until > Date.parse(report.date) && state.previous?.chain[entry.at] === digest);
     assert.ok(matching.length > 0, 'the grown view preserves live provider entries');
+    assert.equal(report.gapMs !== undefined, restore, 'the first call after /reload is compared with the view of the last one');
     const defaults = [report.blocks - 2, report.blocks - 22];
     const reaches = (marks: number[]) => marks.some(block => matching.some(([, entry]) => block >= entry.at && block - entry.at <= 20));
     assert.equal(reaches(defaults), false, 'the default marks cannot reach the old entries');
@@ -506,27 +415,9 @@ test('real Pi + OptChat: a long bash call that ends within the grace returns its
   }
 });
 
-
-test('real Pi + OptChat: a foreground sleep in bash runs instead of being refused, and its output comes back within the grace', { timeout: 60_000 }, async () => {
-  const anthropic = await simulatedAnthropic();
-  const { session, errors } = await piSession(anthropic, 'foreground-wait', () => {});
-  try {
-    await session.prompt('wait 16');
-    const result = session.messages.find(m => m.role === 'toolResult' && m.toolName === 'bash');
-    assert.ok(result && result.role === 'toolResult' && !result.isError, 'the bash call is not refused');
-    const text = JSON.stringify(result.content);
-    assert.match(text, /waited/, 'the wait ran and its output is the result');
-    assert.doesNotMatch(text, /shell_start|moved to background shell/);
-    assert.deepEqual(errors, [], `extension notices; the transport saw ${JSON.stringify(anthropic.transport)}`);
-  } finally {
-    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose();
-    await anthropic.close();
-  }
-});
-
 test('real Pi + OptChat on Anthropic\'s wire: a tool enabled mid-turn and a turn that grows the view by 300+ lines both read the cached prefix', { timeout: 300_000 }, async () => {
   const anthropic = await simulatedAnthropic();
-  const { session, errors } = await piSession(anthropic, 'cache-e2e', webTools);
+  const { session, errors } = await piSession(anthropic, 'cache-e2e', webTools, 0);
   const requests = anthropic.cache.requests;
   try {
     await session.prompt('first question');

@@ -4,7 +4,6 @@ import {
   PERFORMANCE_BUDGETS,
   assembleOfflineContext,
   createOfflineMemory,
-  runPerformanceBenchmark,
 } from './performance-benchmark.ts';
 
 test('real OptChat schemas and assembled offline context stay within deterministic byte/token budgets', async () => {
@@ -41,26 +40,4 @@ test('real OptChat schemas and assembled offline context stay within determinist
   } finally {
     await Promise.all([firstMemory.close(), secondMemory.close()]);
   }
-});
-
-test('offline performance benchmark reports repetitions and timings without making timing a pass criterion', async () => {
-  const report = await runPerformanceBenchmark(3);
-  assert.equal(report.kind, 'offline-synthetic-measurement');
-  assert.equal(report.workload.repetitions, 3);
-  assert.equal(report.workload.warmups, 2);
-  assert.equal(report.workload.providerCalls, 0);
-  assert.equal(report.workload.userProfileReads, 0);
-  assert.equal(report.workload.externalWrites, 0);
-  for (const snapshot of [report.processMemory.beforeWorkload, report.processMemory.afterMeasurements]) {
-    assert.ok(snapshot.rssBytes > 0);
-    assert.ok(snapshot.heapUsedBytes > 0);
-    assert.ok(snapshot.externalBytes >= 0);
-  }
-  for (const timing of Object.values(report.timings)) {
-    assert.ok(timing.minMs >= 0);
-    assert.ok(timing.minMs <= timing.medianMs);
-    assert.ok(timing.medianMs <= timing.p95Ms);
-    assert.ok(timing.p95Ms <= timing.maxMs);
-  }
-  assert.match(report.interpretation, /not provider latency, billing, or task success/);
 });

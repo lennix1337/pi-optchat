@@ -7,13 +7,17 @@ import { join } from 'node:path';
 import { discardRefusal } from '../src/discard-guard.ts';
 import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { fromTemplate, git as gitIn } from './git-fixture.ts';
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'discard-guard-'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init'); git('config', 'user.email', 'test@example.test'); git('config', 'user.name', 'Test');
-  writeFileSync(join(dir, 'file'), 'one'); git('add', 'file'); git('commit', '-m', 'initial');
-  git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+  fromTemplate('discard-guard', dir, root => {
+    const seed = (...args: string[]) => gitIn(root, args);
+    seed('init', '-q'); seed('config', 'user.email', 'test@example.test'); seed('config', 'user.name', 'Test');
+    writeFileSync(join(root, 'file'), 'one'); seed('add', 'file'); seed('commit', '-q', '-m', 'initial');
+    seed('update-ref', 'refs/remotes/origin/main', seed('rev-parse', 'HEAD'));
+  });
   return { dir, git, dirty: () => writeFileSync(join(dir, 'file'), 'changed'), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

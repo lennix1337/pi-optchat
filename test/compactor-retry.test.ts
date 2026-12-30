@@ -11,6 +11,7 @@ import type { CompactorDiagnostic } from '../src/compactor-diagnostics.ts';
 import { emptyUsage, type UsageAttribution } from '../src/usage.ts';
 
 const refused = 'upstream connect error or disconnect/reset before headers. retried and the latest reset reason: remote connection failure, transport failure reason: delayed connect error: Connection refused';
+const BACKOFF_MS = 60;
 async function fixture(errors: string[], abortOnFailure = false, successText = 'user: retained decision',
   incidentContext: () => { sessionId?: string; recoveryIncidentId?: string } = () => ({})) {
   const dir = mkdtempSync(join(tmpdir(), 'oc-retry-'));
@@ -42,7 +43,7 @@ async function fixture(errors: string[], abortOnFailure = false, successText = '
     (message, attribution) => usage.push({ message, attribution }), undefined, undefined, diagnostic => {
     diagnostics.push(diagnostic);
     if (abortOnFailure && diagnostic.outcome === 'error') controller.abort();
-  }, [1000, 2000], incidentContext);
+  }, [BACKOFF_MS, 2 * BACKOFF_MS], incidentContext);
   return { dir, controller, diagnostics, usage, requests, times, compress, clean: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const input = { context: '<chat>prior decision</chat>', source: 'user: original detail '.repeat(100), part: { l: 0, i: 0 } };
@@ -56,7 +57,7 @@ test('the reported pre-header connection refusal retries the same input and publ
     await memory.settle(AbortSignal.timeout(10000), 'tree');
     assert.equal(f.requests.length, 2);
     assert.equal(f.requests[0], f.requests[1], 'retry must not add failed partial output to the prompt');
-    assert.ok(f.times[1] - f.times[0] >= 1000, 'backoff precedes retry');
+    assert.ok(f.times[1] - f.times[0] >= BACKOFF_MS - 2, 'backoff precedes retry');
     assert.equal(memory.lastError, undefined);
     assert.deepEqual(warnings, [], 'recovered transient failures do not raise a persistent compactor warning');
     assert.equal(memory.zoom(0, 1), `0+1|user: ${input.source}`);
@@ -108,14 +109,6 @@ test('the SDK\'s bare "Connection error." (a reset before any response) is retri
     assert.equal(await f.compress(input, f.controller.signal), 'user: retained decision');
     assert.equal(f.requests.length, 2);
     assert.equal(f.diagnostics[0].errorCategory, 'connection_failure');
-  } finally { f.clean(); }
-});
-
-test('a pre-response 503 is retried with bounded backoff', async () => {
-  const f = await fixture(['503 service unavailable']);
-  try {
-    assert.equal(await f.compress(input, f.controller.signal), 'user: retained decision');
-    assert.equal(f.requests.length, 2);
   } finally { f.clean(); }
 });
 

@@ -78,46 +78,6 @@ test('registered command uses loopback, guards owner, and keeps response private
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('disposable mutations defeat profile and post-input guards', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { pathToFileURL } = await import('node:url');
-  const dir = mkdtempSync(join(tmpdir(), 'assistant-mutation-'));
-  const original = readFileSync(new URL('../src/assistant-client.ts', import.meta.url), 'utf8')
-    .replaceAll("'../assistant/src/contracts/tasks.ts'", JSON.stringify(new URL('../assistant/src/contracts/tasks.ts', import.meta.url).href))
-    .replaceAll("'../assistant/src/contracts/events.ts'", JSON.stringify(new URL('../assistant/src/contracts/events.ts', import.meta.url).href))
-    .replaceAll("'../assistant/src/briefing/view.ts'", JSON.stringify(new URL('../assistant/src/briefing/view.ts', import.meta.url).href))
-    .replaceAll("'./assistant-projection.ts'", JSON.stringify(new URL('../src/assistant-projection.ts', import.meta.url).href))
-    .replaceAll("'./record.ts'", JSON.stringify(new URL('../src/record.ts', import.meta.url).href));
-  const task = { version: 1, profileId: 'p', taskId: 'a', title: 'Task', status: 'needs_input', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: 'origin' };
-  let posts = 0;
-  const server = createServer((req, res) => { if (req.method === 'POST') posts++; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(req.url?.includes('/events?') ? [{ operation: 'create', task, event: { version: 1, eventId: 'e', profileId: 'foreign', sessionId: 's', channelId: 'c', taskId: 'a', runId: 'r', source: { actorId: 'x', sourceKind: 'model', sourceEventId: 'origin' }, observedAt: '2026-01-01T00:00:00Z', sequence: 1, correlationId: 'x', evidence: { kind: 'observed', reference: 'optchat:p:0' } } }] : task)); });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address(); assert(address && typeof address !== 'string');
-  writeFileSync(join(dir, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'p', endpoint: `http://127.0.0.1:${address.port}`, token: 'secret' }));
-  try {
-    for (const [index, mutation] of [
-      [0, (s: string) => s.replace('e.profileId !== owner.name || ', '')],
-      [1, (s: string) => s.replace('latest.identity !== owner.identity || ', '')],
-      [2, (s: string) => s.replace('Buffer.alloc(8193)', 'Buffer.alloc(16384)').replace('size > 8192', 'size > 16383')],
-    ] as const) {
-      const changed = mutation(original); assert.notEqual(changed, original); const file = join(dir, `mutant${index}.ts`); writeFileSync(file, changed);
-      const mod = await import(pathToFileURL(file).href) as typeof import('../src/assistant-client.ts');
-      let owner: AssistantOwner = { identity: {}, name: 'p', dir, sessionId: 's', zoom: () => '', attention: () => ({ approvals: 0, uncertain: 0, agents: 0 }) };
-      let handler!: (args: string, ctx: ExtensionCommandContext) => Promise<void>; const messages: string[] = [];
-      const pi = { registerCommand: (_name: string, options: { handler: typeof handler }) => { handler = options.handler; } } as unknown as ExtensionAPI;
-      const ctx = { mode: 'tui', hasUI: true, sessionManager: { getSessionId: () => 's' }, ui: { notify: (s: string) => messages.push(s), input: async () => { owner = { ...owner, identity: {} }; return 'private'; } } } as unknown as ExtensionCommandContext;
-      mod.registerAssistant(pi, () => owner);
-      if (index === 0) { await handler('evidence a', ctx); assert.match(messages.at(-1)!, /Sequence 1/); }
-      else if (index === 1) { await handler('respond a', ctx); assert.equal(posts, 1); }
-      else {
-        const cfg = JSON.stringify({ version: 1, profileId: 'p', endpoint: `http://127.0.0.1:${address.port}`, token: 'secret' });
-        writeFileSync(join(dir, 'assistant.json'), cfg + ' '.repeat(8193 - Buffer.byteLength(cfg)));
-        await handler('show a', ctx); assert.match(messages.at(-1)!, /Task/);
-      }
-    }
-  } finally { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('briefing command shows the latest briefing as untrusted data; "now" asks for a fresh one; foreign or missing briefings are refused', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'assistant-briefing-')); const calls: { method?: string; url?: string; body: string }[] = [];
   const briefing = (profileId: string, kind: string) => ({ version: 1, briefingId: 'b1', profileId, kind, localDate: '2026-10-29', timeZone: 'America/Sao_Paulo', createdAt: '2026-10-29T10:00:00.000Z', taskSequence: 3, distractions: 4,

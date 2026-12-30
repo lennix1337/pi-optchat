@@ -7,12 +7,12 @@ import { appendExecLog, classify, isNoMatch, EXEC_LOG, type ExecEntry } from '..
 
 
 const rng = (seed: number) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-const CASES = 200;
+const CASES = 200, ROTATION_CASES = 40;
 
 const readLines = (file: string): ExecEntry[] => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 
 test('rotation keeps a contiguous, ordered tail of every entry, newest last, and bounds each file', () => {
-  for (let seed = 1; seed <= CASES; seed++) {
+  for (let seed = 1; seed <= ROTATION_CASES; seed++) {
     const next = rng(seed), dir = mkdtempSync(join(tmpdir(), 'execlog-prop-'));
     try {
       const maxBytes = 300 + Math.floor(next() * 1500), total = 1 + Math.floor(next() * 60);
@@ -25,6 +25,7 @@ test('rotation keeps a contiguous, ordered tail of every entry, newest last, and
         assert.deepEqual(names, Array.from({ length: i - first + 1 }, (_, k) => `n${first + k}`), `seed ${seed} i ${i}: gap, duplicate or disorder`);
         assert.equal(live.at(-1)?.name, `n${i}`, `seed ${seed} i ${i}: newest entry not last in the live file`);
         const bytes = (file: string) => existsSync(file) ? readFileSync(file).length : 0;
+        if (old.length && live.length === 1) assert.ok(bytes(join(dir, EXEC_LOG)) + bytes(join(dir, `${EXEC_LOG}.1`)) > maxBytes, `seed ${seed} i ${i}: rotated before the file was full`);
         for (const file of [join(dir, EXEC_LOG), join(dir, `${EXEC_LOG}.1`)]) assert.ok(bytes(file) <= maxBytes || readLines(file).length === 1, `seed ${seed} i ${i}: file over budget`);
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }

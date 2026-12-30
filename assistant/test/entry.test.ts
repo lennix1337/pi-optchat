@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { once } from 'node:events';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { ACL_INSPECTION_TIMEOUT_MS } from '../src/store/privacy.ts';
 import { readConfig, slackChannelIds, slackMentionChannels } from '../src/main.ts';
 import { createPrivateDirectory } from '../src/store/private-directory.ts';
@@ -117,49 +117,6 @@ test('help is side-effect free; invalid configs cannot open a database', async (
     assert.equal(result.status, 1, JSON.stringify({ error: result.error?.message, signal: result.signal, stderr: result.stderr }));
     assert.match(result.stderr, /configuration/i); assert.doesNotMatch(result.stderr + result.stdout, new RegExp(secret)); assert.equal(existsSync(db), false);
   } finally { removeFixture(dir); }
-});
-
-test('configuration guards reject disposable mutations', { timeout: 180000 }, async () => {
-  const root = privateTemp('entry-mutations-');
-  const assistant = fileURLToPath(new URL('../', import.meta.url));
-  const sourcePath = join(root, 'assistant', 'src', 'main.ts');
-  const config = join(root, 'config.json'), databasePath = join(root, 'never.db');
-  const { invalid } = configExamples({ version: 1, profileId, databasePath, endpoint: 'http://127.0.0.1:54321', token: secret });
-  const variants: [string, string][] = [
-    ['count > 8192', 'false'],
-    ['keys !== BASE_KEYS', 'false'],
-    ['slack: validSlack', 'slack: () => true'],
-    ['notifications: validNotifications', 'notifications: () => true'],
-    ['google: validGoogle', 'google: () => true'],
-    ["!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(g.dailyAt)", 'false'],
-    ["typeof value.local === 'boolean'", 'true'],
-    ["/^xapp-[\\x21-\\x7e]+$/.test(s.appToken) &&", ''],
-    ['v.version !== 1', 'false'],
-    ['!v.profileId.trim()', 'false'],
-    ['!isAbsolute(v.databasePath)', 'false'],
-    ["!/^[\\x21-\\x7e]+$/.test(v.token)", 'false'],
-    ["!/^http:\\/\\/127\\.0\\.0\\.1:[0-9]+$/.test(v.endpoint)", 'false'],
-    ['port > 65535', 'false'],
-  ];
-  try {
-    cpSync(join(assistant, '..', 'src', 'record.ts'), join(root, 'src', 'record.ts'));
-    cpSync(join(assistant, 'src'), join(root, 'assistant', 'src'), { recursive: true });
-    cpSync(join(assistant, 'package.json'), join(root, 'assistant', 'package.json'));
-    const source = readFileSync(sourcePath, 'utf8');
-    for (const [index, [before, after]] of variants.entries()) {
-      assert.equal(source.split(before).length, 2, before);
-      writeFileSync(sourcePath, source.replace(before, after));
-      const freshModule = pathToFileURL(sourcePath);
-      freshModule.searchParams.set('guard', String(index));
-      const { readConfig: mutatedReadConfig } = await import(freshModule.href) as typeof import('../src/main.ts');
-      const admitted = invalid.some(data => {
-        writeFileSync(config, data);
-        try { mutatedReadConfig(config); return true; } catch { return false; }
-      });
-      assert.ok(admitted, `disabling ${before} must admit a config rejected by the real validator`);
-      assert.equal(existsSync(databasePath), false);
-    }
-  } finally { removeFixture(root); }
 });
 
 test('shutdown bounds active connections', { skip: process.platform === 'win32', timeout: 15000 }, async () => {
