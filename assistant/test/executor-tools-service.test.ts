@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Config } from '../src/main.ts';
+import type { Config } from '../src/config.ts';
 import type { DockerRunner } from '../src/computer/docker.ts';
 import { RESTORE_HOLDS_FENCE, TaskStore } from '../src/store/db.ts';
 import { ExecutorDesk } from '../src/ops/executor-desk.ts';

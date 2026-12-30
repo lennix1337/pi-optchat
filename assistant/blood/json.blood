@@ -1,0 +1,228 @@
+/// JSON of any shape, kept in the order it came.
+namespace assistant
+
+pub enum J { Null, Bool(bool), Num(f64), Str(str), Arr(Vec<J>), Obj(Vec<Pair>) }
+pub struct Pair { key: str, value: J }
+
+/// The whole text as one value, or nothing.
+pub fn parsed(text: [u8]) -> Option<J> {
+    let c = std.json.Cursor.new(text)
+    let value = try {
+        let read = read_value(c)?
+        c.skip_value()?
+        read
+    } catch { _ => return .None }
+    if skip_blank(text, c.offset()) == text.len() { .Some(value) } else { .None }
+}
+
+priv fn read_value(c: std.json.Cursor) -> J fails { std.json.Bad } {
+    match c.kind()? {
+        .Null => .Null
+        .Bool => .Bool(c.as_bool()?)
+        .Number => .Num(c.as_f64()?)
+        .Str => .Str(c.as_str()?)
+        .Array => {
+            let out: Vec<J> = []
+            let walk = c
+            while walk.next_elem()? is .Some(item) { out.push(read_value(item)?) }
+            .Arr(out)
+        }
+        .Object => {
+            let out: Vec<Pair> = []
+            let walk = c
+            while walk.next_field()? is .Some(f) { put(mut out, f.key_str()?, read_value(f.value)?) }
+            .Obj(out)
+        }
+    }
+}
+/// A repeated key keeps its first place and its last value.
+fn put(mut out: Vec<Pair>, key: str, move value: J) {
+    for i in 0..out.len() {
+        if out[i].key == key {
+            out[i].value = value
+            return
+        }
+    }
+    out.push(Pair { key: key.clone(), value })
+}
+
+/// Half of a surrogate pair written alone: valid JSON, but not text.
+pub fn broken_text(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] != '\\' {
+            i += 1
+            continue
+        }
+        if b[i + 1] != 'u' {
+            i += 2
+            continue
+        }
+        let half = surrogate(b, i)
+        if half == 2 { return true }
+        if half == 1 {
+            if surrogate(b, i + 6) != 2 { return true }
+            i += 6
+        }
+        i += 6
+    }
+    false
+}
+/// 1 for the first half at `i`, 2 for the second, 0 for anything else.
+fn surrogate(b: [u8], i: u64) -> u8 {
+    if i + 6 > b.len() || b[i] != '\\' || b[i + 1] != 'u' || (b[i + 2] != 'd' && b[i + 2] != 'D') { return 0 }
+    match b[i + 3] { '8' | '9' | 'a' | 'b' | 'A' | 'B' => 1, 'c' | 'd' | 'e' | 'f' | 'C' | 'D' | 'E' | 'F' => 2, _ => 0 }
+}
+
+pub fn J.at(j: J, key: str) -> Option<view J> from { j } {
+    if j is .Obj(pairs) {
+        for i in 0..pairs.len() { if pairs[i].key == key { return .Some(pairs[i].value) } }
+    }
+    .None
+}
+pub fn J.has(j: J, key: str) -> bool { j.at(key) is .Some(_) }
+pub fn J.get(j: J, key: str) -> J { if j.at(key) is .Some(v) { v.to_owned() } else { .Null } }
+/// The text at `key`; nothing when it is missing or is not text.
+pub fn J.str_at(j: J, key: str) -> Option<str> {
+    if j.at(key) is .Some(v) { if v is .Str(s) { return .Some(s.clone()) } }
+    .None
+}
+pub fn J.text(j: J, key: str) -> str { j.str_at(key) ?? "" }
+pub fn J.num(j: J, key: str) -> Option<f64> {
+    if j.at(key) is .Some(v) { if v is .Num(n) { return .Some(n) } }
+    .None
+}
+pub fn J.yes(j: J, key: str) -> bool { if j.at(key) is .Some(v) { v is .Bool(true) } else { false } }
+/// Whether JavaScript would take the value as true.
+pub fn J.truthy(j: J, key: str) -> bool {
+    if j.at(key) is .Some(v) { match v { .Null => false, .Bool(b) => b, .Num(n) => n != 0.0 && n.is_finite(), .Str(s) => !s.is_empty(), _ => true } } else { false }
+}
+pub fn J.items(j: J) -> Vec<J> { if j is .Arr(items) { items.clone() } else { [] } }
+pub fn J.list(j: J, key: str) -> Vec<J> { if j.at(key) is .Some(v) { v.items() } else { [] } }
+pub fn J.is_list(j: J, key: str) -> bool { if j.at(key) is .Some(v) { v is .Arr(_) } else { false } }
+pub fn J.is_object(j: J) -> bool { j is .Obj(_) }
+/// An array is an object too, as `typeof` says.
+pub fn J.thing(j: J) -> bool { j is .Obj(_) | .Arr(_) }
+pub fn J.pairs(j: J) -> Vec<Pair> { if j is .Obj(pairs) { pairs.clone() } else { [] } }
+pub fn J.keys(j: J) -> Vec<str> {
+    let out: Vec<str> = []
+    if j is .Obj(pairs) { for i in 0..pairs.len() { out.push(pairs[i].key.clone()) } }
+    out
+}
+
+/// An object in the written order; what does not exist stays out.
+pub fn object(move pairs: Vec<(str, Option<J>)>) -> J {
+    let out: Vec<Pair> = []
+    for pair in move pairs {
+        let (key, value) = pair
+        if move value is .Some(v) { out.push(Pair { key, value: v }) }
+    }
+    .Obj(out)
+}
+pub fn js(text: str) -> Option<J> { .Some(.Str(text.clone())) }
+pub fn ji(n: i64) -> Option<J> { .Some(.Num(n.to_f64())) }
+pub fn jb(b: bool) -> Option<J> { .Some(.Bool(b)) }
+pub fn jl(move items: Vec<J>) -> Option<J> { .Some(.Arr(items)) }
+pub fn maybe(t: Option<str>) -> Option<J> { if t is .Some(v) { .Some(.Str(v.clone())) } else { .None } }
+pub fn or_null(t: Option<str>) -> Option<J> { if t is .Some(v) { .Some(.Str(v.clone())) } else { .Some(.Null) } }
+
+pub fn J.write(j: J, mut out: std.bytes.Bytes) {
+    match j {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Num(n) => out.push_str(number(n))
+        .Str(s) => write_text(s, mut out)
+        .Arr(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                items[i].write(mut out)
+            }
+            out.push_byte(']')
+        }
+        .Obj(pairs) => {
+            out.push_byte('{')
+            for i in 0..pairs.len() {
+                if i > 0 { out.push_byte(',') }
+                write_text(pairs[i].key, mut out)
+                out.push_byte(':')
+                pairs[i].value.write(mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+pub fn J.to_text(j: J) -> str {
+    let out = std.bytes.Bytes.new()
+    j.write(mut out)
+    text_of(out.view_of())
+}
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    write_text(s, mut out)
+    text_of(out.view_of())
+}
+fn write_text(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    for b in bytes_of(s) {
+        match b {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            _ => if b < 32 {
+                out.push_str("\\u00")
+                out.push_hex(b.to_u64(), 2, .Lower)
+            } else { out.push_byte(b) }
+        }
+    }
+    out.push_byte('"')
+}
+
+// --- rules for what comes from outside
+
+pub struct Field { name: str, rule: fn(J) -> bool }
+
+pub fn J.as_text(j: J) -> str { if j is .Str(s) { s.clone() } else { "" } }
+pub fn is_text(v: J) -> bool { if v is .Str(s) { !is_blank(s) } else { false } }
+pub fn bounded(v: J, most: u64) -> bool { if v is .Str(s) { !is_blank(s) && units(s) <= most } else { false } }
+pub fn is_bool(v: J) -> bool { v is .Bool(_) }
+pub fn is_one(v: J) -> bool { if v is .Num(n) { n == 1.0 } else { false } }
+pub fn is_whole(v: J, least: f64, most: f64) -> bool { if v is .Num(n) { n == n.trunc() && n >= least && n <= most } else { false } }
+pub const MAX_SAFE: f64 = 9_007_199_254_740_991.0
+pub fn is_positive(v: J) -> bool { is_whole(v, 1.0, MAX_SAFE) }
+pub fn one_of(v: J, options: [str]) -> bool {
+    if v is .Str(s) { for o in options { if o == s { return true } } }
+    false
+}
+fn has_field(fields: [Field], name: str) -> bool {
+    for i in 0..fields.len() { if fields[i].name == name { return true } }
+    false
+}
+/// Every field of `must` is there, nothing is there beyond `must` and `may`, and each one passes its rule.
+pub fn fits(v: J, must: [Field], may: [Field]) -> bool {
+    let .Obj(pairs) = v else { return false }
+    for i in 0..pairs.len() { if !has_field(must, pairs[i].key) && !has_field(may, pairs[i].key) { return false } }
+    for i in 0..must.len() {
+        let rule = must[i].rule
+        if v.at(must[i].name) is .Some(x) { if !rule(x) { return false } } else { return false }
+    }
+    for i in 0..may.len() {
+        let rule = may[i].rule
+        if v.at(may[i].name) is .Some(x) { if !rule(x) { return false } }
+    }
+    true
+}
+/// A list with at most `most` items, all different texts that pass.
+pub fn distinct(v: J, least: u64, most: u64, rule: J -> bool) -> bool {
+    let .Arr(items) = v else { return false }
+    if items.len() < least || items.len() > most { return false }
+    for i in 0..items.len() {
+        if !rule(items[i]) { return false }
+        for k in 0..i { if items[k].as_text() == items[i].as_text() { return false } }
+    }
+    true
+}

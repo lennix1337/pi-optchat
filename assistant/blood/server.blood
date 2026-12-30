@@ -1,0 +1,532 @@
+/// HTTP on the loopback address only: a fixed number of workers, each with one connection at a time.
+namespace assistant
+
+priv const MAX_BODY: u64 = 65_536
+priv const MAX_HEAD: u64 = 16_384
+const TASK_ROUTE: str = "/v1/tasks/"
+
+pub struct Request { method: str, path: str, query: Vec<(str, str)>, head: str, body: Vec<u8> }
+pub struct Reply { status: u16, body: str }
+fn reply(status: u16, body: J) -> Reply { Reply { status, body: body.to_text() } }
+fn refusal(status: u16, why: str) -> Reply { reply(status, object([("error", js(why))])) }
+fn bad() -> Reply { refusal(400, "Bad request") }
+fn missing() -> Reply { refusal(404, "Not found") }
+fn done_reply() -> Reply { reply(200, object([("ok", jb(true))])) }
+
+fn Request.header(r: Request, name: str) -> str { header_in(r.head, name) }
+fn Request.has_header(r: Request, name: str) -> bool {
+    for line in std.text.split(r.head, "\r\n") {
+        let at = line.find(":") catch { _ => continue }
+        if line[0..at].eq_ignore_ascii_case(name) { return true }
+    }
+    false
+}
+fn Request.param(r: Request, name: str) -> Option<str> {
+    for p in r.query { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+/// Only the allowed parameters, each at most once.
+fn Request.only(r: Request, allowed: [str]) -> bool {
+    for i in 0..r.query.len() {
+        let known = false
+        for name in allowed { if name == r.query[i].0 { known = true } }
+        if !known { return false }
+        for k in 0..i { if r.query[k].0 == r.query[i].0 { return false } }
+    }
+    true
+}
+/// A whole number from the address: `usual` when it is absent, nothing when it does not fit.
+fn Request.whole(r: Request, name: str, usual: i64, least: i64, most: i64) -> Option<i64> {
+    let .Some(raw) = r.param(name) else { return .Some(usual) }
+    if !all_bytes(raw, 1, 16, { b => is_digit(b) }) || (raw.len() > 1 && raw.starts_with("0")) { return .None }
+    let n = (std.num.parse_u64(raw) ?? 0).to_i64()
+    if n < least || n > most { .None } else { .Some(n) }
+}
+priv const LAST_WHOLE: i64 = 9_007_199_254_740_991
+fn Request.json(r: Request) -> Option<J> {
+    let kind = std.text.ascii_lower_str(r.header("content-type"))
+    let at = kind.find(";") ?? kind.len()
+    if trimmed(kind[0..at]) != "application/json" || (at < kind.len() && trimmed(kind[at + 1..]) != "charset=utf-8") { return .None }
+    let text = text_of(r.body)
+    if broken_text(bytes_of(text)) { .None } else { parsed(bytes_of(text)) }
+}
+
+fn same_secret(given: str, wanted: str) -> bool { std.crypto.ct_eq(std.crypto.sha256(given), std.crypto.sha256(wanted)) && !given.is_empty() }
+fn Request.proves(r: Request, token: str) -> bool {
+    let given = r.header("authorization")
+    given.starts_with("Bearer ") && same_secret(given["Bearer ".len()..].clone(), token)
+}
+
+// --- the answers
+
+/// `slot` is the worker, for a read that waits.
+fn answer(a: App, st: view Shared<Mutex<State>>, r: Request, slot: u64) -> Reply needs { World } fails { SqlError } {
+    if r.has_header("origin") { return refusal(403, "Forbidden") }
+    if r.has_header("x-optchat-bot") {
+        let id = r.header("x-optchat-bot")
+        for at in 1..a.desks.len() { if a.desks[at].profile == id && r.proves(a.desks[at].token) { return if bot_route(r.path) { slack_route(a, st, r, at, slot)? } else { missing() } } }
+        return refusal(401, "Unauthorized")
+    }
+    if !r.proves(a.config.token) { return refusal(401, "Unauthorized") }
+    if r.path.starts_with("/v1/slack/") && a.chat { return slack_route(a, st, r, 0, slot)? }
+    let get = r.method == "GET"
+    if get && r.path == "/v1/fleet" { return if r.only([]) { reply(200, fleet_status(a, st)) } else { bad() } }
+    tasks_route(a, st, r, get)?
+}
+
+fn fleet_status(a: App, st: view Shared<Mutex<State>>) -> J needs { World } {
+    let bots: Vec<J> = []
+    for at in 1..a.desks.len() {
+        let d = a.desks[at]
+        bots.push(locked(st) { mut s =>
+            let unread: Option<J> = if (try { has_unread(a, s, at)? }) is .Ok(yes) { jb(yes) } else { .Some(.Null) }
+            let busy: Option<J> = if s.seats[at].busy is .Some(b) { jb(b) } else { .Some(.Null) }
+            object([("id", js(d.profile)), ("name", js(d.persona.name ?? d.profile)), ("icon", or_null(d.persona.icon)), ("channels", .Some(d.bot.get("channels"))), ("running", jb(s.kids[at].pid > 0)), ("busy", busy), ("unread", unread)])
+        })
+    }
+    object([("coordinator", js(a.config.profile)), ("bots", jl(bots))])
+}
+
+fn is_context(v: J) -> bool {
+    fits(v, [Field { name: "sessionId", rule: { t => is_text(t) } }, Field { name: "channelId", rule: { t => is_text(t) } }, Field { name: "runId", rule: { t => is_text(t) } }, Field { name: "sourceEventId", rule: { t => is_text(t) } }, Field { name: "evidenceReference", rule: { t => is_text(t) } }], [])
+}
+fn is_response(v: J) -> bool {
+    fits(v, [Field { name: "version", rule: { t => is_one(t) } }, Field { name: "profileId", rule: { t => is_text(t) } }, Field { name: "taskId", rule: { t => is_text(t) } }, Field { name: "revision", rule: { t => is_positive(t) } }, Field { name: "inputRevision", rule: { t => is_positive(t) } }, Field { name: "text", rule: { t => is_text(t) } }], [])
+}
+fn origin_of(c: J) -> Origin { Origin { session: c.text("sessionId"), channel: c.text("channelId"), run: c.text("runId"), actor: "assistant-client", kind: "model", source: c.text("sourceEventId"), reference: c.text("evidenceReference") } }
+fn changed_task(done: Result<str, SqlError>) -> Reply fails { SqlError } {
+    match done {
+        .Ok(text) => Reply { status: 200, body: text.clone() }
+        .Err(e) => if e.is_conflict() { refusal(409, "Conflict") } else { fail e }
+    }
+}
+
+fn tasks_route(a: App, st: view Shared<Mutex<State>>, r: Request, get: bool) -> Reply needs { World } fails { SqlError } {
+    let who = a.config.profile.clone()
+    let id = ""
+    let act = ""
+    if r.path.starts_with(TASK_ROUTE) {
+        let rest = r.path[TASK_ROUTE.len()..].clone()
+        for tail in ["/transition", "/respond"] { if rest.ends_with(tail) {
+            act = tail[1..].clone()
+            rest = rest[0..rest.len() - tail.len()].clone()
+        } }
+        if rest.is_empty() || rest.contains("/") { return missing() }
+        let fine = try { std.enc.push_percent_decode(mut id, rest)? }
+        if fine is .Err(_) || is_blank(id) { return bad() }
+    }
+    if get && r.path == "/v1/tasks" {
+        let cursor = r.param("cursor")
+        let .Some(limit) = r.whole("limit", 50, 1, 100) else { return bad() }
+        if !r.only(["cursor", "limit"]) || (cursor is .Some(c) && is_blank(c)) { return bad() }
+        return Reply { status: 200, body: (locked(st) { mut s => try { task_page(s.tasks, who, cursor, limit)? } })? }
+    }
+    if get && r.path == "/v1/events" {
+        let .Some(after) = r.whole("after", 0, 0, LAST_WHOLE) else { return bad() }
+        let .Some(limit) = r.whole("limit", 50, 1, 100) else { return bad() }
+        if !r.only(["after", "limit"]) { return bad() }
+        let page = (locked(st) { mut s => try { events_after(s.tasks, who, after, limit)? } })?
+        return Reply { status: 200, body: "[${std.text.join(page, ",")}]" }
+    }
+    if get && !id.is_empty() && act.is_empty() {
+        if !r.only([]) { return bad() }
+        let found = (locked(st) { mut s => try { task_text(s.tasks, who, id)? } })?
+        return if found is .Some(text) { Reply { status: 200, body: text } } else { missing() }
+    }
+    if r.method != "POST" || !(r.path == "/v1/tasks" || !act.is_empty()) { return missing() }
+    if !r.only([]) { return bad() }
+    let .Some(body) = r.json() else { return bad() }
+    let context_field = Field { name: "context", rule: { c => is_context(c) } }
+    let o = origin_of(body.get("context"))
+    if act.is_empty() {
+        let task = body.get("task")
+        if !fits(body, [Field { name: "task", rule: { t => is_task(t) } }, context_field], []) || task.text("profileId") != who || task.text("sourceEventId") != o.source { return bad() }
+        return changed_task(locked(st) { mut s => try { create_task(s.tasks, who, task, o)? } })?
+    }
+    if act == "transition" {
+        if !fits(body, [Field { name: "expectedRevision", rule: { n => is_positive(n) } }, Field { name: "nextStatus", rule: { t => is_status(t) } }, context_field], []) { return bad() }
+        return changed_task(locked(st) { mut s => try { move_task(s.tasks, who, id, body.num("expectedRevision") ?? 0.0, body.text("nextStatus"), o)? } })?
+    }
+    let said = body.get("response")
+    if !fits(body, [Field { name: "response", rule: { t => is_response(t) } }, context_field], []) || said.text("profileId") != who || said.text("taskId") != id { return bad() }
+    changed_task(locked(st) { mut s => try { answer_task(s.tasks, who, id, said.num("revision") ?? 0.0, said.num("inputRevision") ?? 0.0, said.text("text"), o)? } })?
+}
+
+// --- Slack
+
+const BOT_ROUTES: [str; 18] = ["inbox", "send", "ephemeral", "handoff", "fetch", "thread", "history", "channels", "download", "update", "react", "delete", "reactions", "pin", "unpin", "pins", "member", "emojis"]
+/// What a bot may ask only about its own channels.
+const OWN_CHANNEL: [str; 10] = ["update", "fetch", "thread", "history", "react", "delete", "reactions", "pin", "unpin", "pins"]
+fn among(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+fn bot_route(path: str) -> bool { path.starts_with("/v1/slack/") && among(BOT_ROUTES, path["/v1/slack/".len()..].clone()) }
+fn failed(f: Fault) -> Reply { refusal(502, f.shown()) }
+
+/// Records an effect, runs it with the state free, and records how it ended.
+fn recorded<T>(a: App, st: view Shared<Mutex<State>>, at: u64, kind: str, payload: J, run: () -> Result<T, Fault>) -> Result<T, Fault> needs { World } {
+    let who = a.desks[at].profile.clone()
+    let begun = locked(st) { mut s => try { begin_effect(s.relay, who, kind, payload)? } }
+    let .Ok(id) = begun else { return .Err(Fault { code: "slack_failed" }) }
+    let done = run()
+    let fault: Option<Fault> = if done is .Err(f) { .Some(f.clone()) } else { .None }
+    let kept = locked(st) { mut s => try { settle_effect(s.relay, who, id, fault, false)? } }
+    if kept is .Err(_) { return .Err(Fault { code: "slack_failed" }) }
+    done
+}
+
+fn slack_route(a: App, st: view Shared<Mutex<State>>, r: Request, at: u64, slot: u64) -> Reply needs { World } fails { SqlError } {
+    let name = r.path["/v1/slack/".len()..].clone()
+    if r.method == "GET" && name == "inbox" { return inbox(a, st, r, at, slot)? }
+    if r.method != "POST" { return missing() }
+    match name {
+        "handoff" | "pending" | "say" | "send" | "ephemeral" | "update" => ()
+        _ => if !is_extra(name) { return missing() }
+    }
+    if name == "handoff" && a.desks.len() == 1 { return missing() }
+    if !r.only([]) { return bad() }
+    let .Some(body) = r.json() else { return bad() }
+    match name {
+        "handoff" => {
+            if !fits(body, [Field { name: "to", rule: { t => valid_profile(t.as_text()) } }, Field { name: "summary", rule: { t => bounded(t, HANDOFF_BYTES) } }], []) { return bad() }
+            let went = (locked(st) { mut s => try { hand_off(a, mut s, at, body.text("to"), body.text("summary"))? } })?
+            if went { reply(200, object([("queued", jb(true))])) } else { bad() }
+        }
+        "pending" | "say" => from_screen(a, st, name, body)?
+        "send" => send_post(a, st, at, body)
+        "ephemeral" => send_whisper(a, st, at, body)
+        "update" => {
+            if !fits(body, [Field { name: "channel", rule: { t => is_channel(t) } }, Field { name: "ts", rule: { t => is_ts(t) } }, Field { name: "text", rule: { t => bounded(t, 4000) } }], []) { return bad() }
+            let channel = body.text("channel")
+            if at > 0 && a.desk_of(channel) != .Some(at) { return refusal(403, "Forbidden") }
+            let text = scrub(a.rules, body.text("text"))
+            let ts = body.text("ts")
+            let done = recorded<()>(a, st, at, "update", object([("channel", js(channel)), ("ts", js(ts)), ("text", js(text))])) { try { rewrite(a, st, at, channel, ts, text, .None)? } }
+            if done is .Err(f) { failed(f) } else { done_reply() }
+        }
+        _ => extra(a, st, at, name, body)
+    }
+}
+
+fn is_screen_key(v: J) -> bool { all_bytes(v.as_text(), 8, 64) { b => is_word(b) || b == '-' } }
+/// A word he gave on the pending screen, queued as if he had said it at home.
+fn from_screen(a: App, st: view Shared<Mutex<State>>, name: str, body: J) -> Reply needs { World } fails { SqlError } {
+    let text = body.text("text")
+    let line = text.clone()
+    if name == "say" { if !fits(body, [Field { name: "key", rule: { t => is_screen_key(t) } }, Field { name: "text", rule: { t => bounded(t, 4000) } }], []) { return bad() } } else {
+        let fine = fits(body, [
+            Field { name: "key", rule: { t => is_screen_key(t) } }
+            Field { name: "action", rule: { t => one_of(t, ["responder", "feito", "retirar", "voltar"]) } }
+            Field { name: "id", rule: { t => t.as_text().starts_with("c_") && all_bytes(t.as_text()[2..].clone(), 6, 6) { b => is_hex(b) } } }
+            Field { name: "text", rule: { t => if t is .Str(s) { units(s) <= 2000 } else { false } } }
+        ], [])
+        if !fine || (body.text("action") == "responder" && is_blank(text)) { return bad() }
+        line = trimmed("pendencia ${body.text("action")} ${body.text("id")} $text")
+    }
+    let fresh = (locked(st) { mut s => try { enqueue(a, mut s, 0, Message { delivery: "tela:${body.text("key")}", sender: "tela", channel: HOME.clone(), ts: made_up_ts(now_ms()), text: line.clone() }, .None)? } })?
+    reply(200, object([("outcome", js(if fresh { "relayed" } else { "duplicate" }))]))
+}
+
+fn inbox(a: App, st: view Shared<Mutex<State>>, r: Request, at: u64, slot: u64) -> Reply needs { World } fails { SqlError } {
+    let .Some(after) = r.whole("after", 0, 0, LAST_WHOLE) else { return bad() }
+    if !r.only(["after", "limit", "wait", "busy"]) { return bad() }
+    let limit = r.whole("limit", 20, 1, 100)
+    let wait = r.whole("wait", 0, 0, 15_000)
+    let busy = r.param("busy") == .Some("1")
+    let now = (locked(st) { mut s => try {
+        acknowledge(s.relay, a.desks[at].profile, after)?
+        if at > 0 { s.seats[at].busy = .Some(busy) } else { s.hear_session() }
+        let found = if limit is .Some(n) { messages(a, mut s, at, after, n)? } else { [] }
+        if found.is_empty() && (wait ?? 0) > 0 && !s.closing { s.waiting.push((at, slot)) }
+        found
+    } })?
+    if limit is .None || wait is .None { return bad() }
+    if now.is_empty() && (wait ?? 0) > 0 {
+        let woken = a.gates[slot].acquire_timeout(1, std.time.millis(wait ?? 0))
+        now = (locked(st) { mut s => try {
+            if !woken {
+                s.leave(slot)
+                // A message that came with the last moment of the wait already opened the gate.
+                let _ = a.gates[slot].try_acquire_one()
+            }
+            if s.closing { [] } else { messages(a, mut s, at, after, limit ?? 20)? }
+        } })?
+    }
+    reply(200, object([("messages", jl(now))]))
+}
+fn State.leave(mut s: State, slot: u64) {
+    let left: Vec<(u64, u64)> = []
+    for w in s.waiting { if w.1 != slot { left.push((w.0, w.1)) } }
+    s.waiting = left
+}
+
+fn texts(items: Vec<J>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items { out.push(i.as_text()) }
+    out
+}
+fn send_post(a: App, st: view Shared<Mutex<State>>, at: u64, body: J) -> Reply needs { World } {
+    let fine = fits(body, [Field { name: "text", rule: { t => bounded(t, 40_000) } }, Field { name: "threadTs", rule: { t => t is .Null || is_ts(t) } }], [
+        Field { name: "channel", rule: { t => t is .Str(_) } }
+        Field { name: "approval", rule: { t => is_bool(t) } }
+        Field { name: "broadcast", rule: { t => is_bool(t) } }
+        Field { name: "sessionAllow", rule: { t => bounded(t, 150) } }
+        Field { name: "choices", rule: { t => is_choices(t) } }
+        Field { name: "commands", rule: { t => is_commands(t) } }
+        Field { name: "persona", rule: { t => is_persona(t) } }
+    ])
+    if !fine { return bad() }
+    let channel = body.str_at("channel")
+    let place: Option<str> = if channel is .Some(name) { locked(st) { mut s => s.seats[at].id_of(name) } } else { .None }
+    if channel is .Some(_) && place is .None { return bad() }
+    if body.has("commands") && (channel is .Some(_) || body.yes("approval") || body.has("choices") || at > 0) { return bad() }
+    if at > 0 && (place is .None || a.desk_of(place ?? "") != .Some(at)) { return bad() }
+    let persona = persona_of(body.get("persona"))
+    let name = if persona.name is .Some(_) { persona.name.clone() } else { a.desks[at].persona.name.clone() }
+    let thread = body.str_at("threadTs")
+    let p = Post { text: body.text("text"), thread: thread.clone(), channel: channel.clone(), approval: body.yes("approval"), broadcast: body.yes("broadcast"), session: body.str_at("sessionAllow"), choices: texts(body.list("choices")), commands: texts(body.list("commands")), persona }
+    let sent = recorded<Sent>(a, st, at, "send", object([("destination", js(channel ?? "dm")), ("text", js(p.text)), ("thread", .Some(body.get("threadTs"))), ("as", maybe(name))])) { try { post(a, st, at, p)? } }
+    match sent {
+        .Err(f) => failed(f)
+        .Ok(done) => {
+            if place is .Some(id) {
+                let kept = locked(st) { mut s => try {
+                    let posts: Vec<str> = [done.ts.clone()]
+                    for t in done.stamps { if !posts.contains(t) { posts.push(t.clone()) } }
+                    if thread is .Some(root) { remember_thread(s.relay, id, root)? } else { for t in posts { remember_thread(s.relay, id, t)? } }
+                    if at == 0 && a.desk_of(id) is .Some(_) {
+                        if thread is .Some(root) { keep_post(s.relay, id, root)? }
+                        for t in posts { keep_post(s.relay, id, t)? }
+                    }
+                } }
+                if kept is .Err(_) { return failed(Fault { code: "slack_failed" }) }
+            }
+            reply(200, done.json())
+        }
+    }
+}
+
+fn is_answer_link(v: J) -> bool { if v is .Str(s) { units(s) <= 2000 && s.starts_with("https://hooks.slack.com/") } else { false } }
+fn send_whisper(a: App, st: view Shared<Mutex<State>>, at: u64, body: J) -> Reply needs { World } {
+    let fine = fits(body, [Field { name: "text", rule: { t => bounded(t, 40_000) } }], [Field { name: "channel", rule: { t => is_channel(t) } }, Field { name: "user", rule: { t => is_user(t) } }, Field { name: "responseUrl", rule: { t => is_answer_link(t) } }, Field { name: "choices", rule: { t => is_choices(t) } }])
+    let channel = body.str_at("channel")
+    let link = body.str_at("responseUrl")
+    if !fine || (link is .None && channel is .None) || (at > 0 && (channel is .None || a.desk_of(channel ?? "") != .Some(at))) { return bad() }
+    let text = scrub(a.rules, body.text("text"))
+    let done = recorded<J>(a, st, at, "ephemeral", object([("destination", js(channel ?? "response_url")), ("text", js(text))])) { try { whisper(a, st, at, text, channel, body.str_at("user"), link, texts(body.list("choices")))? } }
+    match done { .Ok(r) => reply(200, r), .Err(f) => failed(f) }
+}
+
+// --- the other Slack routes: a shape, then one call
+
+fn is_extra(name: str) -> bool { among(["plan", "delete", "react", "reactions", "pin", "unpin", "pins", "member", "emojis", "fetch", "thread", "history", "channels", "home", "upload", "download"], name) }
+fn is_limit(v: J) -> bool { is_whole(v, 1.0, 200.0) }
+fn is_moment(v: J) -> bool { slack_moment(v.as_text()) is .Some(_) }
+fn is_types(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    for t in std.text.split(s, ",") { if !among(["public_channel", "private_channel", "im", "mpim"], t) { return false } }
+    s.len() <= 80
+}
+fn is_emoji(v: J) -> bool { all_bytes(v.as_text(), 1, 40) { b => is_lower(b) || is_digit(b) || b == '_' || b == '+' || b == '-' } }
+fn is_channel_name(v: J) -> bool {
+    let name = v.as_text()
+    all_bytes(name, 1, 80) { b => is_lower(b) || is_digit(b) || b == '_' || b == '-' } && name.byte(0) != '_' && name.byte(0) != '-'
+}
+
+fn extra_fits(name: str, b: J) -> bool {
+    let channel = Field { name: "channel", rule: { t => is_channel(t) } }
+    let ts = Field { name: "ts", rule: { t => is_ts(t) } }
+    let limit = Field { name: "limit", rule: { t => is_limit(t) } }
+    let before = Field { name: "before", rule: { t => is_moment(t) } }
+    let after = Field { name: "after", rule: { t => is_moment(t) } }
+    match name {
+        "plan" => fits(b, [Field { name: "channel", rule: { t => is_dm(t) } }, ts, Field { name: "text", rule: { t => bounded(t, 12_000) } }], [])
+        "delete" | "reactions" | "pin" | "unpin" => fits(b, [channel, ts], [])
+        "react" => fits(b, [channel, ts, Field { name: "name", rule: { t => is_emoji(t) } }, Field { name: "remove", rule: { t => is_bool(t) } }], [])
+        "pins" => fits(b, [channel], [])
+        "member" => fits(b, [Field { name: "user", rule: { t => is_user(t) } }], [])
+        "emojis" => fits(b, [], [limit])
+        "fetch" => fits(b, [channel, ts, Field { name: "thread", rule: { t => is_ts(t) } }], [])
+        "thread" => fits(b, [channel, Field { name: "thread", rule: { t => is_ts(t) } }], [limit, before, after, Field { name: "tail", rule: { t => is_bool(t) } }, Field { name: "excludeTs", rule: { t => is_ts(t) } }])
+        "history" => fits(b, [channel], [limit, before, after])
+        "channels" => fits(b, [], [limit, Field { name: "types", rule: { t => is_types(t) } }])
+        "home" => is_home(b)
+        "upload" => fits(b, [Field { name: "path", rule: { t => bounded(t, 500) } }], [Field { name: "channel", rule: { t => is_channel_name(t) } }, Field { name: "threadTs", rule: { t => is_ts(t) } }])
+        _ => if b.has("fileId") { fits(b, [Field { name: "fileId", rule: { t => is_file(t) } }], [channel]) } else { fits(b, [Field { name: "url", rule: { t => if t is .Str(s) { units(s) < 2000 } else { false } } }, Field { name: "name", rule: { t => bounded(t, 200) } }], [channel]) }
+    }
+}
+fn moment(b: J, key: str) -> f64 { std.num.parse_f64(slack_moment(b.text(key)) ?? "0") ?? 0.0 }
+
+fn extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J) -> Reply needs { World } {
+    if !extra_fits(name, b) { return bad() }
+    let bounded_both = b.has("before") && b.has("after")
+    if (name == "thread" || name == "history") && bounded_both && moment(b, "after") > moment(b, "before") { return bad() }
+    let tail = b.yes("tail")
+    if name == "thread" && ((tail && (b.has("before") || b.has("after"))) || (b.has("excludeTs") && !tail)) { return bad() }
+    let channel = b.text("channel")
+    if at > 0 {
+        if name == "download" && !b.has("fileId") && channel.is_empty() { return bad() }
+        let asked = among(OWN_CHANNEL, name) || (name == "download" && !channel.is_empty())
+        if asked && a.desk_of(channel) != .Some(at) { return refusal(403, "Forbidden") }
+    }
+    let writes = among(["plan", "delete", "react", "pin", "unpin", "upload"], name)
+    let done = if writes { recorded<J>(a, st, at, name, b) { try { run_extra(a, st, at, name, b, channel)? } } } else { try { run_extra(a, st, at, name, b, channel)? } }
+    match done {
+        .Ok(r) => reply(200, r)
+        .Err(f) => {
+            let code = f.shown()
+            match code {
+                "slack_missing_pin_scope" => reply(502, object([("error", js(code)), ("message", js("Slack app is missing pins:read / pins:write scopes. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable pin actions."))]))
+                "slack_missing_emoji_scope" => reply(502, object([("error", js(code)), ("message", js("Slack app is missing the emoji:read scope. Reinstall the updated Slack app manifest (assistant/slack-manifest.json) to enable custom emoji listing."))]))
+                "channel_not_visible" | "file_not_visible" | "slack_file_forbidden" => refusal(403, code)
+                "slack_file_not_found" | "slack_file_deleted" | "slack_user_not_found" => refusal(404, code)
+                "file_too_large" => refusal(413, code)
+                _ => refusal(502, code)
+            }
+        }
+    }
+}
+fn run_extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J, channel: str) -> J needs { World } fails { Fault } {
+    let ts = b.text("ts")
+    let range = Range { limit: (b.num("limit") ?? (if name == "thread" { 20.0 } else { 50.0 })).to_i64(), before: b.str_at("before"), after: b.str_at("after") }
+    let fine = object([("ok", jb(true))])
+    match name {
+        "plan" => {
+            rewrite_plan(a, channel, ts, b.text("text"))?
+            fine
+        }
+        "delete" => {
+            mark(a, st, at, "chat.delete", channel, ts, "ts", [], ["slack_message_not_found"])?
+            fine
+        }
+        "react" => {
+            let off = b.yes("remove")
+            mark(a, st, at, if off { "reactions.remove" } else { "reactions.add" }, channel, ts, "timestamp", [("name", js(b.text("name")))], [if off { "slack_no_reaction" } else { "slack_already_reacted" }])?
+            fine
+        }
+        "pin" => {
+            mark(a, st, at, "pins.add", channel, ts, "timestamp", [], ["slack_already_pinned"])?
+            fine
+        }
+        "unpin" => {
+            mark(a, st, at, "pins.remove", channel, ts, "timestamp", [], ["slack_not_pinned", "slack_no_pin"])?
+            fine
+        }
+        "reactions" => reactions(a, st, at, channel, ts)?
+        "pins" => pins(a, st, at, channel)?
+        "member" => member(a, b.text("user"))?
+        "emojis" => emojis(a, st, at, range.limit.to_u64())?
+        "fetch" => one_message(a, st, at, channel, ts, b.text("thread"))?
+        "thread" => if b.yes("tail") { thread_end(a, st, at, channel, b.text("thread"), range.limit.to_u64(), b.str_at("excludeTs"))? } else { thread(a, st, at, channel, b.text("thread"), range)? }
+        "history" => history(a, st, at, channel, range)?
+        "channels" => channels(a, st, at, b.str_at("types"), (b.num("limit") ?? 200.0).to_i64())?
+        "home" => {
+            publish_home(a, st, b, .None)?
+            fine
+        }
+        "upload" => upload(a, st, at, b.text("path"), b.str_at("channel"), b.str_at("threadTs"))?
+        _ => if b.has("fileId") { download_by_id(a, st, at, b.text("fileId"), b.str_at("channel"))? } else {
+            let (path, bytes) = download(a, b.text("url"), b.text("name"))?
+            object([("path", js(path)), ("bytes", ji(bytes.to_i64()))])
+        }
+    }
+}
+
+// --- the connection
+
+/// Some bytes more into `rx`; false when the other side ended or the time passed.
+fn more(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    if !ready(fd.borrow().raw_fd(), std.os.POLLIN, until) { return false }
+    (std.sys.Net.recv_upto(fd, mut rx, 65_536) ?? 0) > 0
+}
+fn put_all(fd: std.os.Fd, bytes: [u8], until: u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let raw = fd.borrow().raw_fd()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = std.os.Libc.write(raw, bytes[at..]) catch { e => {
+            if e.code != std.os.EAGAIN && e.code != std.os.EINTR { return false }
+            if !ready(raw, std.os.POLLOUT, until) { return false }
+            0
+        } }
+        at += n.to_u64()
+    }
+    true
+}
+fn send_reply(fd: std.os.Fd, r: Reply, keep: bool) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let why = match r.status { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 413 => "Payload Too Large", 500 => "Internal Server Error", 502 => "Bad Gateway", _ => "Status" }
+    let whole = "HTTP/1.1 ${r.status} $why\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: ${r.body.len()}\r\n${if keep { "connection: keep-alive\r\nkeep-alive: timeout=10\r\n" } else { "connection: close\r\n" }}\r\n${r.body}"
+    put_all(fd, whole, within(30_000)) && keep
+}
+
+fn query_of(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in std.text.split(text, "&") {
+        if part.is_empty() { continue }
+        let at = part.find("=") ?? part.len()
+        let name = ""
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut name, part[0..at])
+        if at < part.len() { std.enc.push_percent_decode_form_lossy(mut value, part[at + 1..]) }
+        out.push((name, value))
+    }
+    out
+}
+
+/// The body of a request; nothing when it stalls or is too big, and then the connection just ends.
+fn body_of(fd: std.os.Fd, mut rx: std.bytes.Bytes, length: u64, chunked: bool) -> Option<Vec<u8>> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let end = within(5000)
+    if !chunked {
+        while rx.len() < length { if length > MAX_BODY || !more(fd, mut rx, std.num.min(end, within(2000))) { return .None } }
+        let body = rx.view_range(0, length).to_vec()
+        rx.consume(length)
+        return .Some(body)
+    }
+    let decoder = http.ChunkedDecoder.new()
+    let plain = std.bytes.Bytes.new()
+    while true {
+        let used = decoder.feed(rx.view_of(), mut plain) catch { _ => return .None }
+        rx.consume(used)
+        if decoder.is_done() { return .Some(std.bytes.Bytes.into_vec(move plain)) }
+        if plain.len() > MAX_BODY || !more(fd, mut rx, std.num.min(end, within(2000))) { return .None }
+    }
+    .None
+}
+
+/// One connection, from the first request to the last.
+pub fn serve(a: App, st: view Shared<Mutex<State>>, move fd: std.os.Fd, slot: u64) needs { World } {
+    let rx = std.bytes.Bytes.new()
+    let idle: i64 = 15_000
+    while true {
+        let until = within(idle)
+        while head_end(rx.view_of()) == 0 && rx.len() <= MAX_HEAD && more(fd, mut rx, until) { if idle == 10_000 {
+            idle = 15_000
+            until = within(idle)
+        } }
+        let end = head_end(rx.view_of())
+        if end == 0 { break }
+        let head = http.parse_head(rx.view_of(), end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100, max_body: 0 }) catch { _ => {
+            let _ = send_reply(fd, bad(), false)
+            break
+        } }
+        let text = text_of(rx.view_range(0, end))
+        let target = text_of(rx.view_range(head.target.off.to_u64(), head.target.off.to_u64() + head.target.len.to_u64()))
+        rx.consume(end)
+        locked(st) { mut s => s.open += 1 }
+        let kept = false
+        if body_of(fd, mut rx, head.content_length, head.chunked) is .Some(body) {
+            let mark = target.find("?") ?? target.len()
+            let query = query_of(if mark < target.len() { target[mark + 1..].clone() } else { "" })
+            let r = Request { method: (std.text.split(text, " "))[0].clone(), path: target[0..mark].clone(), query, head: text, body }
+            let said = answer(a, st, r, slot) catch { e => {
+                warn("assistant HTTP internal request failure (SQLite ${e.code})")
+                refusal(500, "Internal error")
+            } }
+            kept = send_reply(fd, said, head.keep_alive)
+        }
+        locked(st) { mut s => s.open -= 1 }
+        if !kept { break }
+        idle = 10_000
+    }
+    std.sys.Net.close_quiet(move fd)
+}

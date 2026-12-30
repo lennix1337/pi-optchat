@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -46,8 +46,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const waitMs = values.wait === undefined ? undefined : Number(values.wait);
   if (waitMs !== undefined && (!Number.isInteger(waitMs) || waitMs <= 0)) invalidWait();
   const home = process.env.OPTCHAT_HOME || join(homedir(), '.optchat');
-  const coordinator = join(home, 'profiles', values.profile ?? process.env.OPTCHAT_PROFILE ?? 'default');
-  const configPath = join(coordinator, 'config.json');
+  const coordinator = values.profile ?? process.env.OPTCHAT_PROFILE ?? 'default';
+  const configPath = join(home, 'profiles', coordinator, 'config.json');
   let bots;
   try {
     bots = JSON.parse(readFileSync(configPath, 'utf8'))?.bots ?? {};
@@ -57,8 +57,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
   if (!bots[id]) { console.log(JSON.stringify({ bot: id, ok: false, reason: `no bot "${id}" in ${configPath}`, known: Object.keys(bots) })); process.exit(1); }
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
-  const launch = botLaunch(coordinator, id, bots[id], { endpoint: 'http://127.0.0.1:1', token: 'smoke' });
+  const { program, programEnv } = await import('../assistant/src/ops/service.ts');
+  const shown = spawnSync(program(), ['--show-bot', coordinator, id], { encoding: 'utf8', env: { ...process.env, ...programEnv() } });
+  if (shown.status !== 0) { console.log(JSON.stringify({ bot: id, ok: false, reason: shown.stderr.trim() })); process.exit(1); }
+  const launch = JSON.parse(shown.stdout);
+  mkdirSync(join(launch.cwd, 'sessions'), { recursive: true, mode: 0o700 });
   const outcome = await smokeBot(launch, { waitMs });
   console.log(JSON.stringify({ bot: id, ...outcome }));
   process.exit(outcome.ok ? 0 : 1);

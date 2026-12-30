@@ -1,0 +1,303 @@
+/// Messages from Slack kept for each reader, and the effects that go back, recorded before they happen.
+namespace assistant
+
+pub const FORWARD: str = "forward"
+pub const HOME: str = "home"
+pub const HANDOFF: str = "optchat-handoff"
+pub const MAX_TEXT: u64 = 8000
+pub const HANDOFF_BYTES: u64 = 8192
+priv const MONTH: i64 = 2_592_000_000
+priv const GRACE: i64 = 120_000
+priv const RETRY: i64 = 30_000
+priv const OFFLINE: str = "Recebi. O OptChat não está aberto agora; sua mensagem ficou na fila e eu respondo assim que ele voltar."
+
+pub struct Message {
+    delivery: str
+    sender: str
+    channel: str
+    ts: str
+    thread: Option<str> = .None
+    text: str = ""
+    files: Vec<J> = []
+    operator_text: Option<str> = .None
+    undo: Option<str> = .None
+    approval: Option<str> = .None
+    silent: bool = false
+    slash: bool = false
+    reply_to: Option<str> = .None
+    event: Option<J> = .None
+}
+/// The post a tap answered, rewritten without its buttons.
+pub struct Retire { channel: str, ts: str, text: str, blocks: Option<J> = .None }
+
+priv const EXTRA: [(str, str); 7] = [("files", "TEXT"), ("operator_text", "TEXT"), ("undo_ts", "TEXT"), ("approval_action", "TEXT"), ("slash", "INTEGER"), ("response_url", "TEXT"), ("lifecycle_event", "TEXT")]
+
+pub fn open_relay(path: str, now: i64) -> Db needs { Sqlite } fails { SqlError } {
+    let db = Db.open(path)?
+    db.exec("""
+        PRAGMA busy_timeout=5000;
+        CREATE TABLE IF NOT EXISTS slack_relay (seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, delivery TEXT NOT NULL, sender TEXT NOT NULL, channel TEXT NOT NULL, ts TEXT NOT NULL, thread TEXT, text TEXT NOT NULL, received_at TEXT NOT NULL, UNIQUE(profile, channel, delivery));
+        """)?
+    db.together() { try {
+        for extra in EXTRA {
+            if !db.has("SELECT 1 FROM pragma_table_info('slack_relay') WHERE name = ?", [vt(extra.0)])? { db.exec("ALTER TABLE slack_relay ADD COLUMN ${extra.0} ${extra.1}")? }
+        }
+        // A database from before the channel was part of the key would take one message for another.
+        if !db.has("SELECT 1 FROM pragma_index_list('slack_relay') AS l WHERE l.\"unique\" = 1 AND (SELECT group_concat(name) FROM pragma_index_info(l.name)) = 'profile,channel,delivery'", [])? { fail SqlError { code: 1 } }
+        db.exec("""
+            CREATE TABLE IF NOT EXISTS slack_seen (profile TEXT NOT NULL, delivery TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (profile, delivery, channel));
+            CREATE INDEX IF NOT EXISTS slack_seen_at ON slack_seen(at);
+            CREATE TABLE IF NOT EXISTS slack_acked (profile TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS slack_kept (channel TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, id));
+            CREATE INDEX IF NOT EXISTS slack_relay_profile_seq ON slack_relay(profile, seq);
+            CREATE TABLE IF NOT EXISTS slack_active_threads (channel TEXT NOT NULL, thread TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, thread));
+            CREATE INDEX IF NOT EXISTS slack_active_threads_at ON slack_active_threads(at);
+            CREATE TABLE IF NOT EXISTS slack_assigned (channel TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS slack_adopted (channel TEXT PRIMARY KEY);
+            """)?
+        let old = now - MONTH
+        for table in ["slack_seen", "slack_kept", "slack_active_threads"] { let _ = db.run("DELETE FROM $table WHERE at < ?", [.Int(old)])? }
+        for r in db.all("SELECT profile, seq FROM slack_acked", [])? { let _ = db.run("DELETE FROM slack_relay WHERE profile = ? AND seq <= ? AND julianday(received_at) < julianday(?)", [vt(r.text(0)), .Int(r.int(1)), vt(iso_time(old))])? }
+    } }?
+    db.exec("""
+        CREATE INDEX IF NOT EXISTS slack_relay_delivery ON slack_relay(delivery, channel);
+        CREATE TABLE IF NOT EXISTS outbox (
+          profile TEXT NOT NULL, id TEXT NOT NULL, channel TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
+          state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, reason TEXT,
+          created INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (profile, id));
+          CREATE INDEX IF NOT EXISTS outbox_due ON outbox (profile, state, next_at);
+        """)?
+    db
+}
+
+fn list_text(items: Vec<str>) -> str {
+    let out: Vec<J> = []
+    for i in items { out.push(.Str(i.clone())) }
+    J.Arr(out).to_text()
+}
+
+/// Moves unread messages to whoever owns their channel now, before any bot starts. `owners` pairs a channel with its bot; a channel without one belongs to `main`. Returns how many already had a copy there.
+pub fn hand_over(db: Db, main: str, owners: Vec<(str, str)>, bots: Vec<str>, cursor: str -> i64) -> i64 needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let map: Vec<Pair> = []
+    for o in owners { map.push(Pair { key: o.0.clone(), value: .Str(o.1.clone()) }) }
+    let owned = J.Obj(map).to_text()
+    let target = "CASE WHEN r.channel = '$HANDOFF' THEN CASE WHEN r.profile IN (SELECT value FROM json_each(?1)) THEN r.profile ELSE ?2 END ELSE COALESCE((SELECT value FROM json_each(?3) WHERE key = r.channel), ?2) END"
+    let moved = "FROM slack_relay AS r WHERE r.profile <> $target AND NOT EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = r.channel AND k.id = r.delivery)"
+    let base: Vec<V> = [vt(list_text(bots)), vt(main), vt(owned)]
+    db.together() { try {
+        let _ = db.run("INSERT OR IGNORE INTO slack_assigned (channel) SELECT key FROM json_each(?)", [vt(owned)])?
+        let _ = db.run("INSERT OR IGNORE INTO slack_adopted (channel) SELECT channel FROM slack_assigned WHERE channel NOT IN (SELECT key FROM json_each(?))", [vt(owned)])?
+        let sources = db.all("SELECT DISTINCT r.profile $moved", base)?
+        let seen: Vec<V> = base.clone()
+        seen.push(.Int(now_ms()))
+        let copy_seen = "INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) SELECT $target, r.delivery, r.channel, ?4 FROM slack_seen AS r WHERE r.channel <> '$HANDOFF' AND r.channel IN (SELECT channel FROM slack_assigned) AND r.profile <> $target"
+        if sources.is_empty() {
+            let _ = db.run(copy_seen, seen)?
+            0
+        } else {
+            let cursors: Vec<Pair> = []
+            for s in sources {
+                let who = s.text(0)
+                cursors.push(Pair { key: who.clone(), value: .Num(std.num.max(cursor(who), db.count("SELECT seq FROM slack_acked WHERE profile = ?", [vt(who)])?).to_f64()) })
+            }
+            let args: Vec<V> = base.clone()
+            args.push(vt(J.Obj(cursors).to_text()))
+            let pending = "$moved AND r.seq > (SELECT value FROM json_each(?4) WHERE key = r.profile)"
+            let columns = "delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event"
+            let inserted = db.run("INSERT INTO slack_relay (profile, $columns) SELECT $target, r.${columns.replace(", ", ", r.")} $pending AND NOT EXISTS (SELECT 1 FROM slack_seen AS s WHERE s.profile = $target AND s.delivery = r.delivery AND s.channel = r.channel) ORDER BY r.seq ON CONFLICT(profile, channel, delivery) DO NOTHING", args)?
+            let _ = db.run(copy_seen, seen)?
+            let _ = db.run("DELETE FROM slack_seen WHERE (profile, delivery, channel) IN (SELECT r.profile, r.delivery, r.channel $pending AND EXISTS (SELECT 1 FROM slack_relay AS t WHERE t.profile = $target AND t.delivery = r.delivery AND t.channel = r.channel))", args)?
+            db.run("DELETE FROM slack_relay WHERE seq IN (SELECT r.seq $pending)", args)? - inserted
+        }
+    } }?
+}
+
+/// Channels a bot lost. With `every`, any channel a bot ever had, for a start whose bots could not be read.
+pub fn held_channels(db: Db, profile: str, owned: Vec<str>, every: bool) -> Vec<str> needs { Sqlite } fails { SqlError } {
+    let rows = if every { db.all("SELECT channel FROM slack_adopted UNION SELECT channel FROM slack_assigned UNION SELECT channel FROM slack_relay WHERE profile <> ? ORDER BY channel", [vt(profile)])? } else { db.all("SELECT channel FROM slack_adopted ORDER BY channel", [])? }
+    let out: Vec<str> = []
+    for r in rows { if !owned.contains(r.text(0)) && is_project_channel(.Str(r.text(0))) { out.push(r.text(0)) } }
+    out
+}
+
+pub fn keep_post(db: Db, channel: str, id: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let _ = db.run("INSERT OR IGNORE INTO slack_kept (channel, id, at) VALUES (?, ?, ?)", [vt(channel), vt(id), .Int(now_ms())])?
+}
+pub fn is_kept(db: Db, channel: str, post: Option<str>) -> bool needs { Sqlite } fails { SqlError } {
+    if post is .Some(p) { !p.is_empty() && db.has("SELECT 1 FROM slack_kept WHERE channel = ? AND id = ?", [vt(channel), vt(p)])? } else { false }
+}
+/// Whether a message answers a post of the main session; then it is kept from the bot that owns the channel.
+pub fn keeps(db: Db, channel: str, delivery: str, ts: str, post: Option<str>) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    if !is_kept(db, channel, post)? { return false }
+    keep_post(db, channel, delivery)?
+    keep_post(db, channel, ts)?
+    true
+}
+pub fn remember_thread(db: Db, channel: str, thread: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    if channel.is_empty() || thread.is_empty() { return }
+    let _ = db.run("INSERT INTO slack_active_threads (channel, thread, at) VALUES (?, ?, ?) ON CONFLICT(channel, thread) DO UPDATE SET at = MAX(at, excluded.at)", [vt(channel), vt(thread), .Int(now_ms())])?
+}
+pub fn active_thread(db: Db, channel: str, thread: str) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    !channel.is_empty() && !thread.is_empty() && db.has("SELECT 1 FROM slack_active_threads WHERE channel = ? AND thread = ? AND at >= ?", [vt(channel), vt(thread), .Int(now_ms() - MONTH)])?
+}
+
+/// Cuts the long texts of an event about a message.
+fn bounded_event(e: J) -> J {
+    let out: Vec<Pair> = []
+    for p in e.pairs() { out.push(if (p.key == "text" || p.key == "previousText") && p.value is .Str(s) { Pair { key: p.key.clone(), value: .Str(cut(s, MAX_TEXT)) } } else { p.clone() }) }
+    .Obj(out)
+}
+
+fn reader_active(desk: Desk, seat: Seat) -> bool needs { std.sys.Clock } { !desk.receipts || now_ms() - seat.last_read <= GRACE }
+pub fn App.reader_active(a: App, s: State, at: u64) -> bool needs { std.sys.Clock } { reader_active(a.desks[at], s.seats[at]) }
+
+/// Where a receipt goes: nowhere, the DM or a channel by name.
+fn receipt_place(seat: Seat, channel: str) -> Option<Option<str>> {
+    if channel.starts_with("D") || channel == FORWARD || channel == HOME { return .Some(.None) }
+    if seat.name_of(channel) is .Some(name) { .Some(.Some(name)) } else { .None }
+}
+
+/// Queues a message for a reader, with its receipt and the rewrite of the post it answers, all in one transaction. False when it already came.
+pub fn enqueue(a: App, mut s: State, at: u64, m: Message, retire: Option<Retire>) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let db = s.relay
+    let who = a.desks[at].profile.clone()
+    let handoff = m.channel == HANDOFF
+    let fresh = db.together() { try {
+        if db.has("SELECT 1 FROM slack_seen WHERE profile = ? AND delivery = ? AND channel = ?", [vt(who), vt(m.delivery), vt(m.channel)])? { false } else {
+            let now = now_ms()
+            let files: Option<str> = if m.files.is_empty() { .None } else { .Some(J.Arr(m.files.clone()).to_text()) }
+            let event: Option<str> = if m.event is .Some(e) { .Some(bounded_event(e).to_text()) } else { .None }
+            let added = db.run("INSERT OR IGNORE INTO slack_relay (profile, delivery, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+                vt(who), vt(m.delivery), vt(m.sender), vt(m.channel), vt(m.ts), vo(m.thread), vt(if handoff { m.text } else { cut(m.text, MAX_TEXT) }), vt(iso_time(now)), vo(files), vo(m.operator_text), vo(m.undo), vo(m.approval)
+                if m.slash { V.Int(1) } else { V.Null }, vo(m.reply_to), vo(event)
+            ])?
+            if added == 0 { false } else {
+                let _ = db.run("INSERT OR IGNORE INTO slack_seen (profile, delivery, channel, at) VALUES (?, ?, ?, ?)", [vt(who), vt(m.delivery), vt(m.channel), .Int(now)])?
+                let quiet = reader_active(a.desks[at], s.seats[at]) || m.silent || m.event is .Some(_) || handoff || m.undo is .Some(_)
+                if !quiet { if receipt_place(s.seats[at], m.channel) is .Some(place) {
+                    let thread: Option<str> = if m.thread is .Some(t) { .Some(t.clone()) } else if channel_id(m.channel) { .Some(m.ts.clone()) } else { .None }
+                    stage(db, who, "receipt:${m.delivery}", "receipt", object([("text", js(OFFLINE)), ("thread", maybe(thread)), ("destination", maybe(place))]))?
+                } }
+                if retire is .Some(r) { stage(db, who, "retire:${m.delivery}", "retire", object([("channel", js(r.channel)), ("ts", js(r.ts)), ("text", js(r.text)), ("blocks", r.blocks.clone())]))? }
+                true
+            }
+        }
+    } }?
+    if fresh {
+        s.wake(a, at)
+        a.bells[at].release(1)
+    }
+    fresh
+}
+/// Lets the readers waiting on this desk go.
+pub fn State.wake(mut s: State, a: App, at: u64) {
+    let left: Vec<(u64, u64)> = []
+    for w in s.waiting { if w.0 == at { a.gates[w.1].release(1) } else { left.push((w.0, w.1)) } }
+    s.waiting = left
+}
+
+/// Answers a second tap on a question already answered, so it is not lost in silence. The same tap delivered again says nothing.
+pub fn decline_second(a: App, s: State, at: u64, delivery: str, channel: str, ts: str, thread: str, text: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let who = a.desks[at].profile.clone()
+    let first = s.relay.one("SELECT ts FROM slack_relay WHERE profile = ? AND delivery = ? AND channel = ?", [vt(who), vt(delivery), vt(channel)])?
+    let .Some(f) = first else { return }
+    if f.text(0) == ts { return }
+    let .Some(place) = receipt_place(s.seats[at], channel) else { return }
+    let db = s.relay
+    db.together() { try { stage(db, who, "declined:$delivery:$ts", "receipt", object([("text", js(text)), ("thread", js(thread)), ("destination", maybe(place))]))? } }?
+    a.bells[at].release(1)
+}
+
+// --- reading
+
+/// `only`: the channels this desk reads. Otherwise every channel but `but`, except what answers the main session.
+pub struct Scope { only: bool, channels: Vec<str> }
+pub fn App.scope(a: App, at: u64) -> Scope {
+    let all: Vec<str> = []
+    if at > 0 { all.push(HANDOFF.clone()) }
+    for i in 1..a.desks.len() { if at == 0 || i == at { for c in a.desks[i].owned { all.push(c.clone()) } } }
+    Scope { only: at > 0, channels: all }
+}
+fn Scope.sql(s: Scope) -> str {
+    if s.only { " AND channel IN (SELECT value FROM json_each(?))" } else { " AND (channel NOT IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM slack_kept AS k WHERE k.channel = slack_relay.channel AND k.id = slack_relay.delivery))" }
+}
+
+pub fn unread(a: App, db: Db, at: u64, after: i64) -> bool needs { Sqlite } fails { SqlError } {
+    let scope = a.scope(at)
+    db.has("SELECT 1 FROM slack_relay WHERE profile = ? AND seq > ?${scope.sql()} LIMIT 1", [vt(a.desks[at].profile), .Int(after), vt(list_text(scope.channels))])?
+}
+pub fn acknowledge(db: Db, profile: str, seq: i64) needs { Sqlite } fails { SqlError } {
+    let _ = db.run("INSERT INTO slack_acked (profile, seq) VALUES (?1, MIN(?2, COALESCE((SELECT MAX(seq) FROM slack_relay WHERE profile = ?1), 0))) ON CONFLICT(profile) DO UPDATE SET seq = MAX(seq, excluded.seq)", [vt(profile), .Int(seq)])?
+}
+/// The messages after `after`, oldest first. Reading says the reader is there.
+pub fn messages(a: App, mut s: State, at: u64, after: i64, limit: i64) -> Vec<J> needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    s.seats[at].last_read = now_ms()
+    let scope = a.scope(at)
+    let rows = s.relay.all("SELECT seq, sender, channel, ts, thread, text, received_at, files, operator_text, undo_ts, approval_action, slash, response_url, lifecycle_event FROM slack_relay WHERE profile = ? AND seq > ?${scope.sql()} ORDER BY seq LIMIT ?", [vt(a.desks[at].profile), .Int(after), vt(list_text(scope.channels)), .Int(limit)])?
+    let out: Vec<J> = []
+    for r in rows {
+        let ts = r.text(3)
+        let operator: Option<J> = if r.maybe(8) is .Some(t) { .Some(object([("text", js(t)), ("ts", js(ts))])) } else { .None }
+        out.push(object([
+            ("seq", ji(r.int(0))), ("sender", js(r.text(1))), ("channel", js(r.text(2))), ("ts", js(ts)), ("thread", or_null(r.maybe(4))), ("text", js(r.text(5))), ("receivedAt", js(r.text(6)))
+            ("undoTs", maybe(r.maybe(9))), ("approvalAction", maybe(r.maybe(10))), ("files", stored(r.maybe(7))), ("operatorText", operator)
+            ("slash", if r.int(11) != 0 { jb(true) } else { .None }), ("responseUrl", maybe(r.maybe(12))), ("lifecycleEvent", stored(r.maybe(13)))
+            ("channelName", or_null(s.seats[at].name_of(r.text(2))))
+        ]))
+    }
+    out
+}
+fn stored(text: Option<str>) -> Option<J> { if text is .Some(t) { parsed(bytes_of(t)) } else { .None } }
+
+// --- effects, each one recorded before it happens
+
+pub fn stage(db: Db, who: str, id: str, kind: str, payload: J) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let text = payload.to_text()
+    if db.one("SELECT kind, payload FROM outbox WHERE profile = ? AND id = ?", [vt(who), vt(id)])? is .Some(r) {
+        if r.text(0) != kind || r.text(1) != text { fail conflict() }
+        return
+    }
+    let now = now_ms()
+    let _ = db.run("INSERT INTO outbox (profile, id, channel, kind, payload, state, attempts, next_at, reason, created, updated) VALUES (?1, ?2, 'slack', ?3, ?4, 'pending', 0, ?5, NULL, ?5, ?5)", [vt(who), vt(id), vt(kind), vt(text), .Int(now)])?
+}
+/// A row still `sending` at the start died inside its call: nobody knows whether it happened, so it is never sent again.
+pub fn recover(db: Db, who: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let _ = db.run("UPDATE outbox SET state = 'uncertain', reason = 'interrupted', updated = ? WHERE profile = ? AND state = 'sending'", [.Int(now_ms()), vt(who)])?
+}
+pub fn claim(db: Db, who: str, id: str) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let now = now_ms()
+    db.run("UPDATE outbox SET state = 'sending', attempts = attempts + 1, updated = ?1 WHERE profile = ?2 AND id = ?3 AND (state = 'pending' AND next_at <= ?1)", [.Int(now), vt(who), vt(id)])? == 1
+}
+/// Records an effect somebody waits for; it is already `sending` when this returns.
+pub fn begin_effect(db: Db, who: str, kind: str, payload: J) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    let id = "$kind:${uuid()}"
+    db.together() { try {
+        stage(db, who, id, kind, payload)?
+        let _ = claim(db, who, id)?
+    } }?
+    id
+}
+/// Commits how a claimed effect ended. Only the dispatcher tries again, later each time, up to five tries.
+pub fn settle_effect(db: Db, who: str, id: str, fault: Option<Fault>, dispatcher: bool) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let now = now_ms()
+    let (state, reason) = if fault is .Some(f) { if f.refused { ("failed", V.Text(f.code.clone())) } else { ("uncertain", V.Text("transport_error")) } } else { ("sent", V.Null) }
+    db.together() { try {
+        if fault is .Some(f) && f.refused && f.again && dispatcher {
+            let tries = db.count("SELECT attempts FROM outbox WHERE profile = ? AND id = ? AND state = 'sending'", [vt(who), vt(id)])?
+            if tries < 5 {
+                let _ = db.run("UPDATE outbox SET state = 'pending', reason = ?, next_at = ?, updated = ? WHERE profile = ? AND id = ?", [vt(f.code), .Int(now + RETRY * tries), .Int(now), vt(who), vt(id)])?
+            } else { let _ = db.run("UPDATE outbox SET state = 'failed', reason = ?, updated = ? WHERE profile = ? AND id = ?", [vt("${f.code}:attempts_exhausted"), .Int(now), vt(who), vt(id)])? }
+        } else { let _ = db.run("UPDATE outbox SET state = ?, reason = ?, updated = ? WHERE profile = ? AND id = ?", [vt(state), reason.clone(), .Int(now), vt(who), vt(id)])? }
+    } }?
+}
+pub struct Due { id: str, kind: str, payload: J }
+pub fn due_effects(db: Db, who: str) -> Vec<Due> needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let out: Vec<Due> = []
+    for r in db.all("SELECT id, kind, payload FROM outbox WHERE profile = ? AND state = 'pending' AND next_at <= ? ORDER BY rowid LIMIT 20", [vt(who), .Int(now_ms())])? { out.push(Due { id: r.text(0), kind: r.text(1), payload: parsed(bytes_of(r.text(2))) ?? .Null }) }
+    out
+}
+pub fn next_effect(db: Db, who: str) -> Option<i64> needs { Sqlite } fails { SqlError } {
+    let r = db.one("SELECT MIN(next_at) FROM outbox WHERE profile = ? AND state = 'pending'", [vt(who)])?
+    if r is .Some(row) { if row.maybe(0) is .Some(_) { return .Some(row.int(0)) } }
+    .None
+}

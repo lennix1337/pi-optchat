@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,8 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { text, strings } from '../src/contracts/validation.ts';
 import { parseTask } from '../src/contracts/tasks.ts';
 import { parseEvent } from '../src/contracts/events.ts';
-import { TaskStore } from '../src/store/db.ts';
-import { createAssistantServer } from '../src/http/server.ts';
+import { noService, startService } from './service-host.ts';
 
 const malformed = ['a\ud800b', 'a\ud800', 'a\udc00b', 'a\udc00'];
 const valid = ['opaque/\' ID', 'café', 'task-😀', 'a\ud83d\ude00b'];
@@ -34,14 +32,11 @@ test('text boundaries reject unpaired surrogates without changing valid strings'
   }
 });
 
-test('HTTP rejects malformed task IDs before SQLite insert and valid IDs remain addressable', async () => {
+test('HTTP rejects malformed task IDs before SQLite insert and valid IDs remain addressable', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'assistant-unicode-'));
   const path = join(dir, 'store.db');
-  const store = new TaskStore(path, 'profile');
-  const observer = new DatabaseSync(path);
-  const server = createAssistantServer({ store, token: 'test-secret', profileId: 'profile' });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const service = await startService({ database: path, profileId: 'profile' });
+  const observer = new DatabaseSync(path), base = service.endpoint;
   const request = (route: string, options: RequestInit = {}) => fetch(base + route, { ...options, headers: { authorization: 'Bearer test-secret', ...options.headers } });
   const post = (id: string, source: string) => request('/v1/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task: { ...task, taskId: id, sourceEventId: source }, context: { sessionId: 'session', channelId: 'channel', runId: 'run', sourceEventId: source, evidenceReference: 'evidence' } }) });
   try {
@@ -61,8 +56,5 @@ test('HTTP rejects malformed task IDs before SQLite insert and valid IDs remain 
       assert.equal(detail.status, 200);
       assert.equal((await detail.json() as { taskId: string }).taskId, item.taskId);
     }
-  } finally {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    observer.close(); store.close(); rmSync(dir, { recursive: true, force: true });
-  }
+  } finally { await service.kill(); observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });

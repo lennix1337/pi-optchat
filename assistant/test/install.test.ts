@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
+import { noService } from './service-host.ts';
 import { privateDir } from './vault-support.ts';
 import { TOKEN, freePort, killRecordedService, runScript, runScriptAsync, serviceHome } from './ops-support.ts';
 
@@ -12,7 +13,7 @@ async function portOpen(port: number): Promise<boolean> {
   try { await once(socket, 'connect'); return true; } catch { return false; } finally { socket.destroy(); }
 }
 
-test('start, health and stop are idempotent, diagnostic and never print the token', { timeout: 120_000 }, () => privateDir('ops-install-', async root => {
+test('start, health and stop are idempotent, diagnostic and never print the token', { skip: noService, timeout: 120_000 }, () => privateDir('ops-install-', async root => {
   const port = await freePort();
   const svc = serviceHome(root, port);
   try {
@@ -48,7 +49,7 @@ test('start, health and stop are idempotent, diagnostic and never print the toke
   } finally { killRecordedService(svc.home); }
 }));
 
-test('start refuses a port it does not own and leaves the listener alone', { timeout: 60_000 }, () => privateDir('ops-port-', async root => {
+test('start refuses a port it does not own and leaves the listener alone', { skip: noService, timeout: 60_000 }, () => privateDir('ops-port-', async root => {
   const foreign = createServer(socket => socket.destroy());
   foreign.listen(0, '127.0.0.1'); await once(foreign, 'listening');
   const port = (foreign.address() as { port: number }).port;
@@ -65,7 +66,7 @@ test('start refuses a port it does not own and leaves the listener alone', { tim
   } finally { killRecordedService(svc.home); foreign.close(); }
 }));
 
-test('concurrent starts launch exactly one service', { timeout: 120_000 }, () => privateDir('ops-race-', async root => {
+test('concurrent starts launch exactly one service', { skip: noService, timeout: 120_000 }, () => privateDir('ops-race-', async root => {
   const svc = serviceHome(root, await freePort());
   try {
     const results = await Promise.all([runScriptAsync('start', ['--config', svc.config]), runScriptAsync('start', ['--config', svc.config])]);

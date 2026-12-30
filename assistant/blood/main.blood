@@ -1,0 +1,311 @@
+/// The assistant's service: tasks and events over the loopback address, and the operator's Slack as a chat.
+namespace assistant
+
+priv const HTTP_WORKERS: u64 = 32
+priv const HELP: str = """
+    Usage: assistant --config <absolute-path>
+    Start it with node assistant/scripts/start.mjs; the configuration is described in assistant/README.md.
+    """
+
+fn env(name: str) -> str needs { std.sys.Env } { std.os.env(name) ?? "" }
+fn or_else(value: str, usual: str) -> str { if value.is_empty() { usual.clone() } else { value.clone() } }
+fn in_home(home: str, path: str) -> str { if path == "~" { home.clone() } else if path.starts_with("~/") { "$home${path[1..]}" } else { path.clone() } }
+
+fn all_env() -> Vec<(str, str)> needs { std.sys.ProcSys } {
+    let out: Vec<(str, str)> = []
+    for v in std.sys.inherited_env() {
+        let at = v.find("=") catch { _ => continue }
+        out.push((v[0..at].clone(), v[at + 1..].clone()))
+    }
+    out
+}
+
+fn not_private(subject: str, files: str) -> str { "$subject privacy check failed: use a private directory and $files; verify permissions and ACL inspection." }
+
+/// A desk's channels by name: the configured ones, then the others by their own id.
+fn seat_of(channels: Vec<Channel>, extra: Vec<str>) -> Seat needs { std.sys.Clock } {
+    let seat = Seat { channels: channels.clone(), last_read: now_ms(), busy: .None, users: Map.new(), visible: Map.new(), members: Map.new(), emojis: .None, dm: .None, retired: [] }
+    for id in extra {
+        if seat.name_of(id) is .Some(_) { continue }
+        let base = if seat.id_of(id) is .Some(_) { "adopted:$id" } else { id.clone() }
+        seat.channels.push(Channel { name: seat.free_name(base), id: id.clone() })
+    }
+    seat
+}
+
+struct Ready { app: App, state: State }
+
+fn new_app(config: Config, slack: Slack) -> Option<App> needs { World, std.sys.Env } {
+    let home = env("HOME")
+    let rules = Rules.new() catch { _ => return .None }
+    .Some(App {
+        config: config.clone(), slack: slack.clone(), rules, tls: tls_roots() ?? 0, elsewhere: env("OPTCHAT_ASSISTANT_SLACK_AT"), folder: folder_of(config.database), home: home.clone(), temp: or_else(env("TMPDIR"), "/tmp"), dot: or_else(env("OPTCHAT_DOT_PATH"), "dot")
+        data: in_home(home, or_else(env("OPTCHAT_HOME"), "$home/.optchat")), node: env("OPTCHAT_ASSISTANT_NODE"), pi: env("OPTCHAT_ASSISTANT_PI"), repo: env("OPTCHAT_ASSISTANT_REPO"), agent: in_home(home, or_else(env("PI_CODING_AGENT_DIR"), "$home/.pi/agent")), env: all_env()
+        desks: [Desk { profile: config.profile.clone(), token: config.token.clone(), persona: slack.persona.clone(), receipts: true, owned: [], bot: .Null }]
+        gates: [], bells: [], chat: slack.bot_token is .Some(_), errands: std.sync.Semaphore.new(0)
+    })
+}
+fn no_slack() -> Slack { Slack { app_token: "", team: "", app: "", operators: [], bot_token: .None, channels: [], gated: [], persona: Persona {} } }
+
+/// Opens the files and prepares every reader, or says why not.
+fn prepare(config: Config) -> Result<Ready, str> needs { World, Owner, std.sys.Env } {
+    let folder = folder_of(config.database)
+    let tasks = open_tasks(config.database) catch { _ => return .Err("Database could not be opened.") }
+    let .Some(app) = new_app(config, if config.slack is .Some(s) { s.clone() } else { no_slack() }) else { return .Err("Patterns could not be compiled.") }
+    for i in 0..HTTP_WORKERS { app.gates.push(std.sync.Semaphore.new(0)) }
+    let state = State {
+        tasks, relay: Db { handle: 0 }, ledger: Db { handle: 0 }, notices: .None, seats: [], screen: Screen { body: .None, silent: .None, seen: 0, alarm: .None, card: .None, flat: false }
+        kids: [], waiting: [], errands: [], heard: Map.new(), plans: Map.new(), home_opened: Map.new(), held: [], open: 0, closing: false
+    }
+    if config.slack is .Some(_) {
+        let done = try { open_slack(mut app, mut state, "$folder/channels.sqlite", "$folder/slack-relay.sqlite")? }
+        if done is .Err(_) || app.tls == 0 { return .Err("Slack channel could not be initialized.") }
+    } else { state.seats.push(seat_of([], [])) }
+    for i in 0..app.desks.len() {
+        app.bells.push(std.sync.Semaphore.new(1))
+        state.kids.push(Kid { pid: 0, input: -1, retry: .None, delay: 1000 })
+    }
+    if config.notices is .Some(allowed) {
+        let path = "$folder/notifications.sqlite"
+        let made = try { prepare_database(path)? }
+        let opened = if made is .Ok(_) { try { open_notices(path, allowed)? } } else { Result<Db, SqlError>.Err(SqlError { code: 14 }) }
+        match opened {
+            .Ok(db) => state.notices = .Some(db)
+            .Err(_) => return .Err("Notifications could not be initialized.")
+        }
+        warn("Local notifications need Windows; notices stay listed but are not shown.")
+    }
+    .Ok(Ready { app, state })
+}
+
+fn open_slack(mut a: App, mut s: State, ledger: str, relay: str) needs { World, Owner } fails { SqlError } {
+    let unsafe_file = SqlError { code: 14 }
+    if (try { prepare_database(ledger)? }) is .Err(_) { fail unsafe_file }
+    s.ledger = open_ledger(ledger, a.config.profile, a.slack)?
+    if !a.chat {
+        s.seats.push(seat_of([], []))
+        return
+    }
+    if (try { prepare_database(relay)? }) is .Err(_) { fail unsafe_file }
+    s.relay = open_relay(relay, now_ms())?
+    recover(s.relay, a.config.profile)?
+    let fleet = read_fleet(a.config, s.relay, a.data)
+    s.held = held_channels(s.relay, a.config.profile, [], fleet.invalid)?
+    for b in fleet.bots {
+        let owned = texts(b.1.list("channels"))
+        recover(s.relay, b.0)?
+        a.desks.push(Desk { profile: b.0.clone(), token: bot_token(a.config.token, b.0), persona: persona_of(b.1), receipts: false, owned, bot: b.1.clone() })
+    }
+    for id in fleet.held { if !s.held.contains(id) && is_project_channel(.Str(id.clone())) { s.held.push(id.clone()) } }
+    let kept: Vec<str> = []
+    for id in s.held { if a.desk_of(id) is .None { kept.push(id.clone()) } }
+    kept.sort()
+    s.held = kept
+    if fleet.invalid && !s.held.is_empty() { warn("Slack bots config invalid: channels held out of task intake until it is fixed: ${std.text.join(s.held, ", ")}.") }
+    s.seats.push(seat_of(a.slack.channels, s.held))
+    for i in 1..a.desks.len() {
+        let named: Vec<Channel> = []
+        for c in a.slack.channels { if a.desks[i].owned.contains(c.id) { named.push(c.clone()) } }
+        s.seats.push(seat_of(named, a.desks[i].owned))
+    }
+}
+
+// --- the work that repeats
+
+/// Sends what is due for one reader, one at a time and in order.
+fn dispatch(a: App, st: view Shared<Mutex<State>>, at: u64) needs { World } {
+    let who = a.desks[at].profile.clone()
+    while true {
+        let next = locked(st) { mut s => next_effect(s.relay, who) ?? .None }
+        if next is .Some(when) { let _ = a.bells[at].acquire_timeout(1, std.time.millis(std.num.max(when - now_ms(), 1))) } else { a.bells[at].acquire(1) }
+        while a.bells[at].try_acquire_one() {}
+        let due = locked(st) { mut s => due_effects(s.relay, who) ?? [] }
+        for d in due {
+            let mine = locked(st) { mut s => if s.closing { false } else { claim(s.relay, who, d.id) ?? false } }
+            if !mine { continue }
+            let p = d.payload
+            let done = try { match d.kind {
+                "receipt" => { let _ = post(a, st, at, Post { text: p.text("text"), thread: p.str_at("thread"), channel: p.str_at("destination") })? }
+                "retire" => rewrite(a, st, at, p.text("channel"), p.text("ts"), p.text("text"), if p.is_list("blocks") { .Some(p.get("blocks")) } else { .None })?
+                _ => fail refused("unknown_outbox_kind")
+            } }
+            let fault: Option<Fault> = if done is .Err(f) { .Some(f.clone()) } else { .None }
+            let kept = locked(st) { mut s => try { settle_effect(s.relay, who, d.id, fault, true)? } }
+            if kept is .Err(_) { warn("Slack outbox: outcome not recorded") }
+        }
+        let retired = locked(st) { mut s =>
+            let all = s.seats[at].retired.clone()
+            s.seats[at].retired = []
+            all
+        }
+        for id in retired { retire_on_home(a, st, id) }
+    }
+}
+
+/// The Pi's last word in its launcher's log, when it ended badly, has had time to come back and did not.
+fn pi_down(a: App) -> Option<(i64, str)> needs { std.sys.Fs, std.sys.Clock } {
+    let path = "${a.home}/.pi/agent/pi-process-lifecycle.jsonl"
+    let info = std.sys.Fs.stat(path) catch { _ => return .None }
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let from = info.len.saturating_sub(65_536)
+    let tail = std.bytes.Bytes.new()
+    while (std.sys.Fs.read_at(fd, from + tail.len(), 65_536, mut tail) ?? 0) > 0 { if tail.len() > 131_072 { break } }
+    let lines = lines_of(text_of(tail.view_of()))
+    let last: Option<(i64, J)> = .None
+    let first: u64 = if from > 0 { 1 } else { 0 }
+    for i in first..lines.len() {
+        let r = parsed(bytes_of(lines[i])) ?? .Null
+        if r.text("event") != "launch" && r.text("event") != "launcher_result" { continue }
+        if parse_time(r.text("timestamp")) is .Some(when) { if last is .Some(l) && when < l.0 { continue } else { last = .Some((when, r)) } }
+    }
+    let .Some(end) = last else { return .None }
+    if end.1.text("event") != "launcher_result" || now_ms() - end.0 < 10 * MINUTE { return .None }
+    if end.1.str_at("signal") is .Some(signal) { return .Some((end.0, "sinal $signal")) }
+    let code = end.1.num("exitCode")
+    if code == .Some(0.0) { .None } else { .Some((end.0, "código ${if code is .Some(n) { number(n) } else { "null" }}")) }
+}
+
+fn keep_watch(a: App, st: view Shared<Mutex<State>>) needs { World } {
+    let told: i64 = 0
+    let turn: u64 = 0
+    while true {
+        nap(2000)
+        turn += 1
+        let failed = locked(st) { mut s => if s.closing { false } else if s.notices is .Some(db) { (try { notice_pass(db, s.tasks, a.config.profile)? }) is .Err(_) } else { false } }
+        if failed { warn("Notification delivery failed.") }
+        if !a.chat { continue }
+        if turn % 30 == 0 {
+            if pi_down(a) is .Some(down) {
+                if told != down.0 {
+                    let sent = try { post(a, st, 0, Post { text: "O Pi caiu às ${brasilia(down.0)} (${down.1}) e não voltou. Os wakes e as rotinas ficam parados até alguém reabrir a sessão." })? }
+                    if sent is .Ok(_) { told = down.0 } else { warn("Pi watch pass failed; it keeps retrying.") }
+                }
+            } else { told = 0 }
+        }
+        let quiet = locked(st) { mut s => s.silence() }
+        if quiet is .Some(q) { if (try { publish_home(a, st, q.0, .Some(q.1))? }) is .Err(_) { warn("App Home: silent session not shown") } }
+    }
+}
+/// The Home to publish again when the session stopped reading, once per silence.
+fn State.silence(mut s: State) -> Option<(J, i64)> needs { std.sys.Clock } {
+    let .Some(when) = s.screen.alarm else { return .None }
+    if now_ms() < when { return .None }
+    s.screen.alarm = .None
+    if s.screen.body is .Some(body) { .Some((body.clone(), s.screen.seen)) } else { .None }
+}
+
+/// Watches the bots and the two ways to ask for the end: a signal or the stop file.
+fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) needs { World } {
+    while true {
+        if ready(signals, std.os.POLLIN, within(200)) || (!stop.is_empty() && (std.sys.Fs.exists(stop) ?? false)) { break }
+        locked(st) { mut s => watch_kids(a, mut s) }
+    }
+    locked(st) { mut s =>
+        s.closing = true
+        for i in 0..a.desks.len() { s.wake(a, i) }
+    }
+    let until = within(2000)
+    while std.sys.Clock.now() < until && busy(st) { nap(10) }
+    // Nobody else runs from here on: the lock is never given back.
+    locked(st) { mut s =>
+        for kid in s.kids { if kid.pid > 0 { std.sys.close_raw(kid.input) } }
+        for db in [s.tasks, s.relay, s.ledger] { if db.handle != 0 { db.close() } }
+        if s.notices is .Some(db) { db.close() }
+        say("Assistant stopped: admission closed, requests drained, database closed.")
+        std.sys.Process.exit(0)
+    }
+}
+
+fn busy(st: view Shared<Mutex<State>>) -> bool { locked(st) { mut s => s.open > 0 } }
+fn closing(st: view Shared<Mutex<State>>) -> bool { locked(st) { mut s => s.closing } }
+
+fn take_calls(a: App, st: view Shared<Mutex<State>>, door: std.os.Fd, slot: u64) needs { World } {
+    while true {
+        let fd = std.sys.Net.accept_nonblocking(door) catch { _ => {
+            nap(50)
+            continue
+        } }
+        if closing(st) { std.sys.Net.close_quiet(move fd) } else { serve(a, st, fd, slot) }
+    }
+}
+
+fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std.tasks.Tasks } {
+    if (try { check_config(path)? }) is .Err(_) { return not_private("Configuration", "file") }
+    let .Some(config) = Config.read(path) else { return "Configuration unavailable or invalid (see assistant/README.md)." }
+    if (try { prepare_database(config.database)? }) is .Err(_) { return not_private("Database", "files") }
+    if config.idle { warn("The draft executor and the routines in this configuration are not run by this service.") }
+    if config.beyond is .Some(name) { return if name == "google" { "Google briefing could not be initialized." } else { "The \"$name\" block is not supported by this service." } }
+    // The port comes first: a second start must not touch the databases or Slack of the one that runs.
+    let here = std.sys.SocketAddr.parse_ip("127.0.0.1", config.port) catch { _ => return "Listen failed: UNKNOWN." }
+    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => {
+        let place = "127.0.0.1:${config.port}"
+        return match e.kind {
+            .Other { code: 98 } => "Listen failed: EADDRINUSE on $place (address in use). Another process listens on this port."
+            .Denied | .NotPermitted => "Listen failed: EACCES on $place. The port needs privileges or is not permitted; use an unprivileged port (1024-49151)."
+            .Other { code } => "Listen failed: E$code on $place."
+            _ => "Listen failed: UNKNOWN on $place."
+        }
+    } }
+    defer std.sys.Net.close_quiet(move door)
+    std.sys.Process.ignore_sigpipe()
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => return "Signals could not be watched." }
+    defer std.sys.Signals.close(move signals) ?? ()
+    let told: i32 = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { return "Signals could not be watched." }
+    let made = match prepare(config) { .Ok(r) => r, .Err(why) => return why }
+    let app = made.app
+    let st = std.sync.Shared.new_mutex(made.state)
+    defer std.sync.Shared.release_mutex(move st)
+    if app.chat { locked(st) { mut s => for i in 1..app.desks.len() { if has_unread(app, s, i) ?? false { launch(app, mut s, i) } } } }
+    let name = std.bytes.Bytes.new()
+    for b in bytes_of(cut(config.profile, 200)) { name.push_byte(if b < 0x20 || b == 0x7f { ' ' } else { b }) }
+    say("Assistant listening: profile ${text_of(name.view_of())} at ${config.endpoint}; database opened.".replace(config.token, "[redacted]"))
+    let stop = env("OPTCHAT_ASSISTANT_STOP_FILE")
+    let desks = if app.chat { app.desks.len() } else { 0 }
+    let _ = std.tasks.run_workers<u64>(HTTP_WORKERS + 5 + desks) { i =>
+        if i < HTTP_WORKERS { take_calls(app, st, door, i) } else {
+            match i - HTTP_WORKERS {
+                0 => stand_guard(app, st, told, stop)
+                1 => keep_watch(app, st)
+                2 => if config.slack is .Some(_) { keep_socket(app, st) }
+                3 | 4 => run_errands(app, st)
+                n => dispatch(app, st, n - 5)
+            }
+        }
+        i
+    }
+    ""
+}
+
+/// Prints how one bot of a coordinator is started, for `npm run bot:smoke`: nothing is opened and the token is a made-up one.
+fn show_launch(main: str, id: str) -> u8 needs { World, std.sys.Env } {
+    let config = Config { profile: main.clone(), database: "/", endpoint: "http://127.0.0.1:1", port: 1, token: "smoke", slack: .None, notices: .None, beyond: .None, idle: false }
+    let .Some(app) = new_app(config, no_slack()) else { return 1 }
+    let bots = (parsed(std.sys.Fs.read("${profile_folder(app.data, main)}/config.json") ?? []) ?? .Null).get("bots")
+    let why = bots_fault(bots, main)
+    if !why.is_empty() || !bots.has(id) {
+        warn(if why.is_empty() { "no bot \"$id\"" } else { why })
+        return 1
+    }
+    let bot = bots.get(id)
+    app.desks.push(Desk { profile: id.clone(), token: bot_token("smoke", id), persona: persona_of(bot), receipts: false, owned: [], bot })
+    say(launch_text(app, 1))
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Sqlite, Ssl, Folder, Owner } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--help" {
+            say(HELP.trim())
+            return 0
+        }
+        if args.len() == 3 && args[0] == "--show-bot" { return show_launch(args[1], args[2]) }
+        if args.len() != 2 || args[0] != "--config" || !args[1].starts_with("/") {
+            warn(HELP.trim())
+            return 1
+        }
+        warn(run(args[1]))
+        1
+    }
+}

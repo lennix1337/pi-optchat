@@ -111,7 +111,7 @@ path (a dotfiles mirror) only reads it.
    like `/approve` or a `/deny` of that call. The service queues only human messages
    and button taps from the configured operator in the DM, arriving on its Socket Mode
    connection; a tap is queued as that same thread reply
-   (`assistant/src/channels/slack.ts` `approvalClick`) and the post loses its buttons.
+   (`assistant/blood/channel.blood`) and the post loses its buttons.
    The agent cannot produce either; the same word anywhere else is an ordinary
    message. Delegated sessions never post approvals. However the call stops waiting
    (`/approve`, `/deny`, a newer call approved, expiry, or Slack itself), the gate

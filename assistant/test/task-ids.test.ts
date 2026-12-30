@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,8 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseTask, parseAttempt, parseTaskResponse } from '../src/contracts/tasks.ts';
 import { parseEvent } from '../src/contracts/events.ts';
 import { parseApproval } from '../src/contracts/approvals.ts';
-import { TaskStore } from '../src/store/db.ts';
-import { createAssistantServer } from '../src/http/server.ts';
+import { noService, startService } from './service-host.ts';
 
 const task = { version: 1, profileId: 'profile', taskId: 'id', title: 'task', status: 'needs_input', verification: 'not_verified', revision: 3, inputRevision: 2, sourceEventId: 'source' };
 const approval = { version: 1, approvalId: 'approval', profileId: 'profile', taskId: 'id', runId: 'run', accountId: 'account', effect: 'write', destination: 'destination', contentHash: 'hash', expiresAt: '2026-10-28T12:00:00Z', policyVersion: '1', ownerId: 'owner', scope: 'once' };
@@ -37,18 +35,12 @@ test('task ID contracts reject exact dot segments and preserve opaque IDs', () =
   assert.equal(parseEvent({ ...event, eventId: '..', runId: '.' }).eventId, '..');
 });
 
-test('create refuses dot IDs without writes; opaque IDs round-trip through encoded routes', async () => {
+test('create refuses dot IDs without writes; opaque IDs round-trip through encoded routes', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'assistant-task-ids-'));
   const path = join(dir, 'store.db');
-  const store = new TaskStore(path, 'profile');
-  const observer = new DatabaseSync(path);
-  const server = createAssistantServer({ store, token: 'secret', profileId: 'profile' });
-  server.listen(0, '127.0.0.1');
+  const service = await startService({ database: path, profileId: 'profile', token: 'secret' });
+  const observer = new DatabaseSync(path), base = service.endpoint;
   try {
-    await once(server, 'listening');
-    const address = server.address();
-    assert.ok(address && typeof address !== 'string');
-    const base = `http://127.0.0.1:${address.port}`;
     const request = (route: string, body?: unknown) => fetch(base + route, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: 'Bearer secret', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const context = (sourceEventId: string) => ({ sessionId: 'session', channelId: 'channel', runId: 'run', sourceEventId, evidenceReference: 'evidence' });
     for (const id of ['.', '..']) {
@@ -70,7 +62,6 @@ test('create refuses dot IDs without writes; opaque IDs round-trip through encod
       assert.equal((await request(`${route}/respond`, { response: { ...response, taskId: id }, context: context(`response-${index}`) })).status, 200, id);
     }
   } finally {
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    observer.close(); store.close(); rmSync(dir, { recursive: true, force: true });
+    await service.kill(); observer.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

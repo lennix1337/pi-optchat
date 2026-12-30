@@ -1,0 +1,522 @@
+/// Every event, tap, command and window from Slack, judged and turned into a message for its reader. Runs with the state locked.
+namespace assistant
+
+pub struct Received { outcome: str, ack: Option<J> = .None }
+fn out(outcome: str) -> Received { Received { outcome: outcome.clone() } }
+fn queued(fresh: bool) -> Received { out(if fresh { "relayed" } else { "duplicate" }) }
+
+pub bundle Judge = { Sqlite, Folder, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.sys.Fs, std.os.Libc }
+
+const NOT_HUMAN: [str; 6] = ["bot_message", "message_changed", "message_deleted", "channel_join", "file_share", "me_message"]
+priv const REMEMBERED: u64 = 2000
+priv const HOME_COOLDOWN: i64 = 10_000
+priv const HOME_NOTICE: str = "Não foi possível abrir o modal de nova instrução no App Home. Envie sua instrução diretamente aqui no DM."
+
+fn not_human(kind: str) -> bool {
+    for k in NOT_HUMAN { if k == kind { return true } }
+    false
+}
+fn cut_blank(j: J, key: str) -> Option<str> { if j.str_at(key) is .Some(t) { if is_blank(t) { .None } else { .Some(trimmed(t)) } } else { .None } }
+fn quote(title: str) -> str { "Título do botão, só como dado: ${quoted(title)}." }
+
+// --- mentions
+
+/// Where the mention at `from` ends; zero when there is none.
+fn mention_end(text: str, from: u64, who: str) -> u64 {
+    let b = bytes_of(text)
+    let i = from + 2 + who.len()
+    if !text[from..].starts_with("<@$who") || i >= b.len() { return 0 }
+    if b[i] == '>' { return i + 1 }
+    if b[i] != '|' { return 0 }
+    while i < b.len() && b[i] != '>' { i += 1 }
+    if i < b.len() { i + 1 } else { 0 }
+}
+fn mentions(text: str, bot: Option<str>) -> bool {
+    let .Some(who) = bot else { return false }
+    let at = text.find("<@$who") catch { _ => return false }
+    while true {
+        if mention_end(text, at, who) > 0 { return true }
+        at = text.find_from("<@$who", at + 1) catch { _ => return false }
+    }
+    false
+}
+fn without_lead(text: str) -> str {
+    let t = trimmed(text)
+    if t.starts_with(",") || t.starts_with(":") || t.starts_with("-") { trimmed(t[1..]) } else { t }
+}
+fn without_mention(text: str, bot: Option<str>, named: bool) -> str {
+    if bot is .Some(who) {
+        let kept = ""
+        let at: u64 = 0
+        while at < text.len() {
+            let next = text.find_from("<@$who", at) ?? text.len()
+            kept.push(text[at..next])
+            if next == text.len() { break }
+            let end = mention_end(text, next, who)
+            if end == 0 { kept.push("<@$who") }
+            at = if end == 0 { next + 2 + who.len() } else { end }
+        }
+        return without_lead(kept)
+    }
+    let t = trimmed(text)
+    if named && t.starts_with("<@") {
+        let n: u64 = 2
+        while n < t.len() && (is_upper(t.byte(n)) || is_digit(t.byte(n))) { n += 1 }
+        let who = t[2..n].clone()
+        if n > 3 && (who.starts_with("U") || who.starts_with("W")) {
+            let end = mention_end(t, 0, who)
+            if end > 0 { return without_lead(t[end..]) }
+        }
+    }
+    t
+}
+
+// --- who and where
+
+fn App.trusted(a: App, s: State, user: str) -> bool needs { Sqlite } fails { SqlError } { authorized(s.ledger, a.config.profile, a.slack.team, user)? }
+fn App.chats_in(a: App, channel: str) -> bool {
+    if a.desk_of(channel) is .Some(_) || channel.starts_with("D") { return true }
+    for c in a.slack.channels { if c.id == channel { return true } }
+    false
+}
+/// Channels of a removed bot still take taps and undo, but no new conversation.
+fn App.answers_in(a: App, s: State, channel: str) -> bool { a.chats_in(channel) || s.held.contains(channel) }
+fn App.gated(a: App, channel: str) -> bool { !channel.starts_with("D") && a.slack.gated.contains(channel) }
+fn App.in_scope(a: App, s: State, channel: str, target: str, thread: Option<str>) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    if !a.gated(channel) { return true }
+    let root = if thread is .Some(t) { t.clone() } else { target.clone() }
+    active_thread(s.relay, channel, root)? || is_kept(s.relay, channel, .Some(root.clone()))? || (thread is .Some(_) && is_kept(s.relay, channel, .Some(target.clone()))?)
+}
+
+/// To the bot that owns the channel, unless it answers a post of the main session.
+fn deliver(a: App, mut s: State, m: Message, retire: Option<Retire>) -> bool needs { Judge } fails { SqlError } {
+    let target: Option<str> = if m.event is .Some(e) { e.str_at("targetTs") } else { .None }
+    let card: Option<str> = if retire is .Some(r) { .Some(r.ts.clone()) } else { .None }
+    let answered = if m.thread is .Some(_) { m.thread.clone() } else if card is .Some(_) { card } else if m.undo is .Some(_) { m.undo.clone() } else { target }
+    if !keeps(s.relay, m.channel, m.delivery, m.ts, answered)? { if a.desk_of(m.channel) is .Some(at) { return to_bot(a, mut s, at, m, retire)? } }
+    enqueue(a, mut s, 0, m, retire)?
+}
+
+// --- the entrance
+
+/// `kind` is the envelope's type. Slack already authenticated the connection; workspace and app are still checked.
+pub fn accept(a: App, mut s: State, body: J, kind: str) -> Received needs { Judge } fails { SqlError } {
+    if !body.thing() { return out("ignored") }
+    if kind == "slash_commands" { return command(a, mut s, body)? }
+    let foreign = body.get("team").text("id") != a.slack.team || body.text("api_app_id") != a.slack.app
+    match body.text("type") {
+        "block_actions" => if foreign { out("foreign_workspace") } else { tap(a, mut s, body)? }
+        "view_submission" | "view_closed" => {
+            if foreign { return out("foreign_workspace") }
+            let .Some(user) = body.get("user").str_at("id") else { return out("ignored") }
+            if !a.trusted(s, user)? { return out("unauthorized_sender") }
+            if body.text("type") == "view_submission" { return submitted(a, mut s, user, body.get("view"))? }
+            out(if window_of(body.get("view")) is .Some(_) { "responded" } else { "ignored" })
+        }
+        "message_action" => if foreign { out("foreign_workspace") } else if body.text("callback_id") != "optchat_forward" || !a.chat { out("ignored") } else { forward(a, mut s, body)? }
+        "event_callback" => {
+            if !body.truthy("event") { return out("ignored") }
+            if body.text("team_id") != a.slack.team || body.text("api_app_id") != a.slack.app { return out("foreign_workspace") }
+            event(a, mut s, body, body.get("event"))?
+        }
+        _ => out("ignored")
+    }
+}
+
+fn event(a: App, mut s: State, body: J, e: J) -> Received needs { Judge } fails { SqlError } {
+    let id = body.str_at("event_id")
+    match e.text("type") {
+        "reaction_added" | "reaction_removed" => return reaction(a, mut s, id, e)?
+        "pin_added" | "pin_removed" => return pin(a, mut s, id, e)?
+        "member_joined_channel" | "member_left_channel" => return membership(a, mut s, id, e)?
+        "channel_rename" => return rename(a, mut s, id, e)?
+        "app_home_opened" => return home_opened(a, mut s, id, e)?
+        "message" | "app_mention" => ()
+        _ => return out("ignored")
+    }
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let .Some(channel) = e.str_at("channel") else { return out("ignored") }
+    let .Some(ts) = e.str_at("ts") else { return out("ignored") }
+    let named = e.text("type") == "app_mention"
+    // external: a mention arrives twice, as a message and as a mention.
+    let key = "$channel:$ts"
+    if s.heard.lookup(key) is .Some(before) { if before != named { return out("duplicate") } }
+    let kind = e.text("subtype")
+    let speaks = !e.truthy("bot_id") && e.str_at("user") is .Some(_)
+    let human = speaks && !not_human(kind)
+    let raw = e.text("text")
+    // external: Slack names the bot user the event was delivered to in `authorizations`.
+    let auths = body.list("authorizations")
+    let bot: Option<str> = if !auths.is_empty() && auths[0].yes("is_bot") && is_user(auths[0].get("user_id")) { auths[0].str_at("user_id") } else { .None }
+    let called = named || mentions(raw, bot)
+    let thread = e.str_at("thread_ts")
+    if a.chat && a.chats_in(channel) {
+        if !named && kind == "message_changed" { return changed(a, mut s, delivery, channel, e, bot)? }
+        if !named && kind == "message_deleted" { return deleted(a, mut s, delivery, channel, ts, e)? }
+        let gated = a.gated(channel)
+        let going = if gated && thread is .Some(root) { active_thread(s.relay, channel, root)? || keeps(s.relay, channel, delivery, ts, .Some(root.clone()))? } else { false }
+        if gated && !called && !going { return out("ignored") }
+        if !human && !(kind == "file_share" && speaks) { return out("ignored_not_human") }
+        let user = e.text("user")
+        if !a.trusted(s, user)? { return out("unauthorized_sender") }
+        let text = if called { without_mention(raw, bot, named) } else { trimmed(raw) }
+        let files = slack_files(e.get("files"))
+        if text.is_empty() && files.is_empty() { return out("ignored") }
+        let fresh = deliver(a, mut s, Message { delivery, sender: user, channel: channel.clone(), ts: ts.clone(), thread: other_than(thread, ts), text, files, operator_text: .Some(raw) }, .None)?
+        if fresh {
+            s.hear(key, named)
+            if gated { remember_thread(s.relay, channel, thread ?? ts)? }
+        }
+        return queued(fresh)
+    }
+    let outcome = admit(s.tasks, s.ledger, a.config.profile, a.slack.team, Remote { delivery, sender: e.text("user"), human, channel, ts: ts.clone(), thread: other_than(thread, ts), text: if called { without_mention(raw, bot, named) } else { raw } })?
+    if outcome == "task_created" || outcome == "responded" { s.hear(key, named) }
+    out(outcome)
+}
+fn other_than(thread: Option<str>, ts: str) -> Option<str> { if thread is .Some(t) { if t == ts { .None } else { .Some(t.clone()) } } else { .None } }
+fn State.hear(mut s: State, key: str, named: bool) {
+    s.heard.insert(key.clone(), named)
+    keep_first(mut s.heard, REMEMBERED)
+}
+
+fn ts_at(j: J, key: str) -> Option<str> { if is_ts(j.get(key)) { j.str_at(key) } else { .None } }
+fn thread_of(j: J, ts: str) -> Option<str> { other_than(ts_at(j, "thread_ts"), ts) }
+
+fn command(a: App, mut s: State, body: J) -> Received needs { Judge } fails { SqlError } {
+    if body.text("team_id") != a.slack.team || body.text("api_app_id") != a.slack.app { return out("foreign_workspace") }
+    let .Some(user) = body.str_at("user_id") else { return out("ignored") }
+    if body.text("command") != "/optchat" || !a.chat || !is_channel(body.get("channel_id")) { return out("ignored") }
+    if !a.trusted(s, user)? { return Received { outcome: "unauthorized_sender", ack: only_you("Você não tem autorização para usar /optchat.") } }
+    let channel = body.text("channel_id")
+    let now = now_ms()
+    let typed = trimmed(body.text("text"))
+    let link = body.text("response_url")
+    let fresh = deliver(a, mut s, Message {
+        delivery: "slash:${cut_blank(body, "trigger_id") ?? "$channel:$user:$now"}", sender: user, channel: channel.clone(), ts: made_up_ts(now), text: if typed.is_empty() { "comandos" } else { typed }
+        silent: true, slash: true, reply_to: if link.starts_with("https://hooks.slack.com/") { .Some(link) } else { .None }
+    }, .None)?
+    if fresh && !a.reader_active(s, a.desk_of(channel) ?? 0) { return Received { outcome: "relayed", ack: only_you("O OptChat não está aberto agora; seu comando ficou na fila e será respondido assim que ele voltar.") } }
+    queued(fresh)
+}
+fn only_you(text: str) -> Option<J> { .Some(object([("response_type", js("ephemeral")), ("text", js(text))])) }
+
+// --- what happens to messages already there
+
+/// A quiet message that only carries an event.
+fn news(delivery: str, sender: str, channel: str, ts: str, thread: Option<str>, text: str, event: J) -> Message {
+    Message { delivery: delivery.clone(), sender: sender.clone(), channel: channel.clone(), ts: ts.clone(), thread: thread.clone(), text: text.clone(), silent: true, event: .Some(event.clone()) }
+}
+
+fn reaction(a: App, mut s: State, id: Option<str>, e: J) -> Received needs { Judge } fails { SqlError } {
+    let item = e.get("item")
+    let emoji = trimmed(e.text("reaction"))
+    let undo = e.text("type") == "reaction_added" && e.text("reaction") == "leftwards_arrow_with_hook"
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let .Some(user) = e.str_at("user") else { return out("ignored") }
+    let .Some(channel) = item.str_at("channel") else { return out("ignored") }
+    let .Some(ts) = ts_at(item, "ts") else { return out("ignored") }
+    if !a.chat || item.text("type") != "message" || emoji.is_empty() || (undo && e.str_at("item_user") != .Some(user.clone())) || !a.answers_in(s, channel) { return out("ignored") }
+    if !a.trusted(s, user)? { return out("unauthorized_sender") }
+    if undo { return queued(deliver(a, mut s, Message { delivery, sender: user, channel, ts: ts.clone(), undo: .Some(ts) }, .None)?) }
+    let thread = thread_of(item, ts)
+    if !a.in_scope(s, channel, ts, thread)? { return out("ignored") }
+    let event = object([("kind", js(e.text("type"))), ("emoji", js(emoji)), ("targetTs", js(ts)), ("user", js(user)), ("itemUser", maybe(e.str_at("item_user")))])
+    queued(deliver(a, mut s, news(delivery, user, channel, ts_at(e, "event_ts") ?? ts, thread, "", event), .None)?)
+}
+
+fn pin(a: App, mut s: State, id: Option<str>, e: J) -> Received needs { Judge } fails { SqlError } {
+    let item = e.get("item")
+    let m = item.get("message")
+    let place = if e.str_at("channel_id") is .Some(c) { c } else { item.text("channel") }
+    let target: J = if m.str_at("ts") is .Some(t) { .Str(t) } else { item.get("ts") }
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let .Some(user) = e.str_at("user") else { return out("ignored") }
+    if !a.chat || place.is_empty() || !is_ts(target) || !a.chats_in(place) { return out("ignored") }
+    if !a.trusted(s, user)? { return out("unauthorized_sender") }
+    let ts = target.as_text()
+    let thread = thread_of(m, ts)
+    if !a.in_scope(s, place, ts, thread)? { return out("ignored") }
+    let event = object([("kind", js(e.text("type"))), ("targetTs", js(ts)), ("user", js(user)), ("text", short_text(cut_blank(m, "text"))), ("itemUser", maybe(m.str_at("user"))), ("threadTs", maybe(thread))])
+    queued(deliver(a, mut s, news(delivery, user, place, ts_at(e, "event_ts") ?? ts, thread, "", event), .None)?)
+}
+fn short_text(t: Option<str>) -> Option<J> { if t is .Some(v) { js(cut(v, MAX_TEXT)) } else { .None } }
+
+fn membership(a: App, mut s: State, id: Option<str>, e: J) -> Received needs { Judge } fails { SqlError } {
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let .Some(user) = e.str_at("user") else { return out("ignored") }
+    let channel = e.text("channel")
+    if !a.chat || channel.is_empty() || !a.chats_in(channel) { return out("ignored") }
+    let joined = e.text("type") == "member_joined_channel"
+    let event = object([("kind", js(e.text("type"))), ("user", js(user)), ("inviter", if joined { maybe(e.str_at("inviter")) } else { .None })])
+    queued(deliver(a, mut s, news(delivery, user, channel, ts_at(e, "event_ts") ?? made_up_ts(now_ms()), .None, "", event), .None)?)
+}
+
+fn rename(a: App, mut s: State, id: Option<str>, e: J) -> Received needs { Judge } fails { SqlError } {
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let channel = e.get("channel").text("id")
+    let name = cut(trimmed(e.get("channel").text("name")), 200)
+    if !a.chat || channel.is_empty() || name.is_empty() || channel.starts_with("D") || !a.chats_in(channel) { return out("ignored") }
+    queued(deliver(a, mut s, news(delivery, "system", channel, ts_at(e, "event_ts") ?? made_up_ts(now_ms()), .None, "", object([("kind", js("channel_rename")), ("name", js(name))])), .None)?)
+}
+
+fn changed(a: App, mut s: State, delivery: str, channel: str, e: J, bot: Option<str>) -> Received needs { Judge } fails { SqlError } {
+    let m = e.get("message")
+    let .Some(ts) = ts_at(m, "ts") else { return out("ignored_not_human") }
+    let .Some(user) = m.str_at("user") else { return out("ignored_not_human") }
+    if m.truthy("bot_id") || not_human(m.text("subtype")) { return out("ignored_not_human") }
+    let editor = m.get("edited").str_at("user") ?? user
+    if !a.trusted(s, user)? || (editor != user && !a.trusted(s, editor)?) { return out("unauthorized_sender") }
+    let new = m.text("text")
+    let old = e.get("previous_message").str_at("text")
+    if is_blank(new) || (old is .Some(o) && trimmed(o) == trimmed(new)) { return out("ignored") }
+    let thread = thread_of(m, ts)
+    if !a.in_scope(s, channel, ts, thread)? { return out("ignored") }
+    let text = cut(if mentions(new, bot) { without_mention(new, bot, false) } else { trimmed(new) }, MAX_TEXT)
+    if text.is_empty() { return out("ignored") }
+    let before: Option<J> = if old is .Some(o) { js(cut(if mentions(o, bot) { without_mention(o, bot, false) } else { trimmed(o) }, MAX_TEXT)) } else { .None }
+    let event = object([("kind", js("message_changed")), ("targetTs", js(ts)), ("text", js(text)), ("user", js(user)), ("previousText", before), ("threadTs", maybe(thread))])
+    queued(deliver(a, mut s, news(delivery, user, channel, ts, thread, text, event), .None)?)
+}
+
+fn deleted(a: App, mut s: State, delivery: str, channel: str, at: str, e: J) -> Received needs { Judge } fails { SqlError } {
+    let old = e.get("previous_message")
+    if old.truthy("bot_id") || not_human(old.text("subtype")) { return out("ignored_not_human") }
+    let gone = if ts_at(e, "deleted_ts") is .Some(t) { t } else { ts_at(old, "ts") ?? "" }
+    let who = if old.str_at("user") is .Some(u) { u } else { e.text("user") }
+    if gone.is_empty() || who.is_empty() { return out("ignored_not_human") }
+    if !a.trusted(s, who)? { return out("unauthorized_sender") }
+    let thread = thread_of(old, gone)
+    if !a.in_scope(s, channel, gone, thread)? { return out("ignored") }
+    let event = object([("kind", js("message_deleted")), ("targetTs", js(gone)), ("user", js(who)), ("previousText", short_text(cut_blank(old, "text"))), ("threadTs", maybe(thread))])
+    queued(deliver(a, mut s, news(delivery, who, channel, at, thread, "", event), .None)?)
+}
+
+// --- taps
+
+struct Tap { user: str, channel: str, post: str, at: str, action: J, body: J }
+
+fn tap(a: App, mut s: State, body: J) -> Received needs { Judge } fails { SqlError } {
+    let all = body.list("actions")
+    let action: J = if all.is_empty() { .Null } else { all[0].clone() }
+    let id = action.text("action_id")
+    if id == "optchat_draft_approve" || id == "optchat_draft_edit" || id == "optchat_draft_discard" || id.starts_with("optchat_home_open") { return out("ignored") }
+    let on_home = is_home_tap(id)
+    let known = id == "optchat_approve" || id == "optchat_deny" || id == "optchat_approve_session" || id == "optchat_plan_implement" || id == "optchat_plan_adjust" || one_digit(id, "optchat_choice_") || one_digit(id, "optchat_cmd_")
+    if !a.chat || !(known || on_home) { return out("review_required") }
+    let .Some(user) = body.get("user").str_at("id") else { return out("ignored") }
+    let .Some(at) = action.str_at("action_ts") else { return out("ignored") }
+    if on_home { return home_tap(a, mut s, user, at, id, action, body)? }
+    let box = body.get("container")
+    let place = body.get("channel").get("id")
+    if place is .Null { place = box.get("channel_id") }
+    let .Str(channel) = place else { return out("ignored") }
+    let .Some(post) = box.str_at("message_ts") else { return out("ignored") }
+    let t = Tap { user, channel: channel.clone(), post, at, action, body: body.clone() }
+    match id {
+        "optchat_approve" => approval(a, mut s, t, "aprovar", "Aprovar")?
+        "optchat_deny" => approval(a, mut s, t, "negar", "Negar")?
+        "optchat_approve_session" => approval(a, mut s, t, "aprovar sessão", "Aprovar nesta sessão")?
+        "optchat_plan_implement" => plan_tap(a, mut s, t, false)?
+        "optchat_plan_adjust" => plan_tap(a, mut s, t, true)?
+        _ => if id.starts_with("optchat_choice_") { choice(a, mut s, t)? } else { command_tap(a, mut s, t)? }
+    }
+}
+fn one_digit(id: str, prefix: str) -> bool { id.len() == prefix.len() + 1 && id.starts_with(prefix) && is_digit(id.byte(prefix.len())) }
+fn is_home_tap(id: str) -> bool { id == "optchat_home_instruction" || id == "optchat_home_model" || id == "optchat_home_thinking" || id.starts_with("optchat_home_choice_") || !home_word(id).is_empty() }
+
+/// The same authority as typing the answer in that post's thread; the post loses its buttons.
+fn approval(a: App, mut s: State, t: Tap, answer: str, label: str) -> Received needs { Judge } fails { SqlError } {
+    if !t.channel.starts_with("D") { return out("ignored") }
+    if !a.trusted(s, t.user)? { return out("unauthorized_sender") }
+    let original = t.body.get("message").str_at("text") ?? "Aprovação"
+    let retire = Retire { channel: t.channel.clone(), ts: t.post.clone(), text: "$original\n→ Você tocou em *$label*; o resultado vem nesta thread." }
+    queued(deliver(a, mut s, Message { delivery: "click:${t.channel}:${t.post}:${t.at}", sender: t.user.clone(), channel: t.channel.clone(), ts: t.at.clone(), thread: .Some(t.post.clone()), text: answer.clone(), approval: .Some(answer.clone()) }, .Some(retire))?)
+}
+
+fn plan_tap(a: App, mut s: State, t: Tap, adjust: bool) -> Received needs { Judge } fails { SqlError } {
+    let .Some(named) = plan_value(t.action.text("value")) else { return out("ignored") }
+    if !t.channel.starts_with("D") { return out("ignored") }
+    if !a.trusted(s, t.user)? { return out("unauthorized_sender") }
+    let (id, title) = named
+    let blocks = t.body.get("message").get("blocks")
+    let original = t.body.get("message").str_at("text") ?? "Plano proposto: $title"
+    let key = "${t.channel}:${t.post}:$id"
+    let said = if adjust { "Ajustar o plano $id: pergunte o que eu quero mudar antes de implementar. ${quote(title)}" } else { "Implementar o plano $id. ${quote(title)}" }
+    let message = Message { delivery: "click:${t.channel}:${t.post}:${t.at}", sender: t.user.clone(), channel: t.channel.clone(), ts: t.at.clone(), thread: .Some(t.post.clone()), text: said }
+    let retire = Retire { channel: t.channel.clone(), ts: t.post.clone(), text: original.clone(), blocks: .Some(settled_plan(blocks, if adjust { "Ajustar plano" } else { "Implementar" })) }
+    if adjust {
+        if cut_blank(t.body, "trigger_id") is .Some(trigger) {
+            s.plans.insert(key.clone(), (original, blocks))
+            keep_first(mut s.plans, REMEMBERED)
+            s.ask_soon(a, .Open { trigger, window: .Plan { channel: t.channel.clone(), ts: t.post.clone(), id, title }, later: .Some(Later { plan: key, message, retire }) })
+            return out("responded")
+        }
+        say("Plan adjust modal unavailable (missing_trigger_id); falling back to thread reply.")
+    }
+    let _ = s.plans.shift_remove(key)
+    queued(deliver(a, mut s, message, .Some(retire))?)
+}
+fn State.ask_soon(mut s: State, a: App, move e: Errand) {
+    s.errands.push(e)
+    a.errands.release(1)
+}
+
+fn written(t: Option<str>) -> Option<str> { if t is .Some(v) && !v.is_empty() { .Some(v.clone()) } else { .None } }
+
+/// One answer per question; a second tap gets a word back in the thread.
+fn choice(a: App, mut s: State, t: Tap) -> Received needs { Judge } fails { SqlError } {
+    let label = t.action.text("value")
+    if is_blank(label) || units(label) > CHOICE_LABEL || !a.answers_in(s, t.channel) { return out("ignored") }
+    if !a.trusted(s, t.user)? { return out("unauthorized_sender") }
+    let question = t.body.get("message").text("text")
+    let lines = lines_of(trimmed(question))
+    let lead = lines[0].clone()
+    for l in lines { if found(a.rules.question, l) { lead = l.clone() } }
+    let thread = t.body.get("container").str_at("thread_ts")
+    let delivery = "optchat_choice:${t.channel}:${t.post}"
+    let retire = Retire { channel: t.channel.clone(), ts: t.post.clone(), text: "$question\n→ Escolhido: *$label*" }
+    let fresh = deliver(a, mut s, Message { delivery: delivery.clone(), sender: t.user.clone(), channel: t.channel.clone(), ts: t.at.clone(), thread: written(thread), text: "Sobre \"${cut(lead, 300)}\": $label" }, .Some(retire))?
+    if !fresh {
+        let root = thread ?? t.post
+        let at = if keeps(s.relay, t.channel, delivery, t.at, .Some(root.clone()))? { 0u64 } else { a.desk_of(t.channel) ?? 0 }
+        decline_second(a, s, at, delivery, t.channel, t.at, root, "Esta pergunta já tem resposta ($label não foi registrada). Para mudar, mande uma mensagem normal.")?
+    }
+    queued(fresh)
+}
+
+fn command_tap(a: App, mut s: State, t: Tap) -> Received needs { Judge } fails { SqlError } {
+    let box = t.body.get("container").get("channel_id")
+    if !t.channel.starts_with("D") || (t.body.has("channel") && !(box is .Null) && t.body.get("channel").text("id") != box.as_text()) || !is_command(t.action.get("value")) { return out("ignored") }
+    if !a.trusted(s, t.user)? { return out("unauthorized_sender") }
+    let word = t.action.text("value")
+    let retire = Retire { channel: t.channel.clone(), ts: t.post.clone(), text: "${t.body.get("message").text("text")}\n→ Executado: *$word*" }
+    queued(deliver(a, mut s, Message { delivery: "optchat_cmd:${t.channel}:${t.post}", sender: t.user.clone(), channel: t.channel.clone(), ts: t.at.clone(), thread: written(t.body.get("container").str_at("thread_ts")), text: word }, .Some(retire))?)
+}
+
+// --- the Home
+
+fn from_home(delivery: str, user: str, ts: str, text: str) -> Message { Message { delivery: delivery.clone(), sender: user.clone(), channel: HOME.clone(), ts: ts.clone(), text: text.clone() } }
+
+fn home_tap(a: App, mut s: State, user: str, at: str, id: str, action: J, body: J) -> Received needs { Judge } fails { SqlError } {
+    if body.get("view").text("type") != "home" { return out("ignored") }
+    let word = home_word(id)
+    let decides = word == "aprovar" || word == "negar" || word == "aprovar sessão"
+    if id.starts_with("optchat_home_choice_") {
+        word = action.text("value")
+        if !word.starts_with("Sobre \"") || units(word) > 400 { return out("ignored") }
+    }
+    if id == "optchat_home_model" || id == "optchat_home_thinking" {
+        let value = action.get("selected_option").get("value")
+        if !is_setting(value) { return out("ignored") }
+        word = "${if id == "optchat_home_model" { "modelo" } else { "thinking" }} ${value.as_text()}"
+    }
+    if !a.trusted(s, user)? { return out("unauthorized_sender") }
+    if id == "optchat_home_instruction" {
+        if cut_blank(body, "trigger_id") is .Some(trigger) { s.ask_soon(a, .Open { trigger, window: .Home { ts: at.clone() }, later: .None }) } else {
+            say("Home instruction modal could not be opened (missing_trigger_id); notifying operator in DM.")
+            s.ask_soon(a, .Tell(HOME_NOTICE.clone()))
+        }
+        return out("responded")
+    }
+    let m = from_home("home:$id:$at", user, at, word)
+    if decides {
+        let post = action.get("value")
+        if !is_ts(post) { return out("ignored") }
+        m.thread = .Some(post.as_text())
+        m.approval = .Some(word)
+    }
+    let fresh = deliver(a, mut s, m, .None)?
+    if fresh && decides {
+        s.seats[0].retired.push(action.text("value"))
+        a.bells[0].release(1)
+    }
+    queued(fresh)
+}
+
+fn home_opened(a: App, mut s: State, id: Option<str>, e: J) -> Received needs { Judge } fails { SqlError } {
+    let .Some(delivery) = id.clone() else { return out("ignored") }
+    let .Some(user) = e.str_at("user") else { return out("ignored") }
+    if !a.chat || e.text("tab") != "home" { return out("ignored") }
+    if !a.trusted(s, user)? { return out("unauthorized_sender") }
+    let now = now_ms()
+    if s.home_opened.lookup(user) is .Some(last) { if now - last < HOME_COOLDOWN { return out("ignored") } }
+    let m = from_home("home_open:$delivery", user, ts_at(e, "event_ts") ?? made_up_ts(now), "atualizar")
+    m.silent = true
+    let fresh = deliver(a, mut s, m, .None)?
+    if fresh { s.home_opened.insert(user, now) }
+    queued(fresh)
+}
+
+fn submitted(a: App, mut s: State, user: str, view: J) -> Received needs { Judge } fails { SqlError } {
+    let .Some(w) = window_of(view) else { return out("ignored") }
+    let typed = match w.typed(view) { .Ok(t) => t, .Err(ack) => return Received { outcome: "ignored", ack: .Some(ack) } }
+    if !a.chat { return Received { outcome: "ignored", ack: .Some(w.unavailable()) } }
+    let now = now_ms()
+    let fresh = match w {
+        .Home(ts) => deliver(a, mut s, from_home("modal:home_instruction:${view_id(view) ?? ts}", user, ts, typed), .None)?
+        .Plan { channel, ts, id, title } => {
+            let key = "$channel:$ts:$id"
+            let retire: Option<Retire> = if s.plans.lookup(key) is .Some(p) { .Some(Retire { channel: channel.clone(), ts: ts.clone(), text: p.0.clone(), blocks: .Some(settled_plan(p.1, "Ajustar plano")) }) } else { .None }
+            let text = "Ajustar o plano $id. ${quote(title)}\nAlterações solicitadas:\n$typed"
+            let sent = deliver(a, mut s, Message { delivery: "modal:plan_adjust:$channel:$ts:$id:${view_id(view) ?? "$now"}", sender: user.clone(), channel: channel.clone(), ts: made_up_ts(now), thread: .Some(ts.clone()), text }, retire)?
+            if sent { let _ = s.plans.shift_remove(key) }
+            sent
+        }
+    }
+    if fresh { queued(true) } else { Received { outcome: "duplicate", ack: .Some(w.duplicate()) } }
+}
+
+/// "Mandar pro Jarvis" on any message he can see: it joins the chat, quoted as someone else's words.
+fn forward(a: App, mut s: State, body: J) -> Received needs { Judge } fails { SqlError } {
+    let m = body.get("message")
+    let .Some(user) = body.get("user").str_at("id") else { return out("ignored") }
+    let .Some(channel) = body.get("channel").str_at("id") else { return out("ignored") }
+    let .Some(ts) = m.str_at("ts") else { return out("ignored") }
+    let .Some(at) = body.str_at("action_ts") else { return out("ignored") }
+    if !a.trusted(s, user)? { return out("unauthorized_sender") }
+    let author = if m.str_at("user") is .Some(u) { "<@$u>" } else { m.str_at("username") ?? "um app" }
+    let named = body.get("team").text("domain")
+    let domain = if all_bytes(named, 1, 80, { b => is_word(b) || b == '-' }) { named } else { "app" }
+    let dot = ts.find(".") ?? ts.len()
+    let digits = if dot < ts.len() { "${ts[0..dot]}${ts[dot + 1..]}" } else { ts.clone() }
+    let quoted: Vec<str> = []
+    if cut_blank(m, "text") is .Some(text) { for l in lines_of(text) { quoted.push("> $l") } } else { quoted.push("> (sem texto)") }
+    let text = "\u{21aa} Encaminhada por você (atalho Mandar pro Jarvis) · mensagem de $author em <#$channel> · https://$domain.slack.com/archives/$channel/p$digits\n${std.text.join(quoted, "\n")}"
+    queued(deliver(a, mut s, Message { delivery: "forward:$channel:$ts:$at", sender: user, channel: FORWARD.clone(), ts: at, text, files: slack_files(m.get("files")) }, .None)?)
+}
+
+// --- windows and notices, outside the lock
+
+fn first_errand(mut s: State) -> Option<Errand> { try { .Some(s.errands.remove(0)?) } catch { _ => .None } }
+pub fn run_errands(a: App, st: view Shared<Mutex<State>>) needs { World } {
+    while true {
+        a.errands.acquire(1)
+        let next = locked(st) { mut s => first_errand(mut s) }
+        if next is .Some(e) { run_errand(a, st, e) }
+    }
+}
+fn run_errand(a: App, st: view Shared<Mutex<State>>, e: Errand) needs { World } {
+    match e {
+        .Tell(text) => tell(a, st, text)
+        .Open { trigger, window, later } => {
+            let done = try { open_window(a, trigger, window)? }
+            if done is .Err(f) {
+                if later is .Some(l) {
+                    say("Plan adjust modal could not be opened (${f.code}); falling back to thread reply.")
+                    let kept = locked(st) { mut s =>
+                        let _ = s.plans.shift_remove(l.plan)
+                        try { deliver(a, mut s, l.message, .Some(l.retire.clone()))? }
+                    }
+                    if kept is .Err(_) { warn("Plan adjust fallback failed.") }
+                } else {
+                    say("Home instruction modal could not be opened (${f.code}); notifying operator in DM.")
+                    tell(a, st, HOME_NOTICE)
+                }
+            }
+        }
+    }
+}
+fn tell(a: App, st: view Shared<Mutex<State>>, text: str) needs { World } {
+    let done = try { post(a, st, 0, Post { text: text.clone() })? }
+    if done is .Err(f) { say("Home instruction modal DM fallback failed (${f.code}).") }
+}

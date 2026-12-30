@@ -1,0 +1,114 @@
+/// Everything the service holds. `App` never changes after the start; `State` changes only with its lock taken, and nobody waits on the network while holding it.
+namespace assistant
+
+pub bundle World = { Sqlite, Ssl, Folder, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc }
+
+pub struct App {
+    config: Config
+    slack: Slack
+    rules: Rules
+    tls: u64
+    /// Address every connection to Slack goes to in a test; empty in use.
+    elsewhere: str
+    /// Folder of the databases; files from Slack go to `slack-files` in it.
+    folder: str
+    home: str
+    temp: str
+    dot: str
+    data: str
+    node: str
+    pi: str
+    repo: str
+    agent: str
+    env: Vec<(str, str)>
+    /// The main session first, then one per bot.
+    desks: Vec<Desk>
+    gates: Vec<std.sync.Semaphore>
+    bells: Vec<std.sync.Semaphore>
+    /// False when no bot token is configured: messages then only suggest tasks.
+    chat: bool
+    errands: std.sync.Semaphore
+}
+
+/// One reader of messages: the main session or a bot, with the channels only it answers.
+pub struct Desk { profile: str, token: str, persona: Persona, receipts: bool, owned: Vec<str>, bot: J }
+
+pub struct Kept<T> { value: T, until: i64 }
+
+/// What a desk knows of Slack and of its reader.
+pub struct Seat {
+    channels: Vec<Channel>
+    last_read: i64
+    busy: Option<bool>
+    users: Map<str, Kept<str>>
+    visible: Map<str, Kept<bool>>
+    members: Map<str, Kept<bool>>
+    emojis: Option<Kept<Vec<J>>>
+    dm: Option<str>
+    /// Approvals already tapped on the Home, waiting to lose their buttons.
+    retired: Vec<str>
+}
+pub struct Screen { body: Option<J>, silent: Option<i64>, seen: i64, alarm: Option<i64>, card: Option<(str, str)>, flat: bool }
+
+pub struct Kid { pid: i32, input: i32, retry: Option<i64>, delay: i64 }
+
+/// Something Slack must get within seconds of a tap. `later` is the message a plan's button becomes when its window cannot open.
+pub enum Errand { Open { trigger: str, window: Window, later: Option<Later> }, Tell(str) }
+pub struct Later { plan: str, message: Message, retire: Retire }
+
+pub struct State {
+    tasks: Db
+    relay: Db
+    ledger: Db
+    notices: Option<Db>
+    seats: Vec<Seat>
+    screen: Screen
+    kids: Vec<Kid>
+    waiting: Vec<(u64, u64)>
+    errands: Vec<Errand>
+    heard: Map<str, bool>
+    /// Text and blocks of each plan card whose window is open.
+    plans: Map<str, (str, J)>
+    home_opened: Map<str, i64>
+    held: Vec<str>
+    open: u64
+    closing: bool
+}
+
+/// Runs `f` with the state locked.
+pub fn locked<R: ?Discard>(st: view Shared<Mutex<State>>, f: (mut State) -> R from { f }) -> R { std.sync.Shared.with_mutex(st, f) }
+
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+pub fn warn(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+pub fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+pub fn within(ms: i64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms.to_u64() * 1_000_000 }
+
+pub fn App.desk_of(a: App, channel: str) -> Option<u64> {
+    for i in 1..a.desks.len() { for c in a.desks[i].owned { if c == channel { return .Some(i) } } }
+    .None
+}
+pub fn Seat.name_of(s: Seat, id: str) -> Option<str> {
+    for c in s.channels { if c.id == id { return .Some(c.name.clone()) } }
+    .None
+}
+pub fn Seat.id_of(s: Seat, name: str) -> Option<str> {
+    for c in s.channels { if c.name == name { return .Some(c.id.clone()) } }
+    .None
+}
+/// A key nobody uses yet, starting from `base`.
+pub fn Seat.free_name(s: Seat, base: str) -> str {
+    let name = base.clone()
+    let n: u64 = 1
+    while s.id_of(name) is .Some(_) {
+        name = "$base:$n"
+        n += 1
+    }
+    name
+}
+pub fn keep_first<T>(mut m: Map<str, T>, most: u64) {
+    if m.len() > most {
+        let oldest = m.keys_view()[0].clone()
+        let _ = m.shift_remove(oldest)
+    }
+}

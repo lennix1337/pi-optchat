@@ -8,7 +8,6 @@ import { TaskStore } from '../src/store/db.ts';
 import { createGateway } from '../src/policy/gateway.ts';
 import { createRuntime } from '../src/runtime/worker.ts';
 import { createRoutines } from '../src/routines/manager.ts';
-import { createNotificationCenter } from '../src/notifications/center.ts';
 import { Vault } from '../src/secrets/vault.ts';
 import { effect } from './runtime-support.ts';
 import { CANARY, contains, memoryProtector, privateDir } from './vault-support.ts';
@@ -49,10 +48,8 @@ test('backup -> restore round trip: encrypted at rest, schema-checked, executed 
   routines.create({ id: 'daily', profileId: PROFILE, kind: 'noop', schedule: { kind: 'daily', at: '09:00', timeZone: 'UTC' } });
   routines.resume('daily', 'operator');
   routines.close();
-  const notes = createNotificationCenter({ databasePath: join(data, 'notifications.sqlite'), operatorAuthority: operator });
-  notes.setConsent('local', true, operator);
-  notes.notify({ id: 'task-1:finished', channel: 'local', category: 'task_finished', ref: 'task-1' });
-  await notes.deliver('local', () => undefined);
+  const notes = new DatabaseSync(join(data, 'notifications.sqlite'));
+  notes.exec("CREATE TABLE notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, category TEXT NOT NULL, ref TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, accepted INTEGER, read INTEGER, UNIQUE (id, channel)); INSERT INTO notifications (id, channel, category, ref, state, created) VALUES ('task-1:finished', 'local', 'task_finished', 'task-1', 'accepted', 1)");
   notes.close();
   const vault = await Vault.open({ databasePath: join(data, 'vault.sqlite'), protector });
   vault.put(Buffer.from(CANARY), { profileId: PROFILE, origin: 'https://example.test', action: 'login' });
@@ -100,13 +97,8 @@ test('backup -> restore round trip: encrypted at rest, schema-checked, executed 
   const view = createRuntime({ databasePath: join(target, 'runtime.sqlite'), owner: 'view' });
   const restoredRoutines = createRoutines({ databasePath: join(target, 'runtime.sqlite'), runtime: view });
   try { assert.deepEqual([restoredRoutines.get('daily').state, restoredRoutines.get('daily').pausedReason], ['paused', 'restored']); } finally { restoredRoutines.close(); view.close(); }
-  const restoredNotes = createNotificationCenter({ databasePath: join(target, 'notifications.sqlite'), operatorAuthority: operator });
-  try {
-    let pushed = 0;
-    await restoredNotes.deliver('local', () => { pushed++; });
-    assert.equal(pushed, 0, 'accepted notifications are not pushed again after restore');
-    assert.equal(restoredNotes.list()[0].state, 'accepted');
-  } finally { restoredNotes.close(); }
+  const restoredNotes = new DatabaseSync(join(target, 'notifications.sqlite'));
+  try { assert.equal(restoredNotes.prepare('SELECT state FROM notifications').get()!.state, 'accepted', 'an accepted notice stays accepted'); } finally { restoredNotes.close(); }
 }));
 
 async function sealed(root: string) {

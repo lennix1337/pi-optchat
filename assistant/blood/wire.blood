@@ -1,0 +1,241 @@
+/// Connections out, always through the system's OpenSSL with the certificate and the name checked.
+namespace assistant
+
+shareable extern service Ssl {
+    fn method() -> u64 = "TLS_client_method"
+    fn ctx_new(method: u64) -> u64 = "SSL_CTX_new"
+    fn ctx_roots(ctx: u64) -> i32 = "SSL_CTX_set_default_verify_paths"
+    fn ctx_verify(ctx: u64, mode: i32, callback: u64) = "SSL_CTX_set_verify"
+    fn ctx_ctrl(ctx: u64, cmd: i32, larg: i64, parg: u64) -> i64 = "SSL_CTX_ctrl"
+    fn new(ctx: u64) -> u64 = "SSL_new"
+    fn free(ssl: u64) = "SSL_free"
+    fn host(ssl: u64, name: std.ffi.CStr) -> i32 = "SSL_set1_host"
+    fn ctrl(ssl: u64, cmd: i32, larg: i64, parg: std.ffi.CStr) -> i64 = "SSL_ctrl"
+    fn set_fd(ssl: u64, fd: i32) -> i32 = "SSL_set_fd"
+    fn connect(ssl: u64) -> i32 = "SSL_connect"
+    fn read(ssl: u64, @ptr mut into: [u8], n: i32) -> i32 = "SSL_read"
+    fn write(ssl: u64, @ptr data: [u8], n: i32) -> i32 = "SSL_write"
+    fn error(ssl: u64, done: i32) -> i32 = "SSL_get_error"
+    fn shutdown(ssl: u64) -> i32 = "SSL_shutdown"
+}
+
+// external: values from OpenSSL's public headers.
+priv const VERIFY_PEER: i32 = 1
+priv const SET_NAME: i32 = 55
+priv const MIN_VERSION: i32 = 123
+priv const TLS_1_2: i64 = 0x303
+priv const WANT_READ: i32 = 2
+priv const WANT_WRITE: i32 = 3
+priv const ENDED: i32 = 6
+
+/// One trust store for the process: the system's own.
+pub fn tls_roots() -> Option<u64> needs { Ssl } {
+    let ctx = Ssl.ctx_new(Ssl.method())
+    if ctx == 0 || Ssl.ctx_roots(ctx) != 1 || Ssl.ctx_ctrl(ctx, MIN_VERSION, TLS_1_2, 0) != 1 { return .None }
+    Ssl.ctx_verify(ctx, VERIFY_PEER, 0)
+    .Some(ctx)
+}
+
+/// The connection failed. `reached` is false when nothing can have been sent.
+@derive(Copy)
+pub struct Lost { reached: bool }
+
+pub linear struct Wire { fd: std.os.Fd, ssl: u64 }
+
+/// Waits until the socket can be read or written; false when the time is over.
+pub fn ready(fd: i32, events: i16, until: u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= until { return false }
+        let ends = std.os.poll_batch(fd, events)
+        let n = std.os.Libc.poll(mut ends, std.ffi.CNfds.from_u64(1), std.num.min((until - now) / 1_000_000 + 1, 600_000).to_i32()) catch { e => if e.code == std.os.EINTR { continue } else { return false } }
+        if n > 0 { return true }
+    }
+    false
+}
+
+/// `elsewhere` is a test's own server; the certificate must still be the one of `host`.
+fn dial(elsewhere: str, host: str, until: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Lost } {
+    if !elsewhere.is_empty() {
+        let colon = elsewhere.rfind(":") ?? 0
+        let port = (std.num.parse_u64(elsewhere[colon + 1..]) ?? 0).to_u16()
+        let there = std.sys.SocketAddr.parse_ip(elsewhere[0..colon], port) catch { _ => fail Lost { reached: false } }
+        return std.sys.Net.connect(there, .Some(std.os.Timespec { sec: 10, nsec: 0 })) catch { _ => fail Lost { reached: false } }
+    }
+    let hosts = std.sys.Dns.resolve(host) catch { _ => fail Lost { reached: false } }
+    for h in hosts {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        let left = std.num.min(until - now, 10_000_000_000)
+        let address = std.sys.SocketAddr.parse_ip(h, 443) catch { _ => continue }
+        let made = try { std.sys.Net.connect(address, .Some(std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() }))? }
+        if move made is .Ok(fd) { return fd }
+    }
+    fail Lost { reached: false }
+}
+
+pub fn Wire.open(a: App, host: str, until: u64) -> Wire needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+    let fd = dial(a.elsewhere, host, until)?
+    let raw = fd.borrow().raw_fd()
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let ssl = Ssl.new(a.tls)
+    let w = Wire { fd, ssl }
+    if ssl == 0 || !greet(ssl, raw, host, until) {
+        w.close()
+        fail Lost { reached: false }
+    }
+    w
+}
+fn greet(ssl: u64, raw: i32, host: str, until: u64) -> bool needs { Ssl, std.os.Libc, std.sys.Clock } {
+    let named = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(host) catch { _ => return false }
+        Ssl.host(ssl, name) == 1 && Ssl.ctrl(ssl, SET_NAME, 0, name) == 1
+    }
+    if !named || Ssl.set_fd(ssl, raw) != 1 { return false }
+    while true {
+        let done = Ssl.connect(ssl)
+        if done == 1 { return true }
+        if !again(ssl, done, raw, until) { return false }
+    }
+    false
+}
+/// Whether OpenSSL only needs the socket again, and it came in time.
+fn again(ssl: u64, done: i32, raw: i32, until: u64) -> bool needs { Ssl, std.os.Libc, std.sys.Clock } {
+    match Ssl.error(ssl, done) { WANT_READ => ready(raw, std.os.POLLIN, until), WANT_WRITE => ready(raw, std.os.POLLOUT, until), _ => false }
+}
+
+/// Some bytes into `room`; zero when the other side ended the conversation.
+pub fn Wire.read(w: Wire, mut room: [u8], until: u64) -> u64 needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+    while true {
+        let n = Ssl.read(w.ssl, mut room, room.len().to_i32())
+        if n > 0 { return n.to_u64() }
+        if Ssl.error(w.ssl, n) == ENDED { return 0 }
+        if !again(w.ssl, n, w.fd.borrow().raw_fd(), until) { fail Lost { reached: true } }
+    }
+    0
+}
+pub fn Wire.write(w: Wire, data: [u8], until: u64) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+    let at: u64 = 0
+    while at < data.len() {
+        let top = std.num.min(at + 16_384, data.len())
+        let n = Ssl.write(w.ssl, data[at..top], (top - at).to_i32())
+        if n > 0 { at += n.to_u64() } else if !again(w.ssl, n, w.fd.borrow().raw_fd(), until) { fail Lost { reached: true } }
+    }
+}
+pub fn Wire.raw(w: Wire) -> i32 { w.fd.borrow().raw_fd() }
+pub fn Wire.close(move w: Wire) needs { Ssl, std.sys.Net } {
+    let Wire { fd, ssl } = move w
+    if ssl != 0 {
+        let _ = Ssl.shutdown(ssl)
+        Ssl.free(ssl)
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
+// --- one HTTPS request
+
+pub struct Ask { url: str, headers: Vec<(str, str)> = [], body: Vec<u8> = [], post: bool = true, seconds: i64 = 15 }
+pub struct Got { status: u16, headers: str, body: Vec<u8> }
+pub fn Got.ok(g: Got) -> bool { g.status >= 200 && g.status < 300 }
+
+pub fn header_in(headers: str, name: str) -> str {
+    for line in std.text.split(headers, "\r\n") {
+        let at = line.find(":") catch { _ => continue }
+        if line[0..at].eq_ignore_ascii_case(name) { return line[at + 1..].trim() }
+    }
+    ""
+}
+
+/// Asks and keeps the whole answer. A redirect counts as a failure: a token must not follow one.
+pub fn fetch(a: App, ask: Ask) -> Got needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+    let body: Vec<u8> = []
+    let (status, headers) = fetch_into(a, ask, { _, _ => true }, { bytes => {
+        body.push_bytes(bytes)
+        body.len() <= 67_108_864
+    } })?
+    Got { status, headers, body }
+}
+/// Asks and hands the body over in pieces. `begin` sees the head and `take` each piece; either can stop it.
+pub fn fetch_into(a: App, ask: Ask, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+    let until = within(ask.seconds * 1000)
+    let (host, target) = split_url(ask.url)
+    let w = Wire.open(a, host, until)?
+    let done = try { exchange(w, ask, host, target, until, begin, take)? }
+    w.close()
+    match move done {
+        .Ok(r) => if r.0 >= 300 && r.0 < 400 { fail Lost { reached: true } } else { r }
+        .Err(e) => fail e
+    }
+}
+fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+    let head = std.bytes.Bytes.new()
+    head.push_str("${if ask.post { "POST" } else { "GET" }} $target HTTP/1.1\r\nhost: $host\r\nconnection: close\r\nuser-agent: optchat-assistant\r\naccept: */*\r\n")
+    for h in ask.headers { head.push_str("${h.0}: ${h.1}\r\n") }
+    if ask.post { head.push_str("content-length: ${ask.body.len()}\r\n") }
+    head.push_str("\r\n")
+    if ask.body.len() < 16_384 { head.push_bytes(ask.body) }
+    w.write(head.view_of(), until)?
+    if ask.body.len() >= 16_384 { w.write(ask.body, until)? }
+    let gone = Lost { reached: true }
+    let rx = std.bytes.Bytes.new()
+    let room: [u8; 16_384] = [0; 16_384]
+    while head_end(rx.view_of()) == 0 {
+        let n = w.read(mut room, until)?
+        if n == 0 || rx.len() > 65_536 { fail gone }
+        rx.push_bytes(room[0..n])
+    }
+    let reply = http.parse_reply_head(rx.view_of(), false) catch { _ => fail gone }
+    let seen = (reply.status, reply.headers.clone())
+    if !begin(reply.status, reply.headers) { return seen }
+    rx.consume(reply.body_start)
+    match reply.framing {
+        .Empty => ()
+        .Sized(len) => {
+            let left = len
+            while left > 0 {
+                if rx.is_empty() {
+                    let n = w.read(mut room, until)?
+                    if n == 0 { fail gone }
+                    rx.push_bytes(room[0..n])
+                }
+                let piece = std.num.min(left, rx.len())
+                if !take(rx.view_of()[0..piece]) { return seen }
+                rx.consume(piece)
+                left -= piece
+            }
+        }
+        .Chunked => {
+            let decoder = http.ChunkedDecoder.new()
+            while !decoder.is_done() {
+                if rx.is_empty() {
+                    let n = w.read(mut room, until)?
+                    if n == 0 { fail gone }
+                    rx.push_bytes(room[0..n])
+                }
+                let plain = std.bytes.Bytes.new()
+                let used = decoder.feed(rx.view_of(), mut plain) catch { _ => fail gone }
+                rx.consume(used)
+                if !plain.is_empty() && !take(plain.view_of()) { return seen }
+            }
+        }
+        .UntilClose => {
+            while true {
+                if !rx.is_empty() && !take(rx.view_of()) { return seen }
+                rx.clear()
+                let n = w.read(mut room, until)?
+                if n == 0 { break }
+                rx.push_bytes(room[0..n])
+            }
+        }
+    }
+    seen
+}
+/// Where the blank line of a head ends; zero while it has not come.
+pub fn head_end(rx: [u8]) -> u64 {
+    let i: u64 = 0
+    while i + 4 <= rx.len() {
+        if rx[i] == '\r' && rx[i + 1] == '\n' && rx[i + 2] == '\r' && rx[i + 3] == '\n' { return i + 4 }
+        i += 1
+    }
+    0
+}

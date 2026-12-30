@@ -10,8 +10,6 @@ import { decideReflex, ATTENTION_COOLDOWN_MS } from '../src/journal/rules.ts';
 import { SignalStore } from '../src/journal/store.ts';
 import { SignalService } from '../src/journal/service.ts';
 import { SpoolPoller } from '../src/journal/spool.ts';
-import { createNotificationCenter } from '../src/notifications/center.ts';
-import { createAssistantServer } from '../src/http/server.ts';
 import { TaskStore } from '../src/store/db.ts';
 
 const PROFILE = 'profile-a';
@@ -210,98 +208,6 @@ test('spool rotation consumes invalid lines, replays leftovers and puts unread l
     assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.processing')), []);
   } finally {
     store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('the notification center carries the fixed signal text, never the summary', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'signal-notice-'));
-  const store = new SignalStore(join(dir, 'journal.sqlite'), PROFILE);
-  const authority = {};
-  const center = createNotificationCenter({ databasePath: join(dir, 'notifications.sqlite'), operatorAuthority: authority });
-  center.setConsent('local', true, authority);
-  try {
-    const service = new SignalService({
-      store, clock: () => BASE,
-      notify: input => center.notify({ id: input.id, channel: input.channel, category: input.category, ref: input.ref }),
-    });
-    const attention = signal({ signalId: 'notice-1', dedupeKey: 'notice-d1', summary: 'SECRET-REPO-DETAIL' });
-    service.ingest(attention);
-    service.ingest(signal({ signalId: 'notice-2', dedupeKey: 'notice-d2', severity: 'info', kind: 'health.recovered', subject: 'owner/repo#1' }));
-
-    const delivered: { id: string; text: string; ref: string }[] = [];
-    assert.deepEqual(await center.deliver('local', note => { delivered.push(note); }), { accepted: 2, deferred: 0, suppressed: 0, failed: 0 });
-    assert.deepEqual(delivered.map(note => note.text), ['A monitored signal needs your attention.', 'A monitored signal recovered.']);
-    assert.deepEqual(delivered.map(note => note.ref), [attention.signalId, 'notice-2']);
-    assert.equal(JSON.stringify(delivered).includes('SECRET-REPO-DETAIL'), false);
-  } finally {
-    center.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('authenticated journal routes validate input and stay absent without the opt-in', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'journal-http-'));
-  const token = 'journal-secret';
-  const taskStore = new TaskStore(join(dir, 'tasks.sqlite'), PROFILE);
-  const store = new SignalStore(join(dir, 'journal.sqlite'), PROFILE);
-  const service = new SignalService({ store, clock: () => BASE });
-  const server = createAssistantServer({ store: taskStore, token, profileId: PROFILE, journal: service });
-  const off = createAssistantServer({ store: taskStore, token, profileId: PROFILE });
-  const listen = async (srv: ReturnType<typeof createAssistantServer>) => { srv.listen(0, '127.0.0.1'); await once(srv, 'listening'); return `http://127.0.0.1:${(srv.address() as any).port}`; };
-  const base = await listen(server), disabled = await listen(off);
-  const request = async (route: string, options: RequestInit = {}, root = base) => {
-    const response = await fetch(root + route, { ...options, headers: { authorization: `Bearer ${token}`, ...options.headers } });
-    return { status: response.status, body: await response.text() };
-  };
-  const post = (route: string, body: unknown) => request(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  try {
-    await t.test('the disabled service does not expose the journal', async () => {
-      assert.equal((await request('/v1/signals', {}, disabled)).status, 404);
-      assert.equal((await request('/v1/signals/metrics', {}, disabled)).status, 404);
-      assert.equal((await request('/v1/journal/digest', {}, disabled)).status, 404);
-    });
-    await t.test('signals validate at the boundary and page', async () => {
-      assert.equal((await post('/v1/signals', signal({ kind: 'ci.exploded' }))).status, 400);
-      assert.equal((await post('/v1/signals', signal({ profileId: 'other' }))).status, 400);
-      assert.equal((await request('/v1/signals', { method: 'POST', body: '{}' })).status, 400);
-      assert.equal((await request('/v1/signals')).status, 200);
-      const created = await post('/v1/signals', signal({ signalId: 'http-1', dedupeKey: 'http-d1', subject: 'owner/repo#9' }));
-      assert.equal(created.status, 200);
-      const body = JSON.parse(created.body);
-      assert.equal(body.duplicate, false);
-      assert.equal(body.decision.action, 'notify');
-      assert.equal((await post('/v1/signals', signal({ signalId: 'http-1', dedupeKey: 'http-d1' }))).status, 200);
-      assert.equal((await post('/v1/signals', signal({ signalId: 'http-2', dedupeKey: 'http-d2', subject: 'owner/repo#10' }))).status, 200);
-      const page = JSON.parse((await request('/v1/signals?limit=1')).body);
-      assert.equal(page.signals.length, 1);
-      assert.equal(page.nextCursor, 1);
-      assert.equal((await request('/v1/signals?limit=0')).status, 400);
-      assert.equal((await request('/v1/signals?unknown=1')).status, 400);
-      assert.equal((await request('/v1/signals/metrics')).status, 200);
-      assert.equal(JSON.parse((await request('/v1/signals/metrics')).body).total, 2);
-    });
-    await t.test('outcomes and the weekly review validate and page', async () => {
-      assert.equal((await post('/v1/outcomes', outcome({ capability: 'Deploy' }))).status, 400);
-      const created = await post('/v1/outcomes', outcome({ outcomeId: 'http-o1' }));
-      assert.equal(created.status, 200);
-      assert.equal(JSON.parse(created.body).outcomeId, 'http-o1');
-      assert.equal((await request('/v1/outcomes')).status, 200);
-      assert.equal(JSON.parse((await request('/v1/outcomes')).body).outcomes.length, 1);
-      assert.equal((await request('/v1/review')).status, 404);
-      assert.equal((await post('/v1/review', {})).status, 200);
-      assert.equal(JSON.parse((await request('/v1/review')).body).reviewId, 'review-2026-10-26');
-      assert.equal((await post('/v1/review', { extra: true })).status, 400);
-      assert.equal((await request('/v1/journal/digest?day=2026-10-27')).status, 200);
-      assert.equal((await request('/v1/journal/digest?day=2026-2-3')).status, 400);
-      assert.equal((await request('/v1/journal/digest?day=2026-02-30')).status, 400);
-    });
-  } finally {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    await new Promise<void>(resolve => off.close(() => resolve()));
-    store.close();
-    taskStore.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

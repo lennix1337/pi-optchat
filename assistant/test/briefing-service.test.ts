@@ -5,10 +5,8 @@ import { join } from 'node:path';
 import { GoogleLocal } from '../src/connectors/google-local.ts';
 import { BriefingService } from '../src/briefing/service.ts';
 import type { MeetingPrepCard } from '../src/briefing/meeting-prep.ts';
-import { createNotificationCenter } from '../src/notifications/center.ts';
 import { weeklySchedule } from '../src/briefing/weekly.ts';
 import { BriefingComposer, type Briefing } from '../src/briefing/compose.ts';
-import { createAssistantServer } from '../src/http/server.ts';
 import { TaskStore } from '../src/store/db.ts';
 import { ACCOUNTS, CLIENT_ID, CLIENT_SECRET, FakeGoogle } from './google-support.ts';
 import { memoryProtector, privateDir } from './vault-support.ts';
@@ -86,38 +84,31 @@ test('reminders make their card available once at 30 minutes, independently of t
     meeting('second', 'Demo', '2026-10-28T10:10:00Z', [guest]),
   );
   fake.mail.personal.push({ id: 'design', from: guest.email, subject: 'Sketch', body: 'Draft', receivedAt: '2026-10-28T08:45:00Z' });
-  const center = createNotificationCenter({ databasePath: join(dir, 'notifications.sqlite'), operatorAuthority: {}, now: () => clock.now });
   const ready: MeetingPrepCard[] = [];
   const make = async (meetingPrep: boolean) => new BriefingService({ local: await local(), connections: ['personal'], timeZone: TZ, dailyAt: '12:00', meetingPrep, now: () => clock.now,
-    onMeetingPrep: card => { center.notify({ id: card.cardId, ref: card.cardId, channel: 'local', category: 'meeting_prep_ready' }); ready.push(card); },
+    onMeetingPrep: card => { ready.push(card); },
   });
-  try {
-    const service = await make(true);
-    clock.now = Date.parse('2026-10-28T09:29:59.999Z');
-    assert.equal(await service.tick(), null);
-    assert.deepEqual(ready, []);
-    assert.equal(gmailReads(fake), 0);
-    clock.now++;
-    await Promise.all([service.tick(), service.tick(), (await make(false)).tick()]);
-    assert.deepEqual(ready.map(card => card.title), ['Design review']);
-    assert.equal(ready[0].threads[0].subject, 'Sketch');
-    const reads = gmailReads(fake);
-    await service.tick();
-    assert.equal(gmailReads(fake), reads);
-    clock.now = Date.parse('2026-10-28T09:40:00Z');
-    await service.tick();
-    assert.deepEqual(ready.map(card => card.title), ['Design review', 'Demo']);
-    assert.equal(await service.latest(), null, 'reminders do not overwrite or advance the daily brief');
-    const beforeRestart = gmailReads(fake);
-    service.stop();
-    await (await make(true)).tick();
-    assert.deepEqual(ready.map(card => card.title), ['Design review', 'Demo'], 'the callback is not replayed after restart');
-    assert.equal(gmailReads(fake), beforeRestart, 'already announced cards do not need fresh Gmail reads');
-    const notices = center.list();
-    assert.equal(notices.length, 2, 'same occurrences deduplicate in the notification center after restart');
-    assert.ok(notices.every(note => note.category === 'meeting_prep_ready' && note.state === 'pending'));
-    assert.ok(!JSON.stringify(notices).includes('Design review'));
-  } finally { center.close(); }
+  const service = await make(true);
+  clock.now = Date.parse('2026-10-28T09:29:59.999Z');
+  assert.equal(await service.tick(), null);
+  assert.deepEqual(ready, []);
+  assert.equal(gmailReads(fake), 0);
+  clock.now++;
+  await Promise.all([service.tick(), service.tick(), (await make(false)).tick()]);
+  assert.deepEqual(ready.map(card => card.title), ['Design review']);
+  assert.equal(ready[0].threads[0].subject, 'Sketch');
+  const reads = gmailReads(fake);
+  await service.tick();
+  assert.equal(gmailReads(fake), reads);
+  clock.now = Date.parse('2026-10-28T09:40:00Z');
+  await service.tick();
+  assert.deepEqual(ready.map(card => card.title), ['Design review', 'Demo']);
+  assert.equal(await service.latest(), null, 'reminders do not overwrite or advance the daily brief');
+  const beforeRestart = gmailReads(fake);
+  service.stop();
+  await (await make(true)).tick();
+  assert.deepEqual(ready.map(card => card.title), ['Design review', 'Demo'], 'the callback is not replayed after restart');
+  assert.equal(gmailReads(fake), beforeRestart, 'already announced cards do not need fresh Gmail reads');
 }));
 
 test('a fresh daily briefing and its due reminders share one read of each Google source', async () => rig(async ({ fake, clock, local }) => {
@@ -269,31 +260,6 @@ test('refresh reads now, concurrent refreshes share one read, and latest is the 
   const reads = fake.log.filter(entry => entry.path === '/gmail/v1/users/me/messages').length;
   assert.equal(reads, 1, 'one mail listing for two concurrent requests');
   assert.equal((await service.latest())?.briefingId, a.briefingId);
-}));
-
-test('HTTP: GET /v1/briefing returns the latest, POST makes one now; both need the token, and no provider is 404', async () => rig(async ({ dir, clock, local }) => {
-  const service = new BriefingService({ local: await local(), connections: ['personal'], timeZone: TZ, dailyAt: '07:00', now: () => clock.now });
-  const store = new TaskStore(join(dir, 'tasks.sqlite'), 'p');
-  const servers = [createAssistantServer({ store, token: 't', profileId: 'p', briefings: service }), createAssistantServer({ store, token: 't', profileId: 'p' })];
-  const bases: string[] = [];
-  for (const server of servers) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); bases.push(`http://127.0.0.1:${(server.address() as { port: number }).port}`); }
-  const call = (base: string, method: string, auth = 'Bearer t') => fetch(`${base}/v1/briefing`, { method, headers: { authorization: auth, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: '{}' } : {}) });
-  try {
-    assert.equal((await call(bases[0], 'GET', 'Bearer wrong')).status, 401);
-    assert.equal((await call(bases[0], 'GET')).status, 404, 'nothing read yet');
-    const made = await call(bases[0], 'POST');
-    assert.equal(made.status, 200);
-    const briefing = await made.json() as { briefingId: string; kind: string };
-    assert.equal(briefing.kind, 'on_demand');
-    const latest = await call(bases[0], 'GET');
-    assert.equal(latest.status, 200);
-    assert.equal((await latest.json() as { briefingId: string }).briefingId, briefing.briefingId);
-    assert.equal((await call(bases[1], 'GET')).status, 404, 'a service without Google has no briefing');
-    assert.equal((await call(bases[1], 'POST')).status, 404);
-  } finally {
-    for (const server of servers) { server.closeAllConnections(); server.close(); }
-    store.close();
-  }
 }));
 
 const sunday = (hhmmZ: string, date = '2026-11-01') => Date.parse(`${date}T${hhmmZ}:00.000Z`);
@@ -482,20 +448,3 @@ test('weekly review: the background loop sends it, and the schedule defaults to 
   assert.throws(() => weeklySchedule({ at: '6pm' }), /invalid_options/);
 }));
 
-test('HTTP: GET /v1/briefing?kind=weekly returns the stored weekly review, and no other kind is accepted', () => rig(async ({ dir, clock, local }) => {
-  clock.now = sunday('21:10');
-  const service = new BriefingService({ local: await local(), connections: ['personal'], timeZone: TZ, dailyAt: '07:00', now: () => clock.now, weekly: { day: 0, at: '18:00' } });
-  const store = new TaskStore(join(dir, 'tasks.sqlite'), 'p');
-  const server = createAssistantServer({ store, token: 't', profileId: 'p', briefings: service });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const get = (query: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/briefing${query}`, { headers: { authorization: 'Bearer t' } });
-  try {
-    assert.equal((await get('?kind=weekly')).status, 404, 'none yet');
-    const review = await service.weeklyTick();
-    const found = await get('?kind=weekly');
-    assert.equal(found.status, 200);
-    assert.equal((await found.json() as { briefingId: string }).briefingId, review!.briefingId);
-    assert.equal((await get('')).status, 404, 'the plain route is still the daily briefing');
-    assert.equal((await get('?kind=daily')).status, 400);
-  } finally { server.closeAllConnections(); server.close(); store.close(); }
-}));

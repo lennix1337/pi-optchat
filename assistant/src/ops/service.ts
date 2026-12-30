@@ -3,8 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, readdirSync, renameSync,
 import { createConnection } from 'node:net';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readConfig, type Config } from '../main.ts';
-import type { ExecutorStatus } from '../runtime/task-executor.ts';
+import { readConfig, type Config } from '../config.ts';
 import { AclInspectionTimeout, checkConfigPrivacy } from '../store/privacy.ts';
 
 /**
@@ -21,13 +20,11 @@ export type StopResult = { result: 'stopped'; pid: number; mode: 'graceful' | 'f
 export type HealthReport = {
   state: 'healthy' | 'unhealthy' | 'stopped' | 'stale_record' | 'foreign_listener'; endpoint: string; pid?: number; api?: ApiProbe;
   workingSetBytes?: number; dataBytes: number; logBytes: number; detail: string;
-  /** Only when the config enables the draft executor. */
-  executor?: ExecutorStatus | 'unreadable';
 };
 
 const PWSH = 'C:/Program Files/PowerShell/7/pwsh.exe';
 const LOG_ROTATE_BYTES = 1024 * 1024;
-const main = fileURLToPath(new URL('../main.ts', import.meta.url));
+const repository = fileURLToPath(new URL('../../../', import.meta.url));
 
 export class OpsError extends Error {
   readonly detail: string;
@@ -48,7 +45,7 @@ export function loadConfig(configPath: string): Config {
     if (error instanceof AclInspectionTimeout) throw new OpsError('privacy_check_timed_out', 'the machine was too busy to inspect the ACL; retry');
     throw new OpsError('config_not_private', 'use a private directory and file; permissions are not repaired');
   }
-  try { return readConfig(configPath); } catch { throw new OpsError('config_invalid', 'see node assistant/src/main.ts --help'); }
+  try { return readConfig(configPath); } catch { throw new OpsError('config_invalid', 'see assistant/README.md'); }
 }
 const portOf = (endpoint: string) => Number(endpoint.slice(endpoint.lastIndexOf(':') + 1));
 
@@ -97,17 +94,26 @@ export async function probeApi(endpoint: string, token: string): Promise<ApiProb
   } catch { return 'unreachable'; }
 }
 
-async function probeExecutor(endpoint: string, token: string): Promise<ExecutorStatus | 'unreadable'> {
-  try {
-    const response = await authenticatedGet(endpoint, '/v1/executor', token);
-    if (response.status !== 200) { await response.body?.cancel(); return 'unreadable'; }
-    const status = await response.json() as ExecutorStatus;
-    return status && typeof status.state === 'string' && typeof status.failing === 'boolean' ? status : 'unreadable';
-  } catch { return 'unreadable'; }
-}
-
 function authenticatedGet(endpoint: string, path: string, token: string): Promise<Response> {
   return fetch(`${endpoint}${path}`, { headers: { authorization: `Bearer ${token}` }, redirect: 'manual', signal: AbortSignal.timeout(3000) });
+}
+
+/** The service's program, built first when its sources changed. A build that fails leaves the previous program in use. */
+export function program(): string {
+  if (process.platform !== 'linux') throw new OpsError('unsupported_platform', 'the service is built and runs only on Linux');
+  const path = join(repository, 'assistant/blood/bin/assistant');
+  const built = spawnSync('bash', [join(repository, 'assistant/blood/build.sh')], { encoding: 'utf8', timeout: 900_000 });
+  if (built.status === 0) return path;
+  const detail = `the service was not built: ${(built.stderr || built.error?.message || 'no reason given').trim().slice(-2000)}`;
+  if (!existsSync(path)) throw new OpsError('build_failed', detail);
+  console.error(`${detail}\nThe previous program stays in use.`);
+  return path;
+}
+/** What the program needs to start a bot's Pi: this Node, Pi's command and this package. */
+export function programEnv(): NodeJS.ProcessEnv {
+  let pi = '';
+  try { pi = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent'))); } catch { console.error('Pi is not installed beside this package; the bots cannot start.'); }
+  return { OPTCHAT_ASSISTANT_NODE: process.execPath, OPTCHAT_ASSISTANT_PI: pi, OPTCHAT_ASSISTANT_REPO: repository.replace(/\/$/, '') };
 }
 
 function readRecord(path: string): OwnershipRecord | null {
@@ -142,7 +148,7 @@ async function withLock<T>(paths: ServicePaths, fn: () => Promise<T>): Promise<T
 
 /**
  * The server's own verdict on a failed listen, read from what it appended to the log after `fromByte` (`Listen failed:
- * <code>` in main.ts). The process outlives that failure, so waiting for it to exit reported a generic unhealthy start.
+ * <code>`). The process outlives that failure, so waiting for it to exit reported a generic unhealthy start.
  */
 export function listenFailure(log: string, fromByte: number): 'port_reserved' | 'port_in_use' | undefined {
   if (!existsSync(log)) return undefined;
@@ -170,14 +176,15 @@ export async function startService(options: { configPath: string; readyTimeoutMs
       staleRecordRemoved = true;
     }
     if (await portInUse(portOf(config.endpoint))) throw new OpsError('port_in_use', 'a process this tool did not start listens on the configured port; it was not touched');
+    const path = program();
     rotateLog(paths.log);
     rmSync(paths.stopFile, { force: true });
     const logFrom = existsSync(paths.log) ? statSync(paths.log).size : 0;
     const log = openSync(paths.log, 'a', 0o600);
     let child;
     try {
-      child = spawn(process.execPath, [main, '--config', paths.config], {
-        detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, OPTCHAT_ASSISTANT_STOP_FILE: paths.stopFile },
+      child = spawn(path, ['--config', paths.config], {
+        detached: true, stdio: ['ignore', log, log], env: { ...process.env, ...programEnv(), OPTCHAT_ASSISTANT_STOP_FILE: paths.stopFile },
       });
     } finally { closeSync(log); }
     let exited = false;
@@ -272,11 +279,6 @@ export async function serviceHealth(options: { configPath: string }): Promise<He
   const info = processInfo(record.pid);
   if (info?.startTime !== record.processStartTime) return { ...base, state: 'stale_record', pid: record.pid, detail: 'the recorded process is gone or its pid was reused; stop removes the record without signalling' };
   const api = await probeApi(config.endpoint, config.token);
-  const report: HealthReport = { ...base, state: api === 'ok' ? 'healthy' : 'unhealthy', pid: record.pid, api, workingSetBytes: info.workingSetBytes,
+  return { ...base, state: api === 'ok' ? 'healthy' : 'unhealthy', pid: record.pid, api, workingSetBytes: info.workingSetBytes,
     detail: api === 'ok' ? 'authenticated loopback read succeeded' : `owned process is running but the API answered ${api}` };
-  if (api !== 'ok' || !config.executor) return report;
-  const executor = await probeExecutor(config.endpoint, config.token);
-  if (executor !== 'unreadable' && executor.state === 'running' && !executor.failing) return { ...report, executor };
-  return { ...report, executor, state: 'unhealthy', detail: executor === 'unreadable' ? 'the draft executor status could not be read'
-    : executor.failing ? `the draft executor keeps failing: ${executor.lastError ?? 'unknown error'}` : `the draft executor is ${executor.state}` };
 }

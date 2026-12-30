@@ -4,13 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AddressInfo } from 'node:net';
 import * as pinnedPi from '@earendil-works/pi-coding-agent';
 import optchat from '../src/index.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { Memory } from '../src/memory.ts';
 import { TaskStore } from '../assistant/src/store/db.ts';
-import { createAssistantServer } from '../assistant/src/http/server.ts';
+import { noService, startService } from '../assistant/test/service-host.ts';
 import { removeDir } from './support.ts';
 import { OperationJournal } from '../src/operations.ts';
 import { RunHistory } from '../src/runs.ts';
@@ -18,7 +17,7 @@ import { RunHistory } from '../src/runs.ts';
 const sdk: typeof pinnedPi = process.env.OPTCHAT_TEST_PI_ENTRY
   ? await import(pathToFileURL(process.env.OPTCHAT_TEST_PI_ENTRY).href) : pinnedPi;
 
-test('native Pi command -> HTTP -> SQLite -> visible response and original survive reload and reopen', { timeout: 25000 }, async t => {
+test('native Pi command -> HTTP -> SQLite -> visible response and original survive reload and reopen', { skip: noService, timeout: 40000 }, async t => {
 
   const started = Date.now();
   const step = (name: string) => t.diagnostic(`step ${name} at ${Date.now() - started} ms`);
@@ -33,15 +32,9 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
   await memory.settle();
   await memory.close();
   const dbPath = join(dir, 'tasks.sqlite');
-  let store = new TaskStore(dbPath, profileId);
-  let server = createAssistantServer({ store, profileId, token: 'disposable-native-token' });
-  const listen = async () => {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    writeFileSync(join(profile, 'assistant.json'), JSON.stringify({ version: 1, profileId, endpoint, token: 'disposable-native-token' }));
-    return endpoint;
-  };
-  let endpoint = await listen();
+  let service = await startService({ database: dbPath, profileId, token: 'disposable-native-token' });
+  const { endpoint } = service, store = new TaskStore(dbPath, profileId);
+  writeFileSync(join(profile, 'assistant.json'), JSON.stringify({ version: 1, profileId, endpoint, token: 'disposable-native-token' }));
   const realFetch = globalThis.fetch;
   let requests = 0, inference = 0, inputCalls = 0;
   t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -136,10 +129,9 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
     assert.ok((await command('local')).includes(operationId));
     assert.equal(readFileSync(join(profile, 'operations.json'), 'utf8'), journalBeforeRead);
     step('server.close');
-    await new Promise<void>(resolve => server.close(() => resolve())); store.close();
+    await service.stop();
     step('reopen');
-    store = new TaskStore(dbPath, profileId);
-    server = createAssistantServer({ store, profileId, token: 'disposable-native-token' }); endpoint = await listen();
+    service = await startService({ database: dbPath, profileId, token: 'disposable-native-token', endpoint });
     assert.match(await command(`show ${encoded}`), /succeeded/);
     assert.match(await command(`original ${encoded} 1 6000`), /END-ORIGINAL/);
     assert.deepEqual(store.events(), beforeReload);
@@ -150,6 +142,6 @@ test('native Pi command -> HTTP -> SQLite -> visible response and original survi
   } finally {
     step('shutdown');
     if (session) { await session.extensionRunner!.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose(); }
-    await new Promise<void>(resolve => server.close(() => resolve())); store.close(); removeDir(dir);
+    await service.kill(); store.close(); removeDir(dir);
   }
 });

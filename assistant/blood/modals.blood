@@ -1,0 +1,59 @@
+/// The two Slack windows this service opens: changes to a plan, and a new instruction from the Home.
+namespace assistant
+
+priv const PLAN_WINDOW: str = "optchat_modal_plan_adjust"
+priv const HOME_WINDOW: str = "optchat_modal_home_instruction"
+priv const INPUT: u64 = 3000
+
+pub enum Window { Plan { channel: str, ts: str, id: str, title: str }, Home { ts: str } }
+
+fn block_of(w: Window) -> str { if w is .Home(_) { "home_instruction_block" } else { "plan_changes_block" } }
+
+pub fn Window.view(w: Window) -> J {
+    let (id, meta, title, submit, action, label, hint) = match w {
+        .Plan { channel, ts, id, title } => (PLAN_WINDOW, object([("channel", js(channel)), ("ts", js(ts)), ("id", js(id)), ("title", js(title))]), "Ajustar plano", "Enviar ajustes", "plan_changes", "O que mudar no plano?", "Descreva os ajustes desejados antes de implementar")
+        .Home(ts) => (HOME_WINDOW, object([("channel", js("home")), ("ts", js(ts)), ("id", js("optchat_home_instruction"))]), "Nova instrução", "Enviar", "home_instruction", "Instrução para a Rika", "Digite o que você quer pedir à Rika")
+    }
+    object([
+        ("type", js("modal")), ("callback_id", js(id)), ("notify_on_close", jb(true)), ("private_metadata", js(meta.to_text()))
+        ("title", .Some(plain_text(title))), ("submit", .Some(plain_text(submit))), ("close", .Some(plain_text("Cancelar")))
+        ("blocks", jl([object([
+            ("type", js("input")), ("block_id", js(block_of(w))), ("label", .Some(plain_text(label)))
+            ("element", .Some(object([("type", js("plain_text_input")), ("action_id", js(action)), ("multiline", jb(true)), ("placeholder", .Some(plain_text(hint))), ("max_length", ji(INPUT.to_i64()))])))
+        ])]))
+    ])
+}
+
+/// Which of the two windows a view is; nothing when it is another one or was tampered with.
+pub fn window_of(view: J) -> Option<Window> {
+    let raw = view.text("private_metadata")
+    if raw.is_empty() || units(raw) > 3000 { return .None }
+    let meta = parsed(bytes_of(raw)) ?? .Null
+    if !is_ts(meta.get("ts")) { return .None }
+    for key in meta.keys() { if key != "channel" && key != "ts" && key != "id" && key != "title" { return .None } }
+    let id = meta.text("id")
+    match view.text("callback_id") {
+        "optchat_modal_plan_adjust" => if is_dm(meta.get("channel")) && all_bytes(id, 8, 8, { b => is_hex(b) }) && is_plan_title(meta.text("title")) { .Some(.Plan { channel: meta.text("channel"), ts: meta.text("ts"), id, title: meta.text("title") }) } else { .None }
+        "optchat_modal_home_instruction" => if meta.text("channel") == "home" && id == "optchat_home_instruction" && !meta.has("title") { .Some(.Home(meta.text("ts"))) } else { .None }
+        _ => .None
+    }
+}
+/// What he wrote in it, or the error the window shows him.
+pub fn Window.typed(w: Window, view: J) -> Result<str, J> {
+    let action = if w is .Home(_) { "home_instruction" } else { "plan_changes" }
+    let text = view.get("state").get("values").get(block_of(w)).get(action).text("value")
+    if is_blank(text) { return .Err(w.error(if w is .Home(_) { "Informe a instrução." } else { "Informe o que você quer mudar no plano." })) }
+    if units(text) > INPUT { return .Err(w.error("Máximo de $INPUT caracteres.")) }
+    .Ok(trimmed(text))
+}
+fn Window.error(w: Window, why: str) -> J { object([("response_action", js("errors")), ("errors", .Some(object([(block_of(w), js(why))])))]) }
+pub fn Window.duplicate(w: Window) -> J {
+    w.error(if w is .Home(_) { "Esta instrução já foi enviada. Copie seu texto se precisar enviar outra e reabra o modal." } else { "Este ajuste já foi enviado. Copie seu texto se precisar enviar novas alterações e reabra o modal." })
+}
+pub fn Window.unavailable(w: Window) -> J {
+    w.error(if w is .Home(_) { "O canal do OptChat não está disponível agora. Copie seu texto antes de fechar e envie a instrução direto no DM." } else { "O canal do OptChat não está disponível agora. Copie seu texto antes de fechar e envie os ajustes direto no DM." })
+}
+pub fn view_id(view: J) -> Option<str> {
+    let id = view.text("id")
+    if id.starts_with("V") && all_bytes(id[1..].clone(), 2, 32, { b => is_upper(b) || is_digit(b) }) { .Some(id) } else { .None }
+}

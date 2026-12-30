@@ -1,0 +1,260 @@
+/// Secrets never leave in a post or a file.
+namespace assistant
+
+fn holds(text: [u8], mark: str) -> bool { find_from(text, mark, 0) is .Some(_) }
+
+/// `text` with every secret replaced by its tag. `whole` also looks for long random words.
+pub fn scrub_bytes(r: Rules, text: [u8], whole: bool) -> Vec<u8> {
+    let out = text.to_vec()
+    if holds(out, "-----BEGIN") { out = without_keys(out) }
+    if holds(out, "://") { out = swap(r.login, out) { b, g => if group(b, g, 3).starts_with("[segredo:") { Option<str>.None } else { .Some("${group(b, g, 1)}[segredo:url_auth]@") } } }
+    if holds(out, "eyJ") { out = without_jwt(out) }
+    for i in 0..r.secrets.len() {
+        let s = r.secrets[i]
+        let near = false
+        for mark in s.marks { if holds(out, mark) { near = true } }
+        if near { out = swap(s.rule, out) { b, g => if likely_key(group(b, g, 0)) { Option<str>.Some(s.tag.clone()) } else { .None } } }
+    }
+    out = swap(r.bearer, out) { b, g => if group(b, g, 2).starts_with("[segredo:") { Option<str>.None } else { .Some("${group(b, g, 1)}[segredo:bearer]") } }
+    if holds(out, "Basic") { out = swap(r.basic, out) { b, g => if any_byte(group(b, g, 2)) { Option<str>.Some("${group(b, g, 1)}[segredo:bearer]") } else { .None } } }
+    if holds(out, "=") { out = swap(r.variable, out) { b, g => if secret_variable(r, group(b, g, 2), group(b, g, 4)) { Option<str>.Some("${group(b, g, 1)}${group(b, g, 2)}${group(b, g, 3)}[segredo:env]") } else { .None } } }
+    out = swap(r.keyed, out) { b, g => {
+        let value = group(b, g, 2)
+        if value.starts_with("[segredo:") || is_uuid(value) || found(r.placeholder, value) { Option<str>.None } else { .Some("${group(b, g, 1)}[segredo:api_key]${group(b, g, 3)}") }
+    } }
+    if whole { without_random(r, out) } else { out }
+}
+pub fn scrub(r: Rules, text: str) -> str { text_of(scrub_bytes(r, text, true)) }
+
+fn any_byte(token: str) -> bool {
+    for b in bytes_of(token) { if is_digit(b) || b == '+' || b == '/' || b == '=' { return true } }
+    false
+}
+
+/// An `sk-` word counts only when it looks random; every other kind already does.
+fn likely_key(token: str) -> bool {
+    if !token.starts_with("sk-") || token.starts_with("sk-proj-") || token.starts_with("sk-svcacct-") || token.starts_with("sk-admin-") || token.starts_with("sk-ant-api") { return true }
+    let (lower, upper, digit) = kinds(token[3..])
+    digit || (lower && upper)
+}
+fn kinds(token: str) -> (bool, bool, bool) {
+    let lower = false
+    let upper = false
+    let digit = false
+    for b in bytes_of(token) {
+        if is_lower(b) { lower = true }
+        if is_upper(b) { upper = true }
+        if is_digit(b) { digit = true }
+    }
+    (lower, upper, digit)
+}
+
+fn without_keys(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while true {
+        let .Some(start) = find_from(text, "-----BEGIN ", at) else { break }
+        let label = label_end(text, start + 11)
+        if label == 0 {
+            out.push_bytes(text[at..start + 11])
+            at = start + 11
+            continue
+        }
+        let end: u64 = 0
+        let look = label
+        while find_from(text, "-----END ", look) is .Some(tail) {
+            end = label_end(text, tail + 9)
+            if end > 0 { break }
+            look = tail + 9
+        }
+        if end == 0 { break }
+        out.push_bytes(text[at..start])
+        out.push_str("[segredo:private_key]")
+        at = end
+    }
+    out.push_bytes(text[at..])
+    out
+}
+/// Where `…PRIVATE KEY-----` ends when that is what starts at `from`; zero when it is not.
+fn label_end(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len() && (is_upper(text[i]) || is_digit(text[i]) || text[i] == ' ') { i += 1 }
+    if i - from >= 11 && text_of(text[i - 11..i]) == "PRIVATE KEY" && i + 5 <= text.len() && text_of(text[i..i + 5]) == "-----" { i + 5 } else { 0 }
+}
+fn find_from(text: [u8], needle: str, from: u64) -> Option<u64> {
+    if from > text.len() { return .None }
+    let at = std.bytes.find(text, from, text.len(), needle)
+    if at < text.len() { .Some(at) } else { .None }
+}
+
+fn token_run(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len() && (is_word(text[i]) || text[i] == '-') { i += 1 }
+    i
+}
+fn without_jwt(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let look: u64 = 0
+    while find_from(text, "eyJ", look) is .Some(start) {
+        look = start + 3
+        if start > 0 && is_word(text[start - 1]) { continue }
+        let a = token_run(text, start)
+        if a < start + 11 || a + 4 > text.len() || text[a] != '.' || text_of(text[a + 1..a + 4]) != "eyJ" { continue }
+        let b = token_run(text, a + 1)
+        if b < a + 12 || b >= text.len() || text[b] != '.' { continue }
+        let c = token_run(text, b + 1)
+        while c > b && text[c - 1] == '-' { c -= 1 }
+        if c < b + 9 { continue }
+        out.push_bytes(text[at..start])
+        out.push_str("[segredo:jwt]")
+        at = c
+        look = c
+    }
+    out.push_bytes(text[at..])
+    out
+}
+
+fn secret_variable(r: Rules, key: str, raw: str) -> bool {
+    if key == "PWD" || key == "OLDPWD" || key == "PUBLIC_KEY" || found(r.harmless, key) || !found(r.sensitive, key) { return false }
+    !plain_value(r, trimmed(before_comment(raw)))
+}
+/// A shell comment starts at a `#` after a blank.
+fn before_comment(raw: str) -> str {
+    let b = bytes_of(raw)
+    for i in 1..std.num.max(b.len(), 1) { if b[i] == '#' && (b[i - 1] == ' ' || b[i - 1] == '\t') { return raw[0..i].clone() } }
+    raw.clone()
+}
+fn plain_value(r: Rules, value: str) -> bool {
+    let v = value.clone()
+    if v.len() >= 2 && (v.starts_with("\"") && v.ends_with("\"") || v.starts_with("'") && v.ends_with("'")) { v = trimmed(v[1..v.len() - 1]) }
+    if units(v) < 4 || all_bytes(v, 1, 100_000, { b => is_digit(b) }) || found(r.placeholder, v) { return true }
+    if v.starts_with("$$") || (v.starts_with("<") && v.ends_with(">")) { return true }
+    if v.starts_with("/") || v.starts_with("./") || v.starts_with("../") || v.starts_with("~/") || (v.len() > 2 && v[1..].starts_with(":\\")) { return true }
+    let low = std.text.ascii_lower_str(v)
+    (low.starts_with("http://") || low.starts_with("https://")) && !found(r.login, v)
+}
+fn is_uuid(v: str) -> bool {
+    if v.len() != 36 { return false }
+    let b = bytes_of(v)
+    for i in 0..36 {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b[i] == '-') || (!dash && !is_hex(std.text.ascii_lower(b[i]))) { return false }
+    }
+    true
+}
+
+fn random_byte(b: u8) -> bool { is_word(b) || b == '+' || b == '/' || b == '-' }
+fn without_random(r: Rules, text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let kept: u64 = 0
+    let i: u64 = 0
+    let known = false
+    let away: Vec<regex.Span> = []
+    while i < text.len() {
+        if !random_byte(text[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < text.len() && random_byte(text[i]) { i += 1 }
+        let word = i
+        while i < text.len() && text[i] == '=' { i += 1 }
+        if word - from < 24 || i - from < 32 || i - from > 512 { continue }
+        let token = text_of(text[from..i])
+        if token.contains("/") || token.contains("_") || token.contains("-") { continue }
+        let before: u8 = if from > 0 { text[from - 1] } else { 0 }
+        let after: u8 = if i < text.len() { text[i] } else { 0 }
+        if before == '/' || before == '\\' || before == '.' || before == '@' || after == '/' || after == '\\' { continue }
+        if after == '.' && found(r.source_file, text[i..std.num.min(i + 12, text.len())]) { continue }
+        let (lower, upper, digit) = kinds(token)
+        if !digit || !(lower || upper) || all_hex(token) || found(r.capitals, token) { continue }
+        if !known {
+            known = true
+            away = addresses(r, text)
+        }
+        let inside = false
+        for s in away { if s.lo <= from && s.hi >= i { inside = true } }
+        if inside || entropy(token) < (if lower && upper { 3.8 } else { 4.1 }) { continue }
+        out.push_bytes(text[kept..from])
+        out.push_str("[segredo:entropy]")
+        kept = i
+    }
+    out.push_bytes(text[kept..])
+    out
+}
+fn all_hex(token: str) -> bool { all_bytes(token, 1, 100_000) { b => is_hex(std.text.ascii_lower(b)) } }
+fn addresses(r: Rules, text: [u8]) -> Vec<regex.Span> {
+    let out: Vec<regex.Span> = []
+    if holds(text, "://") { spans_of(r.address, text, mut out) }
+    if holds(text, "/") || holds(text, "\\") { spans_of(r.path, text, mut out) }
+    out
+}
+fn spans_of(m: regex.PcreMatcher, text: [u8], mut out: Vec<regex.Span>) {
+    let scratch = m.scratch()
+    let at: u64 = 0
+    while at <= text.len() {
+        let .Some(s) = m.find_at_scratch(text, at, mut scratch) else { return }
+        out.push(s)
+        at = if s.hi > s.lo { s.hi } else { s.hi + 1 }
+    }
+}
+fn entropy(token: str) -> f64 {
+    let counts: [u64; 256] = [0; 256]
+    for b in bytes_of(token) { counts[b.to_u64()] += 1 }
+    let n = token.len().to_f64()
+    let sum = 0.0
+    for c in counts { if c > 0 {
+        let p = c.to_f64() / n
+        sum -= p * p.log2()
+    } }
+    sum
+}
+
+// --- files that may go to Slack
+
+priv const MAX_FILE: u64 = 52_428_800
+pub struct Outgoing { name: str, bytes: Vec<u8> }
+
+/// Reads a file the session made. Only the folders where it works count, never a credential, and the bytes checked are the bytes sent.
+pub fn outgoing_file(r: Rules, home: str, temp: str, path: str) -> Outgoing needs { std.sys.Fs, std.os.Libc } fails { Fault } {
+    if !path.starts_with("/") { fail refused("file_type_not_allowed") }
+    let real = std.sys.Fs.resolve(path) catch { _ => fail refused("file_not_found") }
+    let inside = false
+    for root in [temp.clone(), "/tmp", "/var/tmp", "$home/projetos", "$home/scratch", "$home/Downloads", "$home/Documents"] {
+        let at = std.sys.Fs.resolve(root) catch { _ => continue }
+        if real.starts_with("$at/") { inside = true }
+    }
+    if !inside { fail refused("file_outside_generated_folders") }
+    for p in [path.clone(), real.clone()] { if found(r.credential_file, p) || found(r.credential_folder, p) { fail refused("file_is_credential") } }
+    let fd = std.sys.Fs.open(real, .ReadNonBlockNoFollow) catch { _ => fail refused("file_not_found") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { _ => fail refused("file_not_found") }
+    if !(st.kind is .File) { fail refused("file_not_regular") }
+    if (std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") ?? real) != real { fail refused("file_changed") }
+    if st.len == 0 || st.len > MAX_FILE { fail refused("file_size_not_allowed") }
+    let all = std.sys.Fs.read_regular_bounded_fd(fd, MAX_FILE) catch { _ => fail refused("file_not_found") }
+    let bytes = std.bytes.Bytes.into_vec(move all)
+    if scrub_bytes(r, bytes, !bytes.contains(0)) != bytes { fail refused("file_has_secret") }
+    Outgoing { name: base_name(path), bytes }
+}
+pub fn base_name(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    let whole = path[0..end].clone()
+    let at = whole.rfind("/") catch { _ => return whole }
+    whole[at + 1..].clone()
+}
+
+// --- failures of an outbound effect
+
+/// Why an effect did not happen. `refused`: Slack or a rule said no, so it surely did not; otherwise nobody knows. `again`: worth another try later.
+pub struct Fault { code: str, refused: bool = false, again: bool = false }
+pub fn refused(code: str) -> Fault { Fault { code: code.clone(), refused: true } }
+/// The code a client sees: only a short name, never the provider's words.
+pub fn Fault.shown(f: Fault) -> str {
+    let b = bytes_of(f.code)
+    if b.len() < 1 || b.len() > 81 || !is_lower(b[0]) { return "slack_failed" }
+    for c in b { if !is_word(c) && c != '.' && c != '-' { return "slack_failed" } }
+    f.code.clone()
+}

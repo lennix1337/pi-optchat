@@ -4,9 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { noService, program } from './service-host.ts';
 
-const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const fixtureAcl = `$ErrorActionPreference='Stop'
 $p=$env:PRIVACY_FIXTURE
 $acl=[System.Security.AccessControl.DirectorySecurity]::new()
@@ -27,10 +27,10 @@ function acl(path: string, unsafe = false) {
   assert.equal(result.status, 0, `Could not set disposable fixture ACL: ${result.stderr.replaceAll(path, '[fixture]')}`);
 }
 function run(config: string) {
-  return spawnSync(process.execPath, [main, '--config', config], { encoding: 'utf8', timeout: 15000 });
+  return spawnSync(program(), ['--config', config], { encoding: 'utf8', timeout: 15000 });
 }
 
-test('entry refuses insecure runtime before creating SQLite, and does not change existing files', { timeout: 60000 }, () => {
+test('entry refuses insecure runtime before creating SQLite, and does not change existing files', { skip: noService, timeout: 60000 }, () => {
   const root = mkdtempSync(join(tmpdir(), 'privacy-entry-'));
   try {
     acl(root);

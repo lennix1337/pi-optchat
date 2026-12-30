@@ -1,0 +1,103 @@
+/// The patterns a plain scan cannot express, compiled once.
+namespace assistant
+
+pub struct Rules {
+    // A line ends where JavaScript says it does: also at a carriage return and at the two Unicode separators.
+    task_mark: regex.PcreMatcher
+    heading: regex.PcreMatcher
+    fence: regex.PcreMatcher
+    file_link: regex.PcreMatcher
+    link: regex.PcreMatcher
+    inline_code: regex.PcreMatcher
+    named: regex.PcreMatcher
+    bare: regex.PcreMatcher
+    denial: regex.PcreMatcher
+    question: regex.PcreMatcher
+    secrets: Vec<Secret>
+    login: regex.PcreMatcher
+    bearer: regex.PcreMatcher
+    basic: regex.PcreMatcher
+    variable: regex.PcreMatcher
+    keyed: regex.PcreMatcher
+    sensitive: regex.PcreMatcher
+    harmless: regex.PcreMatcher
+    placeholder: regex.PcreMatcher
+    address: regex.PcreMatcher
+    path: regex.PcreMatcher
+    source_file: regex.PcreMatcher
+    capitals: regex.PcreMatcher
+    credential_file: regex.PcreMatcher
+    credential_folder: regex.PcreMatcher
+    env_login: regex.PcreMatcher
+}
+/// One kind of secret: it is only looked for when one of the `marks` is there.
+pub struct Secret { marks: Vec<str>, rule: regex.PcreMatcher, tag: str }
+
+/// Where a word starts or ends; `%b` in a rule. The package's own mark also takes accented letters as part of a word.
+priv const EDGE: str = r"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"
+fn secret(marks: [str], rule: str, tag: str) -> Secret fails { regex.Refused } { Secret { marks: marks.to_vec(), rule: regex.compile_pcre(rule.replace("%b", EDGE))?, tag: "[segredo:$tag]" } }
+
+pub fn Rules.new() -> Rules fails { regex.Refused } {
+    Rules {
+        task_mark: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))([ \t]*)[-*] \[( |x|X)\] ")?
+        heading: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))#{1,6}\s+([^\n\r\x{2028}\x{2029}]+)(?=[\n\r\x{2028}\x{2029}]|\z)")?
+        fence: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))```[^\n]*\n[\s\S]*?(?:(?:\A|(?<=[\n\r\x{2028}\x{2029}]))```[ \t]*(?=[\n\r\x{2028}\x{2029}]|\z)|\z)")?
+        file_link: regex.compile_pcre(r"\[([^\]\n]+)\]\((file://[^)\s]+)\)")?
+        link: regex.compile_pcre(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")?
+        inline_code: regex.compile_pcre(r"`[^`\n]+`")?
+        named: regex.compile_pcre(r"<([^|>]+)\|([^>]+)>")?
+        bare: regex.compile_pcre(r"<([^>]+)>")?
+        denial: regex.compile_pcre(r"(?i)^(?:negar|nega|n[aã]o|parar|pare|cancelar|cancela|deny|stop|no)(?![A-Za-z0-9_])")?
+        question: regex.compile_pcre(r"\?(?![A-Za-z0-9_])")?
+        secrets: [
+            secret(["xox", "xapp-"], r"%b(?:xox[bpars]-[0-9A-Za-z-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,})%b", "slack")?
+            secret(["gh", "github_pat_"], r"%b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})%b", "github")?
+            secret(["sntry"], r"%bsntry[su]_[A-Za-z0-9+/=_-]{20,}", "api_key")?
+            secret(["AKIA", "ASIA", "AROA", "AIDA"], r"%b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}%b", "aws")?
+            secret(["AIza"], r"%bAIza[0-9A-Za-z_-]{35,}%b", "api_key")?
+            secret(["sk-", "sk_", "rk_"], r"%b(?:sk-(?:proj-|svcacct-|admin-|ant-api[0-9]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,})%b", "api_key")?
+            secret(["aact_", "whsec_", "re_"], r"\$?%baact_[A-Za-z0-9_:$=+/-]{20,}|%bwhsec_[A-Za-z0-9+/=]{20,}|%bre_(?=[A-Za-z0-9_]*[0-9])(?=[A-Za-z0-9_]*[A-Z])[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}", "api_key")?
+        ]
+        login: regex.compile_pcre(r"(?i)(?<![A-Za-z0-9_])([a-z][a-z0-9+.-]{1,20}://)([^:@\s/]*):([^@\s/]+)@")?
+        bearer: regex.compile_pcre(r"(?i)((?<![A-Za-z0-9_])Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})")?
+        basic: regex.compile_pcre(r"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/=]{16,})")?
+        variable: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))([ \t]*(?:(?:[0-9]+[:|]|[-*])[ \t]*)?(?:export[ \t]+)?)([A-Z][A-Z0-9_]{2,})([ \t]*=[ \t]*)([^\n\r\x{2028}\x{2029}]+)(?=[\n\r\x{2028}\x{2029}]|\z)")?
+        keyed: regex.compile_pcre(r#"(?i)([?&"']?(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|client[-_]?secret|auth[-_]?token|secret[-_]?key|x-api-key)["']?[ \t]*[:=][ \t]*["']?)([A-Za-z0-9._~+/=-]{12,})(["']?)"#)?
+        sensitive: regex.compile_pcre(r"SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH_KEY|PRIVATE_KEY|ACCESS_KEY|SIGNING_KEY|ENCRYPTION_KEY|CREDENTIAL")?
+        harmless: regex.compile_pcre(r"(?:_PATH|_FILE|_DIR|_COUNT|_LIMIT|_TIMEOUT|_MS|_SECONDS|_ENABLED|_DISABLED|_MODE|_NAME|_TYPE|_HEADER|_PREFIX|_LENGTH|_MIN|_MAX|_TOKENS|_URL|_URI|_HOST|_PORT|_USER)\z")?
+        placeholder: regex.compile_pcre(r"(?i)^(?:true|false|null|undefined|none|changeme|example|redacted|\[segredo:[^\]]+\])\z")?
+        address: regex.compile_pcre(r#"(?i)https?://[^\s"'<>]+"#)?
+        path: regex.compile_pcre(r#"(?:[A-Za-z]:\\[^\s"'<>]+|(?:\A|[\s"'(=:])/(?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_.@+-]*)"#)?
+        source_file: regex.compile_pcre(r"(?i)^\.(?:ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|txt|log|css|html|map|png|jpg|jpeg|gif|webp|svg|rs|py|go|yml|yaml|toml|lock)(?![A-Za-z0-9_])")?
+        capitals: regex.compile_pcre(r"^(?:[A-Z][a-z]{2,}|[0-9]+)+\z")?
+        credential_file: regex.compile_pcre(r"(?i)(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))\z")?
+        credential_folder: regex.compile_pcre(r"(?i)(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]")?
+        env_login: regex.compile_pcre(r"(?i)[a-z][a-z0-9+.-]*://[^\s/?#,;]*@")?
+    }
+}
+
+pub fn found(m: regex.PcreMatcher, text: [u8]) -> bool { m.is_match(text) }
+pub fn group(text: [u8], spans: [Option<regex.Span>], n: u64) -> str {
+    if n < spans.len() { if spans[n] is .Some(s) { return text_of(text[s.lo..s.hi]) } }
+    ""
+}
+/// Replaces every match with what `make` returns; nothing keeps it as it was.
+pub fn swap(m: regex.PcreMatcher, bytes: [u8], make: ([u8], [Option<regex.Span>]) -> Option<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    let scratch = m.scratch()
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at <= bytes.len() {
+        let .Some(spans) = m.captures_at_scratch(bytes, at, mut scratch) else { break }
+        let .Some(whole) = spans[0] else { break }
+        if make(bytes, spans) is .Some(new) {
+            out.push_bytes(bytes[kept..whole.lo])
+            out.push_str(new)
+            kept = whole.hi
+        }
+        at = if whole.hi > whole.lo { whole.hi } else { whole.hi + 1 }
+    }
+    out.push_bytes(bytes[kept..])
+    std.bytes.Bytes.into_vec(move out)
+}
+pub fn swap_text(m: regex.PcreMatcher, text: str, make: ([u8], [Option<regex.Span>]) -> Option<str>) -> str { text_of(swap(m, text, make)) }

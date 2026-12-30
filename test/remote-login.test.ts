@@ -21,10 +21,7 @@ import { HttpError } from '../src/assistant-client.ts';
 import { remoteCommand } from '../src/remote-commands.ts';
 import { accountLines } from '../src/quota-format.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
-import { SlackChannel } from '../assistant/src/channels/slack.ts';
-import { SlackPoster, SlackRelay } from '../assistant/src/channels/slack-relay.ts';
-import { ChannelLedger } from '../assistant/src/channels/inbound.ts';
-import { TaskStore } from '../assistant/src/store/db.ts';
+import { FakeSlack, noService, startService } from '../assistant/test/service-host.ts';
 import { removeDir } from './support.ts';
 
 const NOW = Date.UTC(2026, 10, 27, 1, 45);
@@ -400,18 +397,16 @@ test('completing Slack login automatically switches the main thread onto the new
   assert.match(sends.at(-1)!, /Cérebro ativo em \*anthropic\/claude-opus-5-5\*/);
 });
 
-test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pickers runs login and status with zero LLM turns', async t => {
+test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pickers runs login and status with zero LLM turns', { skip: noService, timeout: 60_000 }, async t => {
   const agentDir = tempDir('remote-login-cmd-agent-');
   const profileDir = tempDir('remote-login-cmd-profile-');
   const relayDir = tempDir('remote-login-cmd-relay-');
   let manager: RemoteLoginManager | undefined;
-  let store: TaskStore | undefined;
-  let ledger: ChannelLedger | undefined;
-  let relay: SlackRelay | undefined;
-  t.after(() => {
-    relay?.close();
-    ledger?.close();
-    store?.close();
+  const slack = new FakeSlack(relayDir);
+  let service: Awaited<ReturnType<typeof startService>> | undefined;
+  t.after(async () => {
+    await service?.kill();
+    await slack.close();
     manager?.stop();
     removeDir(agentDir);
     removeDir(profileDir);
@@ -435,22 +430,10 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
     oauthDriver: family => family === 'anthropic' ? fakeAnthropic : undefined,
   });
 
-  const authority = {};
-  store = new TaskStore(join(relayDir, 'tasks.sqlite'), 'swlucas05');
-  ledger = new ChannelLedger({ databasePath: join(relayDir, 'ledger.sqlite'), profileId: 'swlucas05', operatorAuthority: authority });
-  ledger.authorize('slack', 'T0TEST', 'U0OWNER', 'operador', authority);
-  relay = new SlackRelay({ databasePath: join(relayDir, 'relay.sqlite'), profileId: 'swlucas05', now: () => NOW });
-  const slackCalls: { url: string; body: Record<string, any> }[] = [];
-  const poster = new SlackPoster({
-    botToken: ['xoxb', 'disposable', 'fixture'].join('-'),
-    operator: 'U0OWNER',
-    fetch: (async (url: string, init: RequestInit) => {
-      slackCalls.push({ url, body: JSON.parse(String(init.body)) });
-      return new Response(JSON.stringify({ ok: true, ts: `1793000000.00${slackCalls.length}`, channel: 'D0OWNER' }), { status: 200 });
-    }) as typeof globalThis.fetch,
-  });
-  relay.attach(poster);
-  const channel = new SlackChannel({ store, ledger, profileId: 'swlucas05', team: 'T0TEST', appId: 'A0TEST', relay });
+  await slack.open();
+  let posts = 0;
+  slack.answer = call => call.call === 'chat.postMessage' ? { ok: true, ts: `1793000000.00${++posts}`, channel: 'D0OWNER' } : { ok: true };
+  const running = service = await startService({ database: join(relayDir, 'tasks.sqlite'), profileId: 'swlucas05', config: { slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: ['xoxb', 'disposable', 'fixture'].join('-') } }, env: { ...slack.env, HOME: relayDir, OPTCHAT_HOME: relayDir } });
 
   const sentToPi: string[] = [];
   const sends: any[] = [];
@@ -468,49 +451,42 @@ test('end-to-end: tapping optchat_cmd_0/1 on DM auth alerts and multi-account pi
       remoteLogin: manager,
       schedule: () => {},
       request: async (_owner, path, body) => {
-        if (path.startsWith('/v1/slack/inbox')) {
-          const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
-          return { messages: relay.after(after, 20) };
-        }
-        if (path === '/v1/slack/send') {
-          sends.push(body);
-          const b = body as { text: string; threadTs: string | null; commands?: string[]; choices?: string[] };
-          return poster.send(b.text, b.threadTs ?? undefined, undefined, { ...(b.commands ? { commands: b.commands } : {}), ...(b.choices ? { choices: b.choices } : {}) });
-        }
-        return { ok: true };
+        if (path === '/v1/slack/send') sends.push(body);
+        const response = await fetch(running.endpoint + path.replace(/&wait=\d+/, ''), { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${running.token}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        if (!response.ok) throw new HttpError(response.status);
+        return response.json();
       },
     },
   );
 
-  relay.enqueue({ delivery: 'dm:login:1', sender: 'U0OWNER', channel: 'D0OWNER', ts: '1793000000.000100', text: 'login' });
+  assert.equal(await slack.event('events_api', { type: 'event_callback', team_id: 'T0TEST', api_app_id: 'A0TEST', event_id: 'login-1', event: { type: 'message', user: 'U0OWNER', channel: 'D0OWNER', ts: '1793000000.000100', text: 'login' } }), true);
   await bridge.poll();
   assert.equal(sentToPi.length, 0);
   assert.deepEqual(sends.at(-1).commands, ['login anthropic-account-2', 'login openai-codex-account-2']);
   assert.equal(sends.at(-1).choices, undefined);
 
   const pickerPostTs = '1793000000.001';
-  const tapPicker = channel.accept({
+  const tapPicker = await slack.event('interactive', {
     type: 'block_actions', team: { id: 'T0TEST' }, api_app_id: 'A0TEST', user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
     container: { type: 'message', message_ts: pickerPostTs, channel_id: 'D0OWNER' },
     message: { ts: pickerPostTs, text: sends.at(-1).text },
     actions: [{ action_id: 'optchat_cmd_0', value: 'login anthropic-account-2', action_ts: '1793000001.000200' }],
   });
-  assert.equal(tapPicker.outcome, 'relayed');
+  assert.equal(tapPicker, true);
   await bridge.poll();
   assert.equal(sentToPi.length, 0, 'command button tap must never wake the LLM');
   assert.match(sends.at(-1).text, /https:\/\/claude\.ai\/oauth\/authorize\?code=true&state=cmd-e2e/);
 
-  const tapStatus = channel.accept({
+  const tapStatus = await slack.event('interactive', {
     type: 'block_actions', team: { id: 'T0TEST' }, api_app_id: 'A0TEST', user: { id: 'U0OWNER' }, channel: { id: 'D0OWNER' },
     container: { type: 'message', message_ts: '1793000000.002', channel_id: 'D0OWNER' },
     message: { ts: '1793000000.002', text: '🔐 Alerta' },
     actions: [{ action_id: 'optchat_cmd_1', value: 'status', action_ts: '1793000002.000300' }],
   });
-  assert.equal(tapStatus.outcome, 'relayed');
+  assert.equal(tapStatus, true);
   await bridge.poll();
   assert.equal(sentToPi.length, 0, 'status command tap must never wake the LLM');
   assert.match(sends.at(-1).text, /\*Modelo:\*/);
-  await relay.idle();
 });
 
 test('SlackBridge.send falls back cleanly to plain text without commands when an older assistant rejects commands with HTTP 400', async t => {

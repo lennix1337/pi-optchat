@@ -1,0 +1,62 @@
+/// Nothing is opened unless only its owner can reach it. Permissions are checked, never repaired.
+namespace assistant
+
+shareable extern service Owner {
+    fn look(folder: i32, path: std.ffi.CStr, flags: i32, mask: u32, mut into: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx"
+}
+
+priv const NO_FOLLOW: i32 = 0x100
+priv const BASIC: u32 = 0x7ff
+priv const HERE: i32 = -100
+
+/// The path is not private, or could not be judged.
+@derive(Copy)
+pub struct Exposed {}
+
+fn look(path: str) -> std.os.StatxBuf needs { Owner } fails { std.os.Errno, Exposed } {
+    let seen = std.os.zero_statx()
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { _ => fail Exposed {} }
+        let _ = Owner.look(HERE, name, NO_FOLLOW, BASIC, mut seen)?
+    }
+    seen
+}
+fn mine(s: std.os.StatxBuf) -> bool { if std.os.current_euid() is .Some(me) { s.uid == me } else { false } }
+
+fn folder_of(path: str) -> str { std.path.parent(path) ?? "/" }
+
+fn check_folder(path: str) needs { Owner } fails { Exposed } {
+    let at = path.clone()
+    while at != "/" && !at.is_empty() {
+        let s = look(at) catch { _ => fail Exposed {} }
+        if s.mode & 0xf000 != 0x4000 { fail Exposed {} }
+        at = folder_of(at)
+    }
+    let s = look(path) catch { _ => fail Exposed {} }
+    if s.mode & 0xfff != 0x1c0 || !mine(s) { fail Exposed {} }
+}
+/// False when the file does not exist.
+fn check_file(path: str, closed: bool) -> bool needs { Owner } fails { Exposed } {
+    let s = look(path) catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { return false } else { fail Exposed {} }
+        _ => fail Exposed {}
+    }
+    if s.mode & 0xf000 != 0x8000 || s.nlink != 1 || !mine(s) || (closed && s.mode & 0xe3f != 0) { fail Exposed {} }
+    true
+}
+
+pub fn check_config(path: str) needs { Owner } fails { Exposed } {
+    check_folder(folder_of(path))?
+    if !check_file(path, false)? { fail Exposed {} }
+}
+
+/// Creates the database file, for its owner only, when it is missing; then checks it and its companions.
+pub fn prepare_database(path: str) needs { Owner, std.sys.Fs } fails { Exposed } {
+    check_folder(folder_of(path))?
+    if !check_file(path, true)? {
+        let made = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0x180) catch { _ => fail Exposed {} }
+        std.sys.Fs.close_quiet(move made)
+        let _ = check_file(path, true)?
+    }
+    for tail in ["-journal", "-wal", "-shm"] { let _ = check_file("$path$tail", true)? }
+}
