@@ -122,6 +122,12 @@ test('accept hands exit 4 back as uncertain: no retry, no commitment touched', a
   assert.match(await acceptRun(killed.deps, { runId: 'run-1', title: 't', body: 'b' }), /UNCERTAIN/);
 });
 
+test('a ship that is not installed ran nothing: accept fails and does not ask for a reconciliation', async t => {
+  const missing = acceptFixture({ ship: async () => { throw new Error('ship did not start (spawn ship ENOENT). Nothing was shipped.'); } }); t.after(missing.close);
+  await assert.rejects(acceptRun(missing.deps, { runId: 'run-1', title: 't', body: 'b' }), /did not start.*Nothing was shipped/);
+  await assert.rejects(runShip(join(missing.work, 'gone'), ['--help']), /did not start .*Nothing was shipped/);
+});
+
 test('accept reports a refused or failed ship as an error and a not_queued PR as opened without auto-merge', async t => {
   const refused = acceptFixture({ ship: async () => ({ code: 2, out: 'status: refused\nerror: unsafe_argument\nrc: 2\n', err: '' }) }); t.after(refused.close);
   await assert.rejects(acceptRun(refused.deps, { runId: 'run-1', title: 't', body: 'b' }), /ship refused \(exit 2\): unsafe_argument/);

@@ -4,7 +4,7 @@ import { readHeartbeat, type WakeRecord, type WakeSummary } from './heartbeat.ts
 import { clipText } from './text-clip.ts';
 import { memoryShapedReply } from './wake-noise.ts';
 import { blocks, clock, parseGitCommits, textOf, type WakeMessage } from './wake-report-helpers.ts';
-import { SHIP_CALL } from './revisor-notice.ts';
+import { shipCalls } from './ship-call.ts';
 
 export { memoryShapedReply };
 
@@ -14,7 +14,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 
 
-const gitEffect = new RegExp(`\\bgit\\s+(?:-[cC]\\s+\\S+\\s+)*(?:commit|push)\\b|${SHIP_CALL.source}|\\bgh\\s+pr\\s+merge\\b`);
+const gitEffect = /\bgit\s+(?:-[cC]\s+\S+\s+)*(?:commit|push)\b|\bgh\s+pr\s+merge\b/;
 const MAX_COMMITS = 20;
 
 
@@ -37,7 +37,10 @@ export function summarizeTurn(messages: WakeMessage[]): WakeSummary {
       if (block.type !== 'toolCall') continue;
       tools++;
       const command = block.arguments?.command;
-      if (block.id && ['bash', 'powershell'].includes(block.name ?? '') && typeof command === 'string' && gitEffect.test(command)) gitCalls.set(block.id, command.slice(command.search(gitEffect)));
+      if (block.id && ['bash', 'powershell'].includes(block.name ?? '') && typeof command === 'string') {
+        const at = command.search(gitEffect), effect = at < 0 ? shipCalls(command)[0]?.command : command.slice(at);
+        if (effect) gitCalls.set(block.id, effect);
+      }
 
       if (block.id && block.name === 'crew' && block.arguments?.action === 'accept') accepts.add(block.id);
     } else if (message.role === 'toolResult' && message.toolCallId && gitCalls.has(message.toolCallId) && !message.isError) {

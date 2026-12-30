@@ -103,10 +103,10 @@ fn Trip.report(mut t: Trip, id: str, m: Merge, subscriber: Option<str>) -> u8 ne
 
 // --- the rounds, kept here too: the description of a PR can be rewritten by anyone
 
-fn ledger_file(remote: str, branch: str) -> str needs { std.sys.Env } fails { Stop } {
+fn ledger_file(remote: str, branch: str) -> str needs { World } fails { Stop } {
     let found = try { match_at(js_rule(r"[/:\\]([^/:\\]+[/\\][^/:\\]+?)(?:\.git)?$", "")?, trimmed(remote), 0)? } catch {
         regex.Refused { why, .. } => fail internal(why)
-        Broken { why } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
     }
     let .Some(spans) = found else { return "" }
     if branch.is_empty() { return "" }
@@ -145,6 +145,10 @@ fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict n
     let (v, findings, kept) = match tried {
         .Ok(r) => r.clone()
         .Err(e) => {
+            if e.unread is .Some(text) { if !t.judge.is_empty() {
+                let still = if queued is .Some(p) { if p.queued() { " O auto-merge que já estava na fila continua." } else { "" } } else { "" }
+                fail refusal("text_not_checked", "não consegui conferir ${t.judge[0].place_of(change, text)}: é repetida ou longa demais para a busca de segredos. Divida essa linha e rode de novo. Nada foi enviado.$still")
+            } }
             t.cancel(o, queued)?
             fail refusal("review_unavailable", e.why)
         }
@@ -438,7 +442,7 @@ fn Trip.open_pr(mut t: Trip, branch: str, base: str, body: str, title: str) -> P
     if d.code != 0 { fail failure("pr_create", d, "a PR não foi aberta: confira o motivo em detail e rode de novo") }
     let made = try { caught(js_rule(r"https:\/\/\S+\/pull\/\d+", "")?, d.out, 0)? } catch {
         regex.Refused { why, .. } => fail internal(why)
-        Broken { why } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
     }
     if made is .Some(url) { return Pr { number: number_of(url[(url.rfind("/") ?? 0) + 1..]) ?? 0.0, url: .Some(url.clone()) } }
     if t.view(branch)?.pr() is .Some(p) { return p.clone() }
@@ -516,7 +520,7 @@ fn Trip.same_commit(mut t: Trip, o: Opts, p: Plan, tree: str, committed: bool) -
     let head = trimmed(review_git(["rev-parse", "--verify", "HEAD"], .None)?)
     let parts = std.text.split(trimmed(review_git(["show", "-s", "--format=%T %P", head.clone()], .None)?), " ")
     let parent = if parts.len() > 1 { parts[1].clone() } else { "" }
-    if parts[0] != tree || (if committed { parent != p.head } else { head != p.head }) { fail refusal("review_snapshot_changed", "o commit mudou após a revisão (por exemplo, um hook): nada foi enviado; revise novamente") }
+    if parts[0] != tree || (if committed { parent != p.head || parts.len() != 2 } else { head != p.head }) { fail refusal("review_snapshot_changed", "o commit mudou após a revisão (por exemplo, um hook): nada foi enviado; revise novamente") }
     if !committed { return head }
     let message = review_git(["show", "-s", "--format=format:%B", head.clone()], .None)?
     t.review(o, Change { messages: [Message { sha: head.clone(), text: message.clone() }], dry_run: true }, .None) catch { e => {
@@ -563,6 +567,8 @@ fn Trip.ship_branch(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
     let base = default_base(o, origin)
     let selecting = o.all || !o.paths.is_empty()
     set_text(mut t.lines, "branch", branch)
+    // The commit would bring in the other side of the merge, which no diff against this commit shows.
+    if git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code == 0 { fail refusal("merge_in_progress", "há um merge pela metade: termine com git commit (ou desista com git merge --abort) e rode o ship de novo, que confere os commits dos dois lados. Nada foi commitado nem enviado.") }
     let creating = false
     if o.branch is .Some(name) { if name != branch {
         if branch != base { fail refusal("branch_flag_not_on_base", "--branch só cria a partir da branch padrão ($base); você está em $branch") }
@@ -610,6 +616,9 @@ fn Trip.ship_branch(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
         return t.say("dry_run", [("base", s(base)), ("pr", if open is .Some(x) { .Num(x.number) } else { .Null }), ("plan", s(plan_text(o, p, branch, creating, v)))])
     }
 
+    let on = trimmed(git(["symbolic-ref", "--quiet", "--short", "HEAD"]).out)
+    let at = trimmed(git(["rev-parse", "--verify", "--quiet", "HEAD"]).out)
+    if on != trimmed(named.out) || at != head { fail refusal("review_branch_changed", "a revisão foi de ${trimmed(named.out)} em ${cut(head, 7)}, mas agora o repositório está em ${if on.is_empty() { "HEAD solto" } else { on }} em ${cut(at, 7)}: volte à branch e rode de novo. Nada foi commitado nem enviado.") }
     let ahead_count: Option<f64> = if ahead.code == 0 { number_of(ahead.out) } else { .None }
     if creating {
         let sw = git(["switch", "-c", branch.clone()])

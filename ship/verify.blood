@@ -1,8 +1,6 @@
 /// `local-verify`: runs a repository's own checks on a commit and leaves a receipt when they pass. The merge guard takes the receipt when GitHub Actions cannot run, so whoever asks for one never chooses what runs.
 namespace ship
 
-shareable extern service Account { fn uid() -> u32 = "getuid" }
-
 struct Refused { why: str, code: u8 = 2 }
 fn refused_check(why: str) -> Refused { Refused { why: why.clone() } }
 
@@ -54,20 +52,6 @@ fn inside(dir: str, file: str, real: bool) -> bool needs { std.sys.Fs } fails { 
     false
 }
 
-/// The home of the account that runs this, as the system has it: `HOME` belongs to whoever calls.
-fn account_home() -> str needs { std.sys.Fs, Account } fails { Refused } {
-    let lost = "cannot locate the OS account home directory for local-verify-recipes.json"
-    let users = read_file("/etc/passwd") catch { e => fail refused_check("$lost: ${why_of(e, "open", "/etc/passwd")}") }
-    let me = "${if std.os.target() is .Windows { 0 } else { Account.uid() }}"
-    for row in lines_of(users) {
-        let parts = std.text.split(row, ":")
-        if parts.len() < 7 || parts[2] != me { continue }
-        if !parts[5].starts_with("/") { fail refused_check("the OS account has no absolute home directory for local-verify-recipes.json.") }
-        return parts[5].clone()
-    }
-    fail refused_check("$lost: no account has the id $me")
-}
-
 fn has_nul(j: J) -> bool { j.as_text().contains("\u{0}") }
 fn external_env(home: str, given: Option<J>, file: str) -> Vec<str> fails { Refused } {
     let bad = "invalid recipes file $file: expected env to map environment variable names to strings without NUL bytes."
@@ -83,9 +67,11 @@ fn external_env(home: str, given: Option<J>, file: str) -> Vec<str> fails { Refu
 }
 
 /// For a repository without a script of its own: what the account's recipes file says for this exact folder.
-fn external_recipe(dir: str) -> Recipe needs { std.sys.Fs, Account } fails { Refused } {
+fn external_recipe(dir: str) -> Recipe needs { World } fails { Refused } {
     if on_windows() { fail refused_check("external recipes are not supported on Windows; a package.json verification script is required.") }
-    let home = account_home()?
+    // Not `HOME`, which belongs to whoever calls.
+    let home = account_home()
+    if home.is_empty() { fail refused_check("cannot locate the absolute home directory of the OS account for local-verify-recipes.json.") }
     let file = std.path.join(home, ".pi/agent/local-verify-recipes.json")
     let within = "recipes file $file must be outside the repository ($dir)."
     let missing = "no verify, verify:fast or test script in package.json and no recipe for $dir in $file."
@@ -131,7 +117,7 @@ fn external_recipe(dir: str) -> Recipe needs { std.sys.Fs, Account } fails { Ref
     Recipe { program: command, args, name: std.text.join(name, " "), env: .Some(env) }
 }
 
-fn verify(args: Vec<str>) -> u8 needs { World, Account } fails { Refused } {
+fn verify(args: Vec<str>) -> u8 needs { World } fails { Refused } {
     if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) { fail refused_check("usage: local-verify [repo-dir]") }
     let dir = absolute(if args.is_empty() { "." } else { args[0].clone() })
     let sha = git_in(dir, ["rev-parse", "HEAD"])?
@@ -157,7 +143,7 @@ fn verify(args: Vec<str>) -> u8 needs { World, Account } fails { Refused } {
     rc
 }
 
-fn verify_main(args: Vec<str>) -> u8 needs { World, Account } {
+fn verify_main(args: Vec<str>) -> u8 needs { World } {
     verify(args) catch { e => {
         std.sys.Stdio.eprintln("local_verify_rc=${e.code} ${e.why}")
         e.code

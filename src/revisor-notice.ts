@@ -13,9 +13,6 @@ export const REVISOR_WAITING = '**⚠️ Aguardando correções do Revisor:** o 
 /** How that line starts, whatever command it names: descriptions already on GitHub have an older one. */
 export const REVISOR_WAITING_MARK = '**⚠️ Aguardando correções do Revisor:**';
 
-/** A shell command that runs `ship`. Older sessions called it as a Node script. */
-export const SHIP_CALL = /(?:^|[\n;&|(])\s*(?:\w+=\S*\s+)*(?:(?:nice|time|timeout\s+\S+)\s+)?(?:[^\s;&|"']*\/)?ship(?=\s|$)|\bship\.mjs\b/;
-
 function unquoted(value: string) {
   if (!value.startsWith('"')) return value;
   for (const text of [value, `${value.replace(/\\u?[\da-f]{0,3}$/i, '')}…"`]) try { return String(JSON.parse(text)); } catch { continue; }

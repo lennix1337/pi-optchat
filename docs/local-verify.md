@@ -25,7 +25,7 @@ continuarem iguais. Recusas de configuração saem com rc=2. A última linha é
 2. Sem `package.json` (por exemplo, repos Rust), vale o arquivo confiável
    `~/.pi/agent/local-verify-recipes.json` da conta do sistema. Não há opção
    na linha de comando nem variável de ambiente para escolher a receita: quem
-   pede o recibo não escolhe o que roda.
+   pede o recibo não escolhe o que roda. Funciona no Linux e no macOS.
 
 ```json
 {

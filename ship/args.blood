@@ -318,6 +318,6 @@ fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Stop } {
 fn closes_issue(body: str) -> bool fails { Stop } {
     try { hit(js_rule(CLOSING, "i")?, body)? } catch {
         regex.Refused { why, .. } => fail internal(why)
-        Broken { why } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
     }
 }

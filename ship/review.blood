@@ -4,6 +4,8 @@ namespace ship
 const REVIEW_MODELS: [str; 5] = ["openai-codex-account-2/gpt-6.2-sol", "openai-codex/gpt-6.2-sol", "anthropic-account-2/claude-sonnet-5-6", "anthropic/claude-sonnet-5-6", "agy/gemini-4-hydrogen-medium"]
 const PI_FLAGS: [str; 8] = ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"]
 const WITHHELD: str = "Conteúdo sensível omitido."
+/// What `scrub` leaves in the place of a text it could not search.
+const UNSCRUBBED: str = "[segredo:sem conferência]"
 const ANSWER_LETTERS: u64 = 1500
 const BODY_FILE: str = "Descrição da PR"
 
@@ -36,6 +38,7 @@ struct ReviewRules {
     declaration: regex.PcreMatcher
     click: regex.PcreMatcher
     click_time: regex.PcreMatcher
+    click_end: regex.PcreMatcher
     deploy_time: regex.PcreMatcher
     head_line: regex.PcreMatcher
     verify_block: regex.PcreMatcher
@@ -69,12 +72,13 @@ fn ReviewRules.new() -> ReviewRules fails { regex.Refused } {
         translator: js_rule(r"=\s*(?:await\s+)?(?:useTranslations|getTranslations|useTranslation|useI18n)\(", "")?
         declaration: js_rule(r"^(?:const|let|var)\s+(?:\{[^}\n]*\}|t\b)", "")?
         click: js_rule(r"^\s*(?:[-*]\s*)?(?:clique|click|e2e|browser)\s+\S+[^\n]*\brc[:=]\s*0\s*$", "im")?
-        click_time: js_rule(r"^\s*(?:[-*]\s*)?(?:clique|click|e2e|browser)\s+\S+[^\n]*?@WHEN[^\n]*\brc[:=]\s*0\s*$".replace("@WHEN", WHEN), "im")?
+        click_time: js_rule(r"^\s*(?:[-*]\s*)?(?:clique|click|e2e|browser)\s+\S+[^\n]*?@WHEN".replace("@WHEN", WHEN), "im")?
+        click_end: js_rule(r"\A[^\n]*\brc[:=]\s*0\s*$", "im")?
         deploy_time: js_rule(r"^\s*(?:[-*]\s*)?deploy\b[^\n]*?@WHEN".replace("@WHEN", WHEN), "im")?
         head_line: js_rule(r"^\s*head:\s*([a-f\d]{40})\s*$", "im")?
         verify_block: js_rule(r"^\s*(?:\$\s*)?npm run verify\s*\n(?:[^\n]*\n){0,8}\s*rc[:=]\s*0\s*$", "im")?
         lockfile: js_rule(r"(?:\.lock|\.lockb|(?:^|\/)(?:go\.sum|package-lock\.json|pnpm-lock\.yaml|packages\.lock\.json))$", "i")?
-        pii: js_rule(r"\b[\p{L}\d_.%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,}\b|\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?:\+\d{1,3}[ .-]?)?\(\d{2,3}\)[ .-]?\d{4,5}[ .-]?\d{4}\b|\b\d{3}[ .-]\d{3}[ .-]\d{4}\b|\b(?:cpf|phone|telefone|endere[cç]o|address|nome completo|full name)\s*[:=]\s*\S+", "i")?
+        pii: js_rule(r"\b[\p{L}\d_.%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,}\b|\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?:\+\d{1,3}[ .-]?)?\(\d{2,3}\)[ .-]?\d{4,5}[ .-]?\d{4}\b|\b\d{3}[ .-]\d{3}[ .-]\d{4}\b|\b(?:cpf|phone|telefone|endere[cç]o|address|nome completo|full name)\s*[:=]\s*\S+", "iu")?
         inline_password: js_rule(r#"\b(?:password|passwd|senha)["']?\s*[:=]\s*["']?([^\s"'`,;#}]+)"#, "i")?
         tag: js_rule(r"^\[([a-z_]+)\]\s*(.*)$", "s")?
         quota: js_rule(r"\b429\b|\bquota\b|rate[_ -]?limit|resource[_ -]exhausted|usage limit", "i")?
@@ -176,7 +180,12 @@ fn any_policy(rules: Vec<regex.PcreMatcher>, text: str) -> bool fails { Broken }
 /// A text with a secret, a password or personal data. `policy`: also what the machine calls secret.
 fn Judge.sensitive(j: Judge, text: str, policy: bool) -> bool fails { Broken } {
     if caught(j.r.inline_password, text, 1)? is .Some(value) { if !value.is_empty() && !hit(j.r.placeholder, value)? { return true } }
-    hit(j.r.pii, text)? || scrub(j.r.scrub, text) != text || (policy && any_policy(j.policy.secret_content, text)?)
+    hit(j.r.pii, text)? || has_secret(j, text)? || (policy && any_policy(j.policy.secret_content, text)?)
+}
+fn has_secret(j: Judge, text: str) -> bool fails { Broken } {
+    let out = scrub(j.r.scrub, text)
+    if out.contains(UNSCRUBBED) && !text.contains(UNSCRUBBED) { fail unread(text) }
+    out != text
 }
 fn Judge.finding_line(j: Judge, f: Finding) -> str fails { Broken } {
     let place = ""
@@ -340,6 +349,25 @@ fn Judge.has_password(j: Judge, row: str, plain: str) -> bool fails { Broken } {
     let value = if first is .Some(v) { v.clone() } else { caught(j.r.password, plain, 1)? ?? "" }
     !value.is_empty() && !hit(j.r.placeholder, value)?
 }
+fn text_rows(file: str, text: str) -> Vec<Added> {
+    let out: Vec<Added> = []
+    let line: u64 = 0
+    for row in rows_of(text) {
+        line += 1
+        out.push(Added { file: file.clone(), line, text: row.clone() })
+    }
+    with_returns(out)
+}
+/// A terminal and an editor start a line at a lone carriage return, so each piece counts as a row of its own, after the whole one.
+fn with_returns(rows: Vec<Added>) -> Vec<Added> {
+    let out: Vec<Added> = []
+    for row in rows {
+        out.push(row.clone())
+        if !row.text.contains("\r") { continue }
+        for piece in std.text.split(row.text, "\r") { if !piece.is_empty() { out.push(Added { text: piece.clone(), ..row.clone() }) } }
+    }
+    out
+}
 /// `delivered`: how many of the first rows are in the final diff; only those may be a call to a translator.
 fn Judge.content_findings(j: Judge, rows: Vec<Added>, delivered: u64, meta: str, tree: str) -> Vec<Finding> needs { std.sys.Process, std.sys.Clock } fails { Broken } {
     let out: Vec<Finding> = []
@@ -358,10 +386,8 @@ fn Judge.content_findings(j: Judge, rows: Vec<Added>, delivered: u64, meta: str,
         }
         if j.env_credential(row.file, row.text)? || any_policy(j.policy.secret_content, row.text)? { out.push(secret_content(row)) }
     }
-    let line: u64 = 0
-    for text in rows_of(meta) {
-        line += 1
-        let row = Added { file: BODY_FILE.clone(), line, text: text.clone() }
+    for r in text_rows(BODY_FILE, meta) {
+        let row = r.clone()
         if j.has_password(row.text, markdown_line(row.text))? { out.push(plain_password(row)) }
         if any_policy(j.policy.secret_content, row.text)? { out.push(secret_content(row)) }
     }
@@ -408,9 +434,21 @@ fn moment_of(text: str) -> Option<i64> {
     let days = std.time.days_from_civil(std.time.parse_date("${text[0..8]}01") catch { _ => return .None }) + day - 1
     .Some(days * DAY + hour * HOUR + (minute - zone) * MINUTE + second * 1000 + ms)
 }
-fn first_moment(rule: regex.PcreMatcher, body: str) -> Option<i64> fails { Broken } {
+/// The moments of the clicks that worked. The end of the line is searched apart: one pattern for both would read the rest of the line again from every date in it.
+fn clicks_in(r: ReviewRules, body: str) -> Vec<str> fails { Broken } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while match_at(r.click_time, body, at)? is .Some(spans) {
+        let .Some(whole) = spans[0] else { break }
+        at = whole.hi
+        // From the last letter of the date, so that the mark of a word sees what comes before it.
+        if hit(r.click_end, body[at - 1..])? { out.push(group(body, spans, 1)) }
+    }
+    out
+}
+fn first_moment(found: Vec<str>) -> Option<i64> {
     let least: Option<i64> = .None
-    for text in caught_all(rule, body, 1)? { if moment_of(text) is .Some(at) { if least is .Some(l) { if at < l { least = .Some(at) } } else { least = .Some(at) } } }
+    for text in found { if moment_of(text) is .Some(at) { if least is .Some(l) { if at < l { least = .Some(at) } } else { least = .Some(at) } } }
     least
 }
 
@@ -421,7 +459,7 @@ fn Judge.evidence_findings(j: Judge, rows: Vec<Added>, delivered: u64, body: str
         if !hit(j.r.click, body)? { out.push(point("click_evidence_missing", "minor", .Some(rows[i].file.clone()), "Mudança no fluxo visível sem evidência de clique; teste unitário não basta.", "Clique no elemento num navegador ou teste e2e e registre alvo, resultado e rc.", .None)) }
         break
     }
-    if first_moment(j.r.click_time, body)? is .Some(click) { if first_moment(j.r.deploy_time, body)? is .Some(deploy) { if deploy < click {
+    if first_moment(clicks_in(j.r, body)?) is .Some(click) { if first_moment(caught_all(j.r.deploy_time, body, 1)?) is .Some(deploy) { if deploy < click {
         out.push(point("deploy_before_click", "major", .Some(BODY_FILE), "O deploy começou antes do primeiro clique registrado.", "Exija o clique bem-sucedido antes do próximo deploy.", .None))
     } } }
     if c.merged && !green_on(c.head, c.checks_head, c.checks) {
@@ -432,6 +470,21 @@ fn Judge.evidence_findings(j: Judge, rows: Vec<Added>, delivered: u64, body: str
 }
 
 fn named(f: Finding) -> Finding { Finding { code: .Some(if lower(f.text).contains("secret") { "secret_content" } else { "upstream_prepass" }), ..f.clone() } }
+/// Where the text that could not be searched is, in words for its author.
+fn Judge.place_of(j: Judge, c: Change, text: str) -> str {
+    let longest = ""
+    for row in rows_of(text) { if row.len() > longest.len() { longest = row.clone() } }
+    let line = trimmed(if longest.starts_with("+") { longest[1..].clone() } else { longest })
+    let rows = added_lines("${c.diff}\n${c.history}")
+    for m in c.messages { for row in text_rows("mensagem do commit ${cut(m.sha, 12)}", m.text) { rows.push(row.clone()) } }
+    for (name, words) in [("descrição da PR", c.body.clone()), ("título", c.title.clone()), ("mensagem do commit", c.message.clone()), ("resposta (--answer)", c.answer.clone()), ("motivo (--skip-review)", c.skip.clone())] { for row in text_rows(name, words) { rows.push(row.clone()) } }
+    for row in rows {
+        if line.is_empty() || !row.text.contains(line) { continue }
+        let hidden = j.reserved(row.file) catch { _ => true }
+        return "a linha ${row.line} de ${if hidden { "um arquivo reservado para credenciais" } else { squeezed(row.file, 200) }}"
+    }
+    "um trecho da mudança"
+}
 /// The patterns of the reviewer that every agent shares, over the diff, the history and the words of the PR.
 fn Judge.shared_findings(j: Judge, diff: str, history: str, words: str) -> Vec<Finding> fails { Broken } {
     let out: Vec<Finding> = []
@@ -526,7 +579,7 @@ fn Judge.weigh(j: Judge, a: Answer, known: Set<str>) -> (str, Vec<Finding>) fail
 
 fn share_of(used: Map<str, f64>, model: str) -> f64 { used.lookup(std.text.split(model, "/")[0]) ?? 101.0 }
 /// The least used account first, as the last quota reading in the profile says; the order stays without one.
-fn by_quota(models: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+fn by_quota(models: Vec<str>) -> Vec<str> needs { World } {
     let name = var("OPTCHAT_PROFILE")
     let profile = if name.is_empty() { "default" } else { name }
     if !all_bytes(profile, 1, 10_000, { b => is_word(b) || b == '.' || b == '-' }) || profile.starts_with(".") { return models.clone() }
@@ -558,7 +611,7 @@ fn by_quota(models: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-fn reviewer(model: str) -> Ask needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+fn reviewer(model: str) -> Ask needs { World } {
     let worker = var("SHIP_REVIEW_WORKER")
     if !worker.is_empty() {
         let path = absolute(worker)
@@ -578,7 +631,7 @@ fn reviewer(model: str) -> Ask needs { std.sys.Env, std.sys.Fs, std.sys.Process,
 fn signal_name(n: u8) -> str { match n { 1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 4 => "SIGILL", 6 => "SIGABRT", 7 => "SIGBUS", 8 => "SIGFPE", 9 => "SIGKILL", 11 => "SIGSEGV", 13 => "SIGPIPE", 14 => "SIGALRM", 15 => "SIGTERM", _ => "$n" } }
 
 /// The first model that gives a review.
-fn Judge.ask_model(j: Judge, prompt: str) -> (str, Answer) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broken } {
+fn Judge.ask_model(j: Judge, prompt: str) -> (str, Answer) needs { World } fails { Broken } {
     let given = var("SHIP_REVIEW_MODEL")
     let models: Vec<str> = if is_blank(given) { REVIEW_MODELS.to_vec() } else { std.text.split(given, ",").map { m => trimmed(m) } }
     for m in models {
@@ -592,7 +645,7 @@ fn Judge.ask_model(j: Judge, prompt: str) -> (str, Answer) needs { std.sys.Env, 
         asked.push(model.clone())
         let r = run(Ask { input: .Some(prompt.clone()), room: 4_194_304, ..reviewer(model) })
         if r.code is .Some(0) && r.broken.is_empty() && !r.late { if read_answer(r.out) is .Some(a) { return (model.clone(), a.clone()) } }
-        let why = if r.late { "tempo limite" } else if !r.broken.is_empty() { "erro do worker" } else if hit(j.r.quota, "${r.err}\n${r.out}")? { "cota/429" } else if r.signal > 0 { "sinal ${signal_name(r.signal)}" } else if r.code is .Some(n) { if n > 0 { "rc=$n" } else { "resposta inválida" } } else { "resposta inválida" }
+        let why = if r.late { "tempo limite" } else if !r.broken.is_empty() { "erro do worker" } else if (hit(j.r.quota, "${r.err}\n${r.out}") catch { _ => false }) { "cota/429" } else if r.signal > 0 { "sinal ${signal_name(r.signal)}" } else if r.code is .Some(n) { if n > 0 { "rc=$n" } else { "resposta inválida" } } else { "resposta inválida" }
         failures.push("$model ($why)")
     }
     fail broken("Revisor indisponível: ${std.text.join(failures, "; ")}.")
@@ -604,30 +657,24 @@ fn Judge.new() -> Judge needs { std.sys.Env } fails { Broken } {
     Judge { r: ReviewRules.new() catch { e => fail broken("regra inválida: ${e.why}") }, policy: read_policy()? }
 }
 
-fn Judge.review(j: Judge, c: Change) -> Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broken } {
+fn Judge.review(j: Judge, c: Change) -> Verdict needs { World } fails { Broken } {
     let meta = std.text.join([c.title.clone(), c.body.clone(), c.message.clone(), c.skip.clone(), c.answer.clone()].to_vec().filter { t => !t.is_empty() }, "\n")
     let before = previous_findings(c.body)
     let answers = previous_answers(c.body)
     let round = rounds_of(c.body) + 1
     let body = original_body(c.body)
     if !c.answer.is_empty() { answers.push(if j.sensitive(c.answer, true)? { WITHHELD.clone() } else { squeezed(c.answer, ANSWER_LETTERS) }) }
-    let rows = added_lines(c.diff)
+    let rows = with_returns(added_lines(c.diff))
     let delivered = rows.len()
-    for row in added_lines(c.history) { rows.push(row.clone()) }
+    for row in with_returns(added_lines(c.history)) { rows.push(row.clone()) }
     let past = rows.len()
-    for m in c.messages {
-        let line: u64 = 0
-        for text in rows_of(m.text) {
-            line += 1
-            rows.push(Added { file: "Commit ${cut(m.sha, 12)}", line, text: text.clone() })
-        }
-    }
+    for m in c.messages { for row in text_rows("Commit ${cut(m.sha, 12)}", m.text) { rows.push(row.clone()) } }
     let local = j.path_findings(c)?
     for f in j.content_findings(rows, delivered, meta, c.tree)? { local.push(f.clone()) }
     for f in j.evidence_findings(rows, delivered, body, c)? { local.push(f.clone()) }
     if !c.skip.is_empty() && hit(j.r.pii, c.skip)? { local.push(point("skip_reason_pii", "blocker", .None, "O motivo de --skip-review contém dados pessoais.", "Informe o motivo sem dados pessoais.", .None)) }
     for i in past..rows.len() {
-        if scrub(j.r.scrub, rows[i].text) != rows[i].text { local.push(point("secret_content", "blocker", .Some(rows[i].file.clone()), "Possível credencial na mensagem de commit.", "Reescreva a mensagem sem a credencial e rotacione se necessário.", .Some(rows[i].line.to_f64()))) }
+        if has_secret(j, rows[i].text)? { local.push(point("secret_content", "blocker", .Some(rows[i].file.clone()), "Possível credencial na mensagem de commit.", "Reescreva a mensagem sem a credencial e rotacione se necessário.", .Some(rows[i].line.to_f64()))) }
     }
     if has_severity(local, "blocker") { return Verdict { verdict: "block", findings: j.distinct_findings(local)? } }
 

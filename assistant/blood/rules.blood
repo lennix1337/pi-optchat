@@ -37,6 +37,7 @@ pub struct Secret { marks: Vec<str>, rule: regex.PcreMatcher, tag: str }
 priv const EDGE: str = r"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"
 fn secret(marks: [str], rule: str, tag: str) -> Secret fails { regex.Refused } { Secret { marks: marks.to_vec(), rule: regex.compile_pcre(rule.replace("%b", EDGE))?, tag: "[segredo:$tag]" } }
 
+// Without case the engine also takes `ſ` for an `s` and the Kelvin sign for a `k`, so `(?i:…)` holds only the words: never what a word mark or a secret is made of.
 pub fn Rules.new() -> Rules fails { regex.Refused } {
     Rules {
         task_mark: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))([ \t]*)[-*] \[( |x|X)\] ")?
@@ -47,7 +48,7 @@ pub fn Rules.new() -> Rules fails { regex.Refused } {
         inline_code: regex.compile_pcre(r"`[^`\n]+`")?
         named: regex.compile_pcre(r"<([^|>]+)\|([^>]+)>")?
         bare: regex.compile_pcre(r"<([^>]+)>")?
-        denial: regex.compile_pcre(r"(?i)^(?:negar|nega|n[aã]o|parar|pare|cancelar|cancela|deny|stop|no)(?![A-Za-z0-9_])")?
+        denial: regex.compile_pcre(r"^(?i:negar|nega|n[aã]o|parar|pare|cancelar|cancela|deny|stop|no)(?![A-Za-z0-9_])")?
         question: regex.compile_pcre(r"\?(?![A-Za-z0-9_])")?
         secrets: [
             secret(["xox", "xapp-"], r"%b(?:xox[bpars]-[0-9A-Za-z-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,})%b", "slack")?
@@ -58,17 +59,17 @@ pub fn Rules.new() -> Rules fails { regex.Refused } {
             secret(["sk-", "sk_", "rk_"], r"%b(?:sk-(?:proj-|svcacct-|admin-|ant-api[0-9]+-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,})%b", "api_key")?
             secret(["aact_", "whsec_", "re_"], r"\$?%baact_[A-Za-z0-9_:$=+/-]{20,}|%bwhsec_[A-Za-z0-9+/=]{20,}|%bre_(?=[A-Za-z0-9_]*[0-9])(?=[A-Za-z0-9_]*[A-Z])[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}", "api_key")?
         ]
-        login: regex.compile_pcre(r"(?i)(?<![A-Za-z0-9_])([a-z][a-z0-9+.-]{1,20}://)([^:@\s/]*):([^@\s/]+)@")?
-        bearer: regex.compile_pcre(r"(?i)((?<![A-Za-z0-9_])Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})")?
+        login: regex.compile_pcre(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9+.-]{1,20}://)([^:@\s/]*):([^@\s/]+)@")?
+        bearer: regex.compile_pcre(r"((?<![A-Za-z0-9_])(?i:Bearer)[ \t]+)([A-Za-z0-9._~+/=-]{16,})")?
         basic: regex.compile_pcre(r"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/=]{16,})")?
         variable: regex.compile_pcre(r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))([ \t]*(?:(?:[0-9]+[:|]|[-*])[ \t]*)?(?:export[ \t]+)?)([A-Z][A-Z0-9_]{2,})([ \t]*=[ \t]*)([^\n\r\x{2028}\x{2029}]+)(?=[\n\r\x{2028}\x{2029}]|\z)")?
-        keyed: regex.compile_pcre(r#"(?i)([?&"']?(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|client[-_]?secret|auth[-_]?token|secret[-_]?key|x-api-key)["']?[ \t]*[:=][ \t]*["']?)([A-Za-z0-9._~+/=-]{12,})(["']?)"#)?
+        keyed: regex.compile_pcre(r#"([?&"']?(?i:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|client[-_]?secret|auth[-_]?token|secret[-_]?key|x-api-key)["']?[ \t]*[:=][ \t]*["']?)([A-Za-z0-9._~+/=-]{12,})(["']?)"#)?
         sensitive: regex.compile_pcre(r"SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH_KEY|PRIVATE_KEY|ACCESS_KEY|SIGNING_KEY|ENCRYPTION_KEY|CREDENTIAL")?
         harmless: regex.compile_pcre(r"(?:_PATH|_FILE|_DIR|_COUNT|_LIMIT|_TIMEOUT|_MS|_SECONDS|_ENABLED|_DISABLED|_MODE|_NAME|_TYPE|_HEADER|_PREFIX|_LENGTH|_MIN|_MAX|_TOKENS|_URL|_URI|_HOST|_PORT|_USER)\z")?
         placeholder: regex.compile_pcre(r"(?i)^(?:true|false|null|undefined|none|changeme|example|redacted|\[segredo:[^\]]+\])\z")?
         address: regex.compile_pcre(r#"(?i)https?://[^\s"'<>]+"#)?
         path: regex.compile_pcre(r#"(?:[A-Za-z]:\\[^\s"'<>]+|(?:\A|[\s"'(=:])/(?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_.@+-]*)"#)?
-        source_file: regex.compile_pcre(r"(?i)^\.(?:ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|txt|log|css|html|map|png|jpg|jpeg|gif|webp|svg|rs|py|go|yml|yaml|toml|lock)(?![A-Za-z0-9_])")?
+        source_file: regex.compile_pcre(r"^\.(?i:ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|txt|log|css|html|map|png|jpg|jpeg|gif|webp|svg|rs|py|go|yml|yaml|toml|lock)(?![A-Za-z0-9_])")?
         capitals: regex.compile_pcre(r"^(?:[A-Z][a-z]{2,}|[0-9]+)+\z")?
         credential_file: regex.compile_pcre(r"(?i)(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.git-credentials|\.git[\\/]config|\.(?:bash|zsh)?(?:rc|_profile)|\.profile|shadow|\.s3cfg|\.boto|\.terraformrc|\.vault-token|wallet\.dat|\.[a-z]*_history|kubeconfig[^\\/]*|auth\.json|[^\\/]*(?:credential|secret|token|service[-_]?account|password|passwd)[^\\/]*|id_(?:rsa|dsa|ecdsa|ed25519)[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|gpg|p8|keytab|ovpn|tfstate(?:\.backup)?|db|sqlite3?))\z")?
         credential_folder: regex.compile_pcre(r"(?i)(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|\.password-store|\.config[\\/](?:gcloud|gh))[\\/]")?

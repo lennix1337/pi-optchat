@@ -13,7 +13,7 @@ import type { RunInfo } from './runs.ts';
 export interface Outcome { code: number; out: string }
 /** Runs git in a directory; resolves with its exit code, rejects only when git could not run at all. */
 export type GitRunner = (cwd: string, args: string[]) => Promise<Outcome>;
-/** Runs `ship` in a directory with these arguments: stdout, and the exit code (null: killed or not started). */
+/** Runs `ship` in a directory with these arguments: stdout, and the exit code (null: killed). Rejects when it did not start, so nothing ran. */
 export type ShipRunner = (cwd: string, args: string[]) => Promise<{ code: number | null; out: string; err: string }>;
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -26,8 +26,10 @@ export const runGit: GitRunner = (cwd, args) => new Promise((resolve, reject) =>
     reject(new Error(error.killed ? `git ${args[0]} timed out` : error.message));
   });
 });
-export const runShip: ShipRunner = (cwd, args) => new Promise(resolve => {
-  execFile('ship', args, { cwd, windowsHide: true, timeout: SHIP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+const SHIP = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'ship.exe' : 'ship');
+export const runShip: ShipRunner = (cwd, args) => new Promise((resolve, reject) => {
+  execFile(SHIP, args, { cwd, windowsHide: true, timeout: SHIP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error && 'syscall' in error && String(error.syscall).startsWith('spawn')) return reject(new Error(`ship did not start (${error.message}). Install it with \`bash ship/install.sh\` in pi-optchat. Nothing was shipped.`));
     resolve({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0, out: String(stdout), err: String(stderr || error?.message || '') });
   });
 });

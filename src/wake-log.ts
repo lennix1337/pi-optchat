@@ -1,5 +1,6 @@
 import { acceptedPr } from './accepted-pr.ts';
 import { commandWords, segments } from './effect-classifier.ts';
+import { shipCalls } from './ship-call.ts';
 import { callDelta, deltaText, type LineDelta } from './diff-stat.ts';
 import { blocks, clock, parseGitCommits, textOf, type WakeMessage } from './wake-report-helpers.ts';
 
@@ -19,10 +20,12 @@ const repoIn = (text: string) => /projetos[\\/]+([\w.-]+)/i.exec(text)?.[1];
 
 function shellEffects(segment: string, output: string): string[] {
   const words = commandWords(segment), command = words.join(' '), found: string[] = [];
-  if (/(?:^|[/\\])ship$/.test(words[0] ?? '') || words[0] === 'node' && /(?:^|[/\\])ship\.mjs["']?$/.test(words[1] ?? '')) {
+  const [ship] = shipCalls(segment);
+  if (ship) {
     const status = /^status: (\w+)/m.exec(output)?.[1], commit = /^commit: "?([0-9a-f]{7,40})/m.exec(output)?.[1], pr = /^pr: (\d+)/m.exec(output)?.[1];
     const url = /^url: "?(https:\/\/github\.com\/[^"\s]+\/pull\/\d+)/m.exec(output)?.[1];
-    if (/--pr\s+\d+/.test(command) && !commit) found.push(`auto-merge na PR #${/--pr\s+(\d+)/.exec(command)![1]}${status ? ` (${status})` : ''}`);
+    const asked = ship.args[ship.args.indexOf('--pr') + 1];
+    if (ship.args.includes('--pr') && !commit) found.push(`auto-merge na PR #${asked}${status ? ` (${status})` : ''}`);
     else found.push(`ship: ${[commit && `commit ${commit}`, pr && (url ? `<${url}|PR #${pr}>` : `PR #${pr}`)].filter(Boolean).join(', ') || 'sem commit'}${status && status !== 'queued' ? ` (${status})` : status ? ' (auto-merge na fila)' : ''}`);
     return found;
   }

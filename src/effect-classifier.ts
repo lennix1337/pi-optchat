@@ -1,4 +1,4 @@
-import { record } from './cache.ts';
+import { record } from './record.ts';
 import { browserConsentEffect, browserScriptEffects, commandExternalEffects, pageScriptEffects, scriptFileEffects, unquote } from './external-effects.ts';
 import { scanShellHeredocs, stripHeredocBodies } from './shell-heredoc.ts';
 export { unquote };
@@ -119,9 +119,10 @@ export function commandWords(command: string) {
   let at = 0;
   for (let last = -1; last !== at;) {
     last = at;
-    while (at < all.length && (/^[A-Za-z_]\w*=/.test(all[at]) || /^(?:then|do|else|if|elif|while|until|sudo|time|exec|nohup|&)$/.test(all[at]))) at++;
+    while (at < all.length && (/^[A-Za-z_]\w*=/.test(all[at]) || /^(?:then|do|else|if|elif|while|until|sudo|time|exec|nohup|!|&)$/.test(all[at]))) at++;
     at = afterWrapper(all, at);
     at = afterTimeout(all, at);
+    at = afterNice(all, at);
   }
   return all.slice(at);
 }
@@ -152,6 +153,11 @@ function afterWrapper(words: string[], at: number) {
   return at;
 }
 
+
+function afterNice(words: string[], at: number) {
+  if (words[at] !== 'nice') return at;
+  return at + (/^(?:-n|--adjustment)$/.test(words[at + 1] ?? '') ? 3 : /^-/.test(words[at + 1] ?? '') ? 2 : 1);
+}
 
 function afterTimeout(words: string[], at: number) {
   if (words[at] !== 'timeout') return at;

@@ -1,5 +1,3 @@
-// Proof of `ship` and `local-verify`: what must never go wrong, in throwaway repositories with a local remote and a false `gh`.
-// PROGRAMA=<program> node --experimental-transform-types ship/prova.mjs
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const windows = process.platform === 'win32', me = fileURLToPath(import.meta.url), state = process.env.PROVA_GH;
 const read = file => existsSync(file) ? readFileSync(file, 'utf8') : '';
 
-/** The false `gh`: one PR in a JSON file. On Windows it is a copy of Node named gh.exe that loads this file first. */
 if (state && (windows ? basename(process.execPath) === 'gh.exe' : process.argv[2] === 'gh')) {
   const args = windows ? [basename(process.argv[1]), ...process.argv.slice(2)] : process.argv.slice(3), pr = JSON.parse(read(state));
   const flag = name => args[args.indexOf(name) + 1], save = () => writeFileSync(state, JSON.stringify(pr)), body = () => readFileSync(flag('--body-file') === '-' ? 0 : flag('--body-file'), 'utf8');
@@ -24,8 +21,8 @@ if (state && (windows ? basename(process.execPath) === 'gh.exe' : process.argv[2
   else { process.stdout.write(JSON.stringify(pr)); if (pr.moves && --pr.moves === 0) pr.headRefOid = 'b'.repeat(40); save(); }
   process.exit(0);
 }
-if (process.argv[2] === '--model') { readFileSync(0); console.log(process.env.PROVA_VERDICT ?? '{"verdict":"approve","findings":[]}'); process.exit(0); }
-if (!process.env.PROGRAMA || state) process.exit(state ? undefined : (console.error('PROGRAMA=<program> node ship/prova.mjs'), 2));
+if (process.argv[2] === '--model') { readFileSync(0); if (process.env.PROVA_SWITCH) spawnSync('git', ['-C', process.env.PROVA_SWITCH, 'switch', '-qc', 'outra']); console.log(process.env.PROVA_VERDICT ?? '{"verdict":"approve","findings":[]}'); process.exit(0); }
+if (!process.env.PROGRAMA || state) process.exit(state ? undefined : (console.error('PROGRAMA=<program> node --experimental-transform-types ship/prova.mjs: proves in throwaway repositories, with a false gh, what must never go wrong'), 2));
 
 const root = mkdtempSync(join(tmpdir(), 'prova-ship-')), exe = windows ? '.exe' : '', tools = join(root, 'bin'), PENDING = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: null }], DONE = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], RED = [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
 const place = (from, to) => { try { linkSync(from, to); } catch { copyFileSync(from, to); } };
@@ -37,7 +34,6 @@ const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^
 const path = Object.keys(clean).find(k => k.toUpperCase() === 'PATH');
 
 let number = 0;
-/** One repository on `feat/x` with a bare remote, a HOME of its own and `a.txt` not committed yet. */
 function place_of(pr = {}) {
   const dir = join(root, String(++number)), work = join(dir, 'work'), home = join(dir, 'home'), file = join(dir, 'pr.json');
   mkdirSync(home, { recursive: true }); writeFileSync(join(home, '.gitconfig'), '[user]\nname = Prova\nemail = prova@test.invalid\n[init]\ndefaultBranch = main\n[core]\nautocrlf = false\n');
@@ -78,6 +74,12 @@ const checks = {
   'no answer from the reviewer is not an approval': () => { const f = place_of(), r = f.run('ship', SHIP, { PROVA_VERDICT: 'nada' }); assert.notEqual(r.rc, 0, r.out); assert.doesNotMatch(f.calls(), /"merge"/); },
   'red or unknown checks arm nothing': () => { for (const pr of [{ statusCheckRollup: RED }, { mergeStateStatus: 'UNKNOWN', statusCheckRollup: [] }, { mergeStateStatus: 'UNSTABLE', statusCheckRollup: RED }, { mergeStateStatus: 'CLEAN', statusCheckRollup: RED }]) { const f = place_of(pr), r = f.run('ship', [...SHIP, '--wait', '0']); assert.notEqual(r.rc, 0, r.out); assert.doesNotMatch(f.calls(), /"merge"/, JSON.stringify(pr)); } },
   'what a hook changes after the review does not go': () => { const f = place_of(); f.hook('commit-msg', 'printf "\\npassword: segredo-de-prova-9\\n" >> "$1"'); nothingLeft(f, f.run('ship', SHIP)); const g = place_of(); g.hook('pre-commit', 'echo trocado > a.txt; git add a.txt'); nothingLeft(g, g.run('ship', SHIP)); },
+  'a merge brings no history that the review did not see': () => {
+    const f = place_of(); f.git('switch', '-qc', 'outra', 'main'); writeFileSync(join(f.work, 'c.txt'), 'password: segredo-de-prova-9\n'); f.git('add', 'c.txt'); f.git('commit', '-qm', 'c'); writeFileSync(join(f.work, 'c.txt'), 'limpo\n'); f.git('commit', '-qam', 'limpa'); f.git('switch', '-q', 'feat/x'); f.git('merge', '-q', '--no-ff', '--no-commit', 'outra');
+    for (const args of [['-b', 'x', '-m', 'junta'], ['-b', 'x', '-m', 'junta', '--all']]) { const r = f.run('ship', args); nothingLeft(f, r); assert.match(r.out, /^error: merge_in_progress$/m); assert.equal(f.git('rev-parse', 'HEAD'), f.main); }
+    f.git('commit', '-qm', 'junta'); const r = f.run('ship', ['-b', 'x']); nothingLeft(f, r); assert.match(r.out, /^error: review_blocked$/m);
+  },
+  'a branch changed during the review gets no commit': () => { const f = place_of(), r = f.run('ship', SHIP, { PROVA_SWITCH: f.work }); nothingLeft(f, r); assert.match(r.out, /^error: review_branch_changed$/m); assert.equal(f.git('rev-parse', 'HEAD'), f.main); assert.equal(f.remote('outra'), ''); },
   'a push cut by the clock is uncertain, never done': () => { const f = place_of(); f.hook('pre-push', 'sleep 3'); const r = f.run('ship', SHIP, { SHIP_PUSH_TIMEOUT_MS: '600' }); assert.equal(r.rc, 4, r.out); assert.match(r.out, /^status: uncertain$/m); assert.doesNotMatch(f.calls(), /"create"/); },
   'a PR that moves during its review is not merged': () => { const open = { number: 7, state: 'OPEN', url: 'https://github.com/acme/app/pull/7', title: 't', body: 'b', headRefOid: 'a'.repeat(40) }; const f = place_of({ ...open, moves: 1 }), r = f.run('ship', ['--pr', '7']); assert.notEqual(r.rc, 0, r.out); assert.doesNotMatch(f.calls(), /"merge"/); const g = place_of({ ...open, mergeStateStatus: 'CLEAN', statusCheckRollup: DONE }); assert.equal(g.run('ship', ['--pr', '7']).rc, 0); assert.equal(g.pr().state, 'MERGED'); },
   'a dry run writes nothing': () => { const f = place_of(), r = f.run('ship', [...SHIP, '--dry-run']); assert.equal(r.rc, 0, r.out); assert.equal(f.remote('feat/x'), ''); assert.equal(f.git('rev-parse', 'HEAD'), f.main); assert.equal(f.git('diff', '--cached', '--name-only'), ''); assert.doesNotMatch(f.calls(), /"(?:create|edit|merge)"/); },

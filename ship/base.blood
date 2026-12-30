@@ -131,7 +131,18 @@ fn env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
 fn on_windows() -> bool { std.os.target() is .Windows }
 /// Windows takes both slashes; only one of them goes in what is compared or shown.
 fn slashed(path: str) -> str { if on_windows() { path.replace("\\", "/") } else { path.clone() } }
-fn home() -> str needs { std.sys.Env } { slashed(std.sys.home_dir() ?? "") }
+/// `HOME`, or the home of the account when there is none. Empty when nobody knows it: `main` stops there, or a file of the user would land in the repository.
+fn home() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let own = slashed(std.sys.home_dir() ?? "")
+    if own.is_empty() { account_home() } else { own }
+}
+/// The home that the system has for the account that runs this, whatever `HOME` says. A shell asks for it the same way on Linux and on the Mac, whose accounts are not in /etc/passwd.
+fn account_home() -> str needs { std.sys.Process, std.sys.Clock } {
+    if on_windows() { return "" }
+    let r = run(Ask { program: "/bin/sh", args: ["-c", r#"n=$(/usr/bin/id -un) && eval printf %s "~$n""#], cwd: "/", env: .Some(["PATH=/usr/bin:/bin"]), ms: 10_000 })
+    if r.code is .Some(0) { if r.out.starts_with("/") { return r.out.clone() } }
+    ""
+}
 fn exists(path: str) -> bool needs { std.sys.Fs } {
     let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }
     true
@@ -159,7 +170,8 @@ fn why_of(e: std.sys.IoError, verb: str, path: str) -> str {
     }
     "$kind, $verb '$path'"
 }
-struct Broken { why: str }
+/// `unread`: the text that no pattern could search in a fair time.
+struct Broken { why: str, unread: Option<str> = .None }
 fn broken(why: str) -> Broken { Broken { why: why.clone() } }
 
 fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { text_of(std.sys.Fs.read(path)?) }
@@ -263,6 +275,7 @@ fn js_rule(pattern: str, flags: str) -> regex.PcreMatcher fails { regex.Refused 
     let b = bytes_of(pattern)
     let out = std.bytes.Bytes.new()
     let lines = flags.contains("m")
+    // Without case the engine takes `ſ` for an `s` and the Kelvin sign for a `k`; in a word mark JavaScript does so only with the flag `u`.
     let inside = false
     let i: u64 = 0
     while i < b.len() {
@@ -276,7 +289,7 @@ fn js_rule(pattern: str, flags: str) -> regex.PcreMatcher fails { regex.Refused 
                 'S' if !inside => out.push_str("[^$BLANKS]")
                 'w' => out.push_str(if inside { "A-Za-z0-9_" } else { "[A-Za-z0-9_]" })
                 'd' => out.push_str(if inside { "0-9" } else { "[0-9]" })
-                'b' => out.push_str(if inside { r"\x08" } else { EDGE })
+                'b' => out.push_str(if inside { r"\x08" } else if flags.contains("u") { EDGE } else { "(?-i:$EDGE)" })
                 '/' => out.push_byte('/')
                 'u' if i + 4 <= b.len() && b[i] != '{' => {
                     out.push_str("\\x{${text_of(b[i..i + 4])}}")
@@ -314,9 +327,10 @@ fn js_rule(pattern: str, flags: str) -> regex.PcreMatcher fails { regex.Refused 
     regex.compile_pcre_with(text_of(out.view_of()), regex.PcreOptions { case_insensitive: flags.contains("i") })?
 }
 
+fn unread(text: str) -> Broken { Broken { why: "um texto é caro demais para conferir; divida a linha", unread: .Some(text.clone()) } }
 /// Where the parts of the first match after `from` are. A text too costly to search is an error, never "no match".
 fn match_at(m: regex.PcreMatcher, text: [u8], from: u64) -> Option<Vec<Option<regex.Span>>> fails { Broken } {
-    m.try_captures_at(text, from) catch { _ => fail broken("um texto é caro demais para conferir; divida a linha ou a mudança") }
+    m.try_captures_at(text, from) catch { _ => fail unread(text_of(text)) }
 }
 fn hit(m: regex.PcreMatcher, text: [u8]) -> bool fails { Broken } { match_at(m, text, 0)? is .Some(_) }
 /// The text of group `n` in the first match, or nothing without a match.

@@ -76,7 +76,12 @@ fn Trip.view(mut t: Trip, ref: str) -> View needs { World } fails { Stop } {
         low = lower(d.err)
     }
     if d.code == 0 {
-        if parsed(d.out) is .Some(j) { return .Is(pr_of(j)) }
+        if parsed(d.out) is .Some(j) {
+            // A list this program cannot count is never "no check failed".
+            let checks = j.get("statusCheckRollup")
+            if !(checks is .Null) && (!(checks is .Arr(_)) || checks.items().find_index({ c => !c.is_object() }) is .Some(_)) { fail internal("o gh devolveu os checks da PR num formato desconhecido") }
+            return .Is(pr_of(j))
+        }
         return .Failed(Done { err: "gh devolveu JSON inválido", ..d })
     }
     if has_any(low, ["no pull request found", "no pull requests found"]) { return .Missing }
@@ -210,7 +215,7 @@ fn Trip.disable_auto(mut t: Trip, p: Pr) needs { World } fails { Stop } {
 }
 
 /// Asks the watcher of GitHub to follow the PR and tell the worker that made it.
-fn follow(url: str, subscriber: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn follow(url: str, subscriber: Option<str>) -> str needs { World } {
     let .Some((repo, id)) = pr_address(url) else { return "not_requested" }
     let root = std.sys.Env.var("PI_GITWATCH_DIR") ?? std.path.join(home(), ".pi/agent/gitwatch")
     let asked = object([("repo", js(repo)), ("pr", .Some(.Num(number_of(id) ?? 0.0))), ("subscriber", maybe(subscriber))])

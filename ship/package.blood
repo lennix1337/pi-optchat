@@ -2,6 +2,5 @@ Package {
     name: "ship"
     version: "0.1.0"
     entry: "ship.main"
-    ffi: Ffi { symbols: ["getuid"] }
     deps: [Dep { name: "regex", source: .Blood }]
 }

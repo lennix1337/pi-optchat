@@ -48,7 +48,7 @@ fn metric_from_file(path: str, metric: str) -> Sample needs { std.sys.Fs } fails
 
 // --- the file
 
-fn default_manifest() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken } {
+fn default_manifest() -> str needs { World } fails { Broken } {
     let given = trimmed(var("SHIP_MANIFEST_PATH"))
     if !given.is_empty() { return absolute(given) }
     let root = std.sys.Env.var("OPTCHAT_HOME") ?? std.path.join(home(), ".optchat")
@@ -187,7 +187,7 @@ fn verdict_line(e: J, status: str, hint: str) -> str {
     "${if status == "KEEP" { "KEEP  " } else { "REVERT" }} ${told(e, "id")}  ${told(e, "metric")} ${told(e, "before")} -> ${told(e, "after")} (${if delta > 0.0 { "+" } else { "" }}${number(delta)}$unit)  ${told(e, "change")}${if hint.is_empty() { "" } else { "  [suggestion: $hint]" }}"
 }
 
-fn evaluate(o: Look) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Misuse, Broken } {
+fn evaluate(o: Look) -> str needs { World } fails { Misuse, Broken } {
     let data: Option<J> = if o.metrics is .Some(path) { .Some(json_file(path) catch { e => fail Misuse { why: "não consegui ler $path: ${e.why}" } }) } else { .None }
     let path = if o.manifest is .Some(p) { p.clone() } else { default_manifest()? }
     let all = read_manifest(path)?
@@ -241,7 +241,7 @@ fn manifest_main(args: Vec<str>) -> u8 needs { World } {
             std.sys.Stdio.eprintln("$why\n$MANIFEST_USAGE")
             return 2
         }
-        Broken { why } => {
+        Broken { why, .. } => {
             std.sys.Stdio.eprintln(why)
             return 1
         }

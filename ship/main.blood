@@ -2,9 +2,13 @@
 namespace ship
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Account } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let me = if std.sys.Env.arg0_bytes() is .Some(b) { base_of(text_of(b.view_of()).replace("\\", "/")) } else { "" }
         let args = std.os.args()
+        if home().is_empty() {
+            std.sys.Stdio.eprintln("não achei a pasta da sua conta: defina HOME e rode de novo")
+            return 1
+        }
         match if me.ends_with(".exe") { me[0..me.len() - 4].clone() } else { me } {
             "local-verify" => verify_main(args)
             "revisor-day" => day_main(args)

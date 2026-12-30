@@ -205,6 +205,8 @@ struct DiffRules {
     timeouts: regex.PcreMatcher
     secrets: Vec<(regex.PcreMatcher, str, str)>
     acts: Vec<(regex.PcreMatcher, str, str, str)>
+    push: regex.PcreMatcher
+    force: regex.PcreMatcher
 }
 fn DiffRules.new() -> DiffRules fails { regex.Refused } {
     DiffRules {
@@ -234,11 +236,12 @@ fn DiffRules.new() -> DiffRules fails { regex.Refused } {
         acts: [
             (js_rule(r"--no-verify\b", "")?, "--no-verify", "blocker", "Destructive/bypass flag --no-verify added")
             (js_rule(r"\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r)\b", "")?, "rm", "blocker", "Destructive rm -rf command added")
-            (js_rule(r"\bgit\s+push\b[^\n]*(?:\s--force(?:-with-lease)?\b|\s-f\b)", "")?, "push", "blocker", "Destructive git push --force/-f added")
             (js_rule(r"\.skip\s*\(", "")?, ".skip", "major", "Added .skip() masks test execution")
             (js_rule(r"\b(?:test|it)\.todo\s*\(", "")?, ".todo", "major", "Added test.todo() defers test coverage")
             (js_rule(r"\bretries\s*[:=]\s*[1-9]\d*\b|\.retries\s*\(\s*[1-9]\d*\s*\)", "")?, "retries", "major", "Added test retries can mask flaky failures")
         ]
+        push: js_rule(r"\bgit\s+push\b", "")?
+        force: js_rule(r"\s--force(?:-with-lease)?\b|\s-f\b", "")?
     }
 }
 fn any_hit(rules: Vec<regex.PcreMatcher>, text: str) -> bool fails { Broken } {
@@ -323,6 +326,8 @@ fn prepass(r: DiffRules, diff: str) -> Vec<Finding> fails { Broken } {
             for i in 0..r.acts.len() {
                 if content.contains(r.acts[i].1) && hit(r.acts[i].0, content)? { note(mut found, r.acts[i].2, file, line, r.acts[i].3) }
             }
+            // In two steps: one pattern for both would search the rest of the line again from every `git push` in it.
+            if content.contains("push") { if match_at(r.push, content, 0)? is .Some(spans) { if spans[0] is .Some(at) { if match_at(r.force, content, at.hi)? is .Some(_) { note(mut found, "blocker", file, line, "Destructive git push --force/-f added") } } } }
             if test_file && !waits.is_empty() {
                 let least = waits[0]
                 for n in waits { if n < least { least = n } }
