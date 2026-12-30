@@ -160,7 +160,7 @@ test('four workers that hit 429 on their first request are parked, not reported 
 test('a quota-parked writer can resume itself but excludes another writer', async t => {
   let limited = true;
   const h = await rig(t, {}, () => limited ? 'limit' : 'ok');
-  const main = join(h.dir, 'main'), repo = join(h.dir, 'repo');
+  const main = join(h.dir, 'main-checkout'), repo = join(h.dir, 'repo');
   const git = (...args: string[]) => execFileSync('git', ['-C', main, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { stdio: 'pipe' }).toString();
   mkdirSync(main); git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'base'); git('worktree', 'add', '-q', repo);
   const task = 'Goal: test\nAcceptance: done\nEvidence: test\nAuthority: local only';
