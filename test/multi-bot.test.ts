@@ -1,16 +1,19 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { createProfile, loadConfig, profilePath } from '../src/profiles.ts';
 import { syncBotTools } from '../src/router-mode.ts';
 import { memoryDirectory } from '../src/import/job.ts';
 import { Memory } from '../src/memory.ts';
 import { refreshTokens } from '../src/transcript.ts';
+import { programEnv } from '../assistant/src/ops/service.ts';
+import { noService, program } from '../assistant/test/service-host.ts';
+import type { BotConfig } from '../src/bot-config.ts';
 
 const bots = { atlas: { channels: ['CATLAS'], tools: { allow: ['read', 'zoom'], deny: ['bash', 'powershell', 'write', 'edit', 'codemode', 'shell_start'] }, mcp: false as const, refreshTokens: 23000 }, beryl: { channels: ['CBERYL'], mcp: ['docs'] } };
 
@@ -25,6 +28,20 @@ function profiles(t: { after: (fn: () => void) => void }) {
   const write = (value?: unknown) => writeFileSync(path, JSON.stringify({ ...loadConfig(dir), bots: value }));
   return { dir, home, write };
 }
+
+const scratch = mkdtempSync(join(tmpdir(), 'optbots-launch-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+function botLaunch(id: string, bot: BotConfig, env: NodeJS.ProcessEnv = process.env, home = scratch) {
+  const dir = join(home, 'profiles', 'coordinator');
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'config.json'), JSON.stringify({ bots: { [id]: bot } }));
+  const shown = spawnSync(program(), ['--show-bot', 'coordinator', id], { encoding: 'utf8', env: { ...env, ...programEnv(), OPTCHAT_HOME: home } });
+  assert.equal(shown.status, 0, shown.stderr);
+  const launch = JSON.parse(shown.stdout) as { args: string[]; cwd: string; env: NodeJS.ProcessEnv };
+  mkdirSync(join(launch.cwd, 'sessions'), { recursive: true });
+  return { ...launch, warnings: shown.stderr.split('\n').filter(Boolean) };
+}
+const OWN = /^(?:OPTCHAT_|PI_CODING_AGENT_DIR$)/;
+const botInheritedEnv = (env: NodeJS.ProcessEnv, envAllow: string[] = []) => Object.fromEntries(Object.entries(botLaunch('atlas', { channels: ['CATLAS'], envAllow }, env).env).filter(([name]) => !OWN.test(name)));
 
 test('profile config validates bot ids, channel ownership, tool policies and refresh ceilings', t => {
   const { dir, write } = profiles(t);
@@ -50,9 +67,8 @@ test('bot policy removes denied tools from Pi active set and deny wins over allo
   assert.deepEqual(active, ['read']);
 });
 
-test('a bot process inherits only what Pi and its providers read, never other service variables', async t => {
-  const { dir } = profiles(t);
-  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a bot process inherits only what Pi and its providers read, never other service variables', { skip: noService, timeout: 60_000 }, async t => {
+  const { home } = profiles(t);
   const parent = { PATH: '/usr/bin', HOME: '/home/x', LANG: 'C', TMPDIR: '/tmp', NODE_OPTIONS: '--no-warnings', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', PI_PACKAGE_DIR: '/code', PI_UNLISTED: 'x', ANTHROPIC_BASE_URL: 'u', ANTHROPIC_UNLISTED: 'x', OPENAI_ORG_ID: 'o', GEMINI_UNLISTED: 'x', LC_CTYPE: 'C', LC_UNLISTED: 'x', ANTHROPIC_API_KEY: 'k1', OPENAI_API_KEY: 'k2', GEMINI_API_KEY: 'k3', GOOGLE_CLOUD_PROJECT: 'p', AWS_SECRET_ACCESS_KEY: 'secret', AZURE_CLIENT_SECRET: 'secret', MISTRAL_API_KEY: 'k4', LC_ALL: 'C',
     SLACK_BOT_TOKEN: 'secret', SLACK_APP_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', OPTCHAT_ASSISTANT_TOKEN: 'secret', DATABASE_URL: 'secret', GITHUB_TOKEN: 'secret', SSH_AUTH_SOCK: '/s' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'PATH', 'PI_OFFLINE', 'PI_SKIP_VERSION_CHECK', 'TMPDIR'], 'only listed names pass: no PI_/ANTHROPIC_/OPENAI_/GEMINI_/LC_ name by prefix, no provider key, no NODE_OPTIONS (it can load code) unless the bot names it');
@@ -64,22 +80,20 @@ test('a bot process inherits only what Pi and its providers read, never other se
   const saved = { ...process.env };
   Object.assign(process.env, { SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_STOP_FILE: '/tmp/stop', DATABASE_URL: 'secret' });
   t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
-  const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
+  const env: NodeJS.ProcessEnv = botLaunch('atlas', bots.atlas, process.env, home).env;
   for (const name of ['SLACK_BOT_TOKEN', 'OPTCHAT_ASSISTANT_STOP_FILE', 'DATABASE_URL']) assert.equal(env[name], undefined, name);
   const pathKey = (names: string[]) => names.find(name => name.toUpperCase() === 'PATH');
   assert.equal(env[pathKey(Object.keys(env))!], process.env[pathKey(Object.keys(process.env))!], 'the bot gets the same PATH under whatever case the platform spells it');
   assert.equal(env.OPTCHAT_PROFILE, 'atlas');
 });
 
-test('a default variable whose value is a URL with a login reaches only the bot whose envAllow names it', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a default variable whose value is a URL with a login reaches only the bot whose envAllow names it', { skip: noService, timeout: 60_000 }, async () => {
   const parent = { HTTPS_PROXY: 'http://user:pass@proxy.test:3128', http_proxy: 'http://token@proxy.test:3128', HTTP_PROXY: 'http://proxy.test:3128', NO_PROXY: 'localhost,10.0.0.0/8', NODE_EXTRA_CA_CERTS: '/etc/ca.pem,https://user:pass@certs.test/ca.pem', SSL_CERT_DIR: '/certs https://u:p@h/', PATH: '/usr/bin' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)).sort(), ['HTTP_PROXY', 'NO_PROXY', 'PATH'], 'a URL without a login passes, one with a login does not, whatever the name');
   assert.deepEqual(Object.keys(botInheritedEnv(parent, ['HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS'])).sort(), ['HTTPS_PROXY', 'HTTP_PROXY', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY', 'PATH'], 'the bot that names it gets it');
 });
 
-test('a proxy value with a login withholds the variable in every spelling, with or without a scheme, and leaves real paths alone', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a proxy value with a login withholds the variable in every spelling, with or without a scheme, and leaves real paths alone', { skip: noService, timeout: 60_000 }, async () => {
   const logins = ['user:pass@[::1]:3128', 'user@[2001:db8::1]', 'user:pass@proxy.test:3128', 'user@proxy.test', 'HTTP://USER:PASS@proxy.test', 'socks5h://u:p@10.0.0.1:1080', ' user:pass@proxy.test'];
   for (const value of logins) {
     for (const name of ['HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'NO_PROXY', 'no_proxy']) {
@@ -94,8 +108,7 @@ test('a proxy value with a login withholds the variable in every spelling, with 
   assert.deepEqual(Object.keys(botInheritedEnv({ HTTPS_PROXY: 'user:pass@proxy.test:3128' }, ['HTTPS_PROXY'])), ['HTTPS_PROXY'], 'envAllow still grants it');
 });
 
-test('a proxy login is withheld exactly when a URL parser reads a login from it, so a password with a bare / ? or # carries none', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a proxy login is withheld exactly when a URL parser reads a login from it, so a password with a bare / ? or # carries none', { skip: noService, timeout: 60_000 }, async () => {
   const parsedLogin = (value: string) => { try { const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`); return url.username !== '' || url.password !== ''; } catch { return false; } };
   const values = ['http://user:pa/ss@host:3128', 'http://user:pa?ss@host', 'http://user:pa#ss@host', 'user:pa/ss@host:3128', 'user:pa?ss@host', 'user:pa#ss@host',
     'http://user:pa%2Fss@host:3128', 'http://user:pa%3Fss@host', 'user:pa%2Fss@host:3128', 'user:pa%23ss@host', 'http://us%2Fer:pass@host', 'user:p@ss@host', 'http://user:p%40ss@host'];
@@ -106,8 +119,7 @@ test('a proxy login is withheld exactly when a URL parser reads a login from it,
   assert.ok(values.some(parsedLogin) && values.some(value => !parsedLogin(value)), 'the sample holds both kinds');
 });
 
-test('a login written with fullwidth characters is withheld too, since a consumer that normalizes the value reads a login from it', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a login written with fullwidth characters is withheld too, since a consumer that normalizes the value reads a login from it', { skip: noService, timeout: 60_000 }, async () => {
   for (const [name, value] of [['HTTPS_PROXY', 'user:pass\uFF20proxy.test:3128'], ['HTTP_PROXY', 'http://user:pass\uFF20proxy.test'], ['ALL_PROXY', 'socks5://user\uFF1Apass@proxy.test'], ['NODE_EXTRA_CA_CERTS', 'https://user:pass\uFF20host/ca.pem']] as const) {
     assert.ok(!(name in botInheritedEnv({ [name]: value })), `${name}=${value} carries a login once normalized`);
     assert.equal(name in botInheritedEnv({ [name]: value }, [name]), true, 'envAllow still grants it');
@@ -115,8 +127,7 @@ test('a login written with fullwidth characters is withheld too, since a consume
   assert.ok('HTTPS_PROXY' in botInheritedEnv({ HTTPS_PROXY: 'proxy.test:3128' }), 'a plain proxy stays');
 });
 
-test('a scheme-less login is withheld from every default variable, not only from the proxy ones', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('a scheme-less login is withheld from every default variable, not only from the proxy ones', { skip: noService, timeout: 60_000 }, async () => {
   for (const name of ['SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'LANGUAGE']) {
     assert.ok(!(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' })), `${name} carries a login`);
     assert.equal(name in botInheritedEnv({ [name]: 'user:pass@host.test:8080' }, [name]), true, 'envAllow still grants it');
@@ -131,52 +142,30 @@ test('a scheme-less login is withheld from every default variable, not only from
   assert.deepEqual(Object.keys(botInheritedEnv(paths)).sort(), Object.keys(paths).sort(), 'paths with an @ carry no login');
 });
 
-test('service variables never reach a bot, whatever the case and even when envAllow names them', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('service variables never reach a bot, whatever the case and even when envAllow names them', { skip: noService, timeout: 60_000 }, async () => {
   const parent = { PATH: '/usr/bin', slack_bot_token: 's', Slack_App_Token: 's', SLACK_SIGNING_SECRET: 's', optchat_assistant_token: 's', OPTCHAT_ASSISTANT_STOP_FILE: '/x' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)), ['PATH']);
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['slack_bot_token', 'Slack_App_Token', 'SLACK_*', 'OPTCHAT_ASSISTANT_*', 'optchat_assistant_token', 'OPTCHAT_ASSISTANT_STOP_FILE'])), ['PATH']);
+  assert.deepEqual(botInheritedEnv({ Path: '/x', Http_Proxy: 'p' }), {}, 'names are case-sensitive');
+  for (const name of ['slack_bot_token', 'Slack_App_Token', 'SLACK_*', 'OPTCHAT_ASSISTANT_*', 'optchat_assistant_token', 'OPTCHAT_ASSISTANT_STOP_FILE']) assert.throws(() => botInheritedEnv(parent, [name]), /Invalid bots entry/, name);
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['S*'])), ['PATH'], 'a wider prefix does not reach them either');
 });
 
-test('a default variable withheld for its login is reported by name, never by value', async t => {
-  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
-  const dir = mkdtempSync(join(tmpdir(), 'optchat-withheld-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const names: string[] = [];
-  botInheritedEnv({ HTTPS_PROXY: 'http://user:s3cret@proxy.test', NO_PROXY: 'localhost', PATH: '/usr/bin' }, [], process.platform, name => names.push(name));
-  assert.deepEqual(names, ['HTTPS_PROXY'], 'only the withheld default is reported');
-  const saved = process.env.HTTPS_PROXY; process.env.HTTPS_PROXY = 'http://user:s3cret@proxy.test'; t.after(() => { if (saved === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved; });
-  const warnings: string[] = [];
-  botLaunch(dir, 'atlas', { channels: ['C1'] }, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }, message => warnings.push(message));
-  assert.equal(warnings.length, 1);
+test('a default variable withheld for its login is reported by name, never by value', { skip: noService }, () => {
+  const { warnings } = botLaunch('atlas', { channels: ['CATLAS'] }, { HTTPS_PROXY: 'http://user:s3cret@proxy.test', NO_PROXY: 'localhost', PATH: '/usr/bin' });
+  assert.equal(warnings.length, 1, 'only the withheld default is reported');
   assert.match(warnings[0]!, /atlas.*HTTPS_PROXY.*envAllow/);
   assert.ok(!warnings[0]!.includes('s3cret'), 'the value never reaches the log');
 });
 
-test('the default bot environment is a closed list of names: none looks like a secret, a credential socket or a connection string', async () => {
-  const { BOT_ENV_NAMES, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
-  assert.deepEqual([...BOT_ENV_NAMES].filter(name => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|_URL$|DATABASE/i.test(name)), [], 'a default name that could carry a secret');
-  const parent = Object.fromEntries([...BOT_ENV_NAMES].map(name => [name, 'v']));
-  assert.deepEqual(Object.keys(botInheritedEnv({ ...parent, SSH_AUTH_SOCK: '/s', DATABASE_URL: 'u', GITHUB_PAT: 'p', X_API_KEY: 'k' })).sort(), [...BOT_ENV_NAMES].sort(), 'every listed name passes and nothing else does');
-});
-
-test('on Windows a bot inherits Path, SystemRoot and ComSpec whatever their case, and service variables never pass in any case', async () => {
-  const { botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
-  const parent = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', ComSpec: 'cmd.exe', Http_Proxy: 'p', Slack_Bot_Token: 'secret', Optchat_Assistant_Token: 'secret', Temp: 't', Unrelated: 'x' };
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, [], 'win32')).sort(), ['ComSpec', 'Http_Proxy', 'Path', 'SystemRoot', 'Temp']);
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['unrelated', 'slack_*'], 'win32')).sort(), ['ComSpec', 'Http_Proxy', 'Path', 'SystemRoot', 'Temp', 'Unrelated']);
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, [], 'linux')), [], 'on POSIX names stay case-sensitive');
-});
-
-test('envAllow adds names and prefixes to the default allowlist, and service secrets never pass', async t => {
-  const { dir } = profiles(t);
-  const { botLaunch, botInheritedEnv } = await import('../assistant/src/channels/slack-bots.ts');
+test('envAllow adds names and prefixes to the default allowlist, and service secrets never pass', { skip: noService, timeout: 60_000 }, async t => {
+  const { home } = profiles(t);
   const parent = { PATH: '/usr/bin', AWS_PROFILE: 'p', AWS_REGION: 'r', AZURE_TENANT_ID: 't', MY_PROXY: 'x', MY_OTHER: 'y', SLACK_BOT_TOKEN: 'secret', OPTCHAT_ASSISTANT_TOKEN: 'secret' };
   assert.deepEqual(Object.keys(botInheritedEnv(parent)), ['PATH'], 'default stays closed');
-  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['AWS_*', 'MY_PROXY', 'SLACK_*', 'OPTCHAT_ASSISTANT_TOKEN'])).sort(), ['AWS_PROFILE', 'AWS_REGION', 'MY_PROXY', 'PATH']);
+  assert.deepEqual(Object.keys(botInheritedEnv(parent, ['AWS_*', 'MY_PROXY'])).sort(), ['AWS_PROFILE', 'AWS_REGION', 'MY_PROXY', 'PATH']);
   const saved = { ...process.env };
   Object.assign(process.env, { AWS_PROFILE: 'p', MY_OTHER: 'y' });
   t.after(() => { for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]; Object.assign(process.env, saved); });
-  const env: NodeJS.ProcessEnv = botLaunch(dir, 'atlas', { ...bots.atlas, envAllow: ['AWS_*'] }, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' }).env;
+  const env: NodeJS.ProcessEnv = botLaunch('atlas', { ...bots.atlas, envAllow: ['AWS_*'] }, process.env, home).env;
   assert.equal(env.AWS_PROFILE, 'p');
   assert.equal(env.MY_OTHER, undefined);
 });
@@ -192,11 +181,10 @@ test('a bot connection accepts only a loopback port that exists', async t => {
   for (const endpoint of ['http://127.0.0.1:65536', 'http://127.0.0.1:99999', 'http://127.0.0.1:0', 'http://127.0.0.1:00080']) assert.throws(() => connect(endpoint), /Invalid bot assistant connection/, endpoint);
 });
 
-test('two bot profiles keep their own originals and undo boundaries', async t => {
-  const { dir } = profiles(t);
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
-  const first = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' });
-  const second = botLaunch(dir, 'beryl', bots.beryl, { endpoint: 'http://127.0.0.1:12345', token: 'test-token' });
+test('two bot profiles keep their own originals and undo boundaries', { skip: noService, timeout: 60_000 }, async t => {
+  const { home } = profiles(t);
+  const first = botLaunch('atlas', bots.atlas, process.env, home);
+  const second = botLaunch('beryl', bots.beryl, process.env, home);
   assert.equal(first.env.OPTCHAT_PROFILE, 'atlas');
   assert.equal(second.env.OPTCHAT_PROFILE, 'beryl');
   assert.equal(first.env.OPTCHAT_HOME, second.env.OPTCHAT_HOME);
@@ -214,23 +202,21 @@ test('two bot profiles keep their own originals and undo boundaries', async t =>
   } finally { await Promise.all([a.close(), b.close()]); }
 });
 
-test('bot launches apply explicit and default caps to the existing refreshTokens path', async t => {
-  const { dir } = profiles(t);
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+test('bot launches apply explicit and default caps to the existing refreshTokens path', { skip: noService, timeout: 60_000 }, async t => {
+  const { home } = profiles(t);
   const service = { endpoint: 'http://127.0.0.1:12345', token: 'test-token' };
-  assert.equal(refreshTokens(5, botLaunch(dir, 'atlas', bots.atlas, service).env.OPTCHAT_REFRESH_TOKENS), 23000);
-  assert.equal(refreshTokens(5, botLaunch(dir, 'beryl', bots.beryl, service).env.OPTCHAT_REFRESH_TOKENS), 100000);
+  assert.equal(refreshTokens(5, botLaunch('atlas', bots.atlas, process.env, home).env.OPTCHAT_REFRESH_TOKENS), 23000);
+  assert.equal(refreshTokens(5, botLaunch('beryl', bots.beryl, process.env, home).env.OPTCHAT_REFRESH_TOKENS), 100000);
 });
 
 
 const warmupLimitMs = 80_000;
 const bootBudgetMs = 18_000;
-test('jiti compiles the extension once, so the timed boot test measures the boot and not a cold cache', { timeout: 90_000 }, async t => {
-  const { dir, home } = profiles(t);
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+test('jiti compiles the extension once, so the timed boot test measures the boot and not a cold cache', { skip: noService, timeout: 90_000 }, async t => {
+  const { home } = profiles(t);
   const agent = join(home, 'agent');
   mkdirSync(agent);
-  const launch = botLaunch(dir, 'atlas', bots.atlas, { endpoint: 'http://127.0.0.1:1', token: 'test-token' });
+  const launch = botLaunch('atlas', bots.atlas, process.env, home);
   const child = spawn(process.execPath, [...launch.args, '--offline', '--no-extensions'], { cwd: launch.cwd, stdio: 'pipe',
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, HOME: home, USERPROFILE: home,
       PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: 'atlas', OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,
@@ -247,13 +233,12 @@ test('jiti compiles the extension once, so the timed boot test measures the boot
   } finally { clearTimeout(deadline); }
 });
 
-test('Pi CLI boots the two generated RPC specs offline, in their own profiles', { timeout: 25_000 }, async t => {
-  const { dir, home } = profiles(t);
-  const { botLaunch } = await import('../assistant/src/channels/slack-bots.ts');
+test('Pi CLI boots the two generated RPC specs offline, in their own profiles', { skip: noService, timeout: 25_000 }, async t => {
+  const { home } = profiles(t);
   const agent = join(home, 'agent');
   mkdirSync(agent);
   const boot = async (id: 'atlas' | 'beryl') => {
-    const launch = botLaunch(dir, id, bots[id], { endpoint: 'http://127.0.0.1:1', token: 'test-token' });
+    const launch = botLaunch(id, bots[id], process.env, home);
     const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
       HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, OPTCHAT_HOME: home, OPTCHAT_PROFILE: id,
       OPTCHAT_REFRESH_TOKENS: launch.env.OPTCHAT_REFRESH_TOKENS, OPTCHAT_BOT_CONFIG: launch.env.OPTCHAT_BOT_CONFIG,

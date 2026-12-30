@@ -1,11 +1,11 @@
-import { test } from 'node:test';
+import { test as runs } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { TaskStore } from '../assistant/src/store/db.ts';
-import { createAssistantServer } from '../assistant/src/http/server.ts';
+import { noService, startService } from '../assistant/test/service-host.ts';
 import { classify, registerWorkTracker, WorkTracker } from '../src/work-tracker.ts';
 import { budgetNote } from '../src/slack-policy.ts';
 import { REPORT_TYPE } from '../src/transcript.ts';
@@ -16,21 +16,20 @@ import type { RunInfo } from '../src/runs.ts';
 
 const answer = (text: string, stopReason = 'stop') => [{ role: 'assistant', content: [{ type: 'text', text }], stopReason }] as unknown as AgentMessage[];
 
+const test = (name: string, run: () => Promise<void> | void) => runs(name, { skip: noService, timeout: 60_000 }, run);
 
 async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'work-tracker-'));
   writeAreas(dir);
+  const service = await startService({ database: join(dir, 'db'), profileId: 'p', token: 'secret' });
   const store = new TaskStore(join(dir, 'db'), 'p');
-  const server = createAssistantServer({ store, token: 'secret', profileId: 'p' });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address(); assert(address && typeof address !== 'string');
-  writeFileSync(join(dir, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'p', endpoint: `http://127.0.0.1:${address.port}`, token: 'secret' }));
+  writeFileSync(join(dir, 'assistant.json'), JSON.stringify({ version: 1, profileId: 'p', endpoint: service.endpoint, token: 'secret' }));
   const warnings: string[] = [];
   const tracker = new WorkTracker(() => ({ dir, name: 'p', sessionId: 's' }), undefined, text => warnings.push(text));
   const tasks = () => store.list(null, 100).tasks;
   const notes = (id: string) => store.events(0, 100).filter(e => e.event.taskId === id).map(e => `${e.task.status}: ${e.event.evidence.reference}`);
-  const stop = async () => { await new Promise<void>(resolve => server.close(() => resolve())); store.close(); };
-  const close = async () => { if (server.listening) await stop(); rmSync(dir, { recursive: true, force: true }); };
+  const stop = async () => { await service.stop(); };
+  const close = async () => { await service.kill(); store.close(); rmSync(dir, { recursive: true, force: true }); };
   return { tracker, tasks, notes, warnings, close, stop, store, dir };
 }
 

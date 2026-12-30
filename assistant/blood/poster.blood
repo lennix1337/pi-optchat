@@ -1,0 +1,712 @@
+/// What the service asks of Slack: posts only to the operator's DM and the configured channels, reads only where he can read too.
+namespace assistant
+
+priv const API: str = "https://slack.com/api/"
+priv const PLACES: u64 = 500
+priv const THREAD_PAGE: i64 = 200
+priv const MAX_DOWNLOAD: u64 = 52_428_800
+
+fn lost_fault(l: Lost) -> Fault { Fault { code: "fetch failed" } }
+
+/// One Slack method. Slack's own refusal is certain; a broken connection or an unreadable answer is not.
+pub fn call(a: App, method: str, payload: J, form: bool) -> J needs { World } fails { Fault } {
+    let body = if form {
+        let fields: Vec<str> = []
+        for p in payload.pairs() { fields.push("${form_encoded(p.key)}=${form_encoded(if p.value is .Str(s) { s.clone() } else { p.value.to_text() })}") }
+        std.text.join(fields, "&")
+    } else { payload.to_text() }
+    let kind = if form { "application/x-www-form-urlencoded" } else { "application/json; charset=utf-8" }
+    let got = fetch(a, Ask { url: "$API$method", headers: [("authorization", "Bearer ${a.slack.bot_token ?? ""}"), ("content-type", kind)], body: bytes_of(body).to_vec() }) catch { l => fail lost_fault(l) }
+    let .Some(answer) = parsed(got.body) else { fail Fault { code: "invalid json" } }
+    if answer.truthy("ok") { return answer }
+    let code = if answer.str_at("error") is .Some(e) { code_text(e) } else { "http_${got.status}" }
+    fail Fault { code: "slack_$code", refused: true, again: code == "ratelimited" || code == "internal_error" || code == "service_unavailable" }
+}
+
+// --- writing
+
+fn identity(p: Persona, own: Persona) -> Vec<(str, Option<J>)> {
+    let out: Vec<(str, Option<J>)> = []
+    let name = p.name ?? own.name ?? ""
+    let icon = p.icon ?? own.icon ?? ""
+    if !name.is_empty() { out.push(("username", js(name))) }
+    if !icon.is_empty() { out.push((if icon.starts_with(":") { "icon_emoji" } else { "icon_url" }, js(icon))) }
+    out
+}
+fn with(first: Vec<(str, Option<J>)>, move more: Vec<(str, Option<J>)>) -> J {
+    let all = first.clone()
+    for m in move more { all.push(m) }
+    object(all)
+}
+
+fn operator_dm(a: App, st: view Shared<Mutex<State>>, at: u64) -> str needs { World } fails { Fault } {
+    let known = locked(st) { mut s => s.seats[at].dm.clone() }
+    if known is .Some(id) { return id }
+    let id = call(a, "conversations.open", object([("users", js(a.slack.operators[0]))]), true)?.get("channel").get("id")
+    if !is_dm(id) { fail refused("unknown_channel") }
+    locked(st) { mut s => s.seats[at].dm = .Some(id.as_text()) }
+    id.as_text()
+}
+
+pub struct Post {
+    text: str
+    thread: Option<str> = .None
+    channel: Option<str> = .None
+    approval: bool = false
+    broadcast: bool = false
+    session: Option<str> = .None
+    choices: Vec<str> = []
+    commands: Vec<str> = []
+    persona: Persona = Persona {}
+}
+pub struct Sent { parts: u64, ts: str, channel: Option<str>, stamps: Vec<str> }
+pub fn Sent.json(s: Sent) -> J {
+    let stamps: Vec<J> = []
+    for t in s.stamps { stamps.push(.Str(t.clone())) }
+    object([("parts", ji(s.parts.to_i64())), ("ts", js(s.ts)), ("channel", maybe(s.channel)), ("timestamps", if s.parts > 1 { jl(stamps) } else { .None })])
+}
+
+pub fn post(a: App, st: view Shared<Mutex<State>>, at: u64, p: Post) -> Sent needs { World } fails { Fault } {
+    let who = identity(p.persona, a.desks[at].persona)
+    let place = if p.channel is .Some(name) { (locked(st) { mut s => s.seats[at].id_of(name) }) ?? "" } else if who.is_empty() { a.slack.operators[0].clone() } else { operator_dm(a, st, at)? }
+    if place.is_empty() { fail refused("unknown_channel") }
+    let root = written(p.thread)
+    let tail: Vec<(str, Option<J>)> = [("thread_ts", maybe(root)), ("reply_broadcast", if p.broadcast && root is .Some(_) { jb(true) } else { .None }), ("unfurl_links", jb(false))]
+    let plain = !p.approval && p.choices.is_empty() && p.commands.is_empty()
+    if plain && plan_in(p.text) is .Some(plan) && plan.fits_card() {
+        let fields: Vec<(str, Option<J>)> = [("channel", js(place)), ("text", js(plan_preview(a.rules, plan.plan))), ("blocks", .Some(plan_blocks(a.rules, plan, p.channel is .None)))]
+        for t in tail { fields.push(t.clone()) }
+        let done = call(a, "chat.postMessage", with(who, fields), false)?
+        return Sent { parts: 1, ts: done.text("ts"), channel: done.str_at("channel"), stamps: [] }
+    }
+    let chunks = parts(slack_text(a.rules, without_tags(p.text)))
+    if chunks.is_empty() { fail refused("empty_message") }
+    if p.approval && !p.choices.is_empty() { fail refused("invalid_choices") }
+    if !p.choices.is_empty() && units(chunks[chunks.len() - 1]) > SECTION { chunks.push("Escolha uma opção:") }
+    if !p.commands.is_empty() && units(chunks[chunks.len() - 1]) > SECTION { chunks.push("Escolha um comando:") }
+    let asks = p.approval && chunks.len() == 1 && units(chunks[0]) <= SECTION
+    let sent = Sent { parts: chunks.len(), ts: "", channel: .None, stamps: [] }
+    for i in 0..chunks.len() {
+        let last = i + 1 == chunks.len()
+        let blocks: Option<J> = if asks { .Some(approval_blocks(chunks[i], p.session)) } else if last && !p.choices.is_empty() { .Some(choice_blocks(a.rules, chunks[i], p.choices)) } else if last && !p.commands.is_empty() { .Some(command_blocks(chunks[i], p.commands)) } else { .None }
+        let fields: Vec<(str, Option<J>)> = [("channel", js(place)), ("text", js(if asks { preview(a.rules, chunks[i]) } else { chunks[i].clone() })), ("blocks", blocks)]
+        for t in tail { fields.push(t.clone()) }
+        let done = call(a, "chat.postMessage", with(who, fields), false) catch { f => if i == 0 { fail f } else { fail Fault { code: "slack_partial_post" } } }
+        if done.str_at("ts") is .Some(ts) {
+            sent.ts = ts.clone()
+            sent.stamps.push(ts)
+        }
+        if done.str_at("channel") is .Some(c) { sent.channel = .Some(c) }
+    }
+    sent
+}
+
+fn choices_at(a: App, chunks: Vec<str>, i: u64, choices: Vec<str>) -> Option<J> { if i + 1 == chunks.len() && !choices.is_empty() { .Some(choice_blocks(a.rules, chunks[i], choices)) } else { .None } }
+
+fn answered(via: str, n: u64) -> J { object([("parts", ji(n.to_i64())), ("via", js(via))]) }
+/// An answer only the person who typed the command sees: by the command's own link, then by the API, then in the DM.
+pub fn whisper(a: App, st: view Shared<Mutex<State>>, at: u64, text: str, channel: Option<str>, user: Option<str>, link: Option<str>, choices: Vec<str>) -> J needs { World } fails { Fault } {
+    let chunks = parts(slack_text(a.rules, without_tags(text)))
+    if chunks.is_empty() { fail refused("empty_message") }
+    if !choices.is_empty() && units(chunks[chunks.len() - 1]) > SECTION { chunks.push("Escolha uma opção:") }
+    let sent: u64 = 0
+    let broken: Option<Fault> = .None
+    if link is .Some(url) {
+        while sent < chunks.len() && broken is .None {
+            let body = object([("response_type", js("ephemeral")), ("text", js(chunks[sent])), ("blocks", choices_at(a, chunks, sent, choices))]).to_text()
+            let got = try { fetch(a, Ask { url: url.clone(), headers: [("content-type", "application/json; charset=utf-8")], body: bytes_of(body).to_vec() })? }
+            match got {
+                .Ok(g) => if g.ok() { sent += 1 } else { broken = .Some(Fault { code: "slack_http_${g.status}", refused: true, again: g.status == 429 || g.status >= 500 }) }
+                .Err(l) => if l.reached { fail lost_fault(l) } else { broken = .Some(Fault { code: "slack_link_unreachable", refused: true, again: true }) }
+            }
+        }
+        if broken is .None { return answered("response_url", chunks.len()) }
+        if channel is .None || user is .None { fail broken ?? refused("slack_failed") }
+    }
+    let done = try { whisper_by_api(a, st, at, chunks, sent, channel, user ?? a.slack.operators[0], choices)? }
+    match done {
+        .Ok(r) => answered(r.0, r.1)
+        .Err(f) => if broken is .Some(b) && b.again && f.refused && !f.again { fail b } else { fail f }
+    }
+}
+fn whisper_by_api(a: App, st: view Shared<Mutex<State>>, at: u64, chunks: Vec<str>, from: u64, channel: Option<str>, user: str, choices: Vec<str>) -> (str, u64) needs { World } fails { Fault } {
+    let .Some(place) = channel else { fail refused("unknown_channel") }
+    let sent = from
+    while sent < chunks.len() {
+        let done = try { call(a, "chat.postEphemeral", object([("channel", js(place)), ("user", js(user)), ("text", js(chunks[sent])), ("blocks", choices_at(a, chunks, sent, choices)), ("unfurl_links", jb(false))]), false)? }
+        if done is .Err(f) {
+            let elsewhere = f.code == "slack_not_in_channel" || f.code == "slack_channel_not_found" || f.code == "slack_user_not_in_channel" || f.code == "slack_is_archived"
+            if user == a.slack.operators[0] && f.refused && elsewhere { break }
+            fail f
+        }
+        sent += 1
+    }
+    if sent == chunks.len() { return ("ephemeral", sent) }
+    let dm = operator_dm(a, st, at)?
+    let rest: Vec<str> = ["_(Resposta atrasada do `/optchat` entregue na sua DM)_\n\n${chunks[sent]}"]
+    for i in sent + 1..chunks.len() { rest.push(chunks[i].clone()) }
+    if !choices.is_empty() && units(rest[rest.len() - 1]) > SECTION { rest.push("Escolha uma opção:") }
+    for i in 0..rest.len() { let _ = call(a, "chat.postMessage", object([("channel", js(dm)), ("text", js(rest[i])), ("blocks", choices_at(a, rest, i, choices)), ("unfurl_links", jb(false))]), false)? }
+    ("dm", sent + rest.len())
+}
+
+fn must_write(st: view Shared<Mutex<State>>, at: u64, channel: str) fails { Fault } {
+    if !channel.starts_with("D") && (locked(st) { mut s => s.seats[at].name_of(channel) }) is .None { fail refused("unknown_channel") }
+}
+/// Rewrites one of the bot's own posts, without buttons unless `blocks` is given.
+pub fn rewrite(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, ts: str, text: str, blocks: Option<J>) needs { World } fails { Fault } {
+    must_write(st, at, channel)?
+    let _ = call(a, "chat.update", object([("channel", js(channel)), ("ts", js(ts)), ("text", js(slack_text(a.rules, text))), ("blocks", .Some(if blocks is .Some(b) { b.clone() } else { J.Arr([]) }))]), false)?
+}
+pub fn rewrite_plan(a: App, channel: str, ts: str, text: str) needs { World } fails { Fault } {
+    let .Some(plan) = plan_in(text) else { fail refused("not_a_plan") }
+    if !plan.fits_card() { fail refused("not_a_plan") }
+    let _ = call(a, "chat.update", object([("channel", js(channel)), ("ts", js(ts)), ("text", js(plan_preview(a.rules, plan.plan))), ("blocks", .Some(plan_blocks(a.rules, plan, false)))]), false)?
+}
+/// A write on one message of a channel this desk posts to; the answers in `fine` mean it was already so.
+pub fn mark(a: App, st: view Shared<Mutex<State>>, at: u64, method: str, channel: str, ts: str, field: str, more: Vec<(str, Option<J>)>, fine: [str]) needs { World } fails { Fault } {
+    must_write(st, at, channel)?
+    let done = try { call(a, method, with([("channel", js(channel)), (field.clone(), js(ts))], more.clone()), false)? }
+    if done is .Err(f) {
+        for code in fine { if f.code == code { return } }
+        fail scope_fault(f, method)
+    }
+}
+/// The two permissions an older install of the Slack app may lack get their own name.
+fn scope_fault(f: Fault, method: str) -> Fault {
+    if f.code != "slack_missing_scope" { return f.clone() }
+    if method.starts_with("pins.") { refused("slack_missing_pin_scope") } else if method == "emoji.list" { refused("slack_missing_emoji_scope") } else { f.clone() }
+}
+
+fn send_bytes(a: App, bytes: Vec<u8>, name: str, target: Option<str>, thread: Option<str>) -> str needs { World } fails { Fault } {
+    let slot = call(a, "files.getUploadURLExternal", object([("filename", js(name)), ("length", ji(bytes.len().to_i64()))]), true)?
+    let url = slot.text("upload_url")
+    if !url.starts_with("https://files.slack.com/") || !is_file(slot.get("file_id")) { fail refused("slack_upload_slot") }
+    let put = fetch(a, Ask { url, body: bytes.clone(), seconds: 60 }) catch { l => fail lost_fault(l) }
+    if !put.ok() { fail Fault { code: "slack_upload_failed" } }
+    let id = slot.text("file_id")
+    let _ = call(a, "files.completeUploadExternal", object([("files", jl([object([("id", js(id)), ("title", js(name))])])), ("channel_id", maybe(target)), ("thread_ts", maybe(thread))]), false)?
+    id
+}
+fn is_picture(b: [u8]) -> bool { b.len() > 4 && (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' || b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff || b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') }
+fn not_ready(f: Fault) -> bool { f.refused && (f.code == "slack_invalid_arguments" || f.code == "slack_invalid_blocks") }
+
+fn file_json(id: str) -> J { object([("file", js(id))]) }
+pub fn upload(a: App, st: view Shared<Mutex<State>>, at: u64, path: str, channel: Option<str>, thread: Option<str>) -> J needs { World } fails { Fault } {
+    let named = if channel is .Some(name) {
+        let id = locked(st) { mut s => s.seats[at].id_of(name) }
+        if id is .None { fail refused("unknown_channel") }
+        id
+    } else { Option<str>.None }
+    let file = outgoing_file(a.rules, a.home, a.temp, path)?
+    let target = if named is .Some(id) { id } else { call(a, "conversations.open", object([("users", js(a.slack.operators[0]))]), true)?.get("channel").text("id") }
+    if !channel_id(target) { fail refused("unknown_channel") }
+    let who = identity(Persona {}, a.desks[at].persona)
+    if who.is_empty() || !is_picture(file.bytes) { return file_json(send_bytes(a, file.bytes, file.name, .Some(target), thread)?) }
+    // external: a shared file always shows the app's own name and picture; a picture in an image block keeps the persona.
+    let id = send_bytes(a, file.bytes, file.name, .None, .None)?
+    for turn in 0..6 {
+        // external: Slack refuses a just-uploaded file as invalid_blocks until it finishes processing (about 3 s).
+        if turn > 0 { nap(1500) }
+        let image = object([("type", js("image")), ("alt_text", js(file.name)), ("title", .Some(plain_text(cut(file.name, 2000)))), ("slack_file", .Some(object([("id", js(id))])))])
+        let posted = try { call(a, "chat.postMessage", with(who, [("channel", js(target)), ("text", js(file.name)), ("blocks", jl([image])), ("thread_ts", maybe(thread))]), false)? }
+        match posted {
+            .Ok(_) => return file_json(id)
+            .Err(f) => {
+                if !f.refused { fail f }
+                if !not_ready(f) { break }
+            }
+        }
+    }
+    let gone = try { call(a, "files.delete", object([("file", js(id))]), false)? }
+    if gone is .Err(_) { warn("Slack upload: unshown picture not deleted") }
+    file_json(send_bytes(a, file.bytes, file.name, .Some(target), thread)?)
+}
+
+// --- the Home
+
+/// Publishes what the session sent. `silent` is when it stopped reading, for a Home that says so instead of staying green.
+pub fn publish_home(a: App, st: view Shared<Mutex<State>>, body: J, silent: Option<i64>) needs { World } fails { Fault } {
+    locked(st) { mut s =>
+        s.screen.silent = silent
+        if silent is .None {
+            s.screen.body = .Some(body.clone())
+            s.hear_session()
+        }
+    }
+    render_home(a, st, body, silent)?
+}
+/// The session read its messages: it is alive.
+pub fn State.hear_session(mut s: State) needs { std.sys.Clock } {
+    s.screen.seen = now_ms()
+    s.screen.alarm = .Some(s.screen.seen + 5 * MINUTE)
+}
+fn render_home(a: App, st: view Shared<Mutex<State>>, body: J, silent: Option<i64>) needs { World } fails { Fault } {
+    let image: Option<str> = .None
+    let replaced: Option<str> = .None
+    if body.has("card") {
+        let key = body.get("card").to_text()
+        let before = locked(st) { mut s => s.screen.card.clone() }
+        if before is .Some(b) && b.0 == key { image = .Some(b.1.clone()) } else if draw_card(a.dot, body.get("card")) is .Some(png) {
+            match try { send_bytes(a, png, "home.png", .None, .None)? } {
+                .Ok(id) => {
+                    if before is .Some(b) { replaced = .Some(b.1.clone()) }
+                    image = .Some(id.clone())
+                    locked(st) { mut s => s.screen.card = .Some((key.clone(), id.clone())) }
+                }
+                .Err(f) => warn("App Home card unavailable: ${cut(f.code, 120)}")
+            }
+        }
+    }
+    let flat = locked(st) { mut s => s.screen.flat }
+    let shown = false
+    if image is .Some(_) {
+        for turn in 0..6 {
+            if turn > 0 { nap(1500) }
+            shown = publish(a, body, image, flat, silent)?
+            if shown { break }
+        }
+    }
+    if !shown {
+        if publish(a, body, .None, flat, silent)? { if image is .Some(_) { locked(st) { mut s => s.screen.card = .None } } } else if !flat && publish(a, body, .None, true, silent)? { locked(st) { mut s => s.screen.flat = true } } else { fail refused("slack_invalid_blocks") }
+    }
+    if replaced is .Some(old) {
+        let gone = try { call(a, "files.delete", object([("file", js(old))]), false)? }
+        if gone is .Err(_) { warn("App Home: previous card not deleted") }
+    }
+}
+/// False when Slack did not take this shape of the view.
+fn publish(a: App, body: J, image: Option<str>, flat: bool, silent: Option<i64>) -> bool needs { World } fails { Fault } {
+    let blocks = home_blocks(body, image, flat, silent)
+    let n = blocks.len()
+    let done = try { call(a, "views.publish", object([("user_id", js(a.slack.operators[0])), ("view", .Some(object([("type", js("home")), ("blocks", jl(blocks))])))]), false)? }
+    if done is .Err(f) { if not_ready(f) { return false } else { fail f.clone() } }
+    let card = if body.has("card") { if image is .Some(_) { "card attached, " } else { "card in words, " } } else { "" }
+    say("${iso_time(now_ms())} App Home published, $card$n blocks${if silent is .Some(_) { ", session silent" } else { "" }}")
+    true
+}
+/// Takes the buttons of a tapped approval off the Home at once.
+pub fn retire_on_home(a: App, st: view Shared<Mutex<State>>, post: str) needs { World } {
+    let next = locked(st) { mut s =>
+        let left = if s.screen.body is .Some(b) { without_approval(b, post) } else { Option<J>.None }
+        if left is .Some(l) { s.screen.body = .Some(l.clone()) }
+        (left, s.screen.silent)
+    }
+    if next.0 is .Some(body) { render_home(a, st, body, next.1) ?? () }
+}
+
+// --- reading
+
+fn cached<T: std.Clone>(m: Map<str, Kept<T>>, key: str, now: i64) -> Option<T> { if m.lookup(key) is .Some(k) { if k.until > now { .Some(k.value.clone()) } else { .None } } else { .None } }
+
+fn operator_in(a: App, channel: str) -> bool needs { World } fails { Fault } {
+    let cursor = ""
+    for page in 0..10 {
+        let body = call(a, "conversations.members", object([("channel", js(channel)), ("limit", ji(1000)), ("cursor", if cursor.is_empty() { .None } else { js(cursor) })]), true)?
+        for m in body.list("members") { if m.as_text() == a.slack.operators[0] { return true } }
+        cursor = body.get("response_metadata").text("next_cursor")
+        if cursor.is_empty() { break }
+    }
+    false
+}
+/// The bot reads every conversation it is in, other people's DMs too, so nothing is read where the operator cannot see it.
+fn must_see(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str) needs { World } fails { Fault } {
+    let now = now_ms()
+    let known = locked(st) { mut s => cached(s.seats[at].visible, channel, now) }
+    let seen = if known is .Some(v) { v } else {
+        let info = call(a, "conversations.info", object([("channel", js(channel))]), true)?.get("channel")
+        let v = if info.yes("is_im") { info.text("user") == a.slack.operators[0] } else if info.yes("is_channel") && info.at("is_private") is .Some(p) && p is .Bool(false) { true } else { operator_in(a, channel)? }
+        locked(st) { mut s =>
+            let _ = s.seats[at].visible.shift_remove(channel)
+            s.seats[at].visible.insert(channel.clone(), Kept { value: v, until: now + MINUTE })
+            keep_first(mut s.seats[at].visible, PLACES)
+        }
+        v
+    }
+    if !seen { fail Fault { code: "channel_not_visible" } }
+}
+
+fn filled(j: J, key: str) -> Option<str> { if j.str_at(key) is .Some(t) { if is_blank(t) { .None } else { .Some(trimmed(t)) } } else { .None } }
+fn profile_name(p: J) -> Option<str> {
+    for key in ["display_name_normalized", "display_name", "real_name_normalized", "real_name", "name"] { if filled(p, key) is .Some(t) { return .Some(t) } }
+    .None
+}
+fn user_name(a: App, st: view Shared<Mutex<State>>, at: u64, id: str) -> Option<str> needs { World } {
+    let now = now_ms()
+    let known = locked(st) { mut s => cached(s.seats[at].users, id, now) }
+    if known is .Some(_) { return known }
+    let user = try { call(a, "users.info", object([("user", js(id))]), true)?.get("user") } catch { _ => return .None }
+    let name = profile_name(user.get("profile")) ?? filled(user, "real_name") ?? filled(user, "name") ?? ""
+    if name.is_empty() { return .None }
+    locked(st) { mut s =>
+        let _ = s.seats[at].users.shift_remove(id)
+        s.seats[at].users.insert(id.clone(), Kept { value: name.clone(), until: now + 15 * MINUTE })
+        keep_first(mut s.seats[at].users, PLACES)
+    }
+    .Some(name)
+}
+
+/// Slack's files, only what the chat needs and only those Slack itself hosts.
+pub fn slack_files(v: J) -> Vec<J> {
+    let out: Vec<J> = []
+    for f in v.items() {
+        let url = f.str_at("url_private_download") ?? f.text("url_private")
+        if f.str_at("id") is .Some(id) && url.starts_with("https://files.slack.com/") && out.len() < 10 {
+            out.push(object([("id", js(id)), ("name", js(if f.str_at("name") is .Some(n) { cut(n, 200) } else { id })), ("mimetype", js(f.str_at("mimetype") ?? "application/octet-stream")), ("url", js(url))]))
+        }
+    }
+    out
+}
+fn readable(a: App, st: view Shared<Mutex<State>>, at: u64, raw: Vec<J>) -> J needs { World } {
+    let names = Map.new<str, str>()
+    let asked: Vec<str> = []
+    for m in raw {
+        let id = m.text("user")
+        if is_user(m.get("user")) && profile_name(m.get("user_profile")) is .None && !asked.contains(id) {
+            asked.push(id.clone())
+            if user_name(a, st, at, id) is .Some(n) { names.insert(id, n) }
+        }
+    }
+    let out: Vec<J> = []
+    for m in raw {
+        if !is_ts(m.get("ts")) { continue }
+        let user = m.text("user")
+        let name = filled(m, "username")
+        let nobody = if user.is_empty() { "unknown" } else { "<@$user>" }
+        let author = profile_name(m.get("user_profile")) ?? names.lookup(user) ?? name ?? filled(m.get("bot_profile"), "name") ?? nobody
+        out.push(object([
+            ("ts", js(m.text("ts"))), ("user", js(user)), ("author", js(author)), ("username", maybe(name)), ("text", js(m.text("text"))), ("threadTs", maybe(m.str_at("thread_ts")))
+            ("replyCount", if m.num("reply_count") is .Some(n) { .Some(J.Num(n)) } else { .None }), ("files", jl(slack_files(m.get("files"))))
+        ]))
+    }
+    .Arr(out)
+}
+
+/// A moment as Slack counts it, from seconds or from an ISO date.
+pub fn slack_moment(text: str) -> Option<str> {
+    let t = trimmed(text)
+    if t.is_empty() || units(t) > 40 { return .None }
+    let dot = t.find(".") ?? t.len()
+    let whole = all_bytes(t[0..dot].clone(), 1, 12) { b => is_digit(b) }
+    if whole && (dot == t.len() || all_bytes(t[dot + 1..].clone(), 1, 8, { b => is_digit(b) })) { return .Some(t) }
+    if parse_time(t) is .Some(ms) && ms >= 0 { .Some(std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 6)) } else { .None }
+}
+pub struct Range { limit: i64, before: Option<str> = .None, after: Option<str> = .None }
+fn Range.fields(r: Range) -> Vec<(str, Option<J>)> {
+    let oldest: Option<str> = if r.after is .Some(t) { slack_moment(t) } else { .None }
+    let latest: Option<str> = if r.before is .Some(t) { slack_moment(t) } else { .None }
+    [("limit", ji(r.limit)), ("oldest", maybe(oldest)), ("latest", maybe(latest)), ("inclusive", if oldest is .Some(_) || latest is .Some(_) { jb(false) } else { .None })]
+}
+
+pub fn thread(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, root: str, range: Range) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let body = call(a, "conversations.replies", with([("channel", js(channel)), ("ts", js(root))], range.fields()), true)?
+    object([("messages", .Some(readable(a, st, at, body.list("messages")))), ("hasMore", jb(body.yes("has_more")))])
+}
+/// The root and the last replies of a thread. Slack only pages it from the start, so every page is read here.
+pub fn thread_end(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, root: str, limit: u64, but: Option<str>) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let first: Option<J> = .None
+    let tail: Vec<J> = []
+    let last = ""
+    let cursor = ""
+    let more = true
+    for page in 0..10 {
+        if !more { break }
+        let place: Vec<(str, Option<J>)> = [("channel", js(channel)), ("ts", js(root)), ("limit", ji(THREAD_PAGE))]
+        if page > 0 {
+            if !cursor.is_empty() { place.push(("cursor", js(cursor))) } else if !last.is_empty() {
+                place.push(("oldest", js(last)))
+                place.push(("inclusive", jb(false)))
+            } else {
+                more = false
+                break
+            }
+        }
+        let body = call(a, "conversations.replies", object(place), true)?
+        let found: Vec<J> = []
+        for m in body.list("messages") { if is_ts(m.get("ts")) { found.push(m.clone()) } }
+        if page == 0 {
+            for m in found { if first is .None && m.text("ts") == root { first = .Some(m.clone()) } }
+            if first is .None && !found.is_empty() { first = .Some(found[0].clone()) }
+        }
+        let top = if first is .Some(f) { f.text("ts") } else { "" }
+        let fresh: u64 = 0
+        for m in found {
+            let ts = m.text("ts")
+            if ts == top || (page > 0 && ts == root) {
+                if page == 0 { last = ts }
+                continue
+            }
+            fresh += 1
+            last = ts.clone()
+            if but != .Some(ts) { tail.push(m.clone()) }
+        }
+        if tail.len() > limit { tail = tail.view_of()[tail.len() - limit..].to_vec() }
+        if page > 0 && fresh == 0 {
+            more = false
+            break
+        }
+        cursor = body.get("response_metadata").text("next_cursor")
+        more = body.yes("has_more") || !cursor.is_empty()
+    }
+    let all: Vec<J> = []
+    if first is .Some(f) { all.push(f) }
+    for t in tail { all.push(t.clone()) }
+    object([("messages", .Some(readable(a, st, at, all))), ("hasMore", jb(more))])
+}
+pub fn history(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, range: Range) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let body = call(a, "conversations.history", with([("channel", js(channel))], range.fields()), true)?
+    let raw = body.list("messages")
+    raw.reverse()
+    object([("messages", .Some(readable(a, st, at, raw))), ("hasMore", jb(body.yes("has_more")))])
+}
+/// One message the operator linked.
+pub fn one_message(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, ts: str, root: str) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let body = call(a, "conversations.replies", object([("channel", js(channel)), ("ts", js(root)), ("oldest", js(ts)), ("latest", js(ts)), ("inclusive", jb(true)), ("limit", ji(2))]), true)?
+    for m in body.list("messages") {
+        if m.text("ts") == ts {
+            let user = m.text("user")
+            return object([("user", js(user)), ("username", if user.is_empty() { maybe(m.str_at("username")) } else { .None }), ("text", js(m.text("text"))), ("files", jl(slack_files(m.get("files"))))])
+        }
+    }
+    fail Fault { code: "message_not_found" }
+}
+pub fn reactions(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str, ts: str) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let body = call(a, "reactions.get", object([("channel", js(channel)), ("timestamp", js(ts)), ("full", jb(true))]), true)?
+    let out: Vec<J> = []
+    for r in body.get("message").list("reactions") {
+        let name = r.text("name")
+        if name.is_empty() { continue }
+        let users: Vec<J> = []
+        for u in r.list("users") { if !u.as_text().is_empty() { users.push(u.clone()) } }
+        out.push(object([("name", js(name)), ("count", .Some(J.Num(r.num("count") ?? users.len().to_f64()))), ("users", jl(users))]))
+    }
+    object([("reactions", jl(out))])
+}
+fn full(t: str) -> Option<J> { if t.is_empty() { .None } else { js(t) } }
+pub fn pins(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str) -> J needs { World } fails { Fault } {
+    must_see(a, st, at, channel)?
+    let body = call(a, "pins.list", object([("channel", js(channel))]), true) catch { f => fail scope_fault(f, "pins.list") }
+    let out: Vec<J> = []
+    for item in body.list("items") {
+        let m = item.get("message")
+        if item.text("type") != "message" || m.text("ts").is_empty() { continue }
+        out.push(object([("ts", js(m.text("ts"))), ("channel", js(item.str_at("channel") ?? channel)), ("text", js(m.text("text"))), ("user", full(m.text("user"))), ("createdBy", full(item.text("created_by"))), ("created", if item.num("created") is .Some(n) { .Some(J.Num(n)) } else { .None }), ("permalink", full(m.text("permalink")))]))
+    }
+    object([("pins", jl(out))])
+}
+fn either(x: Option<str>, y: Option<str>) -> Option<str> { if x is .Some(_) { x.clone() } else { y.clone() } }
+pub fn member(a: App, id: str) -> J needs { World } fails { Fault } {
+    let user = call(a, "users.info", object([("user", js(id))]), true)?.get("user")
+    if !user.thing() { fail Fault { code: "slack_user_not_found" } }
+    let p = user.get("profile")
+    object([("member", .Some(object([
+        ("id", js(filled(user, "id") ?? id)), ("name", maybe(filled(user, "name"))), ("realName", maybe(either(either(filled(p, "real_name_normalized"), filled(p, "real_name")), filled(user, "real_name"))))
+        ("displayName", maybe(either(filled(p, "display_name_normalized"), filled(p, "display_name")))), ("title", maybe(filled(p, "title"))), ("statusText", maybe(filled(p, "status_text"))), ("statusEmoji", maybe(filled(p, "status_emoji"))), ("tz", maybe(filled(user, "tz")))
+        ("isBot", jb(user.yes("is_bot"))), ("isAdmin", jb(user.yes("is_admin"))), ("isOwner", jb(user.yes("is_owner"))), ("deleted", jb(user.yes("deleted")))
+    ])))])
+}
+
+/// Where a byte of an emoji's name falls in the alphabet: marks, digits, letters.
+fn letter_rank(b: u8) -> u64 { if b == '_' { 1 } else if b == '-' { 2 } else if b == '\'' { 3 } else if b == '+' { 4 } else if is_digit(b) || is_lower(b) || b >= 0x80 { b.to_u64() + 10 } else if is_upper(b) { b.to_u64() + 42 } else { 5 } }
+/// The name without the accents of the Latin letters: `é` sorts as `e`.
+fn without_accents(name: str) -> str {
+    let plain = "aaaaaaaceeeeiiiidnooooo*ouuuuypyaaaaaaaceeeeiiiidnooooo*ouuuuypy"
+    let b = bytes_of(name)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0xc3 && i + 1 < b.len() {
+            out.push_byte(plain.byte((b[i + 1] - 0x80).to_u64()))
+            i += 2
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    text_of(out.view_of())
+}
+fn by_letters(x: str, y: str) -> Ordering {
+    let p = bytes_of(x)
+    let q = bytes_of(y)
+    for i in 0..std.num.min(p.len(), q.len()) {
+        let o = letter_rank(p[i]).cmp(letter_rank(q[i]))
+        if !(o is .Equal) { return o }
+    }
+    p.len().cmp(q.len())
+}
+fn name_order(x: str, y: str) -> Ordering {
+    let plain = by_letters(without_accents(x), without_accents(y))
+    if !(plain is .Equal) { return plain }
+    let exact = by_letters(x, y)
+    if exact is .Equal { y.cmp(x) } else { exact }
+}
+pub fn emojis(a: App, st: view Shared<Mutex<State>>, at: u64, limit: u64) -> J needs { World } fails { Fault } {
+    let now = now_ms()
+    let known = locked(st) { mut s => s.seats[at].emojis.clone().filter() { k => k.until > now } }
+    let all: Vec<J> = if known is .Some(k) { k.value } else {
+        let body = call(a, "emoji.list", .Obj([]), true) catch { f => fail scope_fault(f, "emoji.list") }
+        let fresh: Vec<J> = []
+        for p in body.get("emoji").pairs() {
+            let v = p.value.as_text()
+            if p.key.is_empty() || v.is_empty() { continue }
+            fresh.push(object([("name", js(p.key)), ("alias", if v.starts_with("alias:") && v.len() > 6 { js(v[6..].clone()) } else { .None })]))
+        }
+        fresh.sort_by { x, y => name_order(x.text("name"), y.text("name")) }
+        locked(st) { mut s => s.seats[at].emojis = .Some(Kept { value: fresh.clone(), until: now + 10 * MINUTE }) }
+        fresh
+    }
+    let shown: Vec<J> = []
+    for e in all { if shown.len() < limit { shown.push(e.clone()) } }
+    object([("emojis", jl(shown)), ("total", ji(all.len().to_i64())), ("truncated", jb(all.len() > limit))])
+}
+
+/// The private channels of the operator; nothing when this app may not ask, and then each channel is checked alone.
+fn operator_channels(a: App, types: str) -> Option<Vec<str>> needs { World } fails { Fault } {
+    let out: Vec<str> = []
+    let cursor = ""
+    for page in 0..10 {
+        let done = try { call(a, "users.conversations", object([("user", js(a.slack.operators[0])), ("types", js(types)), ("exclude_archived", jb(true)), ("limit", ji(THREAD_PAGE)), ("cursor", if cursor.is_empty() { .None } else { js(cursor) })]), true)? }
+        match done {
+            .Err(f) => {
+                for code in ["slack_missing_scope", "slack_not_allowed_token_type", "slack_unknown_method", "slack_method_deprecated", "slack_access_denied"] { if f.code == code { return .None } }
+                fail f
+            }
+            .Ok(body) => {
+                if !body.is_list("channels") { return .None }
+                for c in body.list("channels") { out.push(c.text("id")) }
+                cursor = body.get("response_metadata").text("next_cursor")
+            }
+        }
+        if cursor.is_empty() { break }
+    }
+    .Some(out)
+}
+fn operator_in_cached(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str) -> bool needs { World } fails { Fault } {
+    let known = locked(st) { mut s => cached(s.seats[at].members, channel, now_ms()) }
+    if known is .Some(v) { return v }
+    let v = operator_in(a, channel)?
+    locked(st) { mut s =>
+        let _ = s.seats[at].members.shift_remove(channel)
+        s.seats[at].members.insert(channel.clone(), Kept { value: v, until: now_ms() + MINUTE })
+        keep_first(mut s.seats[at].members, PLACES)
+    }
+    v
+}
+pub fn channels(a: App, st: view Shared<Mutex<State>>, at: u64, types: Option<str>, limit: i64) -> J needs { World } fails { Fault } {
+    let kinds: Vec<str> = []
+    for t in std.text.split(types ?? (if at > 0 { "public_channel,private_channel" } else { "public_channel,private_channel,im" }), ",") { if !kinds.contains(trimmed(t)) { kinds.push(trimmed(t)) } }
+    let body = call(a, "conversations.list", object([("types", js(std.text.join(kinds, ","))), ("exclude_archived", jb(true)), ("limit", ji(limit))]), true)?
+    let found: Vec<J> = []
+    let closed: Vec<str> = []
+    for c in body.list("channels") {
+        let id = c.text("id")
+        if !channel_id(id) || (at > 0 && !a.desks[at].owned.contains(id)) { continue }
+        if c.yes("is_im") { if c.text("user") != a.slack.operators[0] { continue } } else if c.yes("is_private") { closed.push(id) }
+        found.push(c.clone())
+    }
+    let open: Vec<str> = []
+    if !closed.is_empty() {
+        let private: Vec<str> = []
+        for k in kinds { if k == "private_channel" || k == "mpim" { private.push(k.clone()) } }
+        let mine = operator_channels(a, if private.is_empty() { "private_channel" } else { std.text.join(private, ",") })?
+        if mine is .Some(m) { open = m } else { for id in closed { if operator_in_cached(a, st, at, id)? { open.push(id.clone()) } } }
+    }
+    let out: Vec<J> = []
+    for c in found {
+        let id = c.text("id")
+        let im = c.yes("is_im")
+        if !im && c.yes("is_private") && !open.contains(id) { continue }
+        let name = filled(c, "name") ?? (locked(st) { mut s => s.seats[at].name_of(id) }) ?? id
+        out.push(object([("id", js(id)), ("name", js(name)), ("isPrivate", jb(c.yes("is_private"))), ("isIm", jb(im)), ("isMember", jb(im || c.yes("is_member"))), ("topic", maybe(filled(c.get("topic"), "value"))), ("purpose", maybe(filled(c.get("purpose"), "value")))]))
+    }
+    object([("channels", jl(out))])
+}
+
+// --- files from Slack
+
+fn safe_name(name: str) -> str {
+    let last = base_name(name.replace("\\", "/"))
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for b in bytes_of(last) {
+        let fine = is_word(b) || b == '.' || b == '-'
+        if fine { out.push_byte(b) } else if !gap { out.push_byte('_') }
+        gap = !fine
+    }
+    let t = text_of(out.view_of())
+    while t.starts_with(".") { t = t[1..].clone() }
+    if t.len() > 120 { t = t[t.len() - 120..].clone() }
+    if t.is_empty() { "file" } else { t }
+}
+/// Why a download stopped; empty when nothing on Slack's side explains it.
+struct Take { refusal: str, bytes: u64, whole: bool }
+fn save(a: App, url: str, part: str) -> Take needs { World } {
+    let t = std.sync.Shared.new_mutex(Take { refusal: "", bytes: 0, whole: true })
+    defer std.sync.Shared.release_mutex(move t)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0x180) catch { _ => return Take { refusal: "", bytes: 0, whole: false } }
+    defer std.sys.Fs.close_quiet(move fd)
+    let ask = Ask { url: url.clone(), headers: [("authorization", "Bearer ${a.slack.bot_token ?? ""}")], post: false, seconds: 60 }
+    let asked = try { fetch_into(a, ask, { status, headers => std.sync.Shared.with_mutex(t) { mut t =>
+        // external: Slack answers an HTML sign-in page to an app without files:read.
+        if status >= 300 && status < 400 { t.whole = false } else if status < 200 || status >= 300 { t.refusal = "slack_http_$status" } else if header_in(headers, "content-type").starts_with("text/html") { t.refusal = "slack_file_forbidden" } else if (std.num.parse_u64(header_in(headers, "content-length")) ?? 0) > MAX_DOWNLOAD { t.refusal = "file_too_large" }
+        t.whole && t.refusal.is_empty()
+    } }, { piece => std.sync.Shared.with_mutex(t) { mut t =>
+        t.bytes += piece.len()
+        if t.bytes > MAX_DOWNLOAD { t.refusal = "file_too_large" } else { t.whole = (try { std.sys.Fs.write_all(fd, piece)? }) is .Ok(_) }
+        t.whole && t.refusal.is_empty()
+    } })? }
+    std.sync.Shared.with_mutex(t) { mut t =>
+        if asked is .Err(_) { t.whole = false }
+        Take { refusal: t.refusal.clone(), bytes: t.bytes, whole: t.whole }
+    }
+}
+/// Saves a file Slack hosts; it only gets its name when it is whole.
+pub fn download(a: App, url: str, name: str) -> (str, u64) needs { World } fails { Fault } {
+    if !url.starts_with("https://files.slack.com/") { fail Fault { code: "invalid_file_url" } }
+    let folder = "${a.folder}/slack-files"
+    let safe = safe_name(name)
+    let part = "$folder/.tmp-${now_ms()}-${uuid()}-$safe"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    let t = save(a, url, part)
+    if t.whole && t.refusal.is_empty() {
+        let path = "$folder/${now_ms()}-$safe"
+        let moved = try { std.sys.Fs.rename(part, path)? }
+        if moved is .Ok(_) { return (path, t.bytes) }
+    }
+    std.sys.Fs.remove(part) ?? ()
+    fail Fault { code: if t.refusal.is_empty() { "fetch failed" } else { t.refusal } }
+}
+fn shared_in(file: J) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["channels", "groups", "ims"] { for c in file.list(key) { if is_channel(c) && !out.contains(c.as_text()) { out.push(c.as_text()) } } }
+    for key in ["public", "private"] { for c in file.get("shares").get(key).keys() { if channel_id(c) && !out.contains(c) { out.push(c.clone()) } } }
+    out
+}
+pub fn download_by_id(a: App, st: view Shared<Mutex<State>>, at: u64, id: str, channel: Option<str>) -> J needs { World } fails { Fault } {
+    let file = call(a, "files.info", object([("file", js(id))]), true)?.get("file")
+    if !file.thing() { fail Fault { code: "slack_file_not_found" } }
+    let places: Vec<str> = []
+    for c in shared_in(file) { if (channel is .None || channel == .Some(c.clone())) && (at == 0 || a.desks[at].owned.contains(c)) { places.push(c.clone()) } }
+    if places.is_empty() { fail Fault { code: "file_not_visible" } }
+    let seen = false
+    for c in places { if (try { must_see(a, st, at, c)? }) is .Ok(_) {
+        seen = true
+        break
+    } }
+    if !seen { fail Fault { code: "channel_not_visible" } }
+    if (file.num("size") ?? 0.0) > MAX_DOWNLOAD.to_f64() { fail Fault { code: "file_too_large" } }
+    let direct = file.text("url_private_download")
+    let url = if direct.is_empty() { file.text("url_private") } else { direct }
+    let name = if filled(file, "name") is .Some(n) { cut(n, 200) } else if filled(file, "title") is .Some(t) { cut(t, 200) } else { id.clone() }
+    let (path, bytes) = download(a, url, name)?
+    object([("id", js(id)), ("name", js(name)), ("mimetype", js(filled(file, "mimetype") ?? "application/octet-stream")), ("path", js(path)), ("bytes", ji(bytes.to_i64()))])
+}
+
+pub fn open_window(a: App, trigger: str, w: Window) needs { World } fails { Fault } {
+    let _ = call(a, "views.open", object([("trigger_id", js(trigger)), ("view", .Some(w.view()))]), false)?
+}

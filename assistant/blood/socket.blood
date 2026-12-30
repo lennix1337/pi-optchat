@@ -1,0 +1,129 @@
+/// Slack Socket Mode: an outgoing WebSocket that brings the events. An event is acknowledged only after it was kept, so a failure leaves Slack to send it again.
+namespace assistant
+
+priv const OPEN_URL: str = "https://slack.com/api/apps.connections.open"
+priv const FIRST: i64 = 1000
+priv const LONGEST: i64 = 60_000
+/// Silence after which the link is tested, and after as long again given up.
+priv const SILENCE: i64 = 60_000
+
+enum Next { Again, Greeted, Stop }
+
+pub fn keep_socket(a: App, st: view Shared<Mutex<State>>) needs { World } {
+    let delay = FIRST
+    while true {
+        match link(a, st) {
+            .Stop => return
+            .Greeted => delay = FIRST
+            .Again => ()
+        }
+        nap(delay)
+        delay = std.num.min(delay * 2, LONGEST)
+    }
+}
+
+/// One connection, from the ticket to its end.
+fn link(a: App, st: view Shared<Mutex<State>>) -> Next needs { World } {
+    let got = fetch(a, Ask { url: OPEN_URL.clone(), headers: [("authorization", "Bearer ${a.slack.app_token}"), ("content-type", "application/x-www-form-urlencoded")] }) catch { _ => {
+        say("Slack Socket Mode connection failed: network.")
+        return .Again
+    } }
+    let .Some(body) = parsed(got.body) else {
+        say("Slack Socket Mode connection failed: network.")
+        return .Again
+    }
+    let url = body.text("url")
+    if !body.truthy("ok") || !url.starts_with("wss://") {
+        let error = if body.str_at("error") is .Some(e) { code_text(e) } else { "http_${got.status}" }
+        say("Slack Socket Mode connection refused: $error.")
+        return if error == "invalid_auth" || error == "not_allowed_token_type" || error == "token_revoked" { .Stop } else { .Again }
+    }
+    let (host, target) = split_url(url)
+    let w = Wire.open(a, host, within(15_000)) catch { _ => return .Again }
+    let end = converse(a, st, w, host, target)
+    w.close()
+    end
+}
+
+fn mask() -> [u8; 4] needs { std.sys.Random } {
+    let r = std.sys.Random.bytes(4) ?? [1, 2, 3, 4]
+    [r[0], r[1], r[2], r[3]]
+}
+fn flush(w: Wire, mut c: http.WsClient) -> bool needs { Ssl, std.os.Libc, std.sys.Clock, std.sys.Random } {
+    while c.encode_next_reply(mask()) {}
+    let tx = c.tx_view().to_vec()
+    c.consume_tx(tx.len())
+    tx.is_empty() || (try { w.write(tx, within(15_000))? }) is .Ok(_)
+}
+
+fn converse(a: App, st: view Shared<Mutex<State>>, w: Wire, host: str, target: str) -> Next needs { World } {
+    let seed = std.sys.Random.bytes(16) ?? []
+    let nonce: [u8; 16] = [0; 16]
+    for i in 0..std.num.min(seed.len(), 16) { nonce[i] = seed[i] }
+    let c = http.WsClient.connect(host, target, nonce, [], .None, http.WsClientConfig {}) catch { _ => return .Again }
+    let room: [u8; 16_384] = [0; 16_384]
+    let end: Next = .Again
+    let tested = false
+    while flush(w, mut c) {
+        let n = w.read(mut room, within(SILENCE)) catch { _ => {
+            // external: a dead link gives no error on its own; Slack pings a live one far more often than this.
+            if tested || !((try { c.send_ping([], mask())? }) is .Ok(_)) { return end }
+            tested = true
+            continue
+        } }
+        if n == 0 { return end }
+        tested = false
+        let events: Vec<http.WsEvent> = []
+        let fine = try { c.receive(room[0..n], mut events)? }
+        for e in events {
+            match e {
+                .Message(.Text(text)) => match hear(a, st, text) {
+                    .Reply(line) => { let _ = try { c.send_text(line, mask())? } }
+                    .Greeting => end = .Greeted
+                    .Leave => {
+                        let _ = try { c.close(http.WsClose.normal(), mask())? }
+                        let _ = flush(w, mut c)
+                        return end
+                    }
+                    .Off => return .Stop
+                    .Nothing => ()
+                }
+                .Closed(_) => {
+                    let _ = flush(w, mut c)
+                    return end
+                }
+                _ => ()
+            }
+        }
+        if fine is .Err(_) { return end }
+    }
+    end
+}
+
+enum Heard { Reply(str), Greeting, Leave, Off, Nothing }
+
+fn hear(a: App, st: view Shared<Mutex<State>>, text: str) -> Heard needs { World } {
+    let m = parsed(bytes_of(text)) ?? .Null
+    let kind = m.text("type")
+    if kind == "hello" {
+        say("Slack Socket Mode connected.")
+        return .Greeting
+    }
+    if kind == "disconnect" {
+        if m.text("reason") != "link_disabled" { return .Leave }
+        say("Slack Socket Mode disabled for this app.")
+        return .Off
+    }
+    let .Some(id) = m.str_at("envelope_id") else { return .Nothing }
+    let judged = locked(st) { mut s => if s.closing { Result<Received, SqlError>.Err(SqlError { code: 0 }) } else { try { accept(a, mut s, m.get("payload"), kind)? } } }
+    match judged {
+        .Ok(r) => {
+            say("Slack event: ${r.outcome}.")
+            .Reply(object([("envelope_id", js(id)), ("payload", r.ack.clone())]).to_text())
+        }
+        .Err(_) => {
+            say("Slack event not admitted: internal error; left for redelivery.")
+            .Nothing
+        }
+    }
+}

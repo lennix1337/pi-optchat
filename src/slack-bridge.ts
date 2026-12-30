@@ -41,8 +41,7 @@ import { LiveFile, nextStep, type LiveScreen, type LiveStep } from './live-scree
 import { activeRefusals, recordRefusal, rememberWake, revokeRefusal } from './wake-refusal.ts';
 import { slackEscape } from '../assistant/src/channels/home-view.ts';
 import { canCard, extractPlan, planShape } from '../assistant/src/channels/plan-card.ts';
-import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, SLACK_USER_ID, isSlackChannelId, isSlackTs, isSlackUserId } from '../assistant/src/channels/slack-ids.ts';
-import type { SlackLifecycleEvent } from '../assistant/src/channels/slack-relay.ts';
+import { SLACK_CHANNEL_ID, SLACK_FILE_ID, SLACK_TS, SLACK_USER_ID, isSlackChannelId, isSlackTs, isSlackUserId, type SlackLifecycleEvent } from '../assistant/src/channels/slack-ids.ts';
 import {
   RemoteLoginManager,
   accountLabel,

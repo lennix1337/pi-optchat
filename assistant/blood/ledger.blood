@@ -1,0 +1,57 @@
+/// Who may speak to the assistant from Slack, and the tasks a message outside the chat becomes.
+namespace assistant
+
+pub fn open_ledger(path: str, profile: str, slack: Slack) -> Db needs { Sqlite } fails { SqlError } {
+    let db = Db.open(path)?
+    db.exec("""
+        PRAGMA busy_timeout=5000;
+        CREATE TABLE IF NOT EXISTS channel_senders (profile TEXT NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL, sender TEXT NOT NULL, label TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(profile, platform, account, sender));
+        CREATE TABLE IF NOT EXISTS channel_threads (profile TEXT NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, input_revision INTEGER NOT NULL, PRIMARY KEY(profile, platform, account, conversation, thread));
+        """)?
+    db.together() { try {
+        let _ = db.run("UPDATE channel_senders SET revoked = 1 WHERE profile = ? AND platform = 'slack' AND account = ?", [vt(profile), vt(slack.team)])?
+        for sender in slack.operators { let _ = db.run("INSERT INTO channel_senders VALUES (?, 'slack', ?, ?, 'operador', 0) ON CONFLICT DO UPDATE SET label = excluded.label, revoked = 0", [vt(profile), vt(slack.team), vt(sender)])? }
+    } }?
+    db
+}
+
+pub fn authorized(db: Db, profile: str, team: str, sender: str) -> bool needs { Sqlite } fails { SqlError } {
+    db.has("SELECT 1 FROM channel_senders WHERE profile = ? AND platform = 'slack' AND account = ? AND sender = ? AND revoked = 0", [vt(profile), vt(team), vt(sender)])?
+}
+
+pub struct Remote { delivery: str, sender: str, human: bool, channel: str, ts: str, thread: Option<str>, text: str }
+
+/// A message in a channel that is not part of the chat: it can suggest a task or answer the one that asked, never approve anything.
+pub fn admit(tasks: Db, ledger: Db, profile: str, team: str, m: Remote) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    if !m.human { return "ignored_not_human" }
+    if !authorized(ledger, profile, team, m.sender)? { return "unauthorized_sender" }
+    let text = trimmed(m.text)
+    if text.is_empty() { return "ignored" }
+    let source = "slack:$team:${m.delivery}"
+    let place = "slack:${m.channel}"
+    let origin = Origin { session: place.clone(), channel: place, run: "slack-channel", actor: "slack:$team:${m.sender}", kind: "external", source: source.clone(), reference: "slack://$team/${m.channel}/${m.ts}", correlation: .Some(source.clone()) }
+    if m.thread is .Some(thread) {
+        let bound = ledger.one("SELECT task_id, revision FROM channel_threads WHERE profile = ? AND platform = 'slack' AND account = ? AND conversation = ? AND thread = ?", [vt(profile), vt(team), vt(m.channel), vt(thread)])?
+        if bound is .Some(b) {
+            let now = parsed(bytes_of(task_text(tasks, profile, b.text(0))? ?? "null")) ?? .Null
+            if now.text("status") != "needs_input" || now.num("revision") != .Some(b.int(1).to_f64()) { return "stale" }
+            let _ = answer_task(tasks, profile, b.text(0), now.num("revision") ?? 0.0, now.num("inputRevision") ?? 0.0, cut(text, 4000), origin)?
+            return "responded"
+        }
+    }
+    let id = "slack-${sha256_hex(source)[0..32]}"
+    if task_text(tasks, profile, id)? is .Some(_) { return "duplicate" }
+    let task = object([("version", ji(1)), ("profileId", js(profile)), ("taskId", js(id)), ("title", js(first_chars(squeeze(text), 200))), ("status", js("suggested")), ("verification", js("not_verified")), ("revision", ji(1)), ("inputRevision", ji(1)), ("sourceEventId", js(source))])
+    let _ = create_task(tasks, profile, task, origin)?
+    "task_created"
+}
+fn first_chars(text: str, most: u64) -> str {
+    let n: u64 = 0
+    let b = bytes_of(text)
+    for i in 0..b.len() {
+        if b[i] >= 0x80 && b[i] < 0xc0 { continue }
+        if n == most { return text[0..i].clone() }
+        n += 1
+    }
+    text.clone()
+}

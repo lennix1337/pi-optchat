@@ -1,0 +1,18 @@
+Package {
+    name: "assistant"
+    version: "0.1.0"
+    entry: "assistant.main"
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy", "SSL_*", "TLS_client_method", "statx", "posix_spawn_file_actions_addchdir_np"]
+        linux: Link { libs: ["sqlite3", "ssl", "crypto"] }
+    }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] },
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
+    ]
+}

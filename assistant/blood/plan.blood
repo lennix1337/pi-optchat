@@ -1,0 +1,170 @@
+/// A plan the session proposes, drawn as one card with its steps.
+namespace assistant
+
+priv const CARD: u64 = 12_000
+priv const OPEN: str = "<proposed_plan>"
+priv const CLOSE: str = "</proposed_plan>"
+
+pub struct Plan { before: str, plan: str, after: str }
+
+fn find_tag(low: str, tag: str, from: u64) -> Option<u64> { try { .Some(low.find_from(tag, from)?) } catch { _ => .None } }
+
+pub fn plan_in(text: str) -> Option<Plan> {
+    let low = std.text.ascii_lower_str(text)
+    let .Some(start) = find_tag(low, OPEN, 0) else { return .None }
+    let .Some(end) = find_tag(low, CLOSE, start + OPEN.len()) else { return .None }
+    let plan = trimmed(text[start + OPEN.len()..end])
+    if plan.is_empty() { .None } else { .Some(Plan { before: trimmed(text[0..start]), plan, after: trimmed(text[end + CLOSE.len()..]) }) }
+}
+pub fn without_tags(text: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let a = find_tag(low, OPEN, at) ?? text.len()
+        let b = find_tag(low, CLOSE, at) ?? text.len()
+        let next = std.num.min(a, b)
+        out.push(text[at..next])
+        at = if next == text.len() { next } else if a < b { a + OPEN.len() } else { b + CLOSE.len() }
+    }
+    out
+}
+pub fn Plan.fits_card(p: Plan) -> bool { units(p.plan) <= CARD }
+
+struct Step { text: str, ticked: bool }
+fn box_at(b: [u8], i: u64) -> bool { i + 2 < b.len() && b[i] == '[' && b[i + 2] == ']' && (b[i + 1] == ' ' || b[i + 1] == 'x' || b[i + 1] == 'X') }
+/// A line with a checkbox or a number is a step.
+fn step_of(line: str) -> Option<Step> {
+    let b = bytes_of(line)
+    let i = skip_blank(b, 0)
+    if i >= b.len() { return .None }
+    let ticked = false
+    if b[i] == '-' || b[i] == '*' {
+        let k = skip_blank(b, i + 1)
+        if k == i + 1 || !box_at(b, k) { return .None }
+        ticked = b[k + 1] != ' '
+        i = k + 3
+    } else {
+        let k = i
+        while k < b.len() && is_digit(b[k]) { k += 1 }
+        if k == i || k >= b.len() || (b[k] != '.' && b[k] != ')') { return .None }
+        i = k + 1
+        let m = skip_blank(b, i)
+        if m > i && box_at(b, m) && skip_blank(b, m + 3) > m + 3 && skip_blank(b, m + 3) < b.len() {
+            ticked = b[m + 1] != ' '
+            i = m + 3
+        }
+    }
+    let from = skip_blank(b, i)
+    if from == i || from >= b.len() { return .None }
+    .Some(Step { text: trimmed(line[from..]), ticked })
+}
+fn steps(plan: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for line in lines_of(plan) { if step_of(line) is .Some(s) { out.push(s) } }
+    out
+}
+
+/// A line without the marks around its words.
+fn bare(r: Rules, line: str) -> str {
+    let i: u64 = 0
+    let b = bytes_of(line)
+    while i < b.len() {
+        let next = skip_blank(b, i)
+        if next > i { i = next } else if b[i] == '#' || b[i] == '>' || b[i] == '*' || b[i] == '_' || b[i] == '-' { i += 1 } else { break }
+    }
+    if box_at(b, i) { i = skip_blank(b, i + 3) }
+    let k = i
+    while k < b.len() && is_digit(b[k]) { k += 1 }
+    if k > i && k < b.len() && (b[k] == '.' || b[k] == ')') && skip_blank(b, k + 1) > k + 1 { i = skip_blank(b, k + 1) }
+    let kept = std.bytes.Bytes.new()
+    for c in b[i..] { if c != '*' && c != '_' && c != '`' && c != '~' { kept.push_byte(c) } }
+    trimmed(swap_text(r.named, text_of(kept.view_of())) { t, g => Option<str>.Some(group(t, g, 2)) })
+}
+fn title_of(r: Rules, plan: str) -> str {
+    for line in lines_of(plan) {
+        let t = bare(r, line)
+        if !t.is_empty() { return if units(t) > 80 { "${cut(t, 79)}…" } else { t } }
+    }
+    "Plano"
+}
+/// Eight digits that stay the same while the plan's boxes are ticked.
+fn shape_of(r: Rules, plan: str) -> str {
+    let names: Vec<str> = []
+    for s in steps(plan) { names.push(s.text.clone()) }
+    sha256_hex("${title_of(r, plan)}\n${std.text.join(names, "\n")}")[0..8].clone()
+}
+fn progress(plan: str) -> (u64, u64) {
+    let done: u64 = 0
+    let all = steps(plan)
+    for s in all { if s.ticked { done += 1 } }
+    (done, all.len())
+}
+
+fn drawn(r: Rules, plan: str) -> str {
+    let (done, _) = progress(plan)
+    let current = true
+    let out: Vec<str> = []
+    for line in lines_of(plan) {
+        if step_of(line) is .Some(s) {
+            if s.ticked { out.push("\u{2714} ~${s.text}~") } else if current && done > 0 {
+                out.push("\u{25b6}\u{fe0f} *${s.text}*")
+                current = false
+            } else { out.push("\u{2b1c} ${s.text}") }
+        } else {
+            let t = if line.starts_with("#") { swap_text(r.heading, line) { b, g => Option<str>.Some("*${group(b, g, 1)}*") } } else { line.clone() }
+            out.push(swap_text(r.link, pairs_to(t, "**", "*")) { b, g => Option<str>.Some("<${group(b, g, 2)}|${group(b, g, 1)}>") })
+        }
+    }
+    std.text.join(out, "\n")
+}
+fn sections(text: str, mut out: Vec<J>) {
+    let current = ""
+    for line in lines_of(text) {
+        let rest = line.clone()
+        while units(rest) > SECTION {
+            if !current.is_empty() { out.push(section(current)) }
+            current = ""
+            out.push(section(cut(rest, SECTION)))
+            rest = rest_after(rest, SECTION)
+        }
+        let next = if current.is_empty() { rest.clone() } else { "$current\n$rest" }
+        if units(next) > SECTION {
+            out.push(section(current))
+            current = rest
+        } else { current = next }
+    }
+    if !is_blank(current) { out.push(section(current)) }
+}
+pub fn plan_preview(r: Rules, plan: str) -> str {
+    let (done, total) = progress(plan)
+    cut("Plano proposto: ${title_of(r, plan)}${if total > 0 { " \u{b7} $done/$total" } else { "" }}", 120)
+}
+pub fn plan_blocks(r: Rules, p: Plan, buttons: bool) -> J {
+    let (done, total) = progress(p.plan)
+    let out: Vec<J> = [header("Plano proposto${if total > 0 { " \u{b7} $done/$total" } else { "" }}")]
+    if !p.before.is_empty() { sections(p.before, mut out) }
+    sections(drawn(r, p.plan), mut out)
+    if !p.after.is_empty() { sections(p.after, mut out) }
+    out.truncate(if buttons { 49 } else { 50 })
+    if buttons {
+        let value = "plano:${shape_of(r, p.plan)}:${title_of(r, p.plan)}"
+        out.push(actions([button("optchat_plan_implement", "Implementar", value, [("style", js("primary"))]), button("optchat_plan_adjust", "Ajustar plano", value, [])]))
+    }
+    .Arr(out)
+}
+/// The plan and its name inside a button's value.
+pub fn plan_value(value: str) -> Option<(str, str)> {
+    if value.len() < 15 || !value.starts_with("plano:") || value.byte(14) != ':' || !all_bytes(value[6..14].clone(), 8, 8, { b => is_hex(b) }) { return .None }
+    let title = value[15..].clone()
+    if is_plan_title(title) { .Some((value[6..14].clone(), title)) } else { .None }
+}
+pub fn is_plan_title(title: str) -> bool { !title.is_empty() && units(title) <= 80 && !title.contains("\n") && !title.contains("\r") }
+/// The card after a tap: the plan stays, the buttons give way to what was chosen.
+pub fn settled_plan(blocks: J, chosen: str) -> J {
+    let out: Vec<J> = []
+    for b in blocks.items() { if b.thing() && b.text("type") != "actions" { out.push(b.clone()) } }
+    out.push(context("\u{2192} Você tocou em *$chosen*; o resultado vem nesta thread."))
+    out.truncate(50)
+    .Arr(out)
+}

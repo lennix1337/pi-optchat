@@ -1,6 +1,6 @@
 # Assistente: cobertura dos critérios C01–C24
 
-O painel web, a voz nele e a tela de configuração saíram do código em 2026-12-23. As linhas que os citam são o registro do que foi provado na época.
+O painel web, a voz nele e a tela de configuração saíram do código em 2026-12-23. As linhas que os citam são o registro do que foi provado na época. Em 2026-12-30 o serviço passou para `assistant/blood` (só Linux), sem executor, rotinas, webhooks, diário nem briefing do Google: as linhas que os citam dentro do serviço, ou citam `main.ts`, também são registro da época.
 
 Estado em 2026-10-29, sobre `feat/assistant-inbox` em `f20d20d` mais a integração local ainda não publicada. Esta matriz separa implementação, prova local e ativação pessoal; não certifica a goal inteira. Os 14 contadores de tarefas concluídas não substituem os critérios abaixo.
 

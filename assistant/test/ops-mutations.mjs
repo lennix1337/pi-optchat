@@ -9,14 +9,10 @@ import { spawnSync } from 'node:child_process';
 const assistant = dirname(dirname(fileURLToPath(import.meta.url)));
 const root = mkdtempSync(join(tmpdir(), 'assistant-ops-mutations-'));
 const assertion = /AssertionError|ERR_ASSERTION/;
-const windowsOnly = process.platform === 'win32';
+const windowsOnly = process.platform === 'win32', linuxOnly = process.platform === 'linux';
 const mutations = [
   ['process ownership (pid + start time)', 'src/ops/service.ts', 'return processInfo(record.pid)?.startTime === record.processStartTime;', 'return processInfo(record.pid) !== null;',
-    'shutdown.test.ts', 'never kill or trust', assertion],
-  ['foreign port refusal', 'src/ops/service.ts', "if (await portInUse(portOf(config.endpoint))) throw new OpsError('port_in_use'", "if (false) throw new OpsError('port_in_use'",
-    'install.test.ts', 'refuses a port', assertion],
-  ['graceful drain request', 'src/main.ts', 'if (stopFile && isAbsolute(stopFile)) stopWatch = ', 'if (false) stopWatch = ',
-    'shutdown.test.ts', 'stop drains the service', assertion],
+    'shutdown.test.ts', 'never kill or trust', assertion, linuxOnly],
   ['autostart dry run by default', 'src/ops/autostart.ts', "if (!options.yes) return { result: 'dry_run', launcher, plan };\n  writeFileSync", 'writeFileSync',
     'install.test.ts', 'autostart is explicit opt-in', assertion, windowsOnly],
   ['backup authentication (GCM tag)', 'src/ops/backup.ts', 'plain = Buffer.concat([decipher.update(sealed.subarray(headerEnd, sealed.length - 16)), decipher.final()]);',
@@ -25,12 +21,6 @@ const mutations = [
     'backup-restore.test.ts', 'round trip', assertion],
   ['restore approval fence', 'src/ops/backup.ts', "sql: 'UPDATE grants SET revoked = 1 WHERE revoked = 0'", "sql: 'UPDATE grants SET revoked = 1 WHERE 0'",
     'backup-restore.test.ts', 'round trip', assertion],
-  ['notification consent', 'src/notifications/center.ts', 'if (this.read<boolean>(`consent:${channel}`) !== true) {', 'if (false) {',
-    'notifications.test.ts', 'without operator consent', assertion],
-  ['notification quiet hours', 'src/notifications/center.ts', "if (quiet && inQuietHours(quiet, this.now())) return 'deferred';", '',
-    'notifications.test.ts', 'quiet hours defer', assertion],
-  ['notification free-text refusal', 'src/notifications/center.ts', "Object.keys(v).sort().join(',') !== 'category,channel,id,ref' || ", '',
-    'notifications.test.ts', 'stable ids deduplicate', /Missing expected exception/],
 ];
 
 function run(dir, file, name) {
@@ -40,8 +30,8 @@ function run(dir, file, name) {
   return { status: result.status, output: result.stdout + result.stderr };
 }
 try {
-  const baseline = join(root, 'baseline');
-  for (const part of ['src', 'scripts', 'test', 'package.json']) cpSync(join(assistant, part), join(baseline, part), { recursive: true });
+  const baseline = join(root, 'baseline/assistant');
+  for (const part of ['src', 'scripts', 'test', 'blood', 'package.json']) cpSync(join(assistant, part), join(baseline, part), { recursive: true, verbatimSymlinks: true });
   const active = mutations.filter(m => m[7] !== false);
   for (const [file, name] of new Set(active.map(m => `${m[4]}\u0000${m[5]}`)).values().map(key => key.split('\u0000'))) {
     const result = run(baseline, file, name);
@@ -49,8 +39,8 @@ try {
     console.log(`baseline ${file} "${name}": passed`);
   }
   for (const [index, [name, file, before, after, testFile, testName, expected]] of active.entries()) {
-    const dir = join(root, `mutation-${index}`);
-    cpSync(baseline, dir, { recursive: true });
+    const dir = join(root, `mutation-${index}/assistant`);
+    cpSync(baseline, dir, { recursive: true, verbatimSymlinks: true });
     const path = join(dir, file), source = readFileSync(path, 'utf8');
     if (source.split(before).length !== 2) throw new Error(`${name}: mutation anchor not unique`);
     writeFileSync(path, source.replace(before, after));

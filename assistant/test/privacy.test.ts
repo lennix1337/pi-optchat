@@ -5,8 +5,8 @@ import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { noService, program } from './service-host.ts';
 
-const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const fixtureAcl = `$ErrorActionPreference='Stop'
 $p=$env:PRIVACY_FIXTURE
 $acl=[System.Security.AccessControl.DirectorySecurity]::new()
@@ -27,10 +27,10 @@ function acl(path: string, unsafe = false) {
   assert.equal(result.status, 0, `Could not set disposable fixture ACL: ${result.stderr.replaceAll(path, '[fixture]')}`);
 }
 function run(config: string) {
-  return spawnSync(process.execPath, [main, '--config', config], { encoding: 'utf8', timeout: 15000 });
+  return spawnSync(program(), ['--config', config], { encoding: 'utf8', timeout: 15000 });
 }
 
-test('entry refuses insecure runtime before creating SQLite, and does not change existing files', { timeout: 60000 }, () => {
+test('entry refuses insecure runtime before creating SQLite, and does not change existing files', { skip: noService, timeout: 60000 }, () => {
   const root = mkdtempSync(join(tmpdir(), 'privacy-entry-'));
   try {
     acl(root);
@@ -89,7 +89,8 @@ test('native boundary refuses hard-linked configuration, database, and sidecar',
     const config = join(root, 'config'), db = join(root, 'db'), alias = join(root, 'alias');
     writeFileSync(config, JSON.stringify({ version: 1, profileId: 'privacy', databasePath: db, endpoint: 'http://127.0.0.1:45671', token: 'privacy-secret' })); linkSync(config, alias);
     assert.throws(() => checkConfigPrivacy(config));
-    const result = run(config); assert.equal(result.status, 1); assert.match(result.stderr, /privacy/i); assert.equal(existsSync(db), false);
+    if (!noService) { const result = run(config); assert.equal(result.status, 1); assert.match(result.stderr, /privacy/i); }
+    assert.equal(existsSync(db), false);
     unlinkSync(alias);
     writeFileSync(db, '', { mode: 0o600 }); linkSync(db, alias);
     assert.throws(() => prepareDatabase(db)); unlinkSync(alias);

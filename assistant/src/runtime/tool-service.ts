@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import type { Config } from '../main.ts';
+import type { Config } from '../config.ts';
 import type { Task } from '../contracts/tasks.ts';
 import { browserTextRequest } from '../computer/effects.ts';
 import type { DockerRunner } from '../computer/docker.ts';

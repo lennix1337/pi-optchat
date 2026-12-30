@@ -1,0 +1,155 @@
+/// The task log: every change is one event, in order, in the same transaction as the task it changes.
+namespace assistant
+
+/// What a caller did wrong with a task; the client sees a conflict.
+pub fn conflict() -> SqlError { SqlError { code: 19 } }
+pub fn SqlError.is_conflict(e: SqlError) -> bool { e.code & 255 == 19 }
+
+priv const STATUSES: [str; 9] = ["suggested", "queued", "working", "needs_input", "ready_for_review", "succeeded", "failed", "cancelled", "resolved"]
+pub fn is_status(v: J) -> bool { one_of(v, STATUSES) }
+fn next_of(status: str) -> Vec<str> {
+    match status {
+        "suggested" => ["queued", "cancelled", "resolved"]
+        "queued" => ["working", "cancelled"]
+        "working" => ["needs_input", "ready_for_review", "succeeded", "failed", "cancelled"]
+        "needs_input" => ["working", "cancelled"]
+        "ready_for_review" => ["working", "succeeded", "failed", "cancelled", "resolved"]
+        "succeeded" | "cancelled" => ["resolved"]
+        "failed" => ["queued", "resolved"]
+        _ => []
+    }
+}
+pub fn is_task_id(v: J) -> bool { if v is .Str(s) { !is_blank(s) && s != "." && s != ".." } else { false } }
+pub fn is_task(v: J) -> bool {
+    fits(v, [
+        Field { name: "version", rule: { t => is_one(t) } }
+        Field { name: "profileId", rule: { t => is_text(t) } }
+        Field { name: "taskId", rule: { t => is_task_id(t) } }
+        Field { name: "title", rule: { t => is_text(t) } }
+        Field { name: "status", rule: { t => is_status(t) } }
+        Field { name: "verification", rule: { t => one_of(t, ["verified", "not_verified", "blocked"]) } }
+        Field { name: "revision", rule: { t => is_positive(t) } }
+        Field { name: "inputRevision", rule: { t => is_positive(t) } }
+        Field { name: "sourceEventId", rule: { t => is_text(t) } }
+    ], [])
+}
+
+pub struct Origin { session: str, channel: str, run: str, actor: str, kind: str, source: str, reference: str, correlation: Option<str> = .None }
+
+pub fn open_tasks(path: str) -> Db needs { Sqlite, std.sys.Random } fails { SqlError } {
+    let db = Db.open(path)?
+    let ready = try { db.together() { try {
+        let version = db.count("PRAGMA user_version", [])?
+        if version > 1 { fail SqlError { code: 1 } }
+        if version == 0 {
+            if db.has("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1", [])? { fail SqlError { code: 1 } }
+            db.exec("""
+                CREATE TABLE tasks (profile TEXT NOT NULL, id TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(profile,id));
+                CREATE TABLE events (profile TEXT NOT NULL, sequence INTEGER NOT NULL, event_id TEXT NOT NULL, source_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(profile,sequence), UNIQUE(profile,event_id), UNIQUE(profile,source_id));
+                CREATE TABLE responses (profile TEXT NOT NULL, task_id TEXT NOT NULL, input_revision INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(profile,task_id,input_revision));
+                PRAGMA user_version = 1
+                """)?
+        }
+        db.exec("CREATE TABLE IF NOT EXISTS task_store_identity (id TEXT PRIMARY KEY)")?
+        if !db.has("SELECT id FROM task_store_identity LIMIT 1", [])? { let _ = db.run("INSERT INTO task_store_identity VALUES (?)", [vt(uuid())])? }
+        db.exec("CREATE TABLE IF NOT EXISTS restore_holds (profile TEXT NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(profile,task_id))")?
+        db.exec("CREATE INDEX IF NOT EXISTS events_task_creation ON events (profile, json_extract(payload, '$$.event.taskId')) WHERE json_extract(payload, '$$.operation') = 'create'")?
+        db.exec("CREATE INDEX IF NOT EXISTS tasks_active ON tasks (profile, id) WHERE json_extract(snapshot, '$$.status') IN ('queued', 'working')")?
+        db.exec("CREATE INDEX IF NOT EXISTS tasks_open ON tasks (profile, id) WHERE json_extract(snapshot, '$$.status') IN ('suggested', 'queued', 'working', 'needs_input', 'ready_for_review', 'failed')")?
+    } }? }
+    if ready is .Err(e) {
+        db.close()
+        fail e
+    }
+    db
+}
+
+pub fn next_sequence(db: Db, profile: str) -> i64 needs { Sqlite } fails { SqlError } {
+    db.count("SELECT COALESCE(MAX(sequence), 0) FROM events WHERE profile = ?", [vt(profile)])? + 1
+}
+pub fn task_text(db: Db, profile: str, id: str) -> Option<str> needs { Sqlite } fails { SqlError } {
+    if db.one("SELECT snapshot FROM tasks WHERE profile = ? AND id = ?", [vt(profile), vt(id)])? is .Some(r) { .Some(r.text(0)) } else { .None }
+}
+fn task_of(db: Db, profile: str, id: str) -> J needs { Sqlite } fails { SqlError } {
+    let .Some(text) = task_text(db, profile, id)? else { fail conflict() }
+    parsed(bytes_of(text)) ?? .Null
+}
+
+fn append(db: Db, profile: str, o: Origin, task: J, operation: str) needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    let sequence = next_sequence(db, profile)?
+    let id = uuid()
+    let event = object([
+        ("version", ji(1)), ("eventId", js(id)), ("correlationId", if o.correlation is .None { js(uuid()) } else { .None }), ("profileId", js(profile)), ("taskId", js(task.text("taskId")))
+        ("sessionId", js(o.session)), ("channelId", js(o.channel)), ("runId", js(o.run))
+        ("source", .Some(object([("actorId", js(o.actor)), ("sourceKind", js(o.kind)), ("sourceEventId", js(o.source))])))
+        ("observedAt", js(iso_time(now_ms()))), ("sequence", ji(sequence)), ("correlationId", maybe(o.correlation))
+        ("evidence", .Some(object([("kind", js("observed")), ("reference", js(o.reference))])))
+    ])
+    let payload = object([("event", .Some(event)), ("operation", js(operation)), ("task", .Some(task.clone()))]).to_text()
+    let _ = db.run("INSERT INTO events VALUES (?, ?, ?, ?, ?)", [vt(profile), .Int(sequence), vt(id), vt(o.source), vt(payload)])?
+}
+
+pub fn create_task(db: Db, profile: str, task: J, o: Origin) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    let fresh = task.text("profileId") == profile && one_of(task.get("status"), ["suggested", "queued"]) && is_one(task.get("revision")) && is_one(task.get("inputRevision")) && task.text("verification") == "not_verified" && task.text("sourceEventId") == o.source
+    if !fresh { fail conflict() }
+    db.together() { try {
+        append(db, profile, o, task, "create")?
+        let text = task.to_text()
+        let _ = db.run("INSERT INTO tasks VALUES (?, ?, ?)", [vt(profile), vt(task.text("taskId")), vt(text)])?
+        text
+    } }?
+}
+
+/// The same task with another status and one more revision.
+fn moved(task: J, status: str) -> J {
+    let out: Vec<Pair> = []
+    for p in task.pairs() {
+        out.push(Pair { key: p.key.clone(), value: match p.key {
+            "status" => .Str(status.clone())
+            "revision" => .Num((task.num("revision") ?? 0.0) + 1.0)
+            "inputRevision" => .Num((task.num("inputRevision") ?? 0.0) + (if status == "needs_input" { 1.0 } else { 0.0 }))
+            _ => p.value.clone()
+        } })
+    }
+    .Obj(out)
+}
+fn update(db: Db, profile: str, task: J, o: Origin, operation: str) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    append(db, profile, o, task, operation)?
+    let text = task.to_text()
+    let _ = db.run("UPDATE tasks SET snapshot = ? WHERE profile = ? AND id = ?", [vt(text), vt(profile), vt(task.text("taskId"))])?
+    text
+}
+
+pub fn move_task(db: Db, profile: str, id: str, revision: f64, status: str, o: Origin) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    db.together() { try {
+        let now = task_of(db, profile, id)?
+        let allowed = false
+        for s in next_of(now.text("status")) { if s == status { allowed = true } }
+        if !allowed || now.num("revision") != .Some(revision) { fail conflict() }
+        update(db, profile, moved(now, status), o, "transition")?
+    } }?
+}
+
+/// The operator's answer to the exact round of input the task is waiting on.
+pub fn answer_task(db: Db, profile: str, id: str, revision: f64, round: f64, text: str, o: Origin) -> str needs { Sqlite, std.sys.Clock, std.sys.Random } fails { SqlError } {
+    db.together() { try {
+        let now = task_of(db, profile, id)?
+        if now.text("status") != "needs_input" || now.num("revision") != .Some(revision) || now.num("inputRevision") != .Some(round) { fail conflict() }
+        let _ = db.run("INSERT INTO responses VALUES (?, ?, ?, ?)", [vt(profile), vt(id), .Int(round.to_i64()), vt(text)])?
+        update(db, profile, moved(now, "working"), o, "respond")?
+    } }?
+}
+
+/// A page of tasks as JSON, each one exactly as stored.
+pub fn task_page(db: Db, profile: str, cursor: Option<str>, limit: i64) -> str needs { Sqlite } fails { SqlError } {
+    let rows = if cursor is .Some(c) { db.all("SELECT snapshot, id FROM tasks WHERE profile = ? AND id > ? ORDER BY id LIMIT ?", [vt(profile), vt(c), .Int(limit + 1)])? } else { db.all("SELECT snapshot, id FROM tasks WHERE profile = ? ORDER BY id LIMIT ?", [vt(profile), .Int(limit + 1)])? }
+    let shown: Vec<str> = []
+    for r in rows { if shown.len().to_i64() < limit { shown.push(r.text(0)) } }
+    let more = rows.len() > shown.len()
+    "{\"tasks\":[${std.text.join(shown, ",")}],\"nextCursor\":${if more { quoted(rows[shown.len() - 1].text(1)) } else { "null" }}}"
+}
+pub fn events_after(db: Db, profile: str, after: i64, limit: i64) -> Vec<str> needs { Sqlite } fails { SqlError } {
+    let out: Vec<str> = []
+    for r in db.all("SELECT payload FROM events WHERE profile = ? AND sequence > ? ORDER BY sequence LIMIT ?", [vt(profile), .Int(after), .Int(limit)])? { out.push(r.text(0)) }
+    out
+}

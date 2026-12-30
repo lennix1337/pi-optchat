@@ -1,0 +1,226 @@
+/// Markdown from the session as Slack writes it, cut into posts, with the buttons under them.
+namespace assistant
+
+// external: Slack cuts a section at 3,000 characters.
+pub const SECTION: u64 = 3000
+priv const PART: u64 = 3900
+pub const CHOICE_LABEL: u64 = 75
+
+pub fn plain_text(text: str) -> J { object([("type", js("plain_text")), ("text", js(text))]) }
+pub fn section(text: str) -> J { object([("type", js("section")), ("text", .Some(object([("type", js("mrkdwn")), ("text", js(text))])))]) }
+pub fn context(text: str) -> J { object([("type", js("context")), ("elements", jl([object([("type", js("mrkdwn")), ("text", js(text))])]))]) }
+pub fn header(text: str) -> J { object([("type", js("header")), ("text", .Some(plain_text(text)))]) }
+pub fn actions(move elements: Vec<J>) -> J { object([("type", js("actions")), ("elements", jl(elements))]) }
+
+fn cells(line: str) -> Vec<str> {
+    let t = trimmed(line)
+    if t.starts_with("|") { t = t[1..].clone() }
+    if t.ends_with("|") { t = t[0..t.len() - 1].clone() }
+    let out: Vec<str> = []
+    for c in std.text.split(t, "|") { out.push(trimmed(c)) }
+    out
+}
+fn is_row(lines: Vec<str>, i: u64) -> bool {
+    if i >= lines.len() { return false }
+    let t = trimmed(lines[i])
+    t.len() >= 2 && t.starts_with("|") && t.ends_with("|")
+}
+fn is_rule(lines: Vec<str>, i: u64) -> bool {
+    if !is_row(lines, i) { return false }
+    for c in cells(lines[i]) {
+        let dashes = c.clone()
+        if dashes.starts_with(":") { dashes = dashes[1..].clone() }
+        if dashes.ends_with(":") { dashes = dashes[0..dashes.len() - 1].clone() }
+        if !all_bytes(dashes, 3, 100_000, { b => b == '-' }) { return false }
+    }
+    true
+}
+/// Each row of a table becomes a small record, readable on a phone.
+fn tables_to_records(text: str) -> str {
+    let lines = lines_of(text)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if !is_row(lines, i) || !is_rule(lines, i + 1) {
+            out.push(lines[i].clone())
+            i += 1
+            continue
+        }
+        let heads = cells(lines[i])
+        let records: Vec<str> = []
+        i += 2
+        while is_row(lines, i) {
+            let row = cells(lines[i])
+            let parts: Vec<str> = ["*${row.get(0) ?? ""}*"]
+            for k in 1..std.num.max(heads.len(), 1) { parts.push("${heads[k]}: ${row.get(k) ?? ""}") }
+            records.push(std.text.join(parts, "\n"))
+            i += 1
+        }
+        out.push(std.text.join(records, "\n\n"))
+    }
+    std.text.join(out, "\n")
+}
+
+/// `**x**` as `*x*`: the shortest pair on one line wins.
+fn pairs_to(text: str, mark: str, one: str) -> str {
+    let b = bytes_of(text)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if text[i..text.floor_char_boundary(i + 2)] == mark && i + 2 < b.len() && b[i + 2] != '\n' {
+            let end = b.len()
+            let k = i + 3
+            while k + 1 < b.len() && b[k] != '\n' {
+                if b[k] == mark.byte(0) && b[k + 1] == mark.byte(1) {
+                    end = k
+                    break
+                }
+                k += 1
+            }
+            if end < b.len() {
+                out.push_str(one)
+                out.push_bytes(b[i + 2..end])
+                out.push_str(one)
+                i = end + 2
+                continue
+            }
+        }
+        let next = i + 1
+        while next < b.len() && b[next] >= 0x80 && b[next] < 0xc0 { next += 1 }
+        out.push_bytes(b[i..next])
+        i = next
+    }
+    text_of(out.view_of())
+}
+
+fn file_link(url: str) -> str {
+    let whole = url["file://".len()..].clone()
+    let hash = whole.find("#") ?? whole.len()
+    let raw = whole[0..hash].clone()
+    let path = raw.clone()
+    let plain = ""
+    let done = try { std.enc.push_percent_decode(mut plain, raw)? }
+    if done is .Ok(_) { path = plain }
+    if path.len() > 2 && path.starts_with("/") && (is_lower(path.byte(1)) || is_upper(path.byte(1))) && path.byte(2) == ':' { path = path[1..].clone() }
+    let line = ""
+    if hash < whole.len() {
+        let mark = whole[hash + 1..].clone()
+        if mark.starts_with("L") {
+            let n: u64 = 1
+            while n < mark.len() && is_digit(mark.byte(n)) { n += 1 }
+            if n > 1 { line = ":${mark[1..n]}" }
+        }
+    }
+    "`$path$line`"
+}
+fn inline(r: Rules, text: str) -> str {
+    let t = swap_text(r.task_mark, text) { b, g => Option<str>.Some("${group(b, g, 1)}${if group(b, g, 2) == " " { "\u{2610}" } else { "\u{2611}" }} ") }
+    t = swap_text(r.heading, t) { b, g => Option<str>.Some("*${group(b, g, 1)}*") }
+    t = pairs_to(pairs_to(t, "**", "*"), "~~", "~")
+    t = swap_text(r.file_link, t) { b, g => Option<str>.Some(file_link(group(b, g, 2))) }
+    swap_text(r.link, t) { b, g => Option<str>.Some("<${group(b, g, 2)}|${group(b, g, 1)}>") }
+}
+/// The marks outside `code`; what is between backquotes stays as written.
+fn outside_code(r: Rules, text: str) -> str {
+    let held: Vec<str> = []
+    let bytes = bytes_of(text)
+    let masked = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let scratch = r.inline_code.scratch()
+    while r.inline_code.find_at_scratch(bytes, at, mut scratch) is .Some(s) {
+        masked.push_bytes(bytes[at..s.lo])
+        masked.push_str("\u{e000}${held.len()}\u{e001}")
+        held.push(text_of(bytes[s.lo..s.hi]))
+        at = s.hi
+    }
+    masked.push_bytes(bytes[at..])
+    let out = inline(r, text_of(masked.view_of()))
+    for i in 0..held.len() { out = out.replace("\u{e000}$i\u{e001}", held[i]) }
+    out
+}
+fn turned(r: Rules, text: str) -> str { outside_code(r, tables_to_records(text)) }
+
+/// Fenced code stays as written; the text between two fences is turned on its own.
+pub fn slack_text(r: Rules, markdown: str) -> str {
+    let bytes = bytes_of(markdown)
+    let out = ""
+    let at: u64 = 0
+    let scratch = r.fence.scratch()
+    while r.fence.find_at_scratch(bytes, at, mut scratch) is .Some(s) {
+        out.push(turned(r, markdown[at..s.lo]))
+        out.push(markdown[s.lo..s.hi])
+        at = s.hi
+        if at == bytes.len() { return out }
+    }
+    out.push(turned(r, markdown[at..]))
+    out
+}
+
+/// The posts a long text takes, cut at a line when one ends in the second half.
+pub fn parts(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = text.clone()
+    while units(rest) > PART {
+        let head = cut(rest, PART + 1)
+        let end = cut(rest, PART).len()
+        let line = head.rfind("\n") ?? 0
+        if units(head[0..line]) > PART / 2 { end = line }
+        out.push(rest[0..end].clone())
+        rest = rest[end..].clone()
+        if rest.starts_with("\n") { rest = rest[1..].clone() }
+    }
+    if !is_blank(rest) { out.push(rest) }
+    out
+}
+
+/// What the phone shows before the post opens: the first line, without link targets.
+pub fn preview(r: Rules, text: str) -> str {
+    let line = ""
+    for l in lines_of(text) { if line.is_empty() { line = trimmed(l) } }
+    line = swap_text(r.named, line) { b, g => Option<str>.Some(group(b, g, 2)) }
+    line = swap_text(r.bare, line) { b, g => Option<str>.Some(group(b, g, 1)) }
+    line = trimmed(squeeze(line))
+    if units(line) > 120 { "${trimmed_end(cut(line, 119))}\u{2026}" } else { line }
+}
+
+pub fn button(id: str, label: str, value: str, move more: Vec<(str, Option<J>)>) -> J {
+    let all: Vec<(str, Option<J>)> = [("type", js("button")), ("action_id", js(id)), ("value", js(value)), ("text", .Some(plain_text(label)))]
+    for m in move more { all.push(m) }
+    object(all)
+}
+pub fn session_confirm(allow: str) -> J {
+    object([
+        ("title", .Some(plain_text("Liberar nesta sessão?")))
+        ("text", .Some(plain_text(cut("Libera só: $allow. Vale até a sessão reiniciar; qualquer outra chamada continua pedindo aprovação.", 300))))
+        ("confirm", .Some(plain_text("Liberar"))), ("deny", .Some(plain_text("Cancelar")))
+    ])
+}
+pub fn approval_blocks(text: str, session: Option<str>) -> J {
+    let buttons: Vec<J> = [button("optchat_approve", "Aprovar", "optchat_approve", [("style", js("primary"))])]
+    if session is .Some(allow) { buttons.push(button("optchat_approve_session", "Aprovar nesta sessão", "optchat_approve_session", [("confirm", .Some(session_confirm(allow)))])) }
+    buttons.push(button("optchat_deny", "Negar", "optchat_deny", [("style", js("danger"))]))
+    .Arr([section(text), actions(buttons)])
+}
+pub fn choice_blocks(r: Rules, text: str, choices: Vec<str>) -> J {
+    let buttons: Vec<J> = []
+    for i in 0..choices.len() {
+        let style: Option<J> = if found(r.denial, choices[i]) { js("danger") } else if i == 0 { js("primary") } else { .None }
+        buttons.push(button("optchat_choice_$i", choices[i], choices[i], [("style", style)]))
+    }
+    .Arr([section(text), actions(buttons)])
+}
+pub fn command_blocks(text: str, commands: Vec<str>) -> J {
+    let buttons: Vec<J> = []
+    for i in 0..commands.len() { buttons.push(button("optchat_cmd_$i", commands[i], commands[i], [("style", if i == 0 { js("primary") } else { .None })])) }
+    .Arr([section(text), actions(buttons)])
+}
+/// One-tap commands are only the safe recovery ones.
+pub fn is_command(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    if s == "status" { return true }
+    if !s.starts_with("login ") || units(s) > CHOICE_LABEL { return false }
+    let name = s["login ".len()..].clone()
+    valid_profile(name)
+}
+pub fn is_choices(v: J) -> bool { distinct(v, 2, 5) { c => bounded(c, CHOICE_LABEL) } }
+pub fn is_commands(v: J) -> bool { distinct(v, 1, 5) { c => is_command(c) } }

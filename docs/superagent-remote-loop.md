@@ -8,7 +8,7 @@ Status: design only, local-only today. Scope of the local split (item 12): compu
 
 | Concern | Local code today | Seam |
 |---|---|---|
-| Effects to Slack, WhatsApp, notifications | `outbox` table in the same transaction as the state change (`assistant/src/outbox/outbox.ts`, `docs/state-machines.md` §38) | `Outbox.stage / dispatch / perform / reconcile` |
+| Effects to Slack, WhatsApp, notifications | `outbox` table in the same transaction as the state change (`assistant/blood/relay.blood`, `docs/state-machines.md` §38) | `stage / dispatch / perform` in the service |
 | Environment actions (Docker, toast, DPAPI, viewer streams) | allow-list table `assistant/src/environment/actions.ts` | `Environment.run / open` |
 | Environment over loopback | `assistant/src/environment/daemon.ts`: bearer token from a private token file, `127.0.0.1` only, one-shot actions only | `daemonEnvironment(endpoint, token)` |
 | State | SQLite files, one per store (task store, relay, vault, notifications, computers, routines) | not yet behind one interface (see Gaps) |

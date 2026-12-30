@@ -5,3 +5,4 @@ bench/latest.json
 bench/baseline.local.json
 worktrees/
 .worktrees/
+assistant/blood/bin/

@@ -1,0 +1,147 @@
+/// The operator's configuration: one private JSON file, read once.
+namespace assistant
+
+pub struct Persona { name: Option<str> = .None, icon: Option<str> = .None }
+pub struct Channel { name: str, id: str }
+pub struct Slack {
+    app_token: str
+    team: str
+    app: str
+    operators: Vec<str>
+    bot_token: Option<str>
+    channels: Vec<Channel>
+    /// Channels where only a mention, or a thread that already has one, reaches the session.
+    gated: Vec<str>
+    persona: Persona
+}
+pub struct Config {
+    profile: str
+    database: str
+    endpoint: str
+    port: u16
+    token: str
+    slack: Option<Slack>
+    notices: Option<bool>
+    /// A block this program does not run, by name.
+    beyond: Option<str>
+    /// The executor or the routines are configured; both are left alone.
+    idle: bool
+}
+
+pub fn valid_profile(id: str) -> bool { all_bytes(id, 1, 64) { b => is_lower(b) || is_digit(b) || b == '_' || b == '-' } && id.byte(0) != '_' && id.byte(0) != '-' }
+/// A capital from `first`, then from `least` to `most` capitals or digits.
+fn slack_id(v: J, first: str, least: u64, most: u64) -> bool {
+    let .Str(s) = v else { return false }
+    s.len() > least && s.len() <= most + 1 && first.contains(s[0..s.floor_char_boundary(1)]) && all_bytes(s, 1, 100) { b => is_upper(b) || is_digit(b) }
+}
+pub fn is_channel(v: J) -> bool { slack_id(v, "CDG", 2, 20) }
+pub fn is_dm(v: J) -> bool { slack_id(v, "D", 2, 20) }
+pub fn is_file(v: J) -> bool { slack_id(v, "F", 2, 20) }
+pub fn is_user(v: J) -> bool { slack_id(v, "UW", 2, 20) }
+pub fn is_project_channel(v: J) -> bool { slack_id(v, "CG", 2, 63) }
+/// Seconds, a dot and up to nine digits: how Slack names a message.
+pub fn is_ts(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    let dot = s.find(".") catch { _ => return false }
+    all_bytes(s[0..dot].clone(), 1, 12) { b => is_digit(b) } && all_bytes(s[dot + 1..].clone(), 1, 9) { b => is_digit(b) }
+}
+pub fn channel_id(s: str) -> bool { is_channel(.Str(s.clone())) }
+
+pub fn is_persona(v: J) -> bool {
+    if !fits(v, [], [Field { name: "name", rule: { n => persona_name(n) } }, Field { name: "icon", rule: { i => persona_icon(i) } }]) { return false }
+    v.has("name") || v.has("icon")
+}
+fn persona_name(v: J) -> bool { if v is .Str(s) { !is_blank(s) && trimmed(s) == s && units(s) <= 80 } else { false } }
+fn persona_icon(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    if units(s) > 2048 { return false }
+    https(s) || (s.len() > 2 && s.starts_with(":") && s.ends_with(":") && all_bytes(s[1..s.len() - 1].clone(), 1, 2048) { b => is_word(b) || b == '+' || b == '.' || b == '-' })
+}
+pub fn persona_of(v: J) -> Persona { Persona { name: v.str_at("name"), icon: v.str_at("icon") } }
+
+fn channel_name(s: str) -> bool { all_bytes(s, 1, 80) { b => is_lower(b) || is_digit(b) || b == '_' || b == '-' } && s.byte(0) != '_' && s.byte(0) != '-' }
+
+fn slack_of(v: J) -> Option<Slack> {
+    let fine = fits(v, [
+        Field { name: "appToken", rule: { t => token_like(t, "xapp-") } }
+        Field { name: "team", rule: { t => slack_id(t, "T", 2, 20) } }
+        Field { name: "appId", rule: { t => slack_id(t, "A", 2, 20) } }
+        Field { name: "operators", rule: { t => distinct_or_not(t) } }
+    ], [
+        Field { name: "botToken", rule: { t => token_like(t, "xoxb-") } }
+        Field { name: "channels", rule: { t => t.is_object() } }
+        Field { name: "persona", rule: { t => is_persona(t) } }
+    ])
+    if !fine || (!v.has("botToken") && (v.has("channels") || v.has("persona"))) { return .None }
+    let channels: Vec<Channel> = []
+    let gated: Vec<str> = []
+    let named = v.get("channels").pairs()
+    if v.has("channels") && (named.is_empty() || named.len() > 20) { return .None }
+    for p in named {
+        if !channel_name(p.key) { return .None }
+        let id = if p.value is .Str(s) { s.clone() } else {
+            if !fits(p.value, [Field { name: "id", rule: { t => slack_id(t, "CG", 2, 20) } }], [Field { name: "requireMention", rule: { t => is_bool(t) } }]) { return .None }
+            p.value.text("id")
+        }
+        if !slack_id(.Str(id.clone()), "CG", 2, 20) { return .None }
+        for c in channels { if c.id == id { return .None } }
+        if p.value.yes("requireMention") { gated.push(id.clone()) }
+        channels.push(Channel { name: p.key.clone(), id })
+    }
+    let operators: Vec<str> = []
+    for o in v.list("operators") { operators.push(o.as_text()) }
+    .Some(Slack { app_token: v.text("appToken"), team: v.text("team"), app: v.text("appId"), operators, bot_token: v.str_at("botToken"), channels, gated, persona: persona_of(v.get("persona")) })
+}
+fn token_like(v: J, prefix: str) -> bool { if v is .Str(s) { s.starts_with(prefix) && printable(s[prefix.len()..].clone(), 1, 8192) } else { false } }
+fn distinct_or_not(v: J) -> bool {
+    let .Arr(items) = v else { return false }
+    for i in 0..items.len() { if !is_user(items[i]) { return false } }
+    items.len() >= 1 && items.len() <= 20
+}
+
+fn port_of(endpoint: str) -> Option<u16> {
+    let prefix = "http://127.0.0.1:"
+    if !endpoint.starts_with(prefix) { return .None }
+    let digits = endpoint[prefix.len()..].clone()
+    if !all_bytes(digits, 1, 20, { b => is_digit(b) }) { return .None }
+    let n = std.num.parse_u64(digits) ?? 0
+    if n < 1 || n > 65_535 { .None } else { .Some(n.to_u16()) }
+}
+
+pub fn Config.read(path: str) -> Option<Config> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 8192) catch { _ => return .None }
+    let .Some(v) = parsed(raw.view_of()) else { return .None }
+    let fine = fits(v, [
+        Field { name: "version", rule: { t => is_one(t) } }
+        Field { name: "profileId", rule: { t => is_text(t) } }
+        Field { name: "databasePath", rule: { t => if t is .Str(s) { s.starts_with("/") && !s.contains("\u{0}") } else { false } } }
+        Field { name: "endpoint", rule: { t => port_of(t.as_text()) is .Some(_) } }
+        Field { name: "token", rule: { t => token_like(t, "") } }
+    ], [
+        Field { name: "slack", rule: { t => slack_of(t) is .Some(_) } }
+        Field { name: "notifications", rule: { t => fits(t, [Field { name: "local", rule: { x => is_bool(x) } }], []) } }
+        Field { name: "google", rule: { _ => true } }
+        Field { name: "signals", rule: { _ => true } }
+        Field { name: "events", rule: { _ => true } }
+        // external: installed files still carry these keys; refusing one would keep Slack offline.
+        Field { name: "executor", rule: { _ => true } }
+        Field { name: "routines", rule: { _ => true } }
+        Field { name: "webOrigins", rule: { _ => true } }
+        Field { name: "voice", rule: { _ => true } }
+        Field { name: "learning", rule: { _ => true } }
+    ])
+    if !fine { return .None }
+    let beyond: Option<str> = .None
+    for name in ["google", "signals", "events"] { if v.has(name) { beyond = .Some(name.clone()) } }
+    .Some(Config {
+        profile: v.text("profileId")
+        database: v.text("databasePath")
+        endpoint: v.text("endpoint")
+        port: port_of(v.text("endpoint")) ?? 0
+        token: v.text("token")
+        slack: slack_of(v.get("slack"))
+        notices: if v.has("notifications") { .Some(v.get("notifications").yes("local")) } else { .None }
+        beyond
+        idle: v.has("executor") || v.has("routines")
+    })
+}

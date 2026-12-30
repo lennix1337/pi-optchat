@@ -11,7 +11,6 @@ const NEEDS_MACHINE = {
   'assistant-browser-egress-docker': 'Docker engine and the prebuilt egress image',
   'assistant-browser-egress-live': 'Docker and public network reads',
   'assistant-installed': 'an installed Pi SDK',
-  'assistant-executor-tools-journey': 'Docker engine and the prebuilt browser image',
 };
 const NEEDS_MACHINE_FILES = {
   'assistant/test/computer-boundary.test.ts': 'Docker engine and a prebuilt node image',
@@ -20,7 +19,6 @@ const NEEDS_MACHINE_FILES = {
   'assistant/test/computer-egress-fixture.test.ts': 'Docker engine and the prebuilt egress image',
   'assistant/test/computer-egress-live.test.ts': 'Docker and public network reads',
   'assistant/test/computer-lifecycle.test.ts': 'Docker engine and a prebuilt node image',
-  'assistant/test/executor-tools-journey.test.ts': 'Docker engine and the prebuilt browser image',
   'assistant/test/takeover.test.ts': 'Docker engine and a prebuilt node image',
   'assistant/test/takeover-generation.test.ts': 'Docker engine and the prebuilt takeover image (optchat-computer-takeover:local)',
   'assistant/test/takeover-graphical.test.ts': 'Docker engine and the prebuilt takeover image (optchat-computer-takeover:local)',

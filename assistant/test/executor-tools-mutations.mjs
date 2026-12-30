@@ -7,13 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const home = mkdtempSync(join(repo, 'executor-tools-mutants-'));
-const tests = ['executor-tools-service.test.ts', 'tool-review-lifecycle.test.ts', 'executor-tools-default-off.test.ts', 'pi-draft.test.ts'];
+const tests = ['executor-tools-service.test.ts', 'tool-review-lifecycle.test.ts', 'pi-draft.test.ts'];
 const mutations = [
   ['expired-review-ends-task', 'src/runtime/tool-effects.ts', 'if (item.request.expiresAt <= Date.now() || !this.port.ready(', 'if (!this.port.ready('],
   ['decided-review-ends-task', 'src/runtime/tool-effects.ts', ' && this.port.open && !this.port.open(item.request, item.reviewId)', ' && false'],
   ['desk-decides-only-listed-reviews', 'src/ops/executor-desk.ts', "if (!this.reviews().some(review => review.reviewId === reviewId)) throw new Error('review_not_pending');", ''],
   ['executor-script-needs-terminal', 'scripts/executor.mjs', "if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('interactive_terminal_required');", ''],
-  ['tools-default-off', 'src/main.ts', 'if (config.executor.tools) {', 'if (true) {'],
   ['model-preview-needs-opt-in', 'src/runtime/pi-draft.ts', "return config.tools && (reply as", "return (reply as"],
   ['review-gateway-requires-review', 'src/runtime/tool-service.ts', "? 'review' : 'deny'", "? 'allow' : 'deny'"],
 ];

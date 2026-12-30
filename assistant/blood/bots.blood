@@ -1,0 +1,334 @@
+/// The other bots: whose channels are theirs, and the Pi process each one runs while it has something to read.
+namespace assistant
+
+shareable extern service Folder {
+    fn enter(mut actions: std.sys.SpawnActions, path: std.ffi.CStr) -> i32 = "posix_spawn_file_actions_addchdir_np"
+}
+
+priv const FIRST_RETRY: i64 = 1000
+priv const LAST_RETRY: i64 = 30_000
+priv const REFRESH: i64 = 100_000
+const INHERITED: [str; 41] = ["PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TERM", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CI", "NODE_ENV", "NODE_EXTRA_CA_CERTS", "NODE_NO_WARNINGS", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "PI_OFFLINE", "PI_SKIP_VERSION_CHECK", "PI_TELEMETRY"]
+
+/// The text that proves who is the client: derived from the service's own.
+pub fn bot_token(token: str, id: str) -> str { hex_of(std.crypto.hmac_sha256(token, "optchat/slack-bot/v1/$id")) }
+pub fn profile_folder(data: str, id: str) -> str { "$data/profiles/$id" }
+
+/// The last message a reader confirmed, from its own folder.
+pub fn cursor_of(data: str, id: str) -> i64 needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("${profile_folder(data, id)}/slack-cursor.json") catch { _ => return 0 }
+    let seq = (parsed(raw) ?? .Null).get("seq")
+    if is_whole(seq, 0.0 - MAX_SAFE, MAX_SAFE) { if seq is .Num(n) { return n.to_i64() } }
+    0
+}
+
+fn plain_line(v: J, most: u64) -> bool { if v is .Str(s) { bounded(v, most) && !has_control(s) } else { false } }
+fn is_tool(v: J) -> bool { if v is .Str(s) { all_bytes(s, 1, 128) { b => is_word(b) || b == '.' || b == ':' || b == '-' } && is_word(s.byte(0)) } else { false } }
+fn service_name(name: str) -> bool {
+    let up = std.text.ascii_upper_str(name)
+    up.starts_with("SLACK_") || up.starts_with("OPTCHAT_ASSISTANT_")
+}
+fn is_env_name(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    let name = if s.ends_with("*") { s[0..s.len() - 1].clone() } else { s.clone() }
+    all_bytes(name, 1, 128) { b => is_word(b) } && !is_digit(name.byte(0)) && !service_name(s)
+}
+fn is_bot_icon(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    if !plain_line(v, 2048) { return false }
+    https(s) || (s.len() > 2 && s.starts_with(":") && s.ends_with(":") && all_bytes(s[1..s.len() - 1].clone(), 1, 2048) { b => is_lower(b) || is_digit(b) || b == '_' || b == '+' || b == '-' })
+}
+fn is_bot(v: J) -> bool {
+    fits(v, [Field { name: "channels", rule: { c => distinct(c, 0, 100_000) { x => is_project_channel(x) } } }], [
+        Field { name: "name", rule: { n => plain_line(n, 80) } }
+        Field { name: "icon", rule: { i => is_bot_icon(i) } }
+        Field { name: "tools", rule: { t => fits(t, [], [Field { name: "allow", rule: { l => distinct(l, 0, 100_000) { x => is_tool(x) } } }, Field { name: "deny", rule: { l => distinct(l, 0, 100_000) { x => is_tool(x) } } }]) } }
+        Field { name: "mcp", rule: { m => m is .Bool(false) || distinct(m, 0, 100_000) { x => plain_line(x, 128) } } }
+        Field { name: "refreshTokens", rule: { n => is_positive(n) } }
+        Field { name: "envAllow", rule: { l => distinct(l, 0, 100_000) { x => is_env_name(x) } } }
+    ])
+}
+/// What is wrong with the bots of a profile's configuration; empty when nothing is.
+pub fn bots_fault(v: J, main: str) -> str {
+    if !v.is_object() { return "bots must be an object keyed by profile id" }
+    let taken: Vec<str> = []
+    for p in v.pairs() {
+        if !valid_profile(p.key) || p.key == main || !is_bot(p.value) { return "Invalid bots entry: expected a distinct profile id, Slack channel IDs and valid bot settings" }
+        let tools = p.value.get("tools")
+        if !tools.has("allow") && !tools.list("deny").is_empty() { return "Bot ${p.key} has tools.deny without a tools.allow list; name the tools it may use, since a deny list misses tools Pi or an extension adds" }
+        for c in p.value.list("channels") {
+            if taken.contains(c.as_text()) { return "bots cannot share Slack channel ${c.as_text()}" }
+            taken.push(c.as_text())
+        }
+    }
+    ""
+}
+
+/// The bots of this start, their channels already moved to them. `held`: channels kept out of the chat until the configuration is fixed.
+pub struct Fleet { bots: Vec<(str, J)>, invalid: bool, held: Vec<str> }
+
+pub fn read_fleet(config: Config, relay: Db, data: str) -> Fleet needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let none = Fleet { bots: [], invalid: false, held: [] }
+    if !valid_profile(config.profile) { return none }
+    let path = "${profile_folder(data, config.profile)}/config.json"
+    let bots: J = .Obj([])
+    if std.sys.Fs.exists(path) ?? false {
+        let why = ""
+        if parsed(std.sys.Fs.read(path) ?? []) is .Some(v) {
+            if v.has("bots") {
+                bots = v.get("bots")
+                why = bots_fault(bots, config.profile)
+            }
+        } else { why = "invalid JSON" }
+        if !why.is_empty() {
+            warn("Slack bots disabled: $path has an invalid bots config ($why). Until it is fixed the bots stay off and messages already queued for bots wait.")
+            return Fleet { bots: [], invalid: true, held: [] }
+        }
+    }
+    let owners: Vec<(str, str)> = []
+    let ids: Vec<str> = []
+    let all: Vec<str> = []
+    let out: Vec<(str, J)> = []
+    for p in bots.pairs() {
+        ids.push(p.key.clone())
+        out.push((p.key.clone(), p.value.clone()))
+        for c in p.value.list("channels") {
+            owners.push((c.as_text(), p.key.clone()))
+            all.push(c.as_text())
+        }
+    }
+    let moved = try { hand_over(relay, config.profile, owners, ids, { id => cursor_of(data, id) })? }
+    match moved {
+        .Ok(twice) => {
+            if twice > 0 { warn("Slack bots: $twice queued message(s) already had a copy with their new owner and were dropped as duplicates.") }
+            Fleet { bots: out, invalid: false, held: [] }
+        }
+        .Err(e) => {
+            if out.is_empty() { warn("Slack bots: messages left by removed bots could not move back to the coordinator (database error ${e.code}). They stay queued and the next start tries again. Until then every assigned channel is held out of task intake.") } else { warn("Slack bots disabled: the bots could not start (database error ${e.code}). Until the next start succeeds the bots stay off and their channels are held out of task intake.") }
+            Fleet { bots: [], invalid: true, held: all }
+        }
+    }
+}
+
+// --- delivery
+
+pub fn has_unread(a: App, s: State, at: u64) -> bool needs { Sqlite, std.sys.Fs } fails { SqlError } { unread(a, s.relay, at, cursor_of(a.data, a.desks[at].profile))? }
+
+pub fn to_bot(a: App, mut s: State, at: u64, m: Message, retire: Option<Retire>) -> bool needs { Judge } fails { SqlError } {
+    let fresh = enqueue(a, mut s, at, m, retire)?
+    if fresh { launch(a, mut s, at) }
+    fresh
+}
+/// Hands a piece of work from one reader to another; false when it cannot be delivered whole.
+pub fn hand_off(a: App, mut s: State, from: u64, to: str, summary: str) -> bool needs { Judge } fails { SqlError } {
+    for at in 0..a.desks.len() {
+        if a.desks[at].profile != to || at == from { continue }
+        let id = uuid()
+        let text = "[handoff $id] ${a.desks[from].profile} -> $to\nsummary:\n$summary\npointers:"
+        if text.len() > HANDOFF_BYTES { return false }
+        let m = Message { delivery: id, sender: a.desks[from].profile.clone(), channel: HANDOFF.clone(), ts: "", text }
+        return if at == 0 { enqueue(a, mut s, 0, m, .None)? } else { to_bot(a, mut s, at, m, .None)? }
+    }
+    false
+}
+
+// --- processes
+
+/// Starts the bot's Pi unless it runs or waits for its next try.
+pub fn launch(a: App, mut s: State, at: u64) needs { Judge } {
+    if s.closing || s.kids[at].pid > 0 || s.kids[at].retry is .Some(_) { return }
+    match try { spawn(a, at)? } {
+        .Ok(kid) => {
+            s.kids[at].pid = kid.0
+            s.kids[at].input = kid.1
+        }
+        .Err(e) => {
+            warn("Could not open Slack bot ${a.desks[at].profile}: error ${e.code}")
+            retry_later(a, mut s, at)
+        }
+    }
+}
+fn retry_later(a: App, mut s: State, at: u64) needs { Judge } {
+    if s.closing || !(has_unread(a, s, at) ?? false) {
+        s.kids[at].delay = FIRST_RETRY
+        return
+    }
+    s.kids[at].retry = .Some(now_ms() + s.kids[at].delay)
+    s.kids[at].delay = std.num.min(s.kids[at].delay * 2, LAST_RETRY)
+}
+/// Collects the bots that ended and starts again those with something left to read.
+pub fn watch_kids(a: App, mut s: State) needs { Judge } {
+    for at in 1..s.kids.len() {
+        let pid = s.kids[at].pid
+        if pid > 0 {
+            let status = std.sys.SpawnStatus { value: 0 }
+            let gone = std.sys.ProcSys.wait(pid, mut status, 1) catch { _ => pid }
+            if gone == pid {
+                std.sys.close_raw(s.kids[at].input)
+                s.kids[at].pid = 0
+                let code = if status.value & 0x7f == 0 { (status.value >> 8) & 0xff } else { 0 }
+                if code != 0 { warn("Slack bot ${a.desks[at].profile} exited with code $code; unread messages are still queued.") }
+                retry_later(a, mut s, at)
+            }
+        }
+        if s.kids[at].retry is .Some(when) { if now_ms() >= when {
+            s.kids[at].retry = .None
+            if has_unread(a, s, at) ?? false { launch(a, mut s, at) }
+        } }
+    }
+}
+
+fn allows(tools: J, name: str) -> bool {
+    for d in tools.list("deny") { if d.as_text() == name { return false } }
+    true
+}
+fn listed(items: Vec<J>) -> str {
+    let out: Vec<str> = []
+    for i in items { out.push(i.as_text()) }
+    std.text.join(out, ",")
+}
+fn arguments(a: App, at: u64) -> Vec<str> {
+    let d = a.desks[at]
+    let out: Vec<str> = [a.node.clone(), a.pi.clone(), "--mode", "rpc", "--optchat-profile", d.profile.clone(), "--session-dir", "${profile_folder(a.data, d.profile)}/sessions", "-e", "${a.repo}/src/index.ts"]
+    let tools = d.bot.get("tools")
+    if tools.has("allow") {
+        let left: Vec<J> = []
+        for t in tools.list("allow") { if allows(tools, t.as_text()) { left.push(t.clone()) } }
+        if left.is_empty() { out.push("--no-tools") } else {
+            out.push("--tools")
+            out.push(listed(left))
+        }
+    }
+    if !tools.list("deny").is_empty() {
+        out.push("--exclude-tools")
+        out.push(listed(tools.list("deny")))
+    }
+    if d.bot.has("mcp") { out.push("--no-mcp") }
+    if !d.bot.list("mcp").is_empty() {
+        out.push("-e")
+        out.push("${a.repo}/src/bot-mcp.ts")
+    }
+    out
+}
+
+/// `user:password@host` in one item, or `user@host` when `bare` counts too.
+fn login_item(item: str, bare: bool) -> bool {
+    let at = item.rfind("@") catch { _ => return false }
+    let who = item[0..at].clone()
+    let host = item[at + 1..].clone()
+    if who.is_empty() || host.is_empty() || who.contains("/") || who.contains("\\") || who.contains("?") || who.contains("#") || host.contains("/") || host.contains("\\") || host.contains("?") || host.contains("#") || host.contains("@") { return false }
+    let colon = who.find(":") ?? who.len()
+    if who[0..colon].contains("@") || colon == 0 { return false }
+    if colon == who.len() { bare } else { bare || colon + 1 < who.len() }
+}
+fn carries_login(a: App, name: str, value: str) -> bool {
+    // external: these wide forms become the plain characters when a program normalizes the text.
+    let plain = value.replace("＠", "@").replace("：", ":").replace("／", "/")
+    if found(a.rules.env_login, plain) { return true }
+    let path = false
+    for p in ["PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC"] { if name.eq_ignore_ascii_case(p) { path = true } }
+    for item in std.text.split(squeeze(plain).replace(";", " ").replace(",", " "), " ") {
+        if !path {
+            if login_item(item, true) { return true }
+            continue
+        }
+        let rest = item.clone()
+        while true {
+            if login_item(rest, false) { return true }
+            let next = rest.find(":") catch { _ => break }
+            rest = rest[next + 1..].clone()
+        }
+    }
+    false
+}
+/// Only the known names reach a bot; a secret passes when the bot's own list names it.
+fn inherited(a: App, at: u64) -> Vec<str> needs { std.sys.Stdio } {
+    let out: Vec<str> = []
+    for v in a.env {
+        if service_name(v.0) { continue }
+        let granted = false
+        for g in a.desks[at].bot.list("envAllow") {
+            let rule = g.as_text()
+            if rule == v.0 || (rule.ends_with("*") && v.0.starts_with(rule[0..rule.len() - 1])) { granted = true }
+        }
+        if !granted {
+            let usual = false
+            for n in INHERITED { if n == v.0 { usual = true } }
+            if !usual { continue }
+            if carries_login(a, v.0, v.1) {
+                warn("Slack bot ${a.desks[at].profile}: ${v.0} was not passed because its value carries a login. Name it in the bot's envAllow to pass it.")
+                continue
+            }
+        }
+        out.push("${v.0}=${v.1}")
+    }
+    out
+}
+fn environment(a: App, at: u64) -> Vec<str> needs { std.sys.Stdio } {
+    let d = a.desks[at]
+    let own: Vec<(str, str)> = [
+        ("PI_CODING_AGENT_DIR", a.agent.clone()), ("OPTCHAT_HOME", a.data.clone()), ("OPTCHAT_PROFILE", d.profile.clone()), ("OPTCHAT_REFRESH_TOKENS", number(d.bot.num("refreshTokens") ?? REFRESH.to_f64()))
+        ("OPTCHAT_BOT_ENDPOINT", a.config.endpoint.clone()), ("OPTCHAT_BOT_TOKEN", d.token.clone()), ("OPTCHAT_BOT_CONFIG", d.bot.to_text())
+    ]
+    let out: Vec<str> = []
+    for e in inherited(a, at) {
+        let twice = false
+        for o in own { if e.starts_with("${o.0}=") { twice = true } }
+        if !twice { out.push(e.clone()) }
+    }
+    for o in own { out.push("${o.0}=${o.1}") }
+    out
+}
+
+/// What Node is given to start one bot (arguments, folder and variables), as JSON.
+pub fn launch_text(a: App, at: u64) -> str needs { std.sys.Stdio } {
+    let args: Vec<J> = []
+    for i in arguments(a, at)[1..] { args.push(.Str(i.clone())) }
+    let vars: Vec<Pair> = []
+    for e in environment(a, at) {
+        let cut_at = e.find("=") ?? 0
+        vars.push(Pair { key: e[0..cut_at].clone(), value: .Str(e[cut_at + 1..].clone()) })
+    }
+    object([("args", jl(args)), ("cwd", js(profile_folder(a.data, a.desks[at].profile))), ("env", .Some(J.Obj(vars)))]).to_text()
+}
+
+/// The process and the pipe that keeps it alive: closing the pipe asks it to end.
+fn spawn(a: App, at: u64) -> (i32, i32) needs { Judge } fails { std.os.Errno } {
+    let folder = profile_folder(a.data, a.desks[at].profile)
+    std.sys.Fs.make_dir_all("$folder/sessions") ?? ()
+    let down = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe2(mut down, std.os.O_CLOEXEC)?
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    provide { std.mem.Arena } { let _ = Folder.enter(mut actions, std.ffi.CStr.from_str(folder) catch { _ => fail std.os.Errno { code: 22 } }) }
+    let _ = std.sys.ProcSys.actions_dup(mut actions, down.read, 0)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 1, "/dev/null", 1, 0)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 2, "/dev/null", 1, 0)
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
+    let _ = std.sys.ProcSys.attrs_pgroup(mut attrs, 0)
+    let open = std.sys.SigSet { words: [0; 16] }
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut open)
+    let usual = std.sys.SigSet { words: [0; 16] }
+    usual.words[0] = 1 << (std.sys.SIGPIPE - 1).to_u64()
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut usual)
+    let pid = std.sys.SpawnPid { value: 0 }
+    let steps = actions
+    let set = attrs
+    let done = try { std.sys.ProcSys.spawn_attrs(mut pid, a.node, .Some(steps), .Some(set), arguments(a, at), environment(a, at))? }
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    std.sys.close_raw(down.read)
+    match done {
+        .Ok(0) => (pid.value, down.write)
+        .Ok(code) => {
+            std.sys.close_raw(down.write)
+            fail std.os.Errno { code }
+        }
+        .Err(e) => {
+            std.sys.close_raw(down.write)
+            fail e
+        }
+    }
+}

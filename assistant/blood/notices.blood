@@ -1,0 +1,115 @@
+/// Task events turned into notices with a fixed text per category. This machine has no way to show one, so consent only changes how a notice is recorded.
+namespace assistant
+
+priv const BURST: i64 = 3
+priv const WINDOW: i64 = 60_000
+priv const PAGE: i64 = 100
+
+pub fn open_notices(path: str, allowed: bool) -> Db needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let db = Db.open(path)?
+    db.exec("""
+        PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS notification_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, changed INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, channel TEXT NOT NULL, category TEXT NOT NULL,
+          ref TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, attempts INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, accepted INTEGER, read INTEGER,
+          UNIQUE (id, channel));
+        CREATE INDEX IF NOT EXISTS notifications_channel_state_seq ON notifications (channel, state, seq);
+        """)?
+    keep_setting(db, "consent:local", if allowed { "true" } else { "false" })?
+    db
+}
+fn keep_setting(db: Db, name: str, value: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let _ = db.run("INSERT INTO notification_settings VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, changed = excluded.changed", [vt(name), vt(value), .Int(now_ms())])?
+}
+fn setting(db: Db, name: str) -> J needs { Sqlite } fails { SqlError } {
+    if db.one("SELECT value FROM notification_settings WHERE name = ?", [vt(name)])? is .Some(r) { parsed(bytes_of(r.text(0))) ?? .Null } else { .Null }
+}
+
+fn quiet_channel(name: str) -> bool {
+    for word in ["Shell", "Subagente", "Wake", "Slack"] { if name.starts_with(word) && (name.len() == word.len() || !is_word(name.byte(word.len()))) { return true } }
+    false
+}
+fn category(entry: J) -> str {
+    if quiet_channel(entry.get("event").text("channelId")) { return "" }
+    let status = entry.get("task").text("status")
+    match entry.text("operation") {
+        "create" => if status == "suggested" { "task_suggested" } else { "" }
+        "transition" => match status { "needs_input" => "task_needs_input", "ready_for_review" => "task_ready_for_review", "succeeded" => "task_finished", "failed" => "task_failed", _ => "" }
+        _ => ""
+    }
+}
+fn opaque(id: str) -> bool { all_bytes(id, 1, 181) { b => is_word(b) || b == '.' || b == ':' || b == '-' } && id.byte(0) != '_' && id.byte(0) != '.' && id.byte(0) != ':' && id.byte(0) != '-' }
+
+/// One pass: a notice for each new task event, then the pending ones settled.
+pub fn notice_pass(db: Db, tasks: Db, profile: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let cursor: i64 = if setting(db, "cursor:tasks:local")? is .Num(n) { n.to_i64() } else {
+        let end = next_sequence(tasks, profile)? - 1
+        keep_setting(db, "cursor:tasks:local", "$end")?
+        end
+    }
+    while true {
+        let page = events_after(tasks, profile, cursor, PAGE)?
+        for text in page {
+            let entry = parsed(bytes_of(text)) ?? .Null
+            let kind = category(entry)
+            if !kind.is_empty() {
+                let id = entry.get("task").text("taskId")
+                let ref = if opaque(id) { id } else { "task-${sha256_hex(id)[0..32]}" }
+                note(db, "$ref:r${number(entry.get("task").num("revision") ?? 0.0)}", kind, ref)?
+            }
+            cursor = (entry.get("event").num("sequence") ?? 0.0).to_i64()
+        }
+        if !page.is_empty() { keep_setting(db, "cursor:tasks:local", "$cursor")? }
+        if page.len().to_i64() < PAGE { break }
+    }
+    settle_pending(db)?
+}
+
+fn note(db: Db, id: str, kind: str, ref: str) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    db.together() { try {
+        let before = db.one("SELECT category, ref FROM notifications WHERE id = ? AND channel = 'local'", [vt(id)])?
+        if before is .Some(b) { if b.text(0) != kind || b.text(1) != ref { fail conflict() } } else {
+            let _ = db.run("INSERT INTO notifications (id, channel, category, ref, state, created) VALUES (?, 'local', ?, ?, 'pending', ?)", [vt(id), vt(kind), vt(ref), .Int(now_ms())])?
+        }
+    } }?
+}
+
+fn settle_pending(db: Db) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let first: Option<i64> = .None
+    for r in db.all("SELECT id, seq FROM notifications WHERE channel = 'local' AND state = 'pending' ORDER BY seq LIMIT 50", [])? {
+        let burst = db.together() { try { settle(db, r.text(0))? } }?
+        if burst && first is .None { first = .Some(r.int(1)) }
+    }
+    if first is .Some(seq) { db.together() { try { summary(db, seq)? } }? }
+}
+fn window(db: Db) -> (i64, i64, bool) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let now = now_ms()
+    let open = setting(db, "burst:local")?
+    let start = (open.num("start") ?? 0.0).to_i64()
+    if open.has("start") && now >= start && now - start < WINDOW { (start, (open.num("count") ?? 0.0).to_i64(), open.yes("summarized")) } else { (now, 0, false) }
+}
+fn keep_window(db: Db, start: i64, count: i64, summarized: bool) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    keep_setting(db, "burst:local", "{\"start\":$start,\"count\":$count,\"summarized\":$summarized}")?
+}
+/// True when the notice was held back because too many came in one minute.
+fn settle(db: Db, id: str) -> bool needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let mark = "UPDATE notifications SET state = ?, reason = ?, attempts = attempts + ? WHERE id = ? AND channel = 'local' AND state = 'pending'"
+    if !(setting(db, "consent:local")? is .Bool(true)) {
+        let _ = db.run(mark, [vt("suppressed"), vt("no_consent"), .Int(0), vt(id)])?
+        return false
+    }
+    let (start, count, summarized) = window(db)?
+    if count >= BURST {
+        let _ = db.run(mark, [vt("suppressed"), vt("burst"), .Int(0), vt(id)])?
+        return true
+    }
+    keep_window(db, start, count + 1, summarized)?
+    let _ = db.run(mark, [vt("uncertain"), vt("transport_uncertain"), .Int(1), vt(id)])?
+    false
+}
+fn summary(db: Db, seq: i64) needs { Sqlite, std.sys.Clock } fails { SqlError } {
+    let (start, count, summarized) = window(db)?
+    if summarized { return }
+    let made = db.run("INSERT OR IGNORE INTO notifications (id, channel, category, ref, state, reason, attempts, created) VALUES (?, 'local', 'tasks_burst', ?, 'uncertain', 'transport_uncertain', 1, ?)", [vt("burst:$seq"), vt("burst-$seq"), .Int(now_ms())])?
+    if made > 0 { keep_window(db, start, count, true)? }
+}

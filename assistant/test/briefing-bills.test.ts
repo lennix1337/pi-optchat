@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BriefingComposer, type Briefing } from '../src/briefing/compose.ts';
 import { briefingView } from '../src/briefing/view.ts';
-import { readConfig } from '../src/main.ts';
 import { MAIL_SCOPE, withGoogle, type GoogleRig } from './google-support.ts';
 
 const TZ = 'America/Sao_Paulo';
@@ -402,24 +401,6 @@ test('the stored view keeps bill fields and refuses malformed ones', () => withG
   bad.items.find((i: { section: string }) => i.section === 'bills').dueDate = 20261030;
   assert.throws(() => briefingView(bad, 'p'), /invalid_briefing/);
 }));
-
-test('configuration: google.bills is optional, boolean only', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bills-config-'));
-  try {
-    const base = { version: 1, profileId: 'p', databasePath: join(dir, 'tasks.sqlite'), endpoint: 'http://127.0.0.1:4321', token: 'a-disposable-fake-token-value-0000000000000000' };
-    const google = { connections: ['pessoal'], timeZone: TZ, dailyAt: '07:00' };
-    const read = (value: unknown) => { const path = join(dir, 'c.json'); writeFileSync(path, JSON.stringify({ ...base, google: value })); return readConfig(path); };
-    assert.equal(read(google).google?.bills, undefined);
-    assert.equal(read({ ...google, bills: true }).google?.bills, true);
-    assert.equal(read({ ...google, bills: false }).google?.bills, false);
-    assert.throws(() => read({ ...google, bills: 'yes' }), /Invalid configuration/);
-    assert.equal(read(google).google?.trustedSenders, undefined, 'no trusted senders unless the operator names them');
-    assert.deepEqual(read({ ...google, trustedSenders: ['contas@energia.example.test'] }).google?.trustedSenders, ['contas@energia.example.test']);
-    for (const bad of ['contas@energia.example.test', [42], ['not-an-address'], ['Nome <a@b.example.test>'], Array.from({ length: 51 }, (_, i) => `a${i}@b.example.test`)]) {
-      assert.throws(() => read({ ...google, trustedSenders: bad }), /Invalid configuration/, JSON.stringify(bad).slice(0, 60));
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
 
 test('startable needs all three: the address in trustedSenders, Gmail DMARC for the From domain, and a bill read today; a carried bill is never startable', () => withGoogle(async rig => {
   const base = { from: 'Energia <contas@energia.example.test>', subject: 'Fatura', receivedAt: '2026-10-28T08:00:00.000Z' };

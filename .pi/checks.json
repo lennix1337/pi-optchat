@@ -16,6 +16,11 @@
       "argv": ["node", "--test", "assistant/test/contracts.test.ts", "assistant/test/task-ids.test.ts", "assistant/test/unicode.test.ts"],
       "timeoutMs": 30000
     },
+    "assistant-service": {
+      "description": "The running service (assistant/blood, built on first use; Linux only) against a fake Slack under its own certificate authority: a recorded day of the TypeScript service it replaced, crash and redelivery, HTTP boundary, configuration refusals",
+      "argv": ["node", "--test", "--test-timeout=180000", "assistant/test/service-replay.test.ts", "assistant/test/service-recovery.test.ts", "assistant/test/http.test.ts", "assistant/test/entry.test.ts"],
+      "timeoutMs": 900000
+    },
     "assistant-policy": {
       "description": "Trusted host adapter registry -> shared native policy -> durable approval -> actual disposable loopback sink; no live accounts",
       "argv": ["node", "--import", "tsx", "--import", "./test/support.ts", "--test", "test/assistant-policy.test.ts", "test/assistant-review.test.ts"],
@@ -38,13 +43,8 @@
     },
     "assistant-routines": {
       "description": "T04 routines: time zones/DST, missed-run policy, clock skew, two schedulers, crash between claim and enqueue, pause/suspend, and a real two-process journey with a scripted provider (local only)",
-      "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/timezone.test.ts", "assistant/test/routines.test.ts", "assistant/test/missed-runs.test.ts", "assistant/test/routine-journey.test.ts"],
+      "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/timezone.test.ts", "assistant/test/routines.test.ts", "assistant/test/missed-runs.test.ts", "assistant/test/routine-journey.test.ts", "assistant/test/routine-service.test.ts"],
       "timeoutMs": 120000
-    },
-    "assistant-routine-service": {
-      "description": "Routines in the personal service: routine.mjs CLI, paused creates nothing, operator resume, one task per slot vouched to the draft executor, forged origin refused, pause/restart repeat nothing (main.ts with a loopback fake provider)",
-      "argv": ["node", "--test", "--test-timeout=160000", "assistant/test/routine-service.test.ts", "assistant/test/routine-service-journey.test.ts"],
-      "timeoutMs": 240000
     },
     "assistant-computer": {
       "description": "T06 Docker computers (needs engine + node:22.23.4-alpine3.23, never pulls): isolation, gateway shell, navigation refusals, lifecycle, takeover",
@@ -116,16 +116,6 @@
       "argv": ["node", "assistant/test/display-learning-cli-mutations.mjs"],
       "timeoutMs": 120000
     },
-    "assistant-notification-delivery": {
-      "description": "Durable pre-transport notification claim, concurrent connections and crash/uncertain no replay; fake sink only",
-      "argv": ["node", "--test", "assistant/test/notifications.test.ts", "assistant/test/task-notifier.test.ts", "assistant/test/notification-delivery.test.ts"],
-      "timeoutMs": 60000
-    },
-    "assistant-notification-delivery-mutations": {
-      "description": "Disposable source proof for delivery claim and no retry of uncertain transport",
-      "argv": ["node", "assistant/test/notification-delivery-mutations.mjs"],
-      "timeoutMs": 90000
-    },
     "assistant-memory": {
       "description": "T09 memory view (provenance, corrections, isolation) and learning proposals (measure, approve, apply, revert)",
       "argv": ["node", "--test", "--test-timeout=60000", "assistant/test/memory-provenance.test.ts", "assistant/test/memory-correction.test.ts", "assistant/test/learning-lifecycle.test.ts"],
@@ -140,11 +130,6 @@
       "description": "Native Windows owner/DACL/hardlink privacy boundary; disposable fixtures only, no permission repair",
       "argv": ["node", "--test", "assistant/test/privacy.test.ts"],
       "timeoutMs": 120000
-    },
-    "assistant-entry": {
-      "description": "Manual Node 24 process config, permissions, bind collision, restart persistence and disposable config-guard mutations",
-      "argv": ["node", "--test", "assistant/test/entry.test.ts"],
-      "timeoutMs": 240000
     },
     "assistant-pack": {
       "description": "Package dry-run manifest for optional assistant source, manual entry point and discovery skill; no publish",
@@ -181,25 +166,15 @@
       "argv": ["node", "assistant/test/executor-mutations.mjs"],
       "timeoutMs": 300000
     },
-    "assistant-executor-journey": {
-      "description": "Real main.ts process with a loopback fake OpenAI-compatible provider: operator task -> question -> answer -> draft, hard kill mid-generation, lease expiry recovery without resend (~55 s)",
-      "argv": ["node", "--test", "assistant/test/executor-journey.test.ts"],
-      "timeoutMs": 240000
-    },
     "assistant-executor-tools": {
-      "description": "Executor tools and restore holds, offline: restored queued/working revisions held and reconciled, holds of a restored live service, review lifecycle (denied/revoked/expired end the task), executor.mjs desk with fake Docker, tools default off",
-      "argv": ["node", "--test", "--test-concurrency=1", "--test-timeout=60000", "assistant/test/executor-restore.test.ts", "assistant/test/executor-restore-service.test.ts", "assistant/test/tool-review-lifecycle.test.ts", "assistant/test/executor-tools-service.test.ts", "assistant/test/executor-tools-default-off.test.ts"],
+      "description": "Executor tools and restore holds, offline: restored queued/working revisions held and reconciled, review lifecycle (denied/revoked/expired end the task), executor.mjs desk with fake Docker",
+      "argv": ["node", "--test", "--test-concurrency=1", "--test-timeout=60000", "assistant/test/executor-restore.test.ts", "assistant/test/tool-review-lifecycle.test.ts", "assistant/test/executor-tools-service.test.ts"],
       "timeoutMs": 240000
     },
     "assistant-executor-tools-mutations": {
       "description": "Disposable source copies: removing each restore-hold or tool-review guard (hold check, hold fence, revision scope, expiry/denial ends task, desk lists only pending reviews, terminal-only script, default off, opt-in preview, review policy) fails a named test",
       "argv": ["node", "-e", "for (const file of ['executor-restore-mutation.mjs', 'executor-tools-mutations.mjs']) { const r = require('node:child_process').spawnSync(process.execPath, ['assistant/test/' + file], { stdio: 'inherit' }); if (r.status !== 0) process.exit(r.status ?? 1); }"],
       "timeoutMs": 600000
-    },
-    "assistant-executor-tools-journey": {
-      "description": "Real main.ts with executor.tools, loopback fake provider and the local Docker image optchat-computer-browser:1 (never pulled): preview proposal waits for the operator desk, approval opens it once in the isolated browser (~15 s)",
-      "argv": ["node", "--test", "--test-timeout=150000", "assistant/test/executor-tools-journey.test.ts"],
-      "timeoutMs": 200000
     },
     "assistant-backup-artifact-mutations": {
       "description": "Disposable mutation checks of artifact backup and restored archive admission; no personal data",
@@ -212,12 +187,12 @@
       "timeoutMs": 180000
     },
     "assistant-ops": {
-      "description": "T13 disposable ops: idempotent start/stop/health with pid+start-time ownership, dry-run autostart in a disposable APPDATA, encrypted backup/restore without replay, notification consent/quiet hours, update rollback; loopback only",
-      "argv": ["node", "--test", "--test-timeout=180000", "assistant/test/notifications.test.ts", "assistant/test/task-notifier.test.ts", "assistant/test/backup-restore.test.ts", "assistant/test/install.test.ts", "assistant/test/shutdown.test.ts", "assistant/test/ops-journey.test.ts"],
+      "description": "T13 disposable ops: idempotent start/stop/health with pid+start-time ownership, dry-run autostart in a disposable APPDATA, encrypted backup/restore without replay; loopback only",
+      "argv": ["node", "--test", "--test-timeout=180000", "assistant/test/backup-restore.test.ts", "assistant/test/install.test.ts", "assistant/test/shutdown.test.ts"],
       "timeoutMs": 600000
     },
     "assistant-ops-mutations": {
-      "description": "Disposable-source negative controls for T13: process ownership, foreign port, graceful drain, autostart dry run, backup authentication, restore no-replay and approval fences, notification consent, quiet hours and free-text refusal",
+      "description": "Disposable-source negative controls for T13: process ownership, autostart dry run, backup authentication, restore no-replay and approval fences",
       "argv": ["node", "assistant/test/ops-mutations.mjs"],
       "timeoutMs": 600000
     },
@@ -235,31 +210,6 @@
       "description": "Disposable-source negative controls for managed-root traversal, source roots and integrity",
       "argv": ["node", "assistant/test/artifact-mutations.mjs"],
       "timeoutMs": 300000
-    },
-    "assistant-channels": {
-      "description": "T14 Slack/Teams boundaries offline: request signing, bot framework JWT, workspace/tenant, sender authorization/revocation, redelivery, thread-bound answers, remote approvals refused, outbound through gateway+egress, Socket Mode ack/redelivery/reconnect (fake socket)",
-      "argv": ["node", "--test", "assistant/test/slack-boundary.test.ts", "assistant/test/slack-socket.test.ts", "assistant/test/teams-boundary.test.ts", "assistant/test/channel-approval.test.ts", "assistant/test/slack-relay.test.ts"],
-      "timeoutMs": 60000
-    },
-    "assistant-channel-mutations": {
-      "description": "Disposable-source proof that each Slack/Teams boundary guard is load-bearing (22 mutants)",
-      "argv": ["node", "assistant/test/channel-mutations.mjs"],
-      "timeoutMs": 600000
-    },
-    "assistant-outbox": {
-      "description": "Durable outbox: crash between state change and send, duplicate delivery, uncertain transport, retry with backoff and budget, Slack relay/HTTP writes; plus the environment allow-list and loopback daemon. Temp DBs only, no network",
-      "argv": ["node", "--experimental-transform-types", "--no-warnings", "--test", "--test-timeout=60000", "assistant/test/service-outbox.test.ts", "assistant/test/environment-port.test.ts"],
-      "timeoutMs": 120000
-    },
-    "assistant-outbox-mutations": {
-      "description": "Disposable-source proof that each outbox guard (staging transaction, conflict, recovery, uncertain, refusal, claim) is load-bearing",
-      "argv": ["node", "assistant/test/outbox-mutations.mjs"],
-      "timeoutMs": 600000
-    },
-    "assistant-http": {
-      "description": "Native authenticated loopback API, private response separation and disposable boundary mutations",
-      "argv": ["node", "--test", "assistant/test/http.test.ts"],
-      "timeoutMs": 60000
     },
     "assistant-journal": {
       "description": "Deterministic signal bus, dedupe, rules, cooldown, spool replay, outcomes, weekly review, digest and HTTP routes; no model calls",

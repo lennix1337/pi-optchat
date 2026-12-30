@@ -3,19 +3,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { homeShape, slackAgo } from '../assistant/src/channels/home-view.ts';
-import { object } from '../assistant/src/contracts/validation.ts';
+import { slackAgo, type HomeBody } from '../assistant/src/channels/home-view.ts';
+import { FakeSlack, noService, startService } from '../assistant/test/service-host.ts';
 import { homeBody, type HomeState } from '../src/home-dashboard.ts';
 import { missionHome } from '../src/mission-brief.ts';
 
 const NOW = Date.parse('2026-12-22T23:00:00Z'), HOUR = 3_600_000, WEEK = { windowSeconds: 604_800 };
 const CARD = { title: 'Hoje, 22/12', figures: [{ value: '2', label: 'vendas' }], rows: [] };
+const built: HomeBody[] = [];
 const home = (over: Partial<HomeState> = {}, files: Record<string, string> = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'home-'));
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
     const body = homeBody({ dir, now: NOW, work: { prs: [], commitments: [] }, approvals: [], waiting: [], quota: {}, ...over });
-    object(body, homeShape(body));
+    built.push(body);
     return body;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 };
@@ -177,4 +178,18 @@ test('homeBody forwards sessionAllow onto approval items and omits blank scopes'
     ['1.3', undefined],
     ['1.4', undefined],
   ]);
+});
+
+test('the service accepts every Home the cases above built', { skip: noService, timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'home-service-')), slack = new FakeSlack(dir);
+  await slack.open();
+  const service = await startService({ database: join(dir, 'tasks.sqlite'), profileId: 'home', config: { slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-disposable' } }, env: { ...slack.env, HOME: dir, OPTCHAT_HOME: join(dir, 'home'), OPTCHAT_DOT_PATH: '/nonexistent' } });
+  try {
+    assert.ok(built.length > 10);
+    for (const body of built) {
+      const response = await fetch(`${service.endpoint}/v1/slack/home`, { method: 'POST', headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(response.status, 200, JSON.stringify(body));
+    }
+    assert.equal(slack.calls.filter(call => call.call === 'views.publish').length, built.length);
+  } finally { await service.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -9,7 +9,6 @@ import { EnvironmentRefused, planOpen, planRun } from '../src/environment/action
 import { createLocalEnvironment, localEnvironment, type Spawn } from '../src/environment/local.ts';
 import { daemonEnvironment, loadOrCreateToken, startEnvironmentDaemon } from '../src/environment/daemon.ts';
 import { dockerVia } from '../src/computer/docker.ts';
-import { windowsToast } from '../src/notifications/task-notifier.ts';
 
 function refusal(fn: () => unknown): string {
   try { fn(); } catch (error) { assert.ok(error instanceof EnvironmentRefused, `expected a refusal, got ${String(error)}`); return error.message; }
@@ -153,14 +152,6 @@ test('a one-shot action that outlives its timeout is killed and reported uncerta
   assert.equal(fake.launches[0]!.killed, true);
   assert.equal(result.uncertain, true);
   assert.notEqual(result.code, 0);
-});
-
-test('the toast runs with the text in its environment; a failed toast is a non-zero code for the notifier', async () => {
-  const fake = fakeSpawn({ exit: 3 });
-  const env = createLocalEnvironment({ spawn: fake.spawn });
-  await assert.rejects(windowsToast(env)({ id: 'x:r1', text: 'Pronto', ref: 'x' }), /toast_failed/);
-  assert.equal(fake.launches[0]!.env?.OPTCHAT_TOAST_TEXT, 'Pronto');
-  assert.ok(!fake.launches[0]!.args.join(' ').includes('Pronto'));
 });
 
 test('the docker runner resolves through the port with the same arguments and timeout the CLI used', async () => {
