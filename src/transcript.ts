@@ -3,7 +3,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { getCurrentSystemMessage, type SystemMessage, type UserMessage } from '@earendil-works/pi-ai';
 import { CAP, PAGE, VIEW, cap, end, flat, isView, mostDue, start, type Memory, type Part } from './memory.ts';
-import { estimatedContextTokens } from './run-context.ts';
+import { estimatedContextTokens, PI_CHARS_PER_TOKEN } from './run-context.ts';
 import { STATUS_NOTE } from './prompts.ts';
 import { boardNote, type BoardView } from './waiting-board.ts';
 import { clock } from './deploy.ts';
@@ -335,16 +335,16 @@ const envNumber = (env: string | undefined) => {
 export function refreshTokens(settingK: number, env = process.env.OPTCHAT_REFRESH_TOKENS) {
   return envNumber(env) ?? settingK * 1000;
 }
-/** That share in characters, at ~4 characters a token, lowered to the token cap when one is set; none when off or the window is unknown. */
-export function refreshBudget(contextWindow: number | undefined, fraction: number, capTokens = 0) {
+/** That share in characters, at the model's `chars` a token (`charsPerToken`), lowered to the token cap when one is set; none when off or the window is unknown. */
+export function refreshBudget(contextWindow: number | undefined, fraction: number, capTokens = 0, chars = PI_CHARS_PER_TOKEN) {
   if (!contextWindow || !(fraction > 0)) return undefined;
   const tokens = contextWindow * fraction;
-  return Math.floor((capTokens > 0 ? Math.min(tokens, capTokens) : tokens) * 4);
+  return Math.floor((capTokens > 0 ? Math.min(tokens, capTokens) : tokens) * chars);
 }
 /** The end-of-request entry holding this turn's messages lives 5 minutes (cachePayload); a call after a longer pause
  * writes them all again whatever it does. */
 export const TURN_ENTRY_MS = 300_000;
-/** After such a pause the turn moves into memory from this size on (16K tokens): its summaries go after the view's cached
+/** After such a pause the turn moves into memory from this size on (32K tokens of a Claude model): its summaries go after the view's cached
  * blocks, so the call writes them and the last step instead of the whole turn, and every later call of the run reads less. */
 export const COLD_REFRESH_CHARS = 64_000;
 /** The refresh budget for a call `idleMs` after the run's previous one: lowered to COLD_REFRESH_CHARS once the turn's entry
@@ -359,9 +359,9 @@ const chars = (messages: readonly AgentMessage[]) => messages.reduce((sum, m) =>
 const charsAfterView = (turns: readonly AgentMessage[]) => chars(turns.slice(1));
 /** The turns so far as the last request sent them, with what followed it, when the next turn can go on from there: the last reply ended the
  * turn normally and all of it fits in `limitK` thousand tokens. */
-export function carriedTurns(sent: readonly AgentMessage[], after: readonly AgentMessage[], limitK: number): AgentMessage[] {
+export function carriedTurns(sent: readonly AgentMessage[], after: readonly AgentMessage[], limitK: number, chars = PI_CHARS_PER_TOKEN): AgentMessage[] {
   const turns = [...sent, ...after], last = turns.at(-1);
-  return sent.length && last?.role === 'assistant' && last.stopReason === 'stop' && charsAfterView(turns) <= limitK * 4000 ? turns : [];
+  return sent.length && last?.role === 'assistant' && last.stopReason === 'stop' && charsAfterView(turns) <= limitK * 1000 * chars ? turns : [];
 }
 const currentTask = (run: readonly AgentMessage[]) => {
   const replied = run.findIndex(m => m.role === 'assistant');
