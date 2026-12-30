@@ -27,7 +27,7 @@ export function pickAdvisor(state: unknown, now: number, offers: (account: strin
   return best && { account: best.id, model: `${best.id}/${ADVISOR_MODEL}`, used: best.used! };
 }
 
-/** The model behind the counsellor who runs on agy (Gemini, its own quota) on the PC, through agy-pc.mjs --ask. */
+/** The model behind the counsellor who runs on agy (Gemini, its own quota) on the PC, through agy-pc --ask. */
 export const AGY_MODEL = 'gemini-4-neon-high';
 /** The longest a counsellor is waited for: two turns at most, so a council ends in four minutes. */
 export const ANSWER_MS = 120_000;

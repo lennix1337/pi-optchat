@@ -38,7 +38,7 @@ if (vote !== undefined) {
 } else {
   if (!optionsOf(text).includes(lean)) refuse(`--lean must be the letter of an option in the text (found: ${optionsOf(text).join(', ') || 'none'})`);
   const read = file => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
-  const agyPc = join(homedir(), '.pi', 'agent', 'bin', 'agy-pc.mjs');
+  const agyPc = join(homedir(), '.local', 'bin', 'agy-pc');
   const asks = {
     bento: async prompt => {
       const advisor = pickAdvisor(readQuotaState(), Date.now(), offersModel(read(join(homedir(), '.pi', 'agent', 'models.json'))));
@@ -46,7 +46,7 @@ if (vote !== undefined) {
         : { error: `nenhuma conta Codex com ${ADVISOR_MODEL} e cota livre agora` };
     },
     iris: async prompt => existsSync(agyPc) ? new Promise(resolve => {
-      const child = execFile(process.execPath, [agyPc, '--ask', '--name', 'council', '--model', AGY_MODEL, '--timeout', String(ANSWER_MS / 1000 - 10)], { timeout: ANSWER_MS, maxBuffer: 1 << 20 }, (error, stdout) => {
+      const child = execFile(agyPc, ['--ask', '--name', 'council', '--model', AGY_MODEL, '--timeout', String(ANSWER_MS / 1000 - 10)], { timeout: ANSWER_MS, maxBuffer: 1 << 20 }, (error, stdout) => {
         const answer = agyAnswer(stdout);
         resolve(answer ? { text: answer } : { error: error?.killed ? `sem resposta em ${ANSWER_MS / 1000} s` : (stdout.trim().split('\n').slice(-2).join(' ') || 'sem saída').slice(-300) });
       });
