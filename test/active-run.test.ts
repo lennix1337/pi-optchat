@@ -74,7 +74,7 @@ for (const [failing, small] of [[false, false], [true, false], [true, true]] as 
         stopReason: compression || calls > dumps ? 'stop' : 'toolUse', usage: { ...emptyUsage(), input, totalTokens: input } };
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
-        if (compression && failing) { message.stopReason = 'error'; message.errorMessage = 'synthetic unavailable'; stream.push({ type: 'error', reason: 'error', error: message }); }
+        if (compression && failing) { message.stopReason = 'error'; message.errorMessage = 'synthetic failure'; stream.push({ type: 'error', reason: 'error', error: message }); }
         else stream.push({ type: 'done', reason: message.stopReason as 'stop' | 'toolUse', message });
         stream.end();
       });
