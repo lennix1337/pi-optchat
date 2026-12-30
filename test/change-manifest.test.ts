@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { clonedRepo, git, IDENTITY } from './git-fixture.ts';
 import { tempDir } from './support.ts';
+import { recordChange } from '../scripts/change-manifest.mjs';
 
 const SHIP = fileURLToPath(new URL('../scripts/ship.mjs', import.meta.url));
 const MANIFEST_CLI = fileURLToPath(new URL('../scripts/change-manifest.mjs', import.meta.url));
@@ -225,26 +226,8 @@ test('verdict command reads after values, marks KEEP and REVERT per entry, and n
   const fx = fixture();
   t.after(fx.close);
 
-  writeFileSync(join(fx.work, 'one.txt'), '1\n');
-  const first = ship(fx, [
-    ...BODY,
-    '-m', 'feat: shrink prefix',
-    '--metric', 'prefix.request_bytes',
-    '--before', '19223',
-    'one.txt',
-  ]);
-  assert.equal(first.code, 0, first.raw + first.err);
-
-  git(fx.work, ['switch', '-q', '-c', 'feat/wake-tweak']);
-  writeFileSync(join(fx.work, 'two.txt'), '2\n');
-  const second = ship(fx, [
-    ...BODY,
-    '-m', 'feat: tweak wake loop',
-    '--metric', 'wakes.errors',
-    '--before', '2',
-    'two.txt',
-  ]);
-  assert.equal(second.code, 0, second.raw + second.err);
+  recordChange(fx.manifestPath, { change: 'feat: shrink prefix', metric: 'prefix.request_bytes', before: 19223, pr: 1 });
+  recordChange(fx.manifestPath, { change: 'feat: tweak wake loop', metric: 'wakes.errors', before: 2, pr: 2, commit: 'abc1234' });
 
   const headBeforeVerdict = git(fx.work, ['rev-parse', 'HEAD']);
   const afterFile = join(fx.dir, 'after.json');
@@ -287,14 +270,8 @@ test('verdict command supports --after, --json, --help, missing metrics stay PEN
   assert.match(help.out, /^usage: change-manifest\.mjs/i);
   assert.equal(help.err, '');
 
-  writeFileSync(join(fx.work, 'a.txt'), 'a\n');
-  const s1 = ship(fx, [...BODY, '-m', 'feat: one', '--metric', 'm.one', '--before', '10', 'a.txt']);
-  assert.equal(s1.code, 0, s1.raw + s1.err);
-
-  git(fx.work, ['switch', '-q', '-c', 'feat/two']);
-  writeFileSync(join(fx.work, 'b.txt'), 'b\n');
-  const s2 = ship(fx, [...BODY, '-m', 'feat: two', '--metric', 'm.two', '--before', '20', '--direction', 'higher', 'b.txt']);
-  assert.equal(s2.code, 0, s2.raw + s2.err);
+  recordChange(fx.manifestPath, { change: 'feat: one', metric: 'm.one', before: 10, pr: 1 });
+  recordChange(fx.manifestPath, { change: 'feat: two', metric: 'm.two', before: 20, direction: 'higher', pr: 2 });
 
   const ambiguous = runManifest(fx, ['--after', '15']);
   assert.equal(ambiguous.code, 2);

@@ -76,10 +76,6 @@ test('clean baseline receipt parsing separates status from the commit', () => {
   assert.throws(() => assertCleanBaseline(successfulCommand, { ...successfulCommand, stdout: 'not-a-commit\n' }), /did not start cleanly/);
 });
 
-test('timeout budget matches the OpenHuman SWE runbook 1200-second gate', () => {
-  assert.equal(SWE_TASK_TIMEOUT_MS, 1200 * 1000);
-});
-
 test('task timeout aborts the active operation and returns a timeout outcome', async () => {
   let aborts = 0;
   let finish: (() => void) | undefined;

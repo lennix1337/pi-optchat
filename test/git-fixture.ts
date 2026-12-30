@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after } from 'node:test';
-import { tempDir } from './support.ts';
+import { removeDir, tempDir } from './support.ts';
 
 export const IDENTITY = { GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@test.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@test.invalid' };
 
@@ -16,26 +16,33 @@ export function git(cwd: string, args: string[]) {
 const templates = new Map<string, ReturnType<typeof tempDir>>();
 after(() => { for (const { close } of templates.values()) close(); });
 
-function template(branch: string) {
-  const known = templates.get(branch);
-  if (known) return known.dir;
-  const made = tempDir('git-template-'), { dir } = made, seed = join(dir, 'seed'), origin = join(dir, 'origin.git'), work = join(dir, 'work');
-  templates.set(branch, made);
-  git(dir, ['init', '-q', '-b', 'main', seed]);
-  writeFileSync(join(seed, 'README.md'), 'seed\n');
-  git(seed, ['add', '-A']);
-  git(seed, ['commit', '-q', '-m', 'seed']);
-  git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
-  git(seed, ['push', '-q', origin, 'main']);
-  git(dir, ['clone', '-q', origin, work]);
-  if (branch !== 'main') git(work, ['switch', '-q', '-c', branch]);
-  return dir;
+/** Fills `dir` with what `build` made once for this test file, so git runs once and not once per test. A clone in it points at the copy of its origin. */
+export function fromTemplate(name: string, dir: string, build: (dir: string) => void) {
+  let made = templates.get(name);
+  if (!made) {
+    templates.set(name, made = tempDir('git-template-'));
+    build(made.dir);
+  }
+  for (const entry of readdirSync(made.dir)) {
+    cpSync(join(made.dir, entry), join(dir, entry), { recursive: true });
+    const config = join(dir, entry, '.git', 'config');
+    if (existsSync(config)) writeFileSync(config, readFileSync(config, 'utf8').replace(/^(\s*url = ).*?([^\\/\n]+)$/m, (_line, key: string, origin: string) => `${key}${join(dir, origin).replaceAll('\\', '/')}`));
+  }
 }
 
-/** `origin.git` with one commit on main and `work`, its clone on `branch`, copied into `dir` from one template per file: git runs once, not once per test. */
+/** `origin.git` with one commit on main, and `work`, its clone on `branch`. */
 export function clonedRepo(dir: string, branch: string) {
-  const from = template(branch), origin = join(dir, 'origin.git'), work = join(dir, 'work'), config = join(work, '.git', 'config');
-  for (const name of ['origin.git', 'work']) cpSync(join(from, name), join(dir, name), { recursive: true });
-  writeFileSync(config, readFileSync(config, 'utf8').replace(/^(\s*url = ).*$/m, (_line, key: string) => key + origin.replaceAll('\\', '/')));
-  return { origin, work };
+  fromTemplate(`clone ${branch}`, dir, root => {
+    const seed = join(root, 'seed'), origin = join(root, 'origin.git'), work = join(root, 'work');
+    git(root, ['init', '-q', '-b', 'main', seed]);
+    writeFileSync(join(seed, 'README.md'), 'seed\n');
+    git(seed, ['add', '-A']);
+    git(seed, ['commit', '-q', '-m', 'seed']);
+    git(root, ['init', '-q', '--bare', '-b', 'main', origin]);
+    git(seed, ['push', '-q', origin, 'main']);
+    git(root, ['clone', '-q', origin, work]);
+    if (branch !== 'main') git(work, ['switch', '-q', '-c', branch]);
+    removeDir(seed);
+  });
+  return { origin: join(dir, 'origin.git'), work: join(dir, 'work') };
 }

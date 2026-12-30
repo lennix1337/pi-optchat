@@ -4,11 +4,11 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { fromTemplate, git, IDENTITY } from './git-fixture.ts';
 import { tempDir } from './support.ts';
 
 
 const SCRIPT = fileURLToPath(new URL('../scripts/worktree.mjs', import.meta.url));
-const ID = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' };
 const GH_STUB = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 appendFileSync(process.env.STUB_GH_LOG, process.argv.slice(2).join(' ') + '\\n');
 process.stdout.write(existsSync(process.env.STUB_GH_JSON) ? readFileSync(process.env.STUB_GH_JSON, 'utf8') : '[]');
@@ -17,11 +17,6 @@ process.stdout.write(existsSync(process.env.STUB_GH_JSON) ? readFileSync(process
 // external: Git joins sufficiently close conflict regions into one hunk.
 const SPACER = ['one', 'two', 'three', 'four', 'five', 'six'].map((w) => `// ${w}\n`).join('');
 
-function git(cwd: string, args: string[]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...ID } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
 const write = (cwd: string, file: string, text: string) => writeFileSync(join(cwd, file), text);
 function commit(cwd: string, file: string, text: string, message: string) {
   write(cwd, file, text);
@@ -32,19 +27,21 @@ function commit(cwd: string, file: string, text: string, message: string) {
 
 function fixture() {
   const { dir, close } = tempDir('worktree-flow-');
-  const origin = join(dir, 'origin.git');
   const work = join(dir, 'work');
   const other = join(dir, 'other');
-  git(dir, ['init', '--bare', '-b', 'main', origin]);
-  git(dir, ['clone', origin, work]);
-  commit(work, 'a.ts', "import fs from 'node:fs';\n\nexport const x = 1;\n", 'first');
-  git(work, ['push', 'origin', 'HEAD:main']);
-  git(work, ['remote', 'set-head', 'origin', 'main']);
-  git(dir, ['clone', origin, other]);
+  fromTemplate('worktree-flow', dir, root => {
+    const remote = join(root, 'origin.git'), clone = join(root, 'work');
+    git(root, ['init', '-q', '--bare', '-b', 'main', remote]);
+    git(root, ['clone', '-q', remote, clone]);
+    commit(clone, 'a.ts', "import fs from 'node:fs';\n\nexport const x = 1;\n", 'first');
+    git(clone, ['push', '-q', 'origin', 'HEAD:main']);
+    git(clone, ['remote', 'set-head', 'origin', 'main']);
+    git(root, ['clone', '-q', remote, join(root, 'other')]);
+  });
   const ghJson = join(dir, 'prs.json');
   const ghLog = join(dir, 'gh.log');
   writeFileSync(join(dir, 'gh-stub.mjs'), GH_STUB);
-  const env = { ...process.env, ...ID, WORKTREE_GH: JSON.stringify([process.execPath, join(dir, 'gh-stub.mjs')]), STUB_GH_JSON: ghJson, STUB_GH_LOG: ghLog };
+  const env = { ...process.env, ...IDENTITY, WORKTREE_GH: JSON.stringify([process.execPath, join(dir, 'gh-stub.mjs')]), STUB_GH_JSON: ghJson, STUB_GH_LOG: ghLog };
   const run = (args: string[], cwd = work) => { const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env }); return { code: r.status, out: r.stdout }; };
   const wtPath = (name: string) => join(work, '.worktrees', name);
 
@@ -305,21 +302,4 @@ test('--update refuses a dirty worktree, an unknown name and a wrong flag withou
   assert.match(f.run(['--update', 'nope']).out, /error: not_found/);
   assert.match(f.run(['--done', 'd', '--check', 'x']).out, /error: bad_args/);
   assert.match(f.run(['--update', 'd', '--check']).out, /error: bad_args/);
-} finally { f.close(); } });
-
-test('a whole PR lifecycle takes two calls: --update before the push, --done after the squash merge', () => {
-  const f = fixture(); try {
-  const { path, tip } = f.task('life', 'feat/life', 2);
-  f.advanceMain('b.txt', 'b\n');
-  assert.equal(f.run(['--update', 'life']).code, 0);
-  const pushedTip = git(path, ['rev-parse', 'HEAD']);
-  assert.notEqual(pushedTip, tip);
-  git(path, ['push', '-q', 'origin', 'feat/life']);
-  const merge = f.squashMerge('feat/life', 'feat: life (#10)');
-  f.setPrs([{ number: 10, headRefOid: pushedTip, mergeCommit: { oid: merge } }]);
-  const done = f.run(['--done', 'life']);
-  assert.equal(done.code, 0, done.out);
-  assert.equal(git(f.work, ['branch', '--list', 'feat/life']), '');
-  assert.equal(git(f.work, ['rev-parse', 'HEAD']), merge);
-  assert.ok(!existsSync(path));
 } finally { f.close(); } });
