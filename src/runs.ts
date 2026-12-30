@@ -39,7 +39,7 @@ export interface RunInfo {
   /** Retargeted execution requires explicit continuation after a restart. */
   explicitRecovery?: boolean;
   /** Waiting for its model account's quota (state `interrupted`): resumed by itself at `until`. `queued`: it never started, so it starts fresh instead of resuming a conversation. */
-  parked?: { until: number; reason: string; provider: string; attempts: number; queued?: boolean };
+  parked?: { until: number; reason: string; provider: string; attempts: number; queued?: boolean; locked?: boolean };
   /** Quota parks in a row since it last made progress; the run is reported as failed past `PARK_MAX`. */
   parks?: number;
   /** `from` is missing on runs saved before senders were recorded. */

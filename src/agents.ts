@@ -42,7 +42,7 @@ import { focusedChildView } from './child-context.ts';
 import { childToolSchemas } from './child-resources.ts';
 import { linkSpawnedRuns, readSpawnCommitments } from './commitments.ts';
 import { HANDOFF_MAX_BYTES, checkHandoffSummary } from './handoff-envelope.ts';
-import { linkedWorktree, reportAppendix, sameRoot, workCheckout, worktreeOf } from './crew-accept.ts';
+import { linkedWorktree, reportAppendix, runGit, sameRoot, workCheckout, worktreeOf } from './crew-accept.ts';
 import { routerReport } from './router-mode.ts';
 import { PARK_MARGIN_MS, PARK_MAX, parkUntil, quotaError, untilText } from './quota-hold.ts';
 import { quotaAlternates } from './quota-health.ts';
@@ -1103,6 +1103,18 @@ export class Children {
         && this.registry.hasConfiguredAuth(model) && (getSupportedThinkingLevels(model) as readonly string[]).includes(run.thinking) ? [route] : [];
     });
   }
+  /** A parked worker resumes in its own worktree, so Git refuses to remove it, even with --force, until the worker is back or ends. True when this call took the lock: one someone else holds stays theirs. */
+  // external: Windows refuses to remove a folder that is some process's working directory, so git runs from its parent.
+  private async lockCheckout(run: RunInfo) {
+    if (!linkedWorktree(run.cwd)) return false;
+    const { code } = await runGit(dirname(run.cwd), [`--git-dir=${join(run.cwd, '.git')}`, 'worktree', 'lock', '--reason', `worker ${run.id} waits for quota`, run.cwd]).catch(() => ({ code: 1 }));
+    if (code !== 0) this.warn(`Git did not lock the worktree of parked ${run.id} (already locked, or git failed): ${run.cwd}`);
+    return code === 0;
+  }
+  private unlockCheckout(run: RunInfo) {
+    const failed = () => this.warn(`Could not unlock the worktree of ${run.id}: git worktree unlock ${run.cwd}`);
+    void runGit(dirname(run.cwd), [`--git-dir=${join(run.cwd, '.git')}`, 'worktree', 'unlock', run.cwd]).then(({ code }) => { if (code !== 0) failed(); }, failed);
+  }
   private savePark(run: RunInfo) {
     const parked = run.parked!;
     const at = `${untilText(parked.until, this.now())} (Brasília)`;
@@ -1140,6 +1152,12 @@ export class Children {
       void this.deliver(info, batch, undefined).catch(error => this.warn(`Could not release the grouped reports of ${info.id}'s spawn: ${String(error)}`));
     }
     if (!mayPark) return;
+    const parked = info.parked;
+    if (await this.lockCheckout(info)) {
+      if (this.history.records.get(info.id)?.parked !== parked) return this.unlockCheckout(info);
+      parked.locked = true;
+      this.savePark(info);
+    }
     this.arm(info.id);
     this.noteParked(info);
     this.options.onPark?.([info.id]);
@@ -1221,6 +1239,7 @@ export class Children {
         return;
       }
       if (run.parked.queued) this.said(id, 'order', orderOf(run.task));
+      if (run.parked.locked) this.unlockCheckout(run);
       delete run.parked;
       transition(run, 'failed'); run.ended = this.now(); run.report = `Task error: ${NOT_BACK}: ${why}`;
     } else if (run.state !== 'failed') return;
@@ -1501,6 +1520,7 @@ export class Children {
       const saveFailure = this.saveResume(info, run, session);
       if (saveFailure) await saveFailure;
       this.cancelPark(id);
+      if (run.parked?.locked) this.unlockCheckout(run);
       const live: LiveRun = { session, info, batch, updated: Date.now(), tools: new Map(), pendingReports: [], pendingGuidance: [] };
       this.running.set(id, live);
       this.launching--; reserved = false; own?.release();
@@ -1606,6 +1626,7 @@ export class Children {
     const parked = this.history.records.get(id);
     if (!live && parked?.parked) {
 
+      if (parked.parked.locked) this.unlockCheckout(parked);
       this.cancelPark(id); delete parked.parked; delete parked.parks;
       transition(parked, 'stopped'); parked.ended = this.now(); parked.report = stoppedReport(cause, '');
       this.save(parked); this.changed();
