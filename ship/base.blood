@@ -1,0 +1,352 @@
+/// What the commands share: programs called the way Node called them, files, and JavaScript's reading of text and patterns.
+namespace ship
+
+bundle World = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks }
+
+// --- how a command ends early
+
+/// `status` picks the exit code; `fields` are the lines the caller reads.
+struct Stop { status: str, fields: Vec<Line> }
+struct Line { key: str, value: J }
+
+fn stop(status: str, move fields: Vec<(str, str)>) -> Stop {
+    let out: Vec<Line> = []
+    for f in fields { out.push(Line { key: f.0.clone(), value: .Str(f.1.clone()) }) }
+    Stop { status: status.clone(), fields: out }
+}
+fn refusal(error: str, hint: str) -> Stop { stop("refused", [("error", error.clone()), ("hint", hint.clone())]) }
+fn failure(stage: str, r: Done, next: str) -> Stop { stop("failed", [("stage", stage.clone()), ("detail", tail(if r.err.is_empty() { r.out } else { r.err })), ("next", next.clone())]) }
+fn doubt(stage: str, next: str) -> Stop { stop("uncertain", [("stage", stage.clone()), ("next", next.clone())]) }
+fn internal(why: str) -> Stop { stop("failed", [("stage", "internal"), ("detail", first_line(why))]) }
+
+/// A key keeps the place where it first came.
+fn set(mut lines: Vec<Line>, key: str, move value: J) {
+    for i in 0..lines.len() {
+        if lines[i].key == key {
+            lines[i].value = value
+            return
+        }
+    }
+    lines.push(Line { key: key.clone(), value })
+}
+fn set_text(mut lines: Vec<Line>, key: str, text: str) { set(mut lines, key, .Str(text.clone())) }
+fn some_text(t: str) -> Option<J> { if t.is_empty() { .None } else { js(t) } }
+fn or_empty(t: Option<str>) -> str { if t is .Some(v) { v.clone() } else { "" } }
+fn text_or_null(t: Option<str>) -> J { if t is .Some(v) { .Str(v.clone()) } else { .Null } }
+
+// --- programs
+
+/// `ms` zero waits as long as it takes. Without `env` the child gets this process's environment.
+struct Ask { program: str, args: Vec<str>, cwd: str = "", env: Option<Vec<str>> = .None, input: Option<str> = .None, ms: u64 = 0, room: u64 = 16_777_216, out: std.sys.Stream = .Capture, err: std.sys.Stream = .Capture, stdin: std.sys.StdinMode = .Null }
+
+/// `code` exists only when the program ended by itself. `broken` is why it did not start, or could not take or give all its bytes.
+struct Ran { code: Option<u8> = .None, signal: u8 = 0, late: bool = false, broken: str = "", out: str = "", err: str = "", ms: u64 = 0 }
+
+/// The same as `execFile` reports it: 127 for what has no exit code, and an error text even when the program wrote none.
+struct Done { code: i64, killed: bool, out: str, err: str, ms: u64 }
+
+/// In milliseconds, rounded up.
+fn elapsed(began: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - began + 999_999) / 1_000_000 }
+
+fn run(a: Ask) -> Ran needs { std.sys.Process, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let command = std.sys.command(a.program)
+    command.args = a.args.clone()
+    command.cwd = a.cwd.clone()
+    command.env = a.env.clone()
+    command.timeout_ns = a.ms * 1_000_000
+    // The child stays in this process's group: what stops the command by its group stops the child too.
+    let options = std.sys.SpawnOptions { stdin: if a.input is .Some(_) { .Pipe } else { a.stdin.clone() }, stdout: a.out.clone(), stderr: a.err.clone(), own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { e => return Ran { broken: "spawn ${a.program} ${if e.kind is .NotFound { "ENOENT" } else if e.kind is .Denied { "EACCES" } else { e.kind.message() }}", ms: elapsed(began) } }
+    let r = Ran {}
+    if a.input is .Some(text) {
+        child.write_all(bytes_of(text)) catch { e => if e.kind is .TimedOut { r.late = true } else { r.broken = "write EPIPE" } }
+        child.close_stdin()
+    }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    if a.out is .Capture { drain(mut child, true, a, began, mut out, mut r) }
+    if a.err is .Capture { drain(mut child, false, a, began, mut err, mut r) }
+    let end: Option<std.sys.Exit> = .None
+    if !r.late && r.broken != TOO_MUCH { end = child.wait_within(std.u64.MAX / 4) catch { e => {
+        if e.kind is .TimedOut { r.late = true }
+        .None
+    } } }
+    if end is .None {
+        // Only the program itself is told to stop, so that git can clear its locks; what it started is left alone.
+        std.sys.Process.kill(child.pid().to_u64(), 15) catch { _ => {} }
+        while end is .None {
+            end = child.try_wait() catch { _ => break }
+            if end is .None { std.sys.Clock.sleep(std.time.millis(10)) }
+        }
+    }
+    if end is .Some(e) { match e { .Code(n) => r.code = .Some(n), .Signal(n) => r.signal = n, .Unknown => {} } }
+    let freed = child.detach()
+    match move freed {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child: held, error: _ } = move e
+            held.abort()
+        }
+    }
+    r.out = text_of(out.view_of())
+    r.err = text_of(err.view_of())
+    r.ms = elapsed(began)
+    r
+}
+const TOO_MUCH: str = "maxBuffer length exceeded"
+
+/// Reads one stream to its end; the library keeps the other one moving meanwhile.
+fn drain(mut child: std.sys.IoChild, first: bool, a: Ask, began: u64, mut into: std.bytes.Bytes, mut r: Ran) needs { std.sys.Clock } {
+    while !r.late && r.broken != TOO_MUCH {
+        let spent = elapsed(began)
+        let left = if a.ms == 0 { std.u64.MAX / 4 } else if spent >= a.ms { 0 } else { (a.ms - spent) * 1_000_000 }
+        let got = try { if first { child.read_stdout_within(mut into, left)? } else { child.read_stderr_within(mut into, left)? } } catch { e => {
+            if e.kind is .TimedOut { r.late = true }
+            return
+        } }
+        if got == 0 { return }
+        if into.len() > a.room { r.broken = TOO_MUCH }
+    }
+}
+
+fn done(a: Ask, r: Ran) -> Done {
+    if r.code is .Some(0) { if r.broken != TOO_MUCH { return Done { code: 0, killed: false, out: r.out.clone(), err: r.err.clone(), ms: r.ms } } }
+    let code: i64 = if r.code is .Some(n) { if r.broken == TOO_MUCH { 127 } else { n.to_i64() } } else { 127 }
+    let why = if !r.err.is_empty() { r.err.clone() } else if r.broken == TOO_MUCH { "stdout $TOO_MUCH" } else if r.broken.starts_with("spawn ") { r.broken.clone() } else { "Command failed: ${a.program} ${std.text.join(a.args, " ")}\n" }
+    Done { code, killed: r.late, out: r.out.clone(), err: why, ms: r.ms }
+}
+
+fn var(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+/// This process's environment with one variable changed.
+fn env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars() { if e.0 != name { out.push("${e.0}=${e.1}") } }
+    out.push("$name=$value")
+    out
+}
+
+// --- files
+
+fn on_windows() -> bool { std.os.target() is .Windows }
+/// Windows takes both slashes; only one of them goes in what is compared or shown.
+fn slashed(path: str) -> str { if on_windows() { path.replace("\\", "/") } else { path.clone() } }
+/// `HOME`, or the home of the account when there is none. Empty when nobody knows it: `main` stops there, or a file of the user would land in the repository.
+fn home() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let own = slashed(std.sys.home_dir() ?? "")
+    if own.is_empty() { account_home() } else { own }
+}
+/// The home that the system has for the account that runs this, whatever `HOME` says. A shell asks for it the same way on Linux and on the Mac, whose accounts are not in /etc/passwd.
+fn account_home() -> str needs { std.sys.Process, std.sys.Clock } {
+    if on_windows() { return "" }
+    let r = run(Ask { program: "/bin/sh", args: ["-c", r#"n=$(/usr/bin/id -un) && eval printf %s "~$n""#], cwd: "/", env: .Some(["PATH=/usr/bin:/bin"]), ms: 10_000 })
+    if r.code is .Some(0) { if r.out.starts_with("/") { return r.out.clone() } }
+    ""
+}
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }
+    true
+}
+/// The absolute form of `path`, with no `.`, `..` or slash at the end. Links stay as they are.
+fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return tidy(path) }
+    tidy(std.path.join(std.sys.Fs.resolve(".") ?? ".", path))
+}
+fn tidy(path: str) -> str {
+    let p = slashed(std.path.normalize_in(std.path.host_flavor(), path))
+    if p.len() > 1 && p.ends_with("/") { p[0..p.len() - 1].clone() } else { p }
+}
+fn folder_of(path: str) -> str { std.path.parent(path) ?? "." }
+
+/// The words Node used for the same failure.
+fn why_of(e: std.sys.IoError, verb: str, path: str) -> str {
+    let kind = match e.kind {
+        .NotFound => "ENOENT: no such file or directory"
+        .Denied => "EACCES: permission denied"
+        .NotPermitted => "EPERM: operation not permitted"
+        .IsDir => return "EISDIR: illegal operation on a directory, read"
+        .NotDir => "ENOTDIR: not a directory"
+        _ => e.kind.message()
+    }
+    "$kind, $verb '$path'"
+}
+/// `unread`: the text that no pattern could search in a fair time.
+struct Broken { why: str, unread: Option<str> = .None }
+fn broken(why: str) -> Broken { Broken { why: why.clone() } }
+
+fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { text_of(std.sys.Fs.read(path)?) }
+/// A reader sees the old file or the new one, never half of it.
+fn replace_file(path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path))?
+    let fresh = "$path.${std.sys.Process.pid()}.tmp"
+    std.sys.write_text(fresh, text)?
+    std.sys.Fs.rename(fresh, path)?
+}
+
+// --- text as JavaScript reads it
+
+/// What `split(/\r?\n/)` gives.
+fn rows_of(text: str) -> Vec<str> {
+    let out = lines_of(text)
+    for i in 0..out.len() - 1 { if out[i].ends_with("\r") { out[i] = out[i][0..out[i].len() - 1].clone() } }
+    out
+}
+fn first_line(text: str) -> str { cut(rows_of(trimmed(text))[0], 200) }
+fn tail(text: str) -> str {
+    let rows = rows_of(trimmed(text)).filter { r => !r.is_empty() }
+    let from: u64 = if rows.len() > 3 { rows.len() - 3 } else { 0 }
+    cut(std.text.join(rows.slice(from, rows.len()), " | "), 300)
+}
+fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
+fn has_any(text: str, words: [str]) -> bool {
+    for w in words { if text.contains(w) { return true } }
+    false
+}
+/// Where the digits that start at `from` end.
+fn digits_end(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() && is_digit(b[i]) { i += 1 }
+    i
+}
+fn digits_only(text: str) -> bool { all_bytes(text, 1, std.u64.MAX) { b => is_digit(b) } }
+fn sha_like(text: str) -> bool { all_bytes(text, 40, 40) { b => is_hex(std.text.ascii_lower(b)) } }
+
+/// What `Number(text)` gives; nothing for NaN.
+fn number_of(text: str) -> Option<f64> {
+    let t = trimmed(text)
+    if t.is_empty() { return .Some(0.0) }
+    let b = bytes_of(t)
+    if b.len() > 2 && b[0] == '0' {
+        let base: u64 = match b[1] { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 0 }
+        if base > 0 {
+            let n = 0.0
+            for d in b[2..] {
+                let digit: u64 = if is_digit(d) { (d - '0').to_u64() } else if is_hex(std.text.ascii_lower(d)) { (std.text.ascii_lower(d) - 'a').to_u64() + 10 } else { 99 }
+                if digit >= base { return .None }
+                n = n * base.to_f64() + digit.to_f64()
+            }
+            return .Some(n)
+        }
+    }
+    let i: u64 = if b[0] == '-' || b[0] == '+' { 1 } else { 0 }
+    if t[i..] == "Infinity" { return .Some(if b[0] == '-' { 0.0 - std.f64.INFINITY } else { std.f64.INFINITY }) }
+    let whole = i
+    while i < b.len() && is_digit(b[i]) { i += 1 }
+    let left = i - whole
+    let right: u64 = 0
+    if i < b.len() && b[i] == '.' {
+        i += 1
+        while i < b.len() && is_digit(b[i]) {
+            i += 1
+            right += 1
+        }
+    }
+    if left + right == 0 { return .None }
+    let mantissa = "${if b[0] == '-' { "-" } else { "" }}${if left == 0 { "0" } else { t[whole..whole + left].clone() }}${if right == 0 { "" } else { ".${t[whole + left + 1..whole + left + 1 + right]}" }}"
+    if i < b.len() {
+        if b[i] != 'e' && b[i] != 'E' { return .None }
+        let rest = t[i + 1..].clone()
+        let digits = if rest.starts_with("+") || rest.starts_with("-") { rest[1..].clone() } else { rest.clone() }
+        if !digits_only(digits) { return .None }
+        mantissa.push("e${if rest.starts_with("+") { digits } else { rest }}")
+    }
+    .Some(std.num.parse_f64(mantissa) catch { _ => return .None })
+}
+
+/// What `String(value)` gives.
+fn J.shown(j: J) -> str {
+    match j {
+        .Str(s) => s.clone()
+        .Num(n) => number(n)
+        .Bool(b) => if b { "true" } else { "false" }
+        .Null => "null"
+        .Arr(items) => std.text.join(items.map { i => if i is .Null { "" } else { i.shown() } }, ",")
+        .Obj(_) => "[object Object]"
+    }
+}
+
+// --- patterns
+
+/// The class of blanks that `\s` stands for.
+const BLANKS: str = r"\t\n\x0b\x0c\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}"
+
+/// A JavaScript pattern for the PCRE engine: the two disagree on what a blank, a word, a line and the end of the text are.
+fn js_rule(pattern: str, flags: str) -> regex.PcreMatcher fails { regex.Refused } {
+    let b = bytes_of(pattern)
+    let out = std.bytes.Bytes.new()
+    let lines = flags.contains("m")
+    // Without case the engine takes `ſ` for an `s` and the Kelvin sign for a `k`; in a word mark JavaScript does so only with the flag `u`.
+    let inside = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == '\\' && i < b.len() {
+            let next = b[i]
+            i += 1
+            match next {
+                's' => out.push_str(if inside { BLANKS } else { "[$BLANKS]" })
+                'S' if !inside => out.push_str("[^$BLANKS]")
+                'w' => out.push_str(if inside { "A-Za-z0-9_" } else { "[A-Za-z0-9_]" })
+                'd' => out.push_str(if inside { "0-9" } else { "[0-9]" })
+                'b' => out.push_str(if inside { r"\x08" } else if flags.contains("u") { EDGE } else { "(?-i:$EDGE)" })
+                '/' => out.push_byte('/')
+                'u' if i + 4 <= b.len() && b[i] != '{' => {
+                    out.push_str("\\x{${text_of(b[i..i + 4])}}")
+                    i += 4
+                }
+                'u' => out.push_str("\\x")
+                _ => {
+                    out.push_byte('\\')
+                    out.push_byte(next)
+                }
+            }
+            continue
+        }
+        if inside {
+            if c == ']' { inside = false }
+            if c == '[' { out.push_byte('\\') }
+            out.push_byte(c)
+            continue
+        }
+        match c {
+            '[' => {
+                inside = true
+                out.push_byte(c)
+                if i < b.len() && b[i] == '^' {
+                    out.push_byte('^')
+                    i += 1
+                }
+            }
+            '^' => out.push_str(if lines { r"(?:\A|(?<=[\n\r\x{2028}\x{2029}]))" } else { r"\A" })
+            '$' => out.push_str(if lines { r"(?=[\n\r\x{2028}\x{2029}]|\z)" } else { r"\z" })
+            '.' => out.push_str(if flags.contains("s") { r"[\s\S]" } else { r"[^\n\r\x{2028}\x{2029}]" })
+            _ => out.push_byte(c)
+        }
+    }
+    regex.compile_pcre_with(text_of(out.view_of()), regex.PcreOptions { case_insensitive: flags.contains("i") })?
+}
+
+fn unread(text: str) -> Broken { Broken { why: "um texto é caro demais para conferir; divida a linha", unread: .Some(text.clone()) } }
+/// Where the parts of the first match after `from` are. A text too costly to search is an error, never "no match".
+fn match_at(m: regex.PcreMatcher, text: [u8], from: u64) -> Option<Vec<Option<regex.Span>>> fails { Broken } {
+    m.try_captures_at(text, from) catch { _ => fail unread(text_of(text)) }
+}
+fn hit(m: regex.PcreMatcher, text: [u8]) -> bool fails { Broken } { match_at(m, text, 0)? is .Some(_) }
+/// The text of group `n` in the first match, or nothing without a match.
+fn caught(m: regex.PcreMatcher, text: str, n: u64) -> Option<str> fails { Broken } {
+    let .Some(spans) = match_at(m, text, 0)? else { return .None }
+    .Some(group(text, spans, n))
+}
+/// Group `n` of every match.
+fn caught_all(m: regex.PcreMatcher, text: str, n: u64) -> Vec<str> fails { Broken } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at <= text.len() {
+        let .Some(spans) = match_at(m, text, at)? else { break }
+        let .Some(whole) = spans[0] else { break }
+        out.push(group(text, spans, n))
+        at = if whole.hi > whole.lo { whole.hi } else { whole.hi + 1 }
+    }
+    out
+}

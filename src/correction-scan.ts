@@ -9,6 +9,7 @@ import { runsSuite } from './suite-once-guard.ts';
 import { sleepsToWait, withoutQuotedText } from './sleep-poll-guard.ts';
 import { memoryShapedReply, nothingNewReply, parkedOnLimit, reasksPending } from './wake-noise.ts';
 import { inWake, kindOf } from './message-kind.ts';
+import { shipCalls } from './ship-call.ts';
 
 /** `guardedAt` (ISO) is when a live guard started refusing or retrying the behaviour: hits after it got past the guard. */
 export type Rule = { id: string; guardedAt?: string; quote: string; date: string; scope: string; detector: string; precision: string };
@@ -87,8 +88,8 @@ function nextPacing(previous: Pacing, event: Event): Pacing {
 
 
 const shipsChange = (call: Content): boolean => call.name === 'bash' && (() => {
-  const command = withoutQuotedText(String(call.arguments?.command ?? ''));
-  return (/\bship\.mjs\b/u.test(command) && !/\s--(?:dry-run|pr)\b/u.test(command)) || /\bgh\s+pr\s+create\b|\bgit\s+push\b/u.test(command);
+  const text = String(call.arguments?.command ?? ''), command = withoutQuotedText(text);
+  return shipCalls(text).some(({ args }) => !args.includes('--dry-run') && !args.includes('--pr')) || /\bgh\s+pr\s+create\b|\bgit\s+push\b/u.test(command);
 })();
 function retroRecap(calls: Content[], shippedBefore: number): boolean {
   let shipped = shippedBefore;
@@ -168,7 +169,7 @@ function ghPrBodies(command: string): string[] {
 const outboundText = (call: Content): string => String(call.arguments?.text ?? '').replace(/\s+/gu, ' ').trim().toLowerCase();
 
 function verifiesMerge(call: Content): boolean {
-  return call.name === 'bash' && /\b(?:gh\s+pr\s+checks|statusCheckRollup|mergeStateStatus|gh\s+run\s+(?:watch|view)|npm\s+(?:run\s+)?verify|dentai-ship|local-verify\.mjs)\b/u.test(String(call.arguments?.command ?? ''));
+  return call.name === 'bash' && /\b(?:gh\s+pr\s+checks|statusCheckRollup|mergeStateStatus|gh\s+run\s+(?:watch|view)|npm\s+(?:run\s+)?verify|dentai-ship|local-verify)\b/u.test(String(call.arguments?.command ?? ''));
 }
 
 function verifiesLive(call: Content): boolean {
@@ -397,7 +398,7 @@ export function detect(rule: Rule, input: object, pacing: Pacing = noPacing()): 
     case 'dentai-in-wake': return !!pacing.wake && calls.some(c => {
       const command = withoutQuotedText(String(c.arguments?.command ?? ''));
       return c.name === 'bash' && /dentai-mono|tecnologia-ai\/dentai|dentai-ship|\bDENTA-\d+/u.test(command) &&
-        /\bgit\s+(?:push|commit)\b|\bgh\s+(?:pr\s+(?:create|merge|comment|close)|issue\s+(?:comment|close))\b|\bship\.mjs\b|\bdentai-ship\b|\bdeploy\b/u.test(command);
+        (/\bgit\s+(?:push|commit)\b|\bgh\s+(?:pr\s+(?:create|merge|comment|close)|issue\s+(?:comment|close))\b|\bdentai-ship\b|\bdeploy\b/u.test(command) || shipCalls(String(c.arguments?.command ?? '')).length > 0);
     });
     case 'repeated-reply': {
       const seen = new Set(pacing.sent ?? []);

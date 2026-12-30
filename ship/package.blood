@@ -1,0 +1,6 @@
+Package {
+    name: "ship"
+    version: "0.1.0"
+    entry: "ship.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+}

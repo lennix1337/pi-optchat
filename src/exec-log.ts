@@ -4,6 +4,7 @@ import { classifyEffects, runsDeploy, type Action } from './effect-classifier.ts
 import { scrubSecrets } from './secret-scrub.ts';
 import { appendRotatedJsonl, readRotatedJsonl } from './store.ts';
 import { clipLine } from './text-clip.ts';
+import { shipCalls } from './ship-call.ts';
 
 /** What happened to one execution, in words the operator can read in the log. */
 export type ExecClass = 'ok' | 'exit_nonzero' | 'timeout' | 'not_found' | 'refused' | 'aborted' | 'network' | 'rate_limited' | 'error';
@@ -51,9 +52,9 @@ export function isNoMatch(command: string | undefined, text: string): boolean {
   return text.slice(0, end).replace(/^\(no output\)$/i, '').trim() === '';
 }
 
-/** `ship.mjs` exits 3 (`not_queued`) when it opened the PR but its checks are still pending: the work is shipped and gitwatch reports the rest, so it is not a failed call. */
+/** `ship` exits 3 (`not_queued`) when it opened the PR but its checks are still pending: the work is shipped and gitwatch reports the rest, so it is not a failed call. */
 export function isShipWait(command: string | undefined, text: string): boolean {
-  return /ship\.mjs/.test(command ?? '') && /^status: not_queued$/m.test(text) && /^pr: \d+$/m.test(text);
+  return /^status: not_queued$/m.test(text) && /^pr: \d+$/m.test(text) && shipCalls(command ?? '').length > 0;
 }
 
 export function appendExecLog(dir: string, entry: ExecEntry, maxBytes = EXEC_LOG_MAX_BYTES): void {
@@ -96,7 +97,7 @@ export function executedEffects(tool: string, input: unknown, cwd: string, resul
   const effects: ExecutedEffect[] = [];
   const command = tool === 'bash' ? target : '';
   const pr = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/.exec(result);
-  const opened = /\bgh\s+pr\s+create\b|\bship\.mjs\b/.test(command) && pr;
+  const opened = (/\bgh\s+pr\s+create\b/.test(command) || shipCalls(command).length) && pr;
   if (opened) effects.push({ label: `PR #${opened[1]} aberta`, revert: 'Feche a PR no GitHub se ela ainda estiver aberta.' });
   const merged = /\bgh\s+pr\s+merge\s+(?:https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/)?(\d+)\b/.exec(command);
   const safe = (value: string) => clipLine(scrubSecrets(value), 150);

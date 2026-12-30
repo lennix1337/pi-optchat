@@ -1,0 +1,98 @@
+/// `revisor-day`: runs the Revisor again over the PRs merged on one day and says what got through.
+namespace ship
+
+const DAY_USAGE: str = "Uso: revisor-day AAAA-MM-DD [--repo DONO/REPO] [--model] (dia em UTC)"
+
+fn print_line(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+fn real_day(day: str) -> bool {
+    if day.len() != 10 { return false }
+    let d = std.time.parse_date(day) catch { _ => return false }
+    std.time.format_date(d) == day
+}
+
+fn gh_text(gh: str, repo: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let all = args.clone()
+    if !repo.is_empty() && args[0] == "pr" { for a in ["--repo", repo.clone()] { all.push(a.clone()) } }
+    let r = run(Ask { program: gh.clone(), args: all, ms: 60_000 })
+    if !(r.code is .Some(0)) || !r.broken.is_empty() { fail broken("gh") }
+    r.out
+}
+
+/// The findings of one merged PR. `Lost`: GitHub did not give its whole history.
+struct Lost {}
+fn look_again(j: Judge, gh: str, repo: str, p: Pr, model: bool) -> Vec<str> needs { World } fails { Broken, Lost } {
+    let diff = gh_text(gh, repo, ["pr", "diff", p.id()])?
+    let past = remote_history({ args => gh_text(gh, repo, args)? }, p) catch { _ => fail Lost {} }
+    let paths = touched_paths(diff, gh_text(gh, repo, ["pr", "diff", p.id(), "--name-only"])?)
+    for q in touched_paths(past.patch, "") { paths.push(q.clone()) }
+    let v = j.review(Change { diff, history: past.patch, messages: past.messages, paths, title: or_empty(p.title), body: p.body.clone(), head: p.head.clone(), checks_head: p.head.clone(), checks: p.checks.clone(), merged: true, dry_run: !model })?
+    let out: Vec<str> = []
+    for f in v.findings { out.push(j.finding_line(f)?) }
+    out
+}
+
+fn day_main(args: Vec<str>) -> u8 needs { World } {
+    let repo = ""
+    let model = false
+    let rest: Vec<str> = []
+    let wrong = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--repo" && repo.is_empty() {
+            repo = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+            let parts = std.text.split(repo, "/")
+            if parts.len() != 2 { wrong = true }
+            for p in parts { if !all_bytes(p, 1, 200, { b => is_word(b) || b == '.' || b == '-' }) { wrong = true } }
+            i += 2
+            continue
+        }
+        if args[i] == "--model" && !model { model = true } else { rest.push(args[i].clone()) }
+        i += 1
+    }
+    if wrong || rest.len() != 1 || !real_day(rest[0]) {
+        std.sys.Stdio.eprintln(DAY_USAGE)
+        return 2
+    }
+    let day = rest[0].clone()
+    let gh = find_gh()
+    let (j, list) = try {
+        let text = gh_text(gh, repo, ["pr", "list", "--state", "merged", "--search", "merged:$day", "--limit", "1000", "--json", "number,url,title,body,mergedAt,headRefOid,statusCheckRollup"])?
+        let .Some(all) = parsed(text) else { fail broken("gh") }
+        if !(all is .Arr(_)) { fail broken("gh") }
+        (Judge.new()?, all.items())
+    } catch { _ => {
+        std.sys.Stdio.eprintln("Revisor: não consegui listar as PRs. Confira o repositório e o acesso do gh.")
+        return 1
+    } }
+    let reviewed: u64 = 0
+    let count: u64 = 0
+    let errors: u64 = 0
+    print_line("Revisor — $day UTC (${if model { "pré-checagem + modelo" } else { "pré-checagem sem modelo" }})")
+    for item in list {
+        let p = pr_of(item)
+        if !item.text("mergedAt").starts_with("${day}T") || !is_positive(item.get("number")) { continue }
+        let found = look_again(j, gh, repo, p, model) catch {
+            Lost {} => {
+                errors += 1
+                std.sys.Stdio.eprintln("- PR #${p.id()}: [review_history_unavailable] histórico incompleto → confira o acesso aos commits ou revise a partir da branch local.")
+                continue
+            }
+            Broken { .. } => {
+                errors += 1
+                std.sys.Stdio.eprintln("- PR #${p.id()}: revisão indisponível → confira o acesso ao diff e a configuração do Revisor.")
+                continue
+            }
+        }
+        reviewed += 1
+        for line in found {
+            print_line("- PR #${p.id()}: $line")
+            count += 1
+        }
+    }
+    if list.len() >= 1000 {
+        errors += 1
+        std.sys.Stdio.eprintln("A busca atingiu o limite do GitHub; o relatório pode estar incompleto.")
+    }
+    print_line("$reviewed PR(s) revisada(s); $count achado(s); $errors erro(s).")
+    if errors > 0 { 1 } else { 0 }
+}

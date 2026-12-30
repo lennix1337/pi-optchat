@@ -8,14 +8,17 @@ export const REVISOR_ROUND = 'Rodada do Revisor: ';
 export const REVISOR_ANSWER = 'Resposta do autor: ';
 
 /** The PR page says that the merge waits on the Revisor and what to do next; the findings alone read as notes. */
-export const REVISOR_WAITING = '**⚠️ Aguardando correções do Revisor:** o auto-merge fica parado até corrigir os pontos abaixo e rodar `node scripts/ship.mjs --pr <n>` de novo.';
+export const REVISOR_WAITING = '**⚠️ Aguardando correções do Revisor:** o auto-merge fica parado até corrigir os pontos abaixo e rodar `ship --pr <n>` de novo.';
+
+/** How that line starts, whatever command it names: descriptions already on GitHub have an older one. */
+export const REVISOR_WAITING_MARK = '**⚠️ Aguardando correções do Revisor:**';
 
 function unquoted(value: string) {
   if (!value.startsWith('"')) return value;
   for (const text of [value, `${value.replace(/\\u?[\da-f]{0,3}$/i, '')}…"`]) try { return String(JSON.parse(text)); } catch { continue; }
   return value.slice(1);
 }
-/** scripts/ship.mjs prints a flat `key: value` object; values with colons are JSON-quoted. */
+/** `ship` prints a flat `key: value` object; values with colons are JSON-quoted. */
 export function parseShip(out: string) {
   const fields: Record<string, string> = {};
   for (const line of out.split(/\r?\n/)) {
@@ -25,7 +28,7 @@ export function parseShip(out: string) {
   return fields;
 }
 
-/** The PR a ship.mjs output names. */
+/** The PR a `ship` output names. */
 export function shippedPr(out: string): { url: string; repo: string; key: string } | undefined {
   const { status, review_round, url } = parseShip(out), found = /^https:\/\/github\.com\/([\w.-]+\/([\w.-]+))\/pull\/(\d+)$/.exec(url ?? '');
   return (status || review_round) && found ? { url: found[0], repo: found[2]!, key: `${found[1]}#${found[3]}` } : undefined;
@@ -34,7 +37,7 @@ export function shippedPr(out: string): { url: string; repo: string; key: string
 /** What the Revisor said in one round. `stoppedBefore`: the round before had stopped the work; `answer`: what the author wrote to him. */
 export interface RevisorWords { verdict: 'approve' | 'changes' | 'block'; round: number; points: string[]; notes: string[]; stoppedBefore: boolean; answer?: string }
 const VERDICTS: Record<string, string> = { approve: 'Passou', changes: 'Pede mudança', block: 'Bloqueado' };
-/** The Revisor's words in a ship.mjs output; undefined when no model reviewed, so no round counted. */
+/** The Revisor's words in a `ship` output; undefined when no model reviewed, so no round counted. */
 export function revisorWords(out: string): RevisorWords | undefined {
   const { review, review_round, review_previous, review_answer, review_findings = '' } = parseShip(out);
   if (!review_round || !Object.hasOwn(VERDICTS, review ?? '')) return undefined;

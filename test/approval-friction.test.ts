@@ -23,9 +23,10 @@ test('reading the contract is not changing it', () => {
   assert.equal(touchesContract({ tool: 'bash', input: { command: `cd C:/projetos/dotfiles && git add ${mirror} && git commit -q -m "espelho" && git push origin main` } }), false);
   assert.equal(touchesContract({ tool: 'bash', input: { command: `git -C C:/projetos/dotfiles add payload/pi/optchat/p/autonomy.json` } }), false);
 
-  assert.equal(touchesContract({ tool: 'bash', input: { command: `cd C:/projetos/pi-optchat && node scripts/ship.mjs -m "Retro: ajusta o autonomy.json fora das regras protegidas" --all` } }), false);
-  assert.equal(touchesContract({ tool: 'bash', input: { command: `node C:/projetos/pi-optchat/scripts/ship.mjs --pr 5 --body-file autonomy.json` } }), false);
-  assert.equal(touchesContract({ tool: 'bash', input: { command: `cp x ${file} && node scripts/ship.mjs -m "espelho"` } }), true);
+  assert.equal(touchesContract({ tool: 'bash', input: { command: `cd C:/projetos/pi-optchat && ship -m "Retro: ajusta o autonomy.json fora das regras protegidas" --all` } }), false);
+  for (const ship of ['ship', '~/.local/bin/ship', '$HOME/.local/bin/ship', '/home/ubuntu/.local/bin/ship']) assert.equal(touchesContract({ tool: 'bash', input: { command: `${ship} --pr 5 --body-file autonomy.json` } }), false, ship);
+  for (const other of ['ship/install.sh', './ship', '/tmp/ship', 'ship.sh', 'ship-x', 'evil/.local/bin/ship', '/tmp/.local/bin/ship']) assert.equal(touchesContract({ tool: 'bash', input: { command: `${other} autonomy.json` } }), true, other);
+  assert.equal(touchesContract({ tool: 'bash', input: { command: `cp x ${file} && ship -m "espelho"` } }), true);
 
   assert.equal(touchesContract({ tool: 'bash', input: { command: `git checkout -- ${file}` } }), true);
   assert.equal(touchesContract({ tool: 'bash', input: { command: `git add ${mirror} && cp x ${file}` } }), true);

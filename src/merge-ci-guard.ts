@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { commandWords, parseGhCommand, segments } from './effect-classifier.ts';
-import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice.ts';
+import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING_MARK } from './revisor-notice.ts';
 
 /**
  * A pull request is merged only over green CI. A `gh pr merge` is checked here first and runs only when every check on
@@ -14,7 +14,7 @@ import { REVISOR_ANSWER, REVISOR_ROUND, REVISOR_WAITING } from './revisor-notice
  *
  * One exception: a failing or cancelled check whose Actions job never ran a step (GitHub refused to start it: billing or spending
  * limit) tested nothing, so it does not block once the repository's own verification passed on that exact head:
- * `scripts/local-verify.mjs` leaves a receipt named after the commit in the local-verify folder.
+ * `local-verify` leaves a receipt named after the commit in the local-verify folder.
  */
 export const localVerifyDir = () => process.env.PI_LOCAL_VERIFY_DIR ?? join(homedir(), '.pi', 'agent', 'local-verify');
 const locallyVerified = (sha?: string) => !!sha && /^[0-9a-f]{40}$/.test(sha) && existsSync(join(localVerifyDir(), `${sha}.json`));
@@ -64,7 +64,7 @@ export function openMajors(body?: string | null): string[] {
   if (marks.length !== 3 || lines[start] !== '<!-- ship:revisor:start -->' || heading !== start + 1
     || lines[heading] !== '## Revisor' || lines[end] !== '<!-- ship:revisor:end -->') return [MALFORMED_REVISOR];
 
-  const content = lines.slice(heading + 1, end).filter(line => line.trim() && line.trim() !== REVISOR_WAITING);
+  const content = lines.slice(heading + 1, end).filter(line => line.trim() && !line.trim().startsWith(REVISOR_WAITING_MARK));
   if (!content.length) return [MALFORMED_REVISOR];
   return content.flatMap(line => {
     if (/^(Modelo do Revisor|Revisão de modelo pulada): \s*\S/.test(line) || line.startsWith(REVISOR_ANSWER) || new RegExp(`^${REVISOR_ROUND}\\d+ de \\d+`).test(line)) return [];
@@ -95,7 +95,7 @@ export async function mergeRefusal(command: string, cwd: string, exec: Exec): Pr
     let problem: string | undefined;
     try {
       const out = await exec('gh', args, { cwd: merge.dir, timeout: 20_000 });
-      if (out.code !== 0 && /no pull requests found/i.test(out.stderr)) return `Not run: PR ${merge.pr ?? '(current branch)'} does not exist yet, so its checks cannot be read. When this command creates it, merge in a separate call afterwards, or let ship.mjs commit, push, open it and queue the merge in one step.`;
+      if (out.code !== 0 && /no pull requests found/i.test(out.stderr)) return `Not run: PR ${merge.pr ?? '(current branch)'} does not exist yet, so its checks cannot be read. When this command creates it, merge in a separate call afterwards, or let ship commit, push, open it and queue the merge in one step.`;
       if (out.code !== 0 || out.killed) problem = `could not read its checks (${(out.stderr || 'gh failed').trim().slice(0, 160)})`;
       else {
         const view = JSON.parse(out.stdout) as Rollup;
@@ -104,12 +104,12 @@ export async function mergeRefusal(command: string, cwd: string, exec: Exec): Pr
           const reviewProblem = majors.includes(MALFORMED_REVISOR)
             ? `has a ${MALFORMED_REVISOR} (possible open major findings). Regenerate it with`
             : `still has open major findings from the Revisor (${majors.slice(0, 5).join(', ')}). Fix each with a red-first test and rerun`;
-          return `Not run: PR ${merge.pr ?? '(current branch)'} ${reviewProblem} \`node scripts/ship.mjs --pr ${merge.pr ?? '<N>'}\`, which reviews the new head, rewrites the block and queues the merge; a finding you judge wrong goes back to the Revisor through that rerun with --answer "reason and test", never past it by hand.`;
+          return `Not run: PR ${merge.pr ?? '(current branch)'} ${reviewProblem} \`ship --pr ${merge.pr ?? '<N>'}\`, which reviews the new head, rewrites the block and queues the merge; a finding you judge wrong goes back to the Revisor through that rerun with --answer "reason and test", never past it by hand.`;
         }
         problem = ciProblem(view, merge.auto);
         const noChecks = problem?.startsWith('no CI check');
         if (noChecks || (problem?.startsWith('failing checks') && await neverStarted(view, exec, merge.dir))) {
-          problem = locallyVerified(view.headRefOid) ? undefined : `${noChecks ? 'no CI check ran on this PR' : 'its CI never started (billing)'} and no local verification receipt exists for head ${view.headRefOid?.slice(0, 8) ?? '?'}: check out that head and run \`node ~/projetos/pi-optchat/scripts/local-verify.mjs <repo-dir>\`, then merge. Repos without a package.json recipe use the trusted \`.pi/agent/local-verify-recipes.json\` file in the OS account's home directory, outside the repo and keyed by the real path of the repository root. On Windows, a package.json recipe is required`;
+          problem = locallyVerified(view.headRefOid) ? undefined : `${noChecks ? 'no CI check ran on this PR' : 'its CI never started (billing)'} and no local verification receipt exists for head ${view.headRefOid?.slice(0, 8) ?? '?'}: check out that head and run \`local-verify <repo-dir>\`, then merge. Repos without a package.json recipe use the trusted \`.pi/agent/local-verify-recipes.json\` file in the OS account's home directory, outside the repo and keyed by the real path of the repository root. On Windows, a package.json recipe is required`;
         }
         else if (problem?.startsWith('failing checks') && (view.statusCheckRollup ?? []).some(c => c.status && c.status !== 'COMPLETED')) problem += ' (another check is still running: a billing-refused job is only waved through once every check has finished, so retry the same merge in a few seconds; never `--admin`)';
       }

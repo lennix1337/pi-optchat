@@ -256,7 +256,8 @@ test('a scripted source patch retried right after another one repeats the edit h
 test('a C:/projetos path that does not exist on Linux suggests the ~/projetos home', () => {
 
   const missing = "Error: Cannot find module '/home/ubuntu/projetos/Genexus18MCP/worktrees/x/C:/projetos/pi-optchat/scripts/ship.mjs'\ncode: 'MODULE_NOT_FOUND'";
-  assert.equal(bashHint('cd w && node C:/projetos/pi-optchat/scripts/ship.mjs --help', false, missing), 'winpath');
+  assert.equal(bashHint('cd w && node C:/projetos/pi-optchat/scripts/ship.mjs --help', false, missing), 'renamed');
+  assert.equal(bashHint('cd w && node C:/projetos/pi-optchat/scripts/worktree.mjs --help', false, missing), 'winpath');
   assert.equal(bashHint('cat C:/projetos/app/x.md', false, 'cat: C:/projetos/app/x.md: No such file or directory'), 'winpath');
 
   assert.equal(bashHint('node C:/projetos/x/a.mjs | head -5', false, "Error: Cannot find module '/home/ubuntu/C:/projetos/x/a.mjs'"), 'winpath');

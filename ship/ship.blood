@@ -1,0 +1,702 @@
+/// `ship`: commits, pushes, opens the PR, has it reviewed and queues its merge. What is pushed is exactly the commit that was reviewed.
+namespace ship
+
+const LEDGER_DAYS: i64 = 3
+const DIFF_FLAGS: [str; 7] = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--ignore-submodules=none", "-U0"]
+const NOT_SENT: str = "não consegui preparar o diff completo do Revisor; nada foi enviado"
+
+// --- the answer
+
+fn toon(v: J) -> str {
+    let .Str(raw) = v else { return v.shown() }
+    let out = std.bytes.Bytes.new()
+    for b in bytes_of(raw) { out.push_byte(if (b < 32 && b != '\t' && b != '\n' && b != '\r') || b == 127 { ' ' } else { b }) }
+    let text = text_of(out.view_of())
+    if !needs_quotes(text) { return text }
+    "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
+}
+fn needs_quotes(t: str) -> bool {
+    if t.is_empty() || trimmed(t) != t || t == "true" || t == "false" || t == "null" || t == "-" { return true }
+    if t.starts_with("-") && skip_blank(t, 1) > 1 { return true }
+    for b in bytes_of(t) { match b { ':' | '"' | '\\' | '[' | ']' | '{' | '}' | ',' | '\n' | '\r' | '\t' => return true, _ => {} } }
+    looks_number(t)
+}
+fn looks_number(t: str) -> bool {
+    let b = bytes_of(t)
+    let from: u64 = if b[0] == '-' { 1 } else { 0 }
+    let i = digits_end(b, from)
+    if i == from { return false }
+    if i < b.len() && b[i] == '.' {
+        let end = digits_end(b, i + 1)
+        if end == i + 1 { return false }
+        i = end
+    }
+    if i < b.len() && (b[i] == 'e' || b[i] == 'E') {
+        let start = if i + 1 < b.len() && (b[i + 1] == '+' || b[i + 1] == '-') { i + 2 } else { i + 1 }
+        let end = digits_end(b, start)
+        if end == start { return false }
+        i = end
+    }
+    i == b.len()
+}
+
+/// These lines come last, in this order.
+const LAST_LINES: [str; 7] = ["url", "review_answer", "review_model", "review_previous", "review_round", "review", "review_findings"]
+
+fn comes_last(key: str) -> bool {
+    for k in LAST_LINES { if k == key { return true } }
+    false
+}
+fn Trip.emit(t: Trip, status: str, lines: Vec<Line>) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let all: Vec<Line> = [Line { key: "status", value: .Str(status.clone()) }]
+    for l in lines { if !comes_last(l.key) { all.push(l.clone()) } }
+    if t.commit + t.push + t.asked > 0 { all.push(Line { key: "timing", value: .Str("commit ${t.commit}ms, push ${t.push}ms, gh ${t.asked}ms, total ${elapsed(t.began)}ms") }) }
+    for key in LAST_LINES { for l in lines { if l.key == key { all.push(l.clone()) } } }
+    let code: u8 = match status { "failed" => 1, "refused" => 2, "not_queued" => 3, "uncertain" => 4, _ => 0 }
+    let out = ""
+    for l in all {
+        if l.value is .Null { continue }
+        if l.value is .Str(s) { if s.is_empty() { continue } }
+        out.push("${l.key}: ${toon(l.value)}\n")
+    }
+    out.push("rc: $code\n")
+    std.sys.Stdio.write_out(out) ?? ()
+    code
+}
+/// The lines so far and these after them.
+fn Trip.say(t: Trip, status: str, more: Vec<(str, J)>) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let lines = t.lines.clone()
+    for m in more { set(mut lines, m.0, m.1.clone()) }
+    t.emit(status, lines)
+}
+fn s(text: str) -> J { .Str(text.clone()) }
+
+fn Trip.report(mut t: Trip, id: str, m: Merge, subscriber: Option<str>) -> u8 needs { World } fails { Stop } {
+    if m.pr is .Some(p) { countable(p)? }
+    let known = t.lines.find_index({ l => l.key == "url" })
+    let url = if m.pr is .Some(p) { or_empty(p.url) } else { "" }
+    if url.is_empty() { if known is .Some(i) { url = t.lines[i].value.as_text() } }
+    let open = if m.pr is .Some(p) { p.state == "OPEN" } else { true }
+    if open && m.auto != "merged" { set_text(mut t.lines, "gitwatch", follow(url, subscriber)) }
+    let more: Vec<(str, J)> = [
+        ("state", if m.pr is .Some(p) { s(p.state) } else { .Null }), ("url", s(url)),
+        ("checks", if m.pr is .Some(p) { s(checks_text(p.checks)) } else { .Null }),
+    ]
+    match m.auto {
+        "queued" => {
+            more.push(("auto_merge", s("queued")))
+            more.push(("next", s("gitwatch avisa no CI verde e na fusão; não consulte o gh em loop")))
+        }
+        "merged" => more.push(("auto_merge", s("merged")))
+        "uncertain" => {
+            more.push(("stage", s("auto_merge")))
+            more.push(("next", s("gh pr view $id --json autoMergeRequest,state para reconciliar; não repita o merge")))
+        }
+        _ => {
+            more.push(("auto_merge", s("not_queued")))
+            more.push(("reason", s(m.reason)))
+            more.push(("detail", s(m.detail)))
+            more.push(("next", s(next_for(m.reason, id))))
+        }
+    }
+    t.say(m.auto, more)
+}
+
+// --- the rounds, kept here too: the description of a PR can be rewritten by anyone
+
+fn ledger_file(remote: str, branch: str) -> str needs { World } fails { Stop } {
+    let found = try { match_at(js_rule(r"[/:\\]([^/:\\]+[/\\][^/:\\]+?)(?:\.git)?$", "")?, trimmed(remote), 0)? } catch {
+        regex.Refused { why, .. } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
+    }
+    let .Some(spans) = found else { return "" }
+    if branch.is_empty() { return "" }
+    let repo = lower(group(trimmed(remote), spans, 1))
+    let root = std.sys.Env.var("SHIP_REVIEW_LEDGER") ?? std.path.join(home(), ".pi/agent/ship-reviews")
+    std.path.join(root, "${sha256_hex("$repo $branch")[0..16]}.md")
+}
+fn with_ledger(body: str, file: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if file.is_empty() { return body.clone() }
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { _ => return body.clone() }
+    if now_ms() - st.modified.ns / 1_000_000 > LEDGER_DAYS * DAY { return body.clone() }
+    let saved = read_file(file) catch { _ => return body.clone() }
+    if rounds_of(saved) > rounds_of(body) { keep_review(body, saved) } else { body.clone() }
+}
+
+// --- the review
+
+fn finding_lines(j: Judge, list: Vec<Finding>) -> str fails { Broken } {
+    let rows: Vec<str> = []
+    for f in list { rows.push(j.finding_line(f)?) }
+    std.text.join(rows, "\n")
+}
+fn Trip.judge(mut t: Trip) needs { std.sys.Env } fails { Broken } { if t.judge.is_empty() { t.judge.push(Judge.new()?) } }
+
+/// Reviews `c`, whose body gets the rounds of the ledger. A review that asks for changes, or that could not run, cancels the merge already queued.
+fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict needs { World } fails { Stop } {
+    let body = with_ledger(c.body, t.ledger)
+    let change = Change { body: body.clone(), answer: or_empty(o.answer), skip: or_empty(o.skip_review), dry_run: c.dry_run || (o.dry_run && !o.review_model), full_diff: o.review_model, allow_rules: o.allow_rules, ..c.clone() }
+    let tried = try {
+        t.judge()?
+        let v = t.judge[0].review(change)?
+        let findings = finding_lines(t.judge[0], v.findings)?
+        let kept = if v.model.is_empty() { "" } else { t.judge[0].review_body(body, v)? }
+        (v, findings, kept)
+    }
+    let (v, findings, kept) = match tried {
+        .Ok(r) => r.clone()
+        .Err(e) => {
+            t.cancel(o, queued)?
+            if e.unread is .Some(text) { if !t.judge.is_empty() {
+                fail refusal("text_not_checked", "não consegui conferir ${t.judge[0].place_of(change, text)}: é repetida ou longa demais para a busca de segredos. Divida essa linha e rode de novo. Nada foi enviado.")
+            } }
+            fail refusal("review_unavailable", e.why)
+        }
+    }
+    if c.dry_run && !o.dry_run { return t.verdict_of(o, v, findings)? }
+    set_text(mut t.lines, "review", v.verdict)
+    if !v.model.is_empty() {
+        if !t.ledger.is_empty() { replace_file(t.ledger, "$kept\n") catch { e => {
+            if v.verdict != "approve" { t.cancel(o, queued)? }
+            fail internal(why_of(e, "open", t.ledger))
+        } } }
+        set_text(mut t.lines, "review_model", v.model)
+        set(mut t.lines, "review_round", .Num(v.round.to_f64()))
+        set(mut t.lines, "review_previous", if stopped_last(body) { s("stopped") } else { .Null })
+        set(mut t.lines, "review_answer", text_or_null(o.answer))
+    }
+    if !findings.is_empty() { set_text(mut t.lines, "review_findings", findings) }
+    if v.verdict == "changes" || v.verdict == "block" { t.cancel(o, queued)? }
+    let v = t.verdict_of(o, v, findings)?
+    if v.verdict == "changes" && o.dry_run { set_text(mut t.lines, "hint", review_hint(v)) }
+    v
+}
+fn review_hint(v: Verdict) -> str { if v.model.is_empty() { "Revisor bloqueou: remova o problema e revise novamente." } else { "$FIX_OR_ANSWER e revise de novo." } }
+fn Trip.verdict_of(t: Trip, o: Opts, v: Verdict, findings: str) -> Verdict fails { Stop } {
+    if v.verdict == "block" { fail stop("refused", [("error", "review_blocked"), ("review", "block"), ("review_findings", findings.clone()), ("hint", review_hint(v))]) }
+    v.clone()
+}
+fn Trip.cancel(mut t: Trip, o: Opts, queued: Option<Pr>) needs { World } fails { Stop } { if queued is .Some(p) { if p.queued() && !o.dry_run { t.disable_auto(p)? } } }
+
+/// The PR is still the one that was read.
+fn Trip.confirm(mut t: Trip, p: Pr, why: str) -> Pr needs { World } fails { Stop } {
+    let now = t.view(p.id())?.pr()
+    if now is .Some(n) { if n.state == "OPEN" && n.head == p.head && n.base == p.base && same_words(n, p.title, p.body) { return n.clone() } }
+    fail refusal("review_head_changed", why)
+}
+fn Trip.block_in(mut t: Trip, body: str, v: Verdict) -> str needs { std.sys.Env } fails { Stop } {
+    try {
+        t.judge()?
+        t.judge[0].review_body(body, v)?
+    } catch { e => fail internal(e.why) }
+}
+/// Writes the review into the PR, and the new title and description when there are any.
+fn Trip.publish_review(mut t: Trip, p: Pr, v: Verdict, title: Option<str>, words: str) -> Words needs { World } fails { Stop } {
+    let body = t.block_in(keep_review(words, with_ledger(p.body, t.ledger)), v)?
+    let retitle = title is .Some(_) && title != p.title
+    let rewrite = body != trimmed(p.body)
+    let words = Words { title: title.clone(), body: body.clone(), base: p.base.clone() }
+    if !retitle && !rewrite { return words }
+    let args: Vec<str> = ["pr", "edit", p.id()]
+    if retitle { if title is .Some(x) {
+        args.push("--title")
+        args.push(x.clone())
+    } }
+    if rewrite { for a in ["--body-file", "-"] { args.push(a.clone()) } }
+    let d = t.gh_with(args, "gh", or_empty(title), if rewrite { .Some("$body\n") } else { .None })?
+    if d.killed { fail doubt("pr_edit", "gh pr view ${p.id()} --json title,body para reconciliar; não repita a edição") }
+    if d.code != 0 { fail failure("pr_edit", d, "não consegui registrar a revisão na PR; auto-merge não foi solicitado") }
+    t.confirm(Pr { title: title.clone(), body, ..p.clone() }, "o título ou a descrição publicados não conferem com a revisão; revise novamente")?
+    words
+}
+
+// --- `ship --pr N`
+
+fn Trip.read_remote(mut t: Trip, p: Pr) -> Change needs { World } fails { Stop } {
+    if !sha_like(p.head) { fail refusal("review_head_unknown", "não consegui identificar o commit da PR") }
+    let whole = gh_ask(t.gh, ["pr", "diff", p.id()], "gh", "", .None)?
+    let listed = gh_ask(t.gh, ["pr", "diff", p.id(), "--name-only"], "gh", "", .None)?
+    let gh = t.gh.clone()
+    let spent: u64 = 0
+    let (patch, names, past) = scope {
+        let first = fork { gh_run(whole) }
+        let second = fork { gh_run(listed) }
+        let past: Option<History> = try { .Some(remote_history({ args => {
+            let d = gh_run(gh_ask(gh, args, "gh", "", .None)?)
+            spent += d.ms
+            if d.code != 0 { fail broken("gh") }
+            d.out
+        } }, p)?) } catch {
+            _ => .None
+        }
+        (first.join_ok(), second.join_ok(), past)
+    }
+    t.asked += spent + patch.ms + names.ms
+    let .Some(history) = past else { fail refusal("review_history_unavailable", "histórico da PR incompleto; revise a partir da branch local") }
+    if patch.code != 0 || names.code != 0 { fail failure("review_diff", if patch.code != 0 { patch } else { names }, "não consegui ler o diff da PR") }
+    if has_binary(patch.out) { fail refusal("review_diff_binary", "o diff da PR contém alterações binárias que não posso revisar") }
+    let paths = touched_paths(patch.out, names.out)
+    for q in touched_paths(history.patch, "") { paths.push(q.clone()) }
+    Change { diff: patch.out, history: history.patch.clone(), messages: history.messages.clone(), paths, title: or_empty(p.title), body: p.body.clone(), head: p.head.clone(), checks_head: p.head.clone(), checks: p.checks.clone() }
+}
+fn Trip.ship_pr(mut t: Trip, o: Opts, id: str) -> u8 needs { World } fails { Stop } {
+    let p = match t.view(id)? {
+        .Is(p) => p.clone()
+        .Failed(d) => fail failure("pr_lookup", d, "gh pr view falhou antes da revisão")
+        .Missing => fail refusal("pr_not_found", "não encontrei a PR para revisar")
+    }
+    if p.state != "OPEN" { return t.report(id, if p.state == "MERGED" { Merge { auto: "merged", pr: .Some(p) } } else { Merge { auto: "not_queued", reason: "pr_closed", pr: .Some(p) } }, o.subscriber)? }
+    let url = or_empty(p.url)
+    let end = url.rfind("/pull/") ?? url.len()
+    if end < url.len() { if digits_only(url[end + 6..]) { url = url[0..end].clone() } }
+    t.ledger = ledger_file(url, p.branch)?
+    let c = t.read_remote(p) catch { e => {
+        t.cancel(o, .Some(p))?
+        fail e
+    } }
+    let v = t.review(o, c, .Some(p.clone()))?
+    if o.dry_run { return t.say("dry_run", [("plan", s("Revisor (prévia determinística) > ${if v.verdict == "changes" { "não enfileirar" } else { "ver checks para auto-merge" }}"))]) }
+    t.confirm(p, "a PR mudou durante a revisão; revise novamente")?
+    let words = t.publish_review(p, v, p.title, p.body)?
+    if v.verdict == "changes" { return t.report(id, Merge { auto: "not_queued", reason: "review_changes", pr: .Some(p) }, o.subscriber)? }
+    let m = t.auto_merge(id, o.wait, p.head, words)?
+    t.report(id, m, o.subscriber)?
+}
+
+// --- `ship --sync`
+
+/// The main checkout, when this one is a linked worktree.
+fn main_checkout() -> Option<str> needs { World } {
+    let dir = git(["rev-parse", "--path-format=absolute", "--git-dir"])
+    let common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    let list = git(["worktree", "list", "--porcelain"])
+    if dir.code != 0 || common.code != 0 || trimmed(dir.out) == trimmed(common.out) { return .None }
+    for row in lines_of(list.out) { if row.starts_with("worktree ") && row.len() > 9 { return .Some(trimmed(row[9..])) } }
+    .None
+}
+fn default_base(o: Opts, origin: Done) -> str {
+    if o.base is .Some(b) { return b.clone() }
+    if origin.code != 0 { return "main" }
+    let name = trimmed(origin.out)
+    if name.starts_with("origin/") { name[7..].clone() } else { name }
+}
+fn Trip.sync_main(mut t: Trip, main: str, branch: str, base: str) -> u8 needs { World } {
+    let next = s("este worktree ($branch) continua: remova-o a partir do checkout principal (skill worktree-cleanup)")
+    let on = trimmed(git(["-C", main.clone(), "symbolic-ref", "--quiet", "--short", "HEAD"]).out)
+    let dirty = !is_blank(git(["-C", main.clone(), "status", "--porcelain"]).out)
+    t.lines = []
+    let skip = if on != base { "skipped: on ${if on.is_empty() { "detached HEAD" } else { on }}" } else if dirty { "skipped: dirty" } else { "" }
+    if !skip.is_empty() { return t.say("synced", [("branch", s(branch)), ("main_checkout", s(skip)), ("next", next)]) }
+    let pull = t.push_time(git_as(["-C", main.clone(), "pull", "-q", "--ff-only"], "push", .None, .None))
+    if pull.code != 0 { return t.say("synced", [("branch", s(branch)), ("main_checkout", s("skipped: diverged")), ("detail", s(first_line(pull.err))), ("next", next)]) }
+    let head = trimmed(git(["-C", main.clone(), "log", "--oneline", "-1"]).out)
+    t.say("synced", [("branch", s(branch)), ("head", s(head)), ("main_checkout", s("fast-forwarded")), ("local_branch", s("kept $branch")), ("next", next)])
+}
+fn Trip.sync(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
+    let named = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    let origin = git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+    let dirty = git(["status", "--porcelain"])
+    if dirty.code == 128 { fail refusal("not_a_git_repo", "rode dentro de um repositório git") }
+    if named.code != 0 { fail refusal("detached_head", "HEAD solto: troque para uma branch antes") }
+    let branch = trimmed(named.out)
+    let base = default_base(o, origin)
+    set_text(mut t.lines, "branch", branch)
+    if !is_blank(dirty.out) { fail refusal("dirty_tree", "há mudanças não commitadas: commite ou guarde antes de --sync") }
+    let main = main_checkout()
+    if o.dry_run { return t.say("dry_run", [("plan", s(if main is .Some(m) { "fetch > pull --ff-only no checkout principal ($m); este worktree fica" } else { "switch $base > pull --ff-only > branch -d ${if branch == base { "(nada)" } else { branch }}" }))]) }
+    let fetched = t.push_time(git_as(["fetch", "-q", "origin"], "push", .None, .None))
+    if fetched.code != 0 { fail failure("fetch", fetched, "git fetch falhou: confira a conexão e rode de novo") }
+    if main is .Some(m) { return t.sync_main(m, branch, base) }
+    if branch != base {
+        let sw = git(["switch", "-q", base.clone()])
+        if sw.code != 0 { fail failure("switch", sw, "não consegui trocar para $base") }
+    }
+    let pull = t.push_time(git_as(["pull", "-q", "--ff-only"], "push", .None, .None))
+    if pull.code != 0 { fail failure("pull", pull, "$base divergiu do origin: resolva à mão, ship não força") }
+    let head = trimmed(git(["log", "--oneline", "-1"]).out)
+    t.lines = []
+    if branch == base { return t.say("synced", [("branch", s(base)), ("head", s(head)), ("local_branch", s("none"))]) }
+    let del = git(["branch", "-d", branch.clone()])
+    if del.code == 0 { return t.say("synced", [("branch", s(base)), ("head", s(head)), ("local_branch", s("deleted $branch"))]) }
+    t.say("synced", [("branch", s(base)), ("head", s(head)), ("local_branch", s("kept $branch")), ("detail", s(first_line(del.err))), ("next", s("a branch $branch tem commits fora de $base: confira a PR antes de apagar"))])
+}
+
+// --- what a branch would send
+
+fn review_git(args: Vec<str>, env: Option<Vec<str>>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop } {
+    let d = git_as(args, "local", env, .None)
+    if d.code != 0 { fail failure("review_diff", d, NOT_SENT) }
+    d.out
+}
+fn index_path() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop } { trimmed(review_git(["rev-parse", "--path-format=absolute", "--git-path", "index"], .None)?) }
+
+/// What `npm run check` must not change in a preview: the status and the bytes of the index.
+fn git_state() -> str needs { World } fails { Stop } {
+    let status = review_git(["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"], .None)?
+    let sum = hex_of(std.crypto.sha256(std.sys.Fs.read(index_path()?) catch { _ => return status }))
+    "$status$sum"
+}
+fn has_check() -> bool needs { std.sys.Fs } {
+    let text = read_file("package.json") catch { _ => return false }
+    if parsed(text) is .Some(j) { j.get("scripts").str_at("check") is .Some(_) } else { false }
+}
+/// The exit code of `npm run check`, when the repository has it and the change is really going out or to the model.
+fn Trip.check_first(mut t: Trip, o: Opts) -> Option<i64> needs { World } fails { Stop } {
+    if (o.dry_run && !o.review_model) || !has_check() { return .None }
+    let before = if o.dry_run { git_state()? } else { "" }
+    let a = shell_ask("npm", ["run", "check"], limit("commit"))
+    let d = t.commit_time(done(a, run(a)))
+    if o.dry_run && before != git_state()? { fail refusal("dry_run_check_changed_git", "npm run check alterou o status ou o índice durante a prévia; confira git status e git diff --cached. Nada foi enviado.") }
+    if d.code != 0 { fail failure("check", d, "npm run check falhou (lint/tipos): corrija antes do push; nada foi commitado") }
+    .Some(d.code)
+}
+/// On Windows `npm` and `pi` are scripts that only `cmd` runs.
+fn shell_ask(program: str, args: Vec<str>, ms: u64) -> Ask {
+    if !on_windows() { return Ask { program: program.clone(), args: args.clone(), ms } }
+    let all: Vec<str> = ["/d", "/s", "/c", program.clone()]
+    for a in args { all.push(a.clone()) }
+    Ask { program: "cmd", args: all, ms }
+}
+
+/// The tree that the commit would have, built in an index of its own: the real one stays as it is.
+fn preview_tree(o: Opts, head: str) -> str needs { World } fails { Stop } {
+    let original = index_path()?
+    let dir = std.path.join(std.sys.temp_dir(), "ship-index-${hex_of(std.sys.Random.bytes(6) ?? [])}")
+    std.sys.Fs.create_dir_mode(dir, 0x1c0) catch { e => fail internal(why_of(e, "mkdir", dir)) }
+    defer std.sys.Fs.remove_tree(dir) ?? ()
+    let index = std.path.join(dir, "index")
+    let env: Option<Vec<str>> = .Some(env_with("GIT_INDEX_FILE", index))
+    if o.paths.is_empty() && exists(original) { let _ = std.sys.Fs.copy_file(original, index) catch { e => fail internal(why_of(e, "copyfile", original)) } } else { review_git(["read-tree", head.clone()], env)? }
+    if o.all { review_git(["add", "-A"], env)? } else if !o.paths.is_empty() { review_git(add_args(o), env)? }
+    trimmed(review_git(["write-tree"], env)?)
+}
+fn add_args(o: Opts) -> Vec<str> {
+    if o.all { return ["add", "-A"] }
+    let out: Vec<str> = ["add", "--"]
+    for p in o.paths { out.push(p.clone()) }
+    out
+}
+fn diff_args(verb: str, ends: [str]) -> Vec<str> {
+    let out: Vec<str> = [verb.clone()]
+    if verb == "log" { for a in ["--format=", "--diff-merges=remerge", "-p"] { out.push(a.clone()) } }
+    for a in DIFF_FLAGS { out.push(a.clone()) }
+    for a in ends { out.push(a.clone()) }
+    out.push("--")
+    out
+}
+/// `<status>\0<path>\0` over and over.
+fn status_paths(data: str) -> Vec<Touched> {
+    let parts = std.text.split(data, "\u{0}")
+    let out: Vec<Touched> = []
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        out.push(Touched { file: parts[i + 1].clone(), deleted: parts[i] == "D" })
+        i += 2
+    }
+    out
+}
+
+/// What is sent, as the review sees it: the words of the PR, the commit and its message.
+struct Plan { base: str, head: str, pr: Option<Pr>, title: Option<str>, body: str, message: str, checked: Option<i64> }
+
+/// Reviews the diff against the base, every commit on the way and what is not committed yet. Gives the tree it saw.
+fn Trip.review_branch(mut t: Trip, o: Opts, p: Plan) -> (str, Verdict) needs { World } fails { Stop } {
+    let fork_point = trimmed(review_git(["merge-base", "refs/remotes/origin/${p.base}", p.head.clone()], .None)?)
+    let tree = preview_tree(o, p.head)?
+    let range = "$fork_point..${p.head}"
+    let diff = review_git(diff_args("diff", [fork_point.clone(), tree.clone()]), .None)?
+    let pending = review_git(diff_args("diff", [p.head.clone(), tree.clone()]), .None)?
+    let past = review_git(diff_args("log", [range.clone()]), .None)?
+    let names = review_git(["diff", "--no-renames", "--no-relative", "--name-status", "-z", fork_point.clone(), tree.clone(), "--"], .None)?
+    let staged = review_git(["diff", "--no-renames", "--no-relative", "--name-status", "-z", p.head.clone(), tree.clone(), "--"], .None)?
+    let past_names = review_git(["log", "--format=", "--diff-merges=remerge", "--no-renames", "--no-relative", "--name-only", "--diff-filter=ACMRTUXB", "-z", range.clone(), "--"], .None)?
+    let words = review_git(["log", "-z", "--format=%H%x00%B", range, "--"], .None)?
+    if has_binary(diff) || has_binary(pending) || has_binary(past) {
+        t.cancel(o, p.pr)?
+        fail refusal("review_history_unavailable", "o histórico ou a árvore proposta contém um patch binário não revisável; nada foi enviado")
+    }
+    let paths: Vec<Touched> = []
+    for file in std.text.split(past_names, "\u{0}") { if !file.is_empty() { paths.push(Touched { file: file.clone(), deleted: false }) } }
+    for data in [names, staged] { for q in status_paths(data) { paths.push(q.clone()) } }
+    let parts = std.text.split(words, "\u{0}")
+    let list: Vec<Message> = []
+    for i in 0..parts.len() / 2 { list.push(Message { sha: parts[2 * i].clone(), text: parts[2 * i + 1].clone() }) }
+    let same = trimmed(review_git(["rev-parse", "${p.head}^{tree}"], .None)?) == tree
+    let c = Change {
+        diff, history: "$pending\n$past", paths, title: or_empty(p.title), body: p.body.clone(), message: p.message.clone(), messages: list, local_check: p.checked, tree: tree.clone()
+        head: if same { p.head.clone() } else { "" }, checks_head: if p.pr is .Some(x) { x.head.clone() } else { "" }, checks: if p.pr is .Some(x) { x.checks.clone() } else { .Null }
+    }
+    let v = t.review(o, c, p.pr)?
+    (tree, v)
+}
+
+// --- the branch, the commit, the push and the PR
+
+fn Trip.open_pr(mut t: Trip, branch: str, base: str, body: str, title: str) -> Pr needs { World } fails { Stop } {
+    let file = trimmed(git(["rev-parse", "--git-path", "SHIP_PR_BODY"]).out)
+    std.sys.write_text(file, "${trimmed(body)}\n") catch { e => fail internal(why_of(e, "open", file)) }
+    defer std.sys.Fs.remove(file) ?? ()
+    let d = t.gh_with(["pr", "create", "--title", title.clone(), "--body-file", file.clone(), "--base", base.clone(), "--head", branch.clone()], "create", title, .None)?
+    let look = "gh pr view $branch para reconciliar; não repita o gh pr create"
+    if d.killed {
+        if t.view(branch)?.pr() is .Some(p) { if p.state == "OPEN" { return p.clone() } }
+        fail doubt("pr_create", look)
+    }
+    if d.code != 0 { fail failure("pr_create", d, "a PR não foi aberta: confira o motivo em detail e rode de novo") }
+    let made = try { caught(js_rule(r"https:\/\/\S+\/pull\/\d+", "")?, d.out, 0)? } catch {
+        regex.Refused { why, .. } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
+    }
+    if made is .Some(url) { return Pr { number: number_of(url[(url.rfind("/") ?? 0) + 1..]) ?? 0.0, url: .Some(url.clone()) } }
+    if t.view(branch)?.pr() is .Some(p) { return p.clone() }
+    fail doubt("pr_create", look)
+}
+
+fn Trip.record(mut t: Trip, o: Opts, branch: str, pr: Option<Pr>) needs { World } {
+    let .Some(metric) = o.metric else { return }
+    let commit = ""
+    for l in t.lines { if l.key == "commit" { commit = l.value.as_text() } }
+    let subject = if o.title is .Some(x) { x.clone() } else if o.message is .Some(m) { m.clone() } else { trimmed(git(["log", "-1", "--format=%s"]).out) }
+    if commit.is_empty() { commit = trimmed(git(["rev-parse", "--short", "HEAD"]).out) }
+    let written = try {
+        let path = if o.manifest is .Some(m) { m.clone() } else { default_manifest()? }
+        record_change(path, Promised { change: if subject.is_empty() { branch.clone() } else { subject }, metric: metric.clone(), before: o.before ?? 0.0, direction: if o.direction is .Some(d) { d.clone() } else { "lower" }, unit: o.unit.clone(), branch: branch.clone(), commit, pr: if pr is .Some(p) { .Some(p.number) } else { .None }, url: if pr is .Some(p) { or_empty(p.url) } else { "" } })?
+    }
+    match written {
+        .Ok(id) => {
+            set_text(mut t.lines, "manifest", "recorded")
+            set_text(mut t.lines, "manifest_entry", id)
+        }
+        .Err(e) => {
+            set_text(mut t.lines, "manifest", "failed")
+            set_text(mut t.lines, "manifest_error", first_line(e.why))
+        }
+    }
+}
+
+/// The hash in `[branch 1a2b3c4] subject`.
+fn commit_in(out: str) -> str {
+    let b = bytes_of(out)
+    let at: u64 = 0
+    while find_from(b, "]", at) is .Some(end) {
+        let i = end
+        while i > 0 && is_hex(b[i - 1]) { i -= 1 }
+        let size = end - i
+        if size >= 7 && size <= 40 && i > 0 && (b[i - 1] == ' ' || b[i - 1] == '\n' || b[i - 1] == '\t') { return out[i..i + 7].clone() }
+        at = end + 1
+    }
+    ""
+}
+
+/// Commits what was asked. Gives the short hash, or nothing when there was nothing to commit.
+fn Trip.commit_changes(mut t: Trip, o: Opts, staged: bool, before: str) -> Option<str> needs { World } fails { Stop } {
+    let selecting = o.all || !o.paths.is_empty()
+    let needed = staged
+    if selecting {
+        let add = git(add_args(o))
+        if add.code != 0 {
+            fail failure("stage", add, if "${add.err}${add.out}".contains("index.lock") {
+                "o git está com .git/index.lock: um git ou hook interrompido o deixou. Nada foi commitado. Confira que nenhum processo git/pre-commit está vivo; só então remova o index.lock e rode de novo"
+            } else { "git add recusou os caminhos: nada foi commitado; confira os nomes" })
+        }
+        let ask: Vec<str> = ["diff", "--cached", "--name-only"]
+        if !o.all { for a in add_args(o).slice(1, o.paths.len() + 2) { ask.push(a.clone()) } }
+        needed = !is_blank(git(ask).out)
+    }
+    if !needed { return .None }
+    let args: Vec<str> = ["commit", "--cleanup=whitespace", "-m", if o.message is .Some(m) { m.clone() } else { "" }]
+    if o.body is .Some(b) { for a in ["-m", b.clone()] { args.push(a.clone()) } }
+    if selecting && !o.all { for a in add_args(o).slice(1, o.paths.len() + 2) { args.push(a.clone()) } }
+    let c = t.commit_time(git_as(args, "commit", .None, .None))
+    if c.killed {
+        let now = trimmed(git(["rev-parse", "--verify", "--quiet", "HEAD"]).out)
+        if now == before || now.len() < 7 { fail doubt("commit", "git log -1 para reconciliar; não repita o commit") }
+        return .Some(now[0..7].clone())
+    }
+    if c.code != 0 { fail failure("commit", c, "o commit foi recusado (hook ou validação): nada foi enviado; corrija e rode de novo com os mesmos caminhos") }
+    let short = commit_in(c.out)
+    .Some(if short.is_empty() { trimmed(git(["rev-parse", "--short", "HEAD"]).out) } else { short })
+}
+
+/// The commit has the tree, the parent and the message that were reviewed, and no secret that Git or a hook wrote into it.
+fn Trip.same_commit(mut t: Trip, o: Opts, p: Plan, tree: str, committed: bool) -> str needs { World } fails { Stop } {
+    let head = trimmed(review_git(["rev-parse", "--verify", "HEAD"], .None)?)
+    let parts = std.text.split(trimmed(review_git(["show", "-s", "--format=%T %P", head.clone()], .None)?), " ")
+    let parent = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if parts[0] != tree || (if committed { parent != p.head || parts.len() != 2 } else { head != p.head }) { fail refusal("review_snapshot_changed", "o commit mudou após a revisão (por exemplo, um hook): nada foi enviado; revise novamente") }
+    if !committed { return head }
+    let message = review_git(["show", "-s", "--format=format:%B", head.clone()], .None)?
+    t.review(o, Change { messages: [Message { sha: head.clone(), text: message.clone() }], dry_run: true }, .None) catch { e => {
+        let lines = e.fields.clone()
+        if lines.find_index({ l => l.key == "error" && l.value.as_text() == "review_blocked" }) is .Some(_) { set_text(mut lines, "hint", "A mensagem gravada pelo Git contém um segredo; corrija o commit local. Nada foi enviado.") }
+        fail Stop { status: e.status.clone(), fields: lines }
+    } }
+    if message != p.message { fail refusal("review_commit_message_changed", "a mensagem gravada pelo Git difere da revisada; revise o commit local antes de enviar. Nada foi enviado.") }
+    head
+}
+
+/// Sends that commit to that branch by name. Never forces.
+fn Trip.push_commit(mut t: Trip, head: str, target: str) needs { World } fails { Stop } {
+    let d = t.push_time(git_as(["push", "origin", "$head:refs/heads/$target"], "push", .None, .None))
+    if d.killed {
+        let there = git(["ls-remote", "origin", "refs/heads/$target"]).out
+        if !there.starts_with(head) || head.is_empty() { fail doubt("push", "git ls-remote origin refs/heads/$target para reconciliar; não repita o push") }
+        set_text(mut t.lines, "push", "sent")
+    } else if d.code != 0 { fail failure("push", d, "o remoto recusou a branch (não forcei): git pull --rebase e rode de novo") } else {
+        set_text(mut t.lines, "push", if lower("${d.err}${d.out}").contains("everything up-to-date") { "up_to_date" } else { "sent" })
+    }
+}
+
+fn plan_text(o: Opts, p: Plan, branch: str, creating: bool, v: Verdict) -> str {
+    let steps: Vec<str> = ["Revisor (prévia determinística)"]
+    if creating { steps.push("criar branch $branch") }
+    if o.all { steps.push("stage --all") } else if !o.paths.is_empty() { steps.push("stage ${std.text.join(o.paths, " ")}") }
+    steps.push("commit")
+    steps.push("push ${if o.direct_main { p.base } else { branch }}")
+    if !o.direct_main { steps.push(if p.pr is .Some(x) { "reusar PR ${x.id()}" } else { "abrir PR" }) }
+    if o.metric is .Some(m) { steps.push("manifesto ($m=${number(o.before ?? 0.0)})") }
+    if !o.direct_main && !o.no_auto { steps.push(if v.verdict == "changes" { "não enfileirar" } else { "auto-merge" }) }
+    std.text.join(steps, " > ")
+}
+
+fn Trip.ship_branch(mut t: Trip, o: Opts) -> u8 needs { World } fails { Stop } {
+    let named = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    let head = trimmed(git(["rev-parse", "--verify", "--quiet", "HEAD"]).out)
+    let staged = !is_blank(git(["diff", "--cached", "--name-only"]).out)
+    let origin = git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+    if named.code == 128 { fail refusal("not_a_git_repo", "rode dentro de um repositório git") }
+    if named.code != 0 { fail refusal("detached_head", "HEAD solto: crie uma branch (git switch -c NOME)") }
+    let branch = trimmed(named.out)
+    let base = default_base(o, origin)
+    let selecting = o.all || !o.paths.is_empty()
+    set_text(mut t.lines, "branch", branch)
+    // The commit would bring in the other side of the merge, which no diff against this commit shows.
+    if git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).code == 0 { fail refusal("merge_in_progress", "há um merge pela metade: termine com git commit (ou desista com git merge --abort) e rode o ship de novo, que confere os commits dos dois lados. Nada foi commitado nem enviado.") }
+    let creating = false
+    if o.branch is .Some(name) { if name != branch {
+        if branch != base { fail refusal("branch_flag_not_on_base", "--branch só cria a partir da branch padrão ($base); você está em $branch") }
+        if git(["rev-parse", "--verify", "--quiet", "refs/heads/$name"]).code == 0 { fail refusal("branch_exists", "a branch $name já existe: troque para ela e rode sem --branch") }
+        branch = name.clone()
+        creating = true
+    } }
+    if !creating && !o.direct_main && branch == base {
+        let hint = "a branch é $base: passe --branch NOME para criar uma (leva os commits já feitos na base e a devolve à origin), ou --direct-main para enviar direto"
+        if o.body is .Some(_) { fail refusal("default_branch", hint) }
+        fail stop("refused", [("error", "default_branch"), ("also", "body_required"), ("hint", "$hint; com --branch, a PR nova também precisa de -b \"problema, mudança, pendências e evidência\" ou --body-file ARQ")])
+    }
+    if o.direct_main && branch != base { fail refusal("direct_main_not_default", "--direct-main só vale na branch padrão ($base); você está em $branch") }
+    if !o.direct_main {
+        t.ledger = ledger_file(git(["remote", "get-url", "origin"]).out, branch)?
+        if !safe_ref(branch) { fail refusal("branch_name_unsupported", "nome de branch fora do formato aceito pelo gh: $branch") }
+    }
+    if !selecting && staged && o.message is .None { fail refusal("message_required", "há mudanças staged: passe -m \"assunto\"") }
+
+    let ahead = git(["rev-list", "--count", "origin/$base..HEAD"])
+    let seen = if o.direct_main || o.review_model { View.Missing } else { t.view(branch)? }
+    let open: Option<Pr> = if seen is .Is(p) { if p.state == "OPEN" { .Some(p.clone()) } else { .None } } else { .None }
+    if !o.direct_main && o.body is .None && !(seen is .Failed(_)) && open is .None { fail refusal("body_required", "a PR nova precisa de descrição: passe -b \"problema, mudança, pendências e evidência\" ou --body-file ARQ") }
+    if seen is .Failed(d) { fail failure("pr_lookup", d, "gh pr view falhou antes do push: confira a conexão e rode de novo") }
+    if open is .Some(p) { if p.base != base { fail refusal("review_base_mismatch", "a base da PR não confere com a do diff; indique a base da PR com --base. Nada foi enviado.") } }
+    if head.is_empty() { fail refusal("review_head_unknown", "não consegui identificar o commit local para revisão") }
+
+    let p = Plan { base: base.clone(), head: head.clone(), pr: open.clone(), title: if open is .Some(x) { x.title.clone() } else { .None }, body: if open is .Some(x) { x.body.clone() } else { "" }, message: "", checked: .None }
+    if o.message is .Some(m) {
+        let d = git_as(["stripspace"], "local", .None, .Some(paragraphs([m.clone(), or_empty(o.body)])))
+        if d.code != 0 { fail failure("review_commit_message", d, "não consegui preparar a mensagem do commit; nada foi enviado") }
+        p.message = d.out
+    }
+    if o.body is .Some(b) { p.body = keep_review(b, p.body) }
+    if !o.direct_main && open is .None {
+        let subject = if o.title is .Some(x) { x.clone() } else if o.message is .Some(_) { lines_of(p.message)[0].clone() } else { trimmed(review_git(["show", "-s", "--format=%s", head.clone()], .None)?) }
+        if subject.is_empty() { fail refusal("review_title_missing", "o commit não tem assunto revisável; passe --title. Nada foi enviado.") }
+        p.title = .Some(subject)
+    } else if o.title is .Some(x) { p.title = .Some(x.clone()) }
+    p.checked = t.check_first(o)?
+    let (tree, v) = t.review_branch(o, p)?
+    if v.verdict == "changes" && o.direct_main { fail refusal("review_changes_requires_pr", "Revisor pediu mudanças: abra uma PR, não envie direto à base") }
+    if o.dry_run {
+        if o.review_model { return t.say(if v.verdict == "changes" { "not_queued" } else { "dry_run" }, [("base", s(base)), ("plan", s("revisão local sem envio"))]) }
+        return t.say("dry_run", [("base", s(base)), ("pr", if open is .Some(x) { .Num(x.number) } else { .Null }), ("plan", s(plan_text(o, p, branch, creating, v)))])
+    }
+
+    let on = trimmed(git(["symbolic-ref", "--quiet", "--short", "HEAD"]).out)
+    let at = trimmed(git(["rev-parse", "--verify", "--quiet", "HEAD"]).out)
+    if on != trimmed(named.out) || at != head { fail refusal("review_branch_changed", "a revisão foi de ${trimmed(named.out)} em ${cut(head, 7)}, mas agora o repositório está em ${if on.is_empty() { "HEAD solto" } else { on }} em ${cut(at, 7)}: volte à branch e rode de novo. Nada foi commitado nem enviado.") }
+    let ahead_count: Option<f64> = if ahead.code == 0 { number_of(ahead.out) } else { .None }
+    if creating {
+        let sw = git(["switch", "-c", branch.clone()])
+        if sw.code != 0 { fail failure("branch", sw, "git switch -c recusou: nada foi commitado; confira o nome e o estado do repositório") }
+        set_text(mut t.lines, "branch", branch)
+        // The commits made on the base go with the new branch; the base goes back to what the origin has.
+        if (ahead_count ?? 0.0) > 0.0 { git(["branch", "-f", base.clone(), "origin/$base"]) }
+    }
+    let commit = t.commit_changes(o, !selecting && staged, head)?
+    if commit is .Some(c) { set_text(mut t.lines, "commit", c) }
+    if commit is .None && (ahead_count ?? 1.0) == 0.0 && open is .None {
+        if creating {
+            git(["switch", base.clone()])
+            git(["branch", "-d", branch.clone()])
+        }
+        let under: Option<Pr> = if branch != base && !creating { (t.view(base) catch { _ => View.Missing }).pr() } else { .None }
+        if under is .Some(b) { if b.state == "OPEN" { fail refusal("nothing_to_ship", "nada à frente de $base: o HEAD já está nela, que é a PR #${b.id()}; para revisar e enfileirar essa PR rode: ship --pr ${b.id()}") } }
+        fail refusal("nothing_to_ship", "nada para commitar, nada à frente da base e nenhuma PR aberta para esta branch")
+    }
+    let reviewed = t.same_commit(o, p, tree, commit is .Some(_))?
+    if open is .Some(x) {
+        let now = t.confirm(x, "a PR mudou durante a revisão; revise novamente")?
+        if now.queued() && (now.head != reviewed || !same_words(now, p.title, t.block_in(p.body, v)?)) { fail refusal("review_already_queued", "a PR tem auto-merge ativo; desative-o antes de enviar um novo head ou alterar os metadados. Nada foi enviado.") }
+    }
+    let target = if o.direct_main { base.clone() } else { branch.clone() }
+    t.push_commit(reviewed, target)?
+    if git(["branch", "--set-upstream-to=origin/$target", branch.clone()]).code != 0 { set_text(mut t.lines, "upstream", "not_set") }
+    if o.direct_main {
+        t.record(o, target, .None)
+        return t.say("pushed", [("branch", s(target))])
+    }
+
+    let words = Words { title: p.title.clone(), body: "", base: base.clone() }
+    let pr = if open is .Some(x) {
+        set(mut t.lines, "pr", .Num(x.number))
+        set(mut t.lines, "url", text_or_null(x.url))
+        let now = t.confirm(Pr { head: reviewed.clone(), ..x.clone() }, "push aceito, mas a PR não mostra o commit revisado ou seus metadados mudaram; nenhuma edição foi enviada")?
+        words = t.publish_review(now, v, p.title, p.body)?
+        x.clone()
+    } else {
+        words.body = t.block_in(p.body, v)?
+        t.open_pr(branch, base, words.body, or_empty(p.title))?
+    }
+    set(mut t.lines, "pr", .Num(pr.number))
+    set(mut t.lines, "url", text_or_null(pr.url))
+    t.record(o, branch, .Some(pr.clone()))
+    if v.verdict == "changes" { return t.report(pr.id(), Merge { auto: "not_queued", reason: "review_changes", pr: .Some(pr.clone()) }, o.subscriber)? }
+    if o.no_auto { return t.say("pr_open", [("gitwatch", s(follow(or_empty(pr.url), o.subscriber))), ("state", s(pr.state)), ("url", text_or_null(pr.url)), ("auto_merge", s("skipped")), ("next", s("ship --pr ${pr.id()} quando quiser enfileirar"))]) }
+    let m = t.auto_merge(pr.id(), o.wait, reviewed, words)?
+    t.report(pr.id(), m, o.subscriber)?
+}
+
+fn ship_main(args: Vec<str>) -> u8 needs { World } {
+    let t = Trip { gh: "", began: std.sys.Clock.now() }
+    let o = parse_args(args) catch { e => {
+        std.sys.Stdio.eprintln(USAGE)
+        return t.emit(e.status, e.fields)
+    } }
+    if o.help {
+        std.sys.Stdio.write_out("$USAGE\n") ?? ()
+        return 0
+    }
+    try {
+        if o.title is .Some(_) && (o.sync || o.pr is .Some(_) || o.direct_main) { fail refusal("conflicting_args", "--title só vale ao abrir uma PR nova") }
+        if o.sync { return t.sync(o)? }
+        t.gh = find_gh()
+        if o.pr is .Some(n) {
+            let id = number(number_of(n) ?? 0.0)
+            set(mut t.lines, "pr", .Num(number_of(n) ?? 0.0))
+            return t.ship_pr(o, id)?
+        }
+        t.ship_branch(o)?
+    } catch { e => {
+        let lines = t.lines.clone()
+        for f in e.fields { set(mut lines, f.key, f.value.clone()) }
+        t.emit(e.status, lines)
+    } }
+}

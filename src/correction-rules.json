@@ -191,7 +191,7 @@
     "date": "21/11",
     "scope": "slack_send/whatsapp_send call",
     "detector": "retro-recap",
-    "precision": "A message naming 'retro' that cites 2+ distinct #N refs, more than the changes the same run shipped (ship.mjs, gh pr create, git push) before it; resets at each operator message or report. Counts refs, not whether each was a new finding."
+    "precision": "A message naming 'retro' that cites 2+ distinct #N refs, more than the changes the same run shipped (ship, gh pr create, git push) before it; resets at each operator message or report. Counts refs, not whether each was a new finding."
   },
   {
     "id": "package-pii",

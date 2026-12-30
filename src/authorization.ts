@@ -114,7 +114,7 @@ const prose = new Set(['self_reload', 'operational_state', 'create_goal', 'conta
 
 
 
-const readOnlyCommand = /^(?:\[(?=\s)|(?:grep|rg|cat|head|tail|less|wc|ls|stat|file|diff|cmp|sha\d*sum|md5sum|jq|echo|printf|test|realpath|readlink|Get-Content|gc|Select-String|sls|Test-Path|Get-Item|Get-ChildItem|Get-FileHash|Resolve-Path|find(?![^;&|\n]*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b)|sed\s+-n(?![^;&|\n]*\s-i)|git\s+(?:-C\s+\S+\s+)?(?:grep|log|diff|show|status|blame|ls-files|add|commit|push)|gh\s+(?:pr|issue)\s+(?:create|edit|comment|view|list|checks|status)|node\s+\S*scripts[\\/]ship\.mjs)\b)/i;
+const readOnlyCommand = /^(?:\[(?=\s)|(?:grep|rg|cat|head|tail|less|wc|ls|stat|file|diff|cmp|sha\d*sum|md5sum|jq|echo|printf|test|realpath|readlink|Get-Content|gc|Select-String|sls|Test-Path|Get-Item|Get-ChildItem|Get-FileHash|Resolve-Path|find(?![^;&|\n]*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b)|sed\s+-n(?![^;&|\n]*\s-i)|git\s+(?:-C\s+\S+\s+)?(?:grep|log|diff|show|status|blame|ls-files|add|commit|push)|gh\s+(?:pr|issue)\s+(?:create|edit|comment|view|list|checks|status)|(?:(?:~|\$HOME|\/(?:home|Users)\/[\w.-]+)\/\.local\/bin\/)?ship(?=\s|$)|node\s+\S*scripts[\\/]ship\.mjs)\b)/i;
 
 const controlPrefix = /^(?:(?:do|then|else|elif|if|while|until)\s+)+/;
 const loopHeader = /^for\s+\w+\s+in\b/;

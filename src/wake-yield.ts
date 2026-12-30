@@ -1,3 +1,4 @@
+import { dryShip, shipCallsIn } from './ship-call.ts';
 import { classifyTrigger, textOf } from './turn-share.ts';
 
 type ToolCall = { type?: string; id?: string; name?: string; arguments?: { command?: unknown; code?: unknown; path?: unknown; action?: unknown } };
@@ -7,14 +8,14 @@ export type WakeYieldSummary = { wakes: number; delivered: number; without: numb
 export type WakeYieldResult = { wakes: Wake[]; summary: WakeYieldSummary };
 export type WakeYieldAccumulator = { push(event: WakeEvent): void; finish(): WakeYieldResult };
 
-const PUBLISHES = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b|\bnode\b[^\n;&|]*\bship\.mjs\b(?![^\n]*--(?:dry-run|help)\b)|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+release\s+create\b|\bnpm\s+publish\b|\bwrangler\b[^\n|;]*\bdeploy\b|\bvercel\b[^\n|;]*--prod|\bpublica[\w-]*\.(?:py|sh|mjs)\b/;
+const PUBLISHES = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+release\s+create\b|\bnpm\s+publish\b|\bwrangler\b[^\n|;]*\bdeploy\b|\bvercel\b[^\n|;]*--prod|\bpublica[\w-]*\.(?:py|sh|mjs)\b/;
 const RESULT = /- \[x\]|## Results|- \d\d\/\d\d /;
 const REFUSED = /^(?:rc: [12]|status: (?:refused|failed))\s*$/m;
 
 function delivers({ name, arguments: args = {} }: ToolCall): boolean {
   if (name === 'crew') return args.action === 'accept';
   const script = String(args.command ?? args.code ?? ''), written = name === 'edit' || name === 'write' ? JSON.stringify(args) : script;
-  return PUBLISHES.test(script) || written.includes('mission.md') && RESULT.test(written);
+  return PUBLISHES.test(script) || shipCallsIn(args).some(call => !dryShip(call)) || written.includes('mission.md') && RESULT.test(written);
 }
 
 /** Follows one session and answers, event by event, whether something was just left done: a commit, a PR, a release, a deploy, a worker's change accepted, or a task or result line of the mission, in a call that ended without error and printed no `rc: 1` or `rc: 2` of ship, whose exit code a pipe hides. Opening a worker is not a result. */

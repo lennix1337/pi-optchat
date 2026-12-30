@@ -69,6 +69,7 @@ import { Inbox } from './inbox.ts';
 import { activeRefusals } from './wake-refusal.ts';
 import { OperationJournal, registerOperationSafety } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
+import { shipCalls } from './ship-call.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
 import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, pauseOnApiKey, routeFor } from './crew.ts';
@@ -1133,7 +1134,7 @@ export default function optchat(host: ExtensionAPI) {
   const showReview = (output: string, { agent, command = '', cwd = '', own = agent !== undefined, back }: { agent?: string; command?: string; cwd?: string; own?: boolean; back?: boolean }) => {
     const a = active;
     if (!a || !/^(?:review_round|url): /m.test(output) || !existsSync(join(a.dir, 'assistant.json'))) return;
-    const ship = command.lastIndexOf('ship.mjs'), before = ship < 0 ? command : command.slice(0, ship);
+    const ship = shipCalls(command).at(-1), at = ship ? command.lastIndexOf(ship.command) : -1, before = at < 0 ? command : command.slice(0, at);
     try { slack.reviewed(output, agent === undefined ? a.children.runAt(worktreeOf('bash', { command: before }, cwd)) : a.children.threaded(agent), { own, back }); }
     catch (error) { logBackgroundFailure(a.dir, 'Revisor on Slack', error); }
   };

@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { prLine } from './accepted-pr.ts';
 import { closed, readCommitments, updateCommitment } from './commitments.ts';
 import { repoRoot } from './crew.ts';
@@ -14,12 +13,11 @@ import type { RunInfo } from './runs.ts';
 export interface Outcome { code: number; out: string }
 /** Runs git in a directory; resolves with its exit code, rejects only when git could not run at all. */
 export type GitRunner = (cwd: string, args: string[]) => Promise<Outcome>;
-/** Runs scripts/ship.mjs in a directory with these arguments: stdout, and the exit code (null: killed or not started). */
+/** Runs `ship` in a directory with these arguments: stdout, and the exit code (null: killed). Rejects when it did not start, so nothing ran. */
 export type ShipRunner = (cwd: string, args: string[]) => Promise<{ code: number | null; out: string; err: string }>;
 
 const GIT_TIMEOUT_MS = 15_000;
 const SHIP_TIMEOUT_MS = 5 * 60_000;
-const SHIP_SCRIPT = fileURLToPath(new URL('../scripts/ship.mjs', import.meta.url));
 
 export const runGit: GitRunner = (cwd, args) => new Promise((resolve, reject) => {
   execFile('git', args, { cwd, windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -28,8 +26,10 @@ export const runGit: GitRunner = (cwd, args) => new Promise((resolve, reject) =>
     reject(new Error(error.killed ? `git ${args[0]} timed out` : error.message));
   });
 });
-export const runShip: ShipRunner = (cwd, args) => new Promise(resolve => {
-  execFile(process.execPath, [SHIP_SCRIPT, ...args], { cwd, windowsHide: true, timeout: SHIP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+const SHIP = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'ship.exe' : 'ship');
+export const runShip: ShipRunner = (cwd, args) => new Promise((resolve, reject) => {
+  execFile(SHIP, args, { cwd, windowsHide: true, timeout: SHIP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error && 'syscall' in error && String(error.syscall).startsWith('spawn')) return reject(new Error(`ship did not start (${error.message}). Install it with \`bash ship/install.sh\` in pi-optchat. Nothing was shipped.`));
     resolve({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0, out: String(stdout), err: String(stderr || error?.message || '') });
   });
 });
@@ -157,13 +157,13 @@ async function sendBack({ tell }: AcceptDeps, runId: string, words: RevisorWords
   const said = revisorText(words);
   try {
     if (!tell) throw new Error('it cannot be told from here');
-    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é a Rika. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship.mjs --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
+    await tell(runId, `Revisor: ${said}\n\nCorrija no mesmo worktree, teste, faça o commit e termine com o relatório; quem publica é a Rika. Se um ponto estiver errado, não mude o código por ele: diga a ele por quê, em 2 a 4 frases, com o motivo e o teste, no --answer da revisão local (ship --dry-run --review-model). O que você corrigiu, ele vê no diff.`);
     return { back: true, text: `voltou para ${runId} com os pontos do Revisor; nada a fazer até o relatório dele.` };
   } catch (error) { return { back: false, text: `Could not send it back to ${runId} (${oneLine(error instanceof Error ? error.message : String(error))}). The points are yours:\n${said}` }; }
 }
 
 /** Accepts a finished worker's committed branch in one call: refuses a dirty tree or no commits ahead, ships it (push, PR, auto-merge queue)
- * through scripts/ship.mjs, links the PR to the commitments tied to the run and returns the PR and the auto-merge state. What the Revisor
+ * through `ship`, links the PR to the commitments tied to the run and returns the PR and the auto-merge state. What the Revisor
  * objects to before the last round goes back to the worker by itself; from the last round on, or when it cannot take it, to the caller.
  * What ship's local checks block (a secret, a rule file) goes to the caller with each point: it may need an authorization.
  * ship's exit 4 (uncertain effect) is returned as it is and never retried. */

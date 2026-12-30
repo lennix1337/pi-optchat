@@ -1,0 +1,440 @@
+/// Reading a patch: its files, its added lines, what no model needs to see it is wrong, and the part of it a model reads.
+namespace ship
+
+struct Added { file: str, line: u64, text: str }
+struct Touched { file: str, deleted: bool }
+
+/// Every place where a line starts, by JavaScript's idea of a line, and `mark` comes next.
+fn line_marks(text: str, mark: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let b = bytes_of(text)
+    let at: u64 = 0
+    while find_from(b, mark, at) is .Some(i) {
+        if i == 0 || b[i - 1] == '\n' || b[i - 1] == '\r' || (i > 2 && b[i - 3] == 0xe2 && b[i - 2] == 0x80 && (b[i - 1] == 0xa8 || b[i - 1] == 0xa9)) { out.push(i) }
+        at = i + mark.len()
+    }
+    out
+}
+/// The text cut before each mark; what comes before the first one is a piece too.
+fn cut_before(text: str, mark: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for at in line_marks(text, mark) {
+        if at > from { out.push(text[from..at].clone()) }
+        from = at
+    }
+    if from < text.len() { out.push(text[from..].clone()) }
+    out
+}
+
+/// `@@ -a,b +c,d` → c.
+fn hunk_line(row: str) -> Option<u64> {
+    if !row.starts_with("@@ -") { return .None }
+    let b = bytes_of(row)
+    let i: u64 = 4
+    let end = digits_end(b, i)
+    if end == i { return .None }
+    i = end
+    if i < b.len() && b[i] == ',' {
+        end = digits_end(b, i + 1)
+        if end == i + 1 { return .None }
+        i = end
+    }
+    if i + 2 > b.len() || b[i] != ' ' || b[i + 1] != '+' { return .None }
+    end = digits_end(b, i + 2)
+    if end == i + 2 { return .None }
+    .Some(std.num.parse_u64(row[i + 2..end]) catch { _ => return .None })
+}
+/// The same, only when the header is whole: `@@ -a,b +c,d @@`.
+fn whole_hunk(row: str) -> Option<u64> {
+    let line = hunk_line(row)
+    let at = row.find("+") ?? row.len()
+    let b = bytes_of(row)
+    let i = digits_end(b, at + 1)
+    if i + 1 < b.len() && b[i] == ',' && is_digit(b[i + 1]) { i = digits_end(b, i + 1) }
+    if i < b.len() && row[i..].starts_with(" @@") { line } else { .None }
+}
+
+/// A path as Git writes it: quoted, with octal bytes, when it has anything unusual.
+fn patch_path(raw: str) -> str {
+    if !raw.starts_with("\"") { return if raw.ends_with("\t") { raw[0..raw.len() - 1].clone() } else { raw.clone() } }
+    let text = trimmed_end(raw[1..])
+    if text.ends_with("\"") { text = text[0..text.len() - 1].clone() } else { text = raw[1..].clone() }
+    let b = bytes_of(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '\\' || i + 1 >= b.len() {
+            out.push_byte(b[i])
+            i += 1
+            continue
+        }
+        let octal = i + 3 < b.len()
+        if octal { for k in 1..4 { if b[i + k] < '0' || b[i + k] > '7' { octal = false } } }
+        if octal {
+            out.push_byte((((b[i + 1] - '0').to_u64() * 64 + (b[i + 2] - '0').to_u64() * 8 + (b[i + 3] - '0').to_u64()) % 256).to_u8())
+            i += 4
+            continue
+        }
+        match b[i + 1] {
+            't' => out.push_byte('\t')
+            'n' => out.push_byte('\n')
+            'r' => out.push_byte('\r')
+            '"' => out.push_byte('"')
+            '\\' => out.push_byte('\\')
+            c => {
+                out.push_byte('\\')
+                out.push_byte(c)
+            }
+        }
+        i += 2
+    }
+    text_of(out.view_of())
+}
+fn without_side(path: str) -> str { if path.starts_with("a/") || path.starts_with("b/") { path[2..].clone() } else { path.clone() } }
+
+fn added_lines(diff: str) -> Vec<Added> {
+    let out: Vec<Added> = []
+    let file = ""
+    let line: u64 = 0
+    let inside = false
+    for row in rows_of(diff) {
+        if row.starts_with("diff --git ") {
+            file = ""
+            inside = false
+        } else if !inside && row.starts_with("+++ ") {
+            let path = patch_path(row[4..].clone())
+            file = if path.starts_with("b/") { path[2..].clone() } else { path }
+        } else if hunk_line(row) is .Some(n) {
+            inside = true
+            line = n
+        } else if inside && row.starts_with("+") {
+            out.push(Added { file: file.clone(), line, text: row[1..].clone() })
+            line += 1
+        } else if inside && row.starts_with(" ") { line += 1 }
+    }
+    out
+}
+
+/// The path of a change with no content line, as of a mode or of a binary: `a/<path> b/<path>`.
+fn header_path(header: str) -> Option<str> {
+    let quote = header.starts_with("\"a/")
+    let open = if quote { "\"a/" } else { "a/" }
+    let middle = if quote { "\" \"b/" } else { " b/" }
+    let close: u64 = if quote { 1 } else { 0 }
+    if !header.starts_with(open) || (quote && !header.ends_with("\"")) || header.len() < open.len() + middle.len() + close { return .None }
+    let both = header.len() - open.len() - middle.len() - close
+    if both % 2 != 0 { return .None }
+    let half = both / 2
+    let from = open.len()
+    if !header.is_char_boundary(from + half) || !header.is_char_boundary(from + half + middle.len()) { return .None }
+    let name: view str = header[from..from + half]
+    if header[from + half..from + half + middle.len()] != middle || header[from + half + middle.len()..header.len() - close] != name || name.contains("\n") || name.contains("\r") { return .None }
+    if quote { .Some(patch_path("\"$name\"")) } else { .Some(name.to_owned()) }
+}
+
+/// Each path once; one that exists on either side of the change is not a deleted one.
+fn put_path(mut paths: Vec<Touched>, mut place: Map<str, u64>, file: str, deleted: bool) {
+    if file.is_empty() { return }
+    if place.lookup(file) is .Some(i) {
+        if !deleted { paths[i].deleted = false }
+        return
+    }
+    place.insert(file.clone(), paths.len())
+    paths.push(Touched { file: file.clone(), deleted })
+}
+fn touched_paths(diff: str, names: str) -> Vec<Touched> {
+    let paths: Vec<Touched> = []
+    let place: Map<str, u64> = Map.new()
+    for patch in cut_before(diff, "diff --git ") {
+        if !patch.starts_with("diff --git ") { continue }
+        let hunks = line_marks(patch, "@@ ")
+        let rows = rows_of(patch[11..if hunks.is_empty() { patch.len() } else { hunks[0] }].clone())
+        let bare = true
+        let gone = false
+        for row in rows.slice(1, rows.len()) {
+            if row.starts_with("--- ") || row.starts_with("+++ ") || row.starts_with("rename ") || row.starts_with("copy ") { bare = false }
+            if row.starts_with("deleted file mode ") { gone = true }
+        }
+        if bare { if header_path(rows[0]) is .Some(file) { put_path(mut paths, mut place, file, gone) } }
+        for row in rows.slice(1, rows.len()) {
+            if row.starts_with("--- ") || row.starts_with("+++ ") {
+                let file = patch_path(row[4..].clone())
+                if file != "/dev/null" { put_path(mut paths, mut place, without_side(file), row.starts_with("--- ")) }
+            } else { for mark in ["rename from ", "rename to ", "copy to "] {
+                if row.starts_with(mark) { put_path(mut paths, mut place, patch_path(row[mark.len()..].clone()), mark == "rename from ") }
+            } }
+        }
+    }
+    for name in rows_of(names) {
+        if name.is_empty() { continue }
+        let file = patch_path(name)
+        if !place.contains(file) { put_path(mut paths, mut place, file, false) }
+    }
+    paths
+}
+
+/// A line that says the patch has bytes nobody can read here.
+fn has_binary(patch: str) -> bool {
+    for at in line_marks(patch, "GIT binary patch") { if ends_line(patch, at + 16) { return true } }
+    for at in line_marks(patch, "Binary files ") {
+        let end = line_end(patch, at)
+        if end >= at + 21 && patch[at..end].ends_with(" differ") && ends_line(patch, end) { return true }
+    }
+    false
+}
+fn line_end(text: str, from: u64) -> u64 {
+    let b = bytes_of(text)
+    let i = from
+    while i < b.len() && b[i] != '\n' && b[i] != '\r' && !(b[i] == 0xe2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)) { i += 1 }
+    i
+}
+fn ends_line(text: str, at: u64) -> bool { line_end(text, at) == at }
+
+// --- what needs no model to be seen as wrong
+
+struct Finding { code: Option<str>, severity: str, file: Option<str>, line: Option<f64>, text: str, fix: Option<str> = .None }
+
+const LOCKFILES: [str; 13] = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "composer.lock", "Gemfile.lock", "go.sum", "uv.lock", "bun.lockb", "bun.lock", "flake.lock", "packages.lock.json"]
+
+struct DiffRules {
+    plus: regex.PcreMatcher
+    header: regex.PcreMatcher
+    generated: Vec<regex.PcreMatcher>
+    test_file: Vec<regex.PcreMatcher>
+    timeouts: regex.PcreMatcher
+    secrets: Vec<(regex.PcreMatcher, str, str)>
+    acts: Vec<(regex.PcreMatcher, str, str, str)>
+    push: regex.PcreMatcher
+    force: regex.PcreMatcher
+}
+fn DiffRules.new() -> DiffRules fails { regex.Refused } {
+    DiffRules {
+        plus: js_rule(r"^\+\+\+ (?:b\/)?([^\r\n]+)$", "m")?
+        header: js_rule(r"^diff --git a\/([^\r\n]+) b\/([^\r\n]+)$", "m")?
+        generated: [
+            js_rule(r"(^|\/)(__snapshots__|goldens?|testdata\/golden)\/", "i")?
+            js_rule(r"\.(snap|golden|min\.js|min\.css|pb\.go|g\.cs|Designer\.cs)$", "i")?
+            js_rule(r"\.golden\.[^/]+$", "i")?
+            js_rule(r"\.generated\.[^/]+$", "i")?
+        ]
+        test_file: [
+            js_rule(r"(?:^|\/)(?:__tests__|tests?)\/", "i")?
+            js_rule(r"\.(?:test|spec)\.[cm]?[jt]sx?$", "i")?
+            js_rule(r"_test\.[^/]+$", "i")?
+        ]
+        timeouts: js_rule(r"(?:timeout\s*[:=]|setTimeout\s*\([^,]+,|waitForTimeout\s*\(|timeout\s*\()\s*(\d[\d_]*)", "i")?
+        // The second part is a text that is always there when the pattern matches; when empty, a quote is.
+        secrets: [
+            (js_rule(r"\bAKIA[0-9A-Z]{16}\b", "")?, "AKIA", "AWS access key ID")
+            (js_rule(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "")?, "_", "GitHub token")
+            (js_rule(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----", "")?, "PRIVATE KEY", "private key block")
+            (js_rule(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b", "")?, "sk-", "API secret key")
+            (js_rule(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "")?, "xox", "Slack token")
+            (js_rule(r#"\b(?:api_key|apikey|secret_key|access_token|auth_token|password|passwd)\s*[:=]\s*['"](?!(?:example|placeholder|changeme|your[_-]|xxx|<|\$\{))[^'"\s]{12,}['"]"#, "i")?, "", "hardcoded secret assignment")
+        ]
+        acts: [
+            (js_rule(r"--no-verify\b", "")?, "--no-verify", "blocker", "Destructive/bypass flag --no-verify added")
+            (js_rule(r"\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r)\b", "")?, "rm", "blocker", "Destructive rm -rf command added")
+            (js_rule(r"\.skip\s*\(", "")?, ".skip", "major", "Added .skip() masks test execution")
+            (js_rule(r"\b(?:test|it)\.todo\s*\(", "")?, ".todo", "major", "Added test.todo() defers test coverage")
+            (js_rule(r"\bretries\s*[:=]\s*[1-9]\d*\b|\.retries\s*\(\s*[1-9]\d*\s*\)", "")?, "retries", "major", "Added test retries can mask flaky failures")
+        ]
+        push: js_rule(r"\bgit\s+push\b", "")?
+        force: js_rule(r"\s--force(?:-with-lease)?\b|\s-f\b", "")?
+    }
+}
+fn any_hit(rules: Vec<regex.PcreMatcher>, text: str) -> bool fails { Broken } {
+    for i in 0..rules.len() { if hit(rules[i], text)? { return true } }
+    false
+}
+
+fn sections_of(diff: str) -> Vec<str> { cut_before(diff, "diff --git ").filter { s => !is_blank(s) } }
+fn section_file(r: DiffRules, section: str) -> str fails { Broken } {
+    if caught(r.plus, section, 1)? is .Some(path) { if path != "/dev/null" { return trimmed(path) } }
+    if caught(r.header, section, 2)? is .Some(path) { trimmed(path) } else { "unknown" }
+}
+fn base_of(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let whole = path[0..end].clone()
+    let at = whole.rfind("/") catch { _ => return whole }
+    whole[at + 1..].clone()
+}
+fn skip_reason(r: DiffRules, file: str, section: str) -> str fails { Broken } {
+    let base = base_of(file)
+    for name in LOCKFILES { if name == base { return "lockfile" } }
+    if base.ends_with(".lock") { return "lockfile" }
+    if any_hit(r.generated, file)? { return "generated/golden" }
+    if has_binary(section) { "binary" } else { "" }
+}
+fn timeouts_in(r: DiffRules, line: str) -> Vec<f64> fails { Broken } {
+    if !lower(line).contains("timeout") { return [] }
+    let out: Vec<f64> = []
+    for n in caught_all(r.timeouts, line, 1)? { out.push(number_of(n.replace("_", "")) ?? 0.0) }
+    out
+}
+
+fn note(mut into: Vec<Finding>, severity: str, file: str, line: u64, text: str) {
+    let next = Finding { code: .None, severity: severity.clone(), file: .Some(file.clone()), line: .Some(line.to_f64()), text: text.clone() }
+    if into.find_index({ f => same_finding(f, next) }) is .None { into.push(next) }
+}
+fn prepass(r: DiffRules, diff: str) -> Vec<Finding> fails { Broken } {
+    let found: Vec<Finding> = []
+    let removed: Map<str, u64> = Map.new()
+    for row in rows_of(diff) {
+        if !row.starts_with("-") || row.starts_with("--- ") { continue }
+        let key = trimmed(row[1..])
+        let n = removed.lookup(key) ?? 0
+        removed.insert(key, n + 1)
+    }
+    for section in sections_of(diff) {
+        let file = section_file(r, section)?
+        let reason = skip_reason(r, file, section)?
+        if reason == "binary" || reason == "lockfile" { continue }
+        let test_file = any_hit(r.test_file, file)?
+        let next: u64 = 0
+        let waits: Vec<f64> = []
+        for row in rows_of(section) {
+            if whole_hunk(row) is .Some(n) {
+                next = n
+                waits = []
+                continue
+            }
+            if row.starts_with("--- ") || row.starts_with("+++ ") || row.starts_with("diff --git ") { continue }
+            if row.starts_with("-") {
+                if test_file { for n in timeouts_in(r, row[1..])? { waits.push(n) } }
+                continue
+            }
+            if !row.starts_with("+") {
+                if row.starts_with(" ") { next += 1 }
+                continue
+            }
+            let content = row[1..].clone()
+            let line = next
+            next += 1
+            // A line that only moved is not new.
+            let key = trimmed(content)
+            let moved = removed.lookup(key) ?? 0
+            if moved > 0 {
+                removed.insert(key, moved - 1)
+                continue
+            }
+            for i in 0..r.secrets.len() {
+                if (if r.secrets[i].1.is_empty() { has_any(content, ["'", "\""]) } else { content.contains(r.secrets[i].1) }) && hit(r.secrets[i].0, content)? { note(mut found, "blocker", file, line, "Possible secret detected (${r.secrets[i].2})") }
+            }
+            for i in 0..r.acts.len() {
+                if content.contains(r.acts[i].1) && hit(r.acts[i].0, content)? { note(mut found, r.acts[i].2, file, line, r.acts[i].3) }
+            }
+            // In two steps: one pattern for both would search the rest of the line again from every `git push` in it.
+            if content.contains("push") { if match_at(r.push, content, 0)? is .Some(spans) { if spans[0] is .Some(at) { if match_at(r.force, content, at.hi)? is .Some(_) { note(mut found, "blocker", file, line, "Destructive git push --force/-f added") } } } }
+            if test_file && !waits.is_empty() {
+                let least = waits[0]
+                for n in waits { if n < least { least = n } }
+                for n in timeouts_in(r, content)? { if n > least { note(mut found, "major", file, line, "Increased numeric timeout in test file (${number(least)} -> ${number(n)})") } }
+            }
+        }
+    }
+    found
+}
+
+/// The same point: its rule and its advice do not count.
+fn same_finding(a: Finding, b: Finding) -> bool { a.severity == b.severity && a.file == b.file && a.line == b.line && a.text == b.text }
+fn verdict_rank(v: str) -> u64 { match v { "approve" => 0, "changes" => 1, _ => 2 } }
+fn merge_findings(before: Vec<Finding>, model: Vec<Finding>, verdict: str) -> (str, Vec<Finding>) {
+    let out: Vec<Finding> = []
+    let worst = verdict.clone()
+    for list in [before.clone(), model.clone()] { for f in list { if out.find_index({ o => same_finding(o, f) }) is .None { out.push(f.clone()) } } }
+    for f in out {
+        if f.severity == "blocker" { worst = "block" } else if f.severity == "major" && verdict_rank(worst) < 1 { worst = "changes" }
+    }
+    (worst, out)
+}
+
+// --- the part a model reads
+
+struct Trimmed { diff: str, skipped: Vec<(str, str)> = [], cut: Vec<(str, str)> = [] }
+
+/// Leaves out what no reviewer reads and stops at `most` letters, naming each file left out.
+fn trim_diff(r: DiffRules, diff: str, most: u64) -> Trimmed fails { Broken } {
+    let kept: Vec<str> = []
+    let out = Trimmed { diff: "" }
+    let used: u64 = 0
+    let full = false
+    for section in sections_of(diff) {
+        let file = section_file(r, section)?
+        let reason = skip_reason(r, file, section)?
+        if !reason.is_empty() {
+            out.skipped.push((file, reason))
+            continue
+        }
+        let size = units(section)
+        if full { out.cut.push((file, "omitted (size limit)")) } else if used + size <= most {
+            kept.push(section.clone())
+            used += size
+        } else {
+            full = true
+            if kept.is_empty() {
+                kept.push("${cut(section, most)}\n... [truncated]")
+                out.cut.push((file, "truncated (size limit)"))
+            } else { out.cut.push((file, "omitted (size limit)")) }
+        }
+    }
+    out.diff = std.text.join(kept, "\n")
+    out
+}
+fn Trimmed.pairs_of(list: Vec<(str, str)>) -> J { .Arr(list.map { p => object([("file", js(p.0)), ("reason", js(p.1))]) }) }
+
+// --- the model's answer
+
+struct Answer { verdict: str, findings: Vec<Finding> }
+
+fn answer_of(j: J) -> Option<Answer> {
+    let verdict = j.text("verdict")
+    if verdict != "approve" && verdict != "changes" && verdict != "block" { return .None }
+    let .Some(list) = j.at("findings") else { return .None }
+    let .Arr(items) = list else { return .None }
+    let findings: Vec<Finding> = []
+    for item in items {
+        let severity = lower(plain_at(item, "severity"))
+        if severity != "blocker" && severity != "major" && severity != "minor" { return .None }
+        findings.push(Finding { code: .None, severity, file: .Some(plain_at(item, "file")), line: item.num("line"), text: plain_at(item, "text") })
+    }
+    .Some(Answer { verdict, findings })
+}
+fn plain_at(j: J, key: str) -> str { if j.at(key) is .Some(v) { if v is .Null { "" } else { v.shown() } } else { "" } }
+
+/// The first review in the text: inside a code fence, or in any balanced pair of braces.
+fn read_answer(text: str) -> Option<Answer> {
+    let b = bytes_of(text)
+    let at: u64 = 0
+    while find_from(b, "```", at) is .Some(open) {
+        let from = open + 3
+        if from + 4 <= b.len() && text.is_char_boundary(from + 4) && lower(text[from..from + 4].clone()) == "json" { from += 4 }
+        let .Some(close) = find_from(b, "```", from) else { break }
+        if parsed(trimmed(text[from..close])) is .Some(j) { if answer_of(j) is .Some(a) { return .Some(a.clone()) } }
+        at = close + 3
+    }
+    for i in 0..b.len() {
+        if b[i] != '{' { continue }
+        let .Some(end) = closing_brace(b, i) else { continue }
+        if parsed(b[i..end]) is .Some(j) { if answer_of(j) is .Some(a) { return .Some(a.clone()) } }
+    }
+    .None
+}
+fn closing_brace(b: [u8], from: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let quoted = false
+    let i = from
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true } else if c == '{' { depth += 1 } else if c == '}' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}

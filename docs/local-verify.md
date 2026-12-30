@@ -1,4 +1,4 @@
-# Verificação local (`scripts/local-verify.mjs`)
+# Verificação local (`local-verify`)
 
 Quando o GitHub Actions não inicia os jobs (billing), o guard de merge
 (`src/merge-ci-guard.ts`) aceita um recibo de verificação local em vez do CI.
@@ -9,10 +9,10 @@ O recibo é o arquivo `<sha completo>.json` em `~/.pi/agent/local-verify/`
 
 ```
 git -C <repo> checkout <head da PR>
-node ~/projetos/pi-optchat/scripts/local-verify.mjs <repo>
+local-verify <repo>
 ```
 
-O script recusa (rc=3) uma árvore com alterações não commitadas, roda a
+O programa (`ship/verify.blood`) recusa (rc=3) uma árvore com alterações não commitadas, roda a
 receita e só grava o recibo se o código de saída for 0 e o `HEAD` e a árvore
 continuarem iguais. Recusas de configuração saem com rc=2. A última linha é
 `local_verify_rc=<rc> sha=<sha>`.
@@ -25,7 +25,7 @@ continuarem iguais. Recusas de configuração saem com rc=2. A última linha é
 2. Sem `package.json` (por exemplo, repos Rust), vale o arquivo confiável
    `~/.pi/agent/local-verify-recipes.json` da conta do sistema. Não há opção
    na linha de comando nem variável de ambiente para escolher a receita: quem
-   pede o recibo não escolhe o que roda.
+   pede o recibo não escolhe o que roda. Funciona no Linux e no macOS.
 
 ```json
 {

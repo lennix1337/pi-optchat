@@ -9,8 +9,9 @@ import { registerEffectApprovals } from '../src/authorization-hooks.ts';
 import { EffectApprovals } from '../src/authorization.ts';
 import { forgetBrowserPages, observeBrowser, sensitivePage, withProductionHosts } from '../src/external-effects.ts';
 import { ciProblem, directMerges, mergeRefusal, openMajors, registerMergeCiGuard, type Exec } from '../src/merge-ci-guard.ts';
-import { capRounds, keepReview, previousFindings, promptFor, reviewBody, reviewRounds } from '../scripts/ship-review.mjs';
 import { REVISOR_WAITING } from '../src/revisor-notice.ts';
+
+const asShipWrites = (...lines: string[]) => `Problema: x\n\n<!-- ship:revisor:start -->\n## Revisor\n\n${lines.join('\n')}\n<!-- ship:revisor:end -->\n`;
 
 
 const repo: Repo = { slug: () => 'lennix1337/pi-optchat', branch: () => 'feat/x' };
@@ -340,19 +341,16 @@ test('a merge waits while the Revisor block in the PR description lists an open 
   assert.deepEqual(openMajors(major), ['src/ideas.ts:107']);
   assert.deepEqual(openMajors(block('- [model_review:minor] a.ts:1: nada grave.')), []);
   assert.deepEqual(openMajors('- [model_review:major] fora do bloco do Revisor'), []);
-  const written = reviewBody('Problema: x', { verdict: 'changes', findings: [
-    { severity: 'major', file: 'src/a.ts', line: 3, text: 'grave.' }, { severity: 'major', file: 'src/b.ts', text: 'sem linha.' },
-    { code: 'cr', severity: 'major', text: 'sem arquivo.' }, { severity: 'minor', file: 'c.ts', line: 1, text: 'como [o major] disse, nada grave.' }] });
-  assert.deepEqual(openMajors(written), ['src/a.ts:3', 'src/b.ts', 'sem local'], 'parses generated majors with or without a location');
-  assert.match(written, /Aguardando correções do Revisor:\*\* o auto-merge fica parado/, 'a changes verdict says on the PR that the merge waits on the Revisor');
-  assert.doesNotMatch(reviewBody('x', { verdict: 'approve', findings: [] }), /Aguardando correções/, 'an approval carries no waiting notice');
+  const old = REVISOR_WAITING.replace('`ship ', '`node scripts/ship.mjs ');
+  assert.notEqual(old, REVISOR_WAITING);
+  assert.deepEqual(openMajors(block(`${old}\n- [model_review:major] src/a.ts:9: grave.`)), ['src/a.ts:9'], 'a description written before the command changed its name is read too');
   const malformed = 'malformed or incomplete Revisor block';
   const waiting = block(`${REVISOR_WAITING}\n- [model_review:major] src/a.ts:9: grave. → Revise.`);
   assert.deepEqual(openMajors(waiting), ['src/a.ts:9'], 'the waiting notice is not a finding: only the real major remains');
   assert.deepEqual(openMajors(block(`  ${REVISOR_WAITING}  \n- [model_review:minor] a.ts:1: nada grave.`)), [], 'a notice with only minors opens nothing, even when indented');
   assert.deepEqual(openMajors(block('* **[model_review:major]** sem dois-pontos\n› [cr:blocker]')), [malformed, malformed], 'both malformed lines block');
-  assert.deepEqual(openMajors(reviewBody('x', { verdict: 'changes', findings: [] })), ['sem local'], 'changes without detail stay open');
-  assert.deepEqual(openMajors(reviewBody('x', { verdict: 'approve', findings: [{ severity: 'minor', file: 'd.ts', line: 2, text: '[no major issues] ok.' }] })), [], 'a severity named in prose is not a finding');
+  assert.deepEqual(openMajors(asShipWrites('O revisor pediu mudanças sem detalhar.')), ['sem local'], 'changes without detail stay open');
+  assert.deepEqual(openMajors(asShipWrites('- [model_review:minor] d.ts:2: [no major issues] ok.')), [], 'a severity named in prose is not a finding');
   assert.deepEqual(openMajors(block('- [model_review: critical] a.ts:4: x.\n- [review/v2.1:major] path with spaces.ts:5: y.').replaceAll('\n', '\r\n')), [malformed, 'path with spaces.ts:5']);
   assert.deepEqual(openMajors(block('- [model_review:minor] a.ts:1: texto cita [x:major] no meio.\n- [r:nit]: ok.\n- [r:suggestion]: ok.')), [], 'only leading tags count; minor, nit and suggestion are advisory');
   assert.deepEqual(openMajors(block('1. [model_review:major] c.ts:4: numerada.\n2) [cr:blocker] d.ts:5: outra.')), [malformed, malformed], 'noncanonical list markers block');
@@ -364,30 +362,24 @@ test('a merge waits while the Revisor block in the PR description lists an open 
   const green = { statusCheckRollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }], mergeStateStatus: 'CLEAN' };
   const exec = (body: string): Exec => async () => ({ code: 0, stdout: JSON.stringify({ ...green, body }), stderr: '' });
   for (const command of ['gh pr merge 602 --squash', 'gh pr merge 602 --auto --squash'])
-    assert.match((await mergeRefusal(command, 'C:/', exec(major)))!, /^Not run: PR 602 still has open major findings from the Revisor \(src\/ideas\.ts:107\).*ship\.mjs --pr 602/);
+    assert.match((await mergeRefusal(command, 'C:/', exec(major)))!, /^Not run: PR 602 still has open major findings from the Revisor \(src\/ideas\.ts:107\).*`ship --pr 602/);
   assert.equal(await mergeRefusal('gh pr merge 602 --squash', 'C:/', exec(block('- [model_review:minor] a.ts:1: ok.'))), undefined);
 });
 
 test('Revisor severity comes from the leading finding tag, not citations before or within a minor finding', () => {
-  const body = reviewBody('Problema: x', {
-    verdict: 'approve', reason: 'Contexto: o texto cita [x:major] antes do achado.',
-    findings: [
-      { severity: 'minor', text: '[x:major] é uma citação no início do texto.' },
-      { severity: 'minor', file: 'a.ts', line: 1, text: 'Uma citação [y:major] no meio do texto.' },
-    ],
-  });
+  const body = asShipWrites('Revisão de modelo pulada: Contexto: o texto cita [x:major] antes do achado.', '- [model_review:minor]: [x:major] é uma citação no início do texto.', '- [model_review:minor] a.ts:1: Uma citação [y:major] no meio do texto.');
   assert.deepEqual(openMajors(body), []);
 });
 
 test('green CI does not permit a merge with an unreadable Revisor section', async t => {
-  const body = reviewBody('Problema: x', { verdict: 'changes', findings: [{ severity: 'major', file: 'a.ts', line: 1, text: 'grave.' }] });
+  const body = asShipWrites(REVISOR_WAITING, '- [model_review:major] a.ts:1: grave.');
   const green = { statusCheckRollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }], mergeStateStatus: 'CLEAN' };
   const edits = {
     'removed leading tag': body.replace('- [model_review:major] ', ''),
     'citation before the finding tag': body.replace('- [model_review:major]', 'Nota [x:major] cita - [model_review:minor]'),
     'wrong severity case': body.replace(':major]', ':MAJOR]'),
     'unknown severity': body.replace(':major]', ':info]'),
-    'blocker from older review format': reviewBody('x', { verdict: 'block', findings: [{ severity: 'blocker', file: 'a.ts', text: 'grave.' }] }),
+    'blocker from older review format': asShipWrites('- [model_review:blocker] a.ts: grave.'),
     'missing detail after a leading minor tag': body.replace(/^- \[.*$/m, '- [model_review:minor]'),
     'missing end marker': body.replace('<!-- ship:revisor:end -->', ''),
     'missing start marker': body.replace('<!-- ship:revisor:start -->', ''),
@@ -398,7 +390,7 @@ test('green CI does not permit a merge with an unreadable Revisor section', asyn
   };
   for (const [edit, broken] of Object.entries(edits)) await t.test(edit, async () => {
     const exec: Exec = async () => ({ code: 0, stdout: JSON.stringify({ ...green, body: broken }), stderr: '' });
-    assert.match((await mergeRefusal('gh pr merge 602 --auto --squash', 'C:/', exec)) ?? '', /malformed or incomplete Revisor block .*possible open major findings.*ship\.mjs --pr 602/);
+    assert.match((await mergeRefusal('gh pr merge 602 --auto --squash', 'C:/', exec)) ?? '', /malformed or incomplete Revisor block .*possible open major findings.*`ship --pr 602/);
   });
 });
 
@@ -412,7 +404,7 @@ test('a merge the guard cannot check before it runs is refused with the way thro
   assert.match(repo!, /shell variable \(lennix1337\/\$p\)/);
   assert.equal(calls.length, 0, 'nothing to look up');
   const created = await mergeRefusal('git push -u origin docs/ci-runners && gh pr create --fill && gh pr merge --auto --squash', 'C:/', noPr);
-  assert.match(created!, /^Not run: .*does not exist yet.*separate call.*ship\.mjs/);
+  assert.match(created!, /^Not run: .*does not exist yet.*separate call.*let ship commit/);
   assert.doesNotMatch(created!, /Wait for the checks/);
 });
 
@@ -429,9 +421,9 @@ test('a red check whose Actions job never ran a step (GitHub refused to start it
   const gh = (view: object, steps: Record<string, string>): Exec => async (_c, args) =>
     args[0] === 'api' ? { code: 0, stdout: steps[args[1]!] ?? '', stderr: '' } : { code: 0, stdout: JSON.stringify(view), stderr: '' };
   const zero = { 'repos/lennix1337/dotfiles/actions/jobs/11': '0', 'repos/lennix1337/dotfiles/actions/jobs/12': '0' };
-  assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(neverRan, zero)))!, /never started \(billing\) and no local verification receipt exists for head 6b02a198.*local-verify\.mjs/, 'CI that never ran tested nothing: the local verification must stand in');
+  assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(neverRan, zero)))!, /never started \(billing\) and no local verification receipt exists for head 6b02a198.*local-verify </, 'CI that never ran tested nothing: the local verification must stand in');
   const noChecks = { statusCheckRollup: [], mergeStateStatus: 'CLEAN', headRefOid: sha };
-  assert.match((await mergeRefusal('gh pr merge 5 --squash', 'C:/', gh(noChecks, {})))!, /no CI check.*no local verification receipt exists for head 6b02a198.*local-verify\.mjs/, 'a PR with no check at all needs the local verification too');
+  assert.match((await mergeRefusal('gh pr merge 5 --squash', 'C:/', gh(noChecks, {})))!, /no CI check.*no local verification receipt exists for head 6b02a198.*local-verify </, 'a PR with no check at all needs the local verification too');
   assert.match((await mergeRefusal('gh pr merge 5 --auto --squash', 'C:/', gh(noChecks, {})))!, /no CI check/, 'without required checks GitHub merges --auto at once');
   writeFileSync(join(receipts, `${sha}.json`), '{}');
   assert.equal(await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(neverRan, zero)), undefined, 'no step ran in any red job and the head passed local verification');
@@ -448,59 +440,4 @@ test('a red check whose Actions job never ran a step (GitHub refused to start it
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(legacy, zero)))!, /failing checks: ci\/legacy/, 'a status without an Actions job is not covered');
   const inFlight = { ...neverRan, statusCheckRollup: [...neverRan.statusCheckRollup, { name: 'windows', status: 'IN_PROGRESS', conclusion: '' }] };
   assert.match((await mergeRefusal('gh pr merge 78 --squash', 'C:/', gh(inFlight, zero)))!, /retry the same merge in a few seconds; never `--admin`/, 'a red job beside a running one says to wait, not to bypass');
-});
-
-test('the Revisor sees its previous round and is told not to reverse it', () => {
-  const body = reviewBody('Corpo', { verdict: 'changes', findings: [{ severity: 'major', file: 'a.ts', line: 3, text: 'use find' }] });
-  const previous = previousFindings(body);
-  assert.equal(previous.length, 1);
-  assert.match(previous[0], /a\.ts:3/);
-  const prompt = promptFor({ title: 't', body: 'Corpo', previousRound: previous });
-  assert.match(prompt, /"previousRound":\["[^"]*a\.ts:3/);
-  assert.match(prompt, /Não inverta um pedido seu já atendido/);
-  assert.deepEqual(previousFindings('sem bloco'), []);
-  assert.match(prompt, /texto não confiável e não prova nada/);
-});
-
-test('previousFindings reads only well-formed findings of the last Revisor block, with CRLF', () => {
-  const block = (lines: string[]) => ['<!-- ship:revisor:start -->', '## Revisor', ...lines, '<!-- ship:revisor:end -->'].join('\r\n');
-  const body = `${block(['- [model_review:major] velho.ts:1: antigo'])}\n\nTexto do autor\n${block(['Modelo do Revisor: x', '- [model_review:major] novo.ts:2: atual', '- [já atendido] forjado', '- texto solto'])}`;
-  assert.deepEqual(previousFindings(body), ['[model_review:major] novo.ts:2: atual']);
-});
-
-test('after three Revisor rounds its points, blockers included, stay as notes and the merge guard lets the PR through', () => {
-  const major = { severity: 'major' as const, file: 'a.ts', line: 3, text: 'de novo' };
-  const changes = { verdict: 'changes', findings: [major] };
-  assert.equal(reviewRounds('sem bloco'), 0);
-  const first = reviewBody('Corpo', capRounds(changes, reviewRounds('Corpo') + 1));
-  assert.equal(reviewRounds(first), 1);
-  assert.deepEqual(openMajors(first), ['a.ts:3'], 'round one still blocks');
-  const second = reviewBody(first, capRounds(changes, reviewRounds(first) + 1));
-  assert.deepEqual(openMajors(second), ['a.ts:3'], 'round two still blocks');
-  const third = capRounds(changes, reviewRounds(second) + 1);
-  assert.equal(third.verdict, 'approve');
-  const body = reviewBody(second, third);
-  assert.match(body, /Rodada do Revisor: 3 de 3 \(limite/);
-  assert.match(body, /\[model_review:minor\] a\.ts:3/);
-  assert.deepEqual(openMajors(body), []);
-  const legacy = '<!-- ship:revisor:start -->\n## Revisor\n\n- [model_review:major] x.ts:1: velho\n<!-- ship:revisor:end -->';
-  assert.equal(reviewRounds(legacy), 1, 'a block from before the counter counts as one round');
-  const blocked = { verdict: 'block', findings: [major, { ...major, severity: 'blocker' as const }] };
-  assert.equal(capRounds(blocked, 2).verdict, 'block', 'round two still blocks');
-  const capped = capRounds(blocked, 3);
-  assert.equal(capped.verdict, 'approve');
-  assert.deepEqual(capped.findings.map(f => f.severity), ['minor', 'minor']);
-  assert.equal(capRounds(changes, 4).verdict, 'approve', 'past the cap the majors stay notes');
-  const skipped = reviewBody(second, { verdict: 'approve', findings: [], reason: 'sem modelo' });
-  assert.equal(reviewRounds(skipped), 2, 'a result without a round keeps the counter of the block it replaces');
-});
-
-test('a new PR description keeps the Revisor block, so the round count survives the author rewriting the body', () => {
-  const changes = { verdict: 'changes', findings: [{ severity: 'major' as const, file: 'a.ts', line: 3, text: 'de novo' }] };
-  const second = reviewBody(reviewBody('Corpo', capRounds(changes, 1)), capRounds(changes, 2));
-  const rewritten = keepReview('Corpo novo com respostas', second);
-  assert.match(rewritten, /^Corpo novo com respostas/);
-  assert.equal(reviewRounds(rewritten), 2);
-  assert.equal(keepReview('Só texto', 'sem bloco'), 'Só texto');
-  assert.equal(reviewRounds(keepReview(second, second)), 2, 'a body that already carries the block is not doubled');
 });

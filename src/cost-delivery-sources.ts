@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { acceptedPr } from './accepted-pr.ts';
 import type { UsageEntry } from './usage.ts';
 import { USAGE_INDEX_SCHEMA, usageAmounts } from './usage-index-schema.ts';
+import { shipCalls } from './ship-call.ts';
 
 export type Row = Pick<UsageEntry, 'session' | 'role' | 'model' | 'provider' | 'runId'> & Record<typeof usageAmounts[number], number> & { id: string; ts: number; pos: number; len: number };
 export type Merge = { url: string; at: number; title: string; branch: string; repo: string };
@@ -133,7 +134,7 @@ export async function sessionEvidence(root: string, from: number, to: number, de
       const acceptance = tool?.name === 'crew' && tool.arguments?.action === 'accept' ? acceptedPr(text) : undefined;
       const manual = /(?:^|[;&|\n])\s*gh\s+pr\s+merge\b[^\r\n;&|]*/.exec(command)?.[0];
       const shipUrl = /^url: "?(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)"?\s*$/m.exec(text)?.[1];
-      const ship = !!shipUrl && /\bship\.mjs\b/.test(command) && /^(?:status|auto_merge): (?:merged|queued|not_queued|pr_open|skipped)\s*$/m.test(text);
+      const ship = !!shipUrl && /^(?:status|auto_merge): (?:merged|queued|not_queued|pr_open|skipped)\s*$/m.test(text) && shipCalls(command).length > 0;
       const deployMerge = deployRepo && /\bdentai-ship(?:\.mjs)?\b/.test(command) ? /^RESUMO: ((?:#\d+\s+)+)mesclados em /m.exec(text)?.[1] : undefined;
       if (acceptance || manual || ship || deployMerge) {
         const refs = acceptance ? [acceptance.url] : ship && shipUrl ? [shipUrl] : urls(text);

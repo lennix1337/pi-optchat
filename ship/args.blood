@@ -1,0 +1,323 @@
+/// The options of `ship`: what is accepted, what is refused and with which words. Nothing here has an effect.
+namespace ship
+
+const MAX_WAIT: f64 = 120.0
+const SYNC: str = "ship --sync"
+const FORBIDDEN: [(str, str); 6] = [
+    ("--force", "ship não força push"), ("-f", "ship não força push"), ("--force-with-lease", "ship não força push"),
+    ("--no-verify", "ship não pula hooks"), ("--admin", "merge com --admin é decisão do operador"),
+    ("--delete-branch", "ship não apaga branches"),
+]
+/// Every accepted flag is here or in `BYPASS`, which is never suggested for a typing mistake.
+const SUGGESTED: [str; 22] = ["--help", "--message", "--body", "--body-file", "--title", "--all", "--pr", "--no-auto", "--subscriber", "--metric", "--before", "--metrics-file", "--direction", "--manifest", "--closes-verified", "--sync", "--branch", "--base", "--wait", "--dry-run", "--review-model", "--answer"]
+const BYPASS: [str; 3] = ["--allow-rules", "--skip-review", "--direct-main"]
+/// GitHub closes the issue when a PR with one of these words merges.
+const CLOSING: str = r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+"
+
+const USAGE: str = r#"uso: ship [-m "assunto"] [-b "descrição" | --body-file ARQ] [caminhos... | --all] [--title "título da PR"] [--pr N] [--no-auto] [--subscriber RUN] [--metric NOME (--before NUM | --metrics-file ARQ) [--direction lower|higher] [--manifest ARQ]] [--direct-main] [--branch NOME] [--base BRANCH] [--wait S] [--answer "motivo"] [--dry-run]
+     ship --sync [--base BRANCH] [--dry-run]
+  -m, --message TEXTO  assunto do commit (obrigatório com caminhos ou --all)
+  --title TEXTO        título da PR (padrão: o assunto do commit revisado)
+  -b, --body TEXTO     descrição da PR e corpo do commit: o problema, a mudança, o que falta e a evidência
+                       (obrigatória quando a branch ainda não tem PR aberta)
+  --body-file ARQ      a mesma descrição, lida de um arquivo
+  --all                git add -A antes do commit
+  --pr N               só enfileira o auto-merge da PR N (sem commit, push ou PR)
+  --no-auto            abre a PR sem enfileirar o auto-merge
+  --skip-review MOTIVO pula só o revisor de modelo e registra o motivo na PR
+  --allow-rules        permite mudanças em arquivos de regras, mas nunca em segredos
+  --subscriber RUN     a PR é de um worker: o CI vermelho volta a ele (o gitwatch roteia pelo id)
+  --metric NOME        registra a mudança no manifesto local com a métrica-alvo (fora do controle de versão)
+  --before NUM         valor anterior da métrica-alvo (usado com --metric)
+  --metrics-file ARQ   lê o valor anterior da métrica-alvo de um JSON (usado com --metric)
+  --direction MODO     direção da métrica: lower (padrão) ou higher (inferida de --metrics-file quando disponível)
+  --manifest ARQ       caminho do JSON do manifesto (padrão: perfil ativo fora do git)
+  --closes-verified    permite fixes/closes #N na descrição: a falha foi reproduzida e a reprodução passa
+  --direct-main        envia a branch padrão direto, sem PR
+  --branch NOME        estando na branch padrão, cria a branch NOME com as mudanças atuais e envia por ela
+  --base BRANCH        base da PR (padrão: branch padrão do origin)
+  --wait S             espera até S segundos pelos checks (padrão 20, máximo 120)
+  --dry-run            roda a revisão determinística e mostra o plano; não chama o modelo nem altera a branch ou o index
+  --review-model       com --dry-run, revisa o diff local completo com o modelo, sem consultar o GitHub; conta como rodada
+  --answer TEXTO       discorda de um ponto do Revisor, com motivo e teste: esta revisão e as próximas da branch leem a resposta
+  --sync               depois do merge: vai para a branch padrão, puxa só com fast-forward e apaga a branch local anterior se o git a considera mesclada; num worktree, atualiza o checkout principal e deixa o worktree
+saída: "status" final. exit 0 feito · 1 falhou · 2 recusado antes de qualquer efeito · 3 PR aberta sem auto-merge · 4 efeito incerto: reconcilie, não repita"#
+
+struct Opts {
+    paths: Vec<str> = []
+    all: bool = false
+    pr: Option<str> = .None
+    no_auto: bool = false
+    direct_main: bool = false
+    sync: bool = false
+    branch: Option<str> = .None
+    base: Option<str> = .None
+    wait: f64 = 20.0
+    dry_run: bool = false
+    message: Option<str> = .None
+    title: Option<str> = .None
+    body: Option<str> = .None
+    closes_verified: bool = false
+    allow_rules: bool = false
+    skip_review: Option<str> = .None
+    review_model: bool = false
+    answer: Option<str> = .None
+    subscriber: Option<str> = .None
+    metric: Option<str> = .None
+    before: Option<f64> = .None
+    metrics_file: Option<str> = .None
+    direction: Option<str> = .None
+    unit: Option<str> = .None
+    manifest: Option<str> = .None
+    help: bool = false
+}
+
+// --- typing mistakes
+
+/// The UTF-16 units of a text: the distance counts letters as JavaScript does.
+fn units_of(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let n: u32 = c
+        if n >= 0x10000 {
+            out.push(0xd800 + (n - 0x10000) / 0x400)
+            out.push(0xdc00 + (n - 0x10000) % 0x400)
+        } else { out.push(n) }
+    }
+    out
+}
+fn edit_distance(a: str, b: str) -> u64 {
+    let left = units_of(a)
+    let right = units_of(b)
+    let last: Vec<u64> = []
+    for j in 0..right.len() + 1 { last.push(j) }
+    for i in 1..left.len() + 1 {
+        let row: Vec<u64> = [i]
+        for j in 1..right.len() + 1 {
+            let swapped = last[j - 1] + (if left[i - 1] == right[j - 1] { 0 } else { 1 })
+            row.push(std.num.min(std.num.min(last[j] + 1, row[j - 1] + 1), swapped))
+        }
+        last = row
+    }
+    last[right.len()]
+}
+fn flag_score(typed: str, flag: str) -> (u64, u64) {
+    let known = flag.replace("-", "")
+    let distance = edit_distance(typed, known)
+    let near = known.len() >= 3 && (typed.contains(known) || known.starts_with(typed))
+    (if near { std.num.min(distance, 1) } else { distance }, distance)
+}
+fn closest_flag(arg: str) -> Option<str> {
+    let typed = arg.replace("-", "")
+    if units(typed) < 3 { return .None }
+    let best = SUGGESTED[0].clone()
+    let (score, distance) = flag_score(typed, best)
+    for flag in SUGGESTED {
+        let (s, d) = flag_score(typed, flag)
+        if s < score || (s == score && d < distance) {
+            best = flag.clone()
+            score = s
+            distance = d
+        }
+    }
+    if score > 2 { return .None }
+    for f in FORBIDDEN { if flag_score(typed, f.0).0 <= score { return .None } }
+    for f in BYPASS { if flag_score(typed, f).0 <= score { return .None } }
+    .Some(best)
+}
+fn unknown_flag(arg: str) -> Stop {
+    for f in FORBIDDEN { if f.0 == arg { return refusal("unknown_flag", f.1) } }
+    refusal("unknown_flag", "flag desconhecida: $arg${if closest_flag(arg) is .Some(f) { " (quis dizer $f?)" } else { "" }} (veja --help)")
+}
+
+// --- the list
+
+fn safe_ref(text: str) -> bool { all_bytes(text, 1, 100_000) { b => is_word(b) || b == '.' || b == '/' || b == '-' } }
+fn safe_metric(text: str) -> bool { all_bytes(text, 1, 120) { b => is_word(b) || b == '.' || b == ':' || b == '/' || b == '-' } }
+
+fn value_of(args: Vec<str>, i: u64) -> str fails { Stop } {
+    if i + 1 >= args.len() || args[i + 1].starts_with("-") { fail refusal("missing_value", "${args[i]} precisa de um valor") }
+    args[i + 1].clone()
+}
+fn numeric_value_of(args: Vec<str>, i: u64) -> f64 fails { Stop } {
+    let flag = args[i].clone()
+    if i + 1 >= args.len() { fail refusal("missing_value", "$flag precisa de um número") }
+    let value = args[i + 1].clone()
+    if value.starts_with("-") && !(value.len() > 1 && is_digit(value.byte(1))) { fail refusal("missing_value", "$flag precisa de um número") }
+    let n = number_of(value) ?? std.f64.NAN
+    if is_blank(value) || !n.is_finite() { fail refusal("invalid_value", "$flag pede um número finito") }
+    n
+}
+fn digits_of(args: Vec<str>, i: u64) -> str fails { Stop } {
+    let value = value_of(args, i)?
+    if !digits_only(value) { fail refusal("invalid_value", "${args[i]} pede um número") }
+    value
+}
+
+fn read_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Stop } {
+    let o = Opts {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        let taken: u64 = 1
+        match arg {
+            "-h" | "--help" => o.help = true
+            "-m" | "--message" => {
+                o.message = .Some(value_of(args, i)?)
+                taken = 2
+            }
+            "-b" | "--body" => {
+                // The description may start with a dash, as a list does.
+                if i + 1 >= args.len() { fail refusal("missing_value", "$arg precisa de um valor") }
+                o.body = .Some(args[i + 1].clone())
+                taken = 2
+            }
+            "--body-file" => {
+                let path = value_of(args, i)?
+                o.body = .Some(read_file(path) catch { _ => fail refusal("body_file_unreadable", "não consegui ler $path") })
+                taken = 2
+            }
+            "--title" => {
+                o.title = .Some(value_of(args, i)?)
+                taken = 2
+            }
+            "--all" => o.all = true
+            "--pr" => {
+                o.pr = .Some(digits_of(args, i)?)
+                taken = 2
+            }
+            "--no-auto" => o.no_auto = true
+            "--allow-rules" => o.allow_rules = true
+            "--skip-review" => {
+                let why = trimmed(value_of(args, i)?)
+                if why.is_empty() { fail refusal("missing_value", "--skip-review exige um motivo explícito") }
+                o.skip_review = .Some(why)
+                taken = 2
+            }
+            "--subscriber" => {
+                let id = value_of(args, i)?
+                if !all_bytes(id, 1, 64, { b => is_word(b) || b == '.' || b == ':' || b == '-' }) { fail refusal("invalid_value", "$arg pede até 64 letras, dígitos, ponto, dois-pontos, sublinhado ou hífen") }
+                o.subscriber = .Some(id)
+                taken = 2
+            }
+            "--metric" => {
+                let name = value_of(args, i)?
+                if !safe_metric(name) { fail refusal("invalid_value", "$arg pede um nome de métrica válido (sem espaços)") }
+                o.metric = .Some(name)
+                taken = 2
+            }
+            "--before" => {
+                o.before = .Some(numeric_value_of(args, i)?)
+                taken = 2
+            }
+            "--metrics-file" => {
+                o.metrics_file = .Some(absolute(value_of(args, i)?))
+                taken = 2
+            }
+            "--direction" => {
+                let way = value_of(args, i)?
+                if way != "lower" && way != "higher" { fail refusal("invalid_value", "--direction aceita lower ou higher") }
+                o.direction = .Some(way)
+                taken = 2
+            }
+            "--manifest" => {
+                o.manifest = .Some(absolute(value_of(args, i)?))
+                taken = 2
+            }
+            "--closes-verified" => o.closes_verified = true
+            "--sync" => o.sync = true
+            "--direct-main" => o.direct_main = true
+            "--branch" => {
+                let name = value_of(args, i)?
+                if !safe_ref(name) { fail refusal("branch_name_unsupported", "nome de branch fora do formato aceito pelo gh: $name") }
+                o.branch = .Some(name)
+                taken = 2
+            }
+            "--base" => {
+                let name = value_of(args, i)?
+                if !safe_ref(name) { fail refusal("base_name_unsupported", "nome de base fora do formato aceito: $name") }
+                o.base = .Some(name)
+                taken = 2
+            }
+            "--wait" => {
+                o.wait = number_of(digits_of(args, i)?) ?? 0.0
+                if o.wait > MAX_WAIT { fail refusal("invalid_value", "--wait aceita no máximo 120 segundos; exemplo: ship --dry-run --wait 120 -m assunto -b descrição") }
+                taken = 2
+            }
+            "--dry-run" => o.dry_run = true
+            "--review-model" => o.review_model = true
+            "--answer" => {
+                let said = if i + 1 < args.len() { trimmed(args[i + 1]) } else { "" }
+                if said.is_empty() { fail refusal("missing_value", "--answer pede o motivo e o teste que sustentam a sua discordância") }
+                o.answer = .Some(said)
+                taken = 2
+            }
+            _ => {
+                if arg.starts_with("-") { fail unknown_flag(arg) }
+                o.paths.push(arg)
+            }
+        }
+        i += taken
+    }
+    o
+}
+
+fn sync_conflict(o: Opts, option: str) -> Stop {
+    let command = SYNC.clone()
+    if o.base is .Some(b) { command.push(" --base $b") }
+    if o.dry_run { command.push(" --dry-run") }
+    refusal("conflicting_args", "--sync não aceita $option; depois do merge, rode $command")
+}
+
+/// The options, once they make sense together.
+fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Stop } {
+    let o = read_args(args)?
+    if o.help { return o }
+    let selecting = o.all || !o.paths.is_empty()
+    let sends = selecting || o.message is .Some(_) || o.body is .Some(_) || o.direct_main || o.no_auto || o.branch is .Some(_) || o.metric is .Some(_)
+    if o.review_model && (!o.dry_run || o.pr is .Some(_) || o.sync || o.skip_review is .Some(_)) {
+        fail refusal("conflicting_args", "--review-model exige --dry-run local, sem --pr, --sync ou --skip-review; para revisar uma PR, rode no worktree da branch dela com --dry-run --review-model -m \"assunto\" -b \"descrição\" (sem --pr)")
+    }
+    if o.answer is .Some(_) && (o.sync || o.skip_review is .Some(_) || (o.dry_run && !o.review_model)) {
+        fail refusal("conflicting_args", "--answer responde ao Revisor: precisa de uma revisão de modelo, sem --sync ou --skip-review; numa prévia, use --dry-run --review-model")
+    }
+    if o.sync && (o.allow_rules || o.skip_review is .Some(_)) { fail sync_conflict(o, if o.allow_rules { "--allow-rules" } else { "--skip-review" }) }
+    if o.direct_main && o.skip_review is .Some(_) { fail refusal("conflicting_args", "--skip-review exige uma PR para registrar o motivo") }
+    if o.metric is .None && (o.before is .Some(_) || o.metrics_file is .Some(_) || o.direction is .Some(_) || o.manifest is .Some(_)) {
+        fail refusal("conflicting_args", "--before, --metrics-file, --direction e --manifest exigem --metric NOME")
+    }
+    if o.sync && (sends || o.pr is .Some(_)) { fail sync_conflict(o, if o.message is .Some(_) { "-m/--message" } else { "opções de commit ou PR" }) }
+    if o.all && !o.paths.is_empty() { fail refusal("conflicting_args", "--all e caminhos juntos: escolha um") }
+    if selecting && o.message is .None { fail refusal("message_required", "com caminhos ou --all, passe -m \"assunto\"") }
+    if o.message is .Some(m) { if is_blank(m) { fail refusal("message_required", "-m não pode ser vazio") } }
+    if o.title is .Some(t) { if is_blank(t) || t.contains("\r") || t.contains("\n") { fail refusal("invalid_value", "--title é uma linha só, não vazia") } }
+    if o.body is .Some(b) {
+        if is_blank(b) { fail refusal("body_required", "a descrição (-b/--body-file) não pode ser vazia") }
+        if !o.closes_verified && closes_issue(b)? {
+            fail refusal("closing_keyword", "a descrição fecha uma issue sozinha (fixes/closes/resolves #N): uma correção ainda não reproduzida usa \"refs #N\"; com a reprodução vista passar, acrescente --closes-verified")
+        }
+    }
+    if o.pr is .Some(n) { if sends || o.base is .Some(_) {
+        fail refusal("conflicting_args", "--pr só enfileira o auto-merge de uma PR existente${if o.body is .Some(_) { "; para trocar a descrição use gh pr edit $n --body-file ARQ e depois repita --pr $n" } else { "" }}")
+    } }
+    if o.direct_main && o.branch is .Some(_) { fail refusal("conflicting_args", "--direct-main e --branch juntos: escolha um") }
+    if o.direct_main && o.no_auto { fail refusal("conflicting_args", "--direct-main não abre PR: --no-auto não se aplica") }
+    if o.metric is .Some(name) {
+        if o.before is .Some(_) && o.metrics_file is .Some(_) { fail refusal("conflicting_args", "--before e --metrics-file juntos: escolha um") }
+        if o.before is .None && o.metrics_file is .None { fail refusal("before_required", "--metric precisa de --before NUM ou --metrics-file ARQ") }
+        if o.metrics_file is .Some(path) {
+            let sample = metric_from_file(path, name) catch { e => fail refusal("metric_unavailable", e.why) }
+            o.before = .Some(sample.value)
+            o.unit = sample.unit.clone()
+            if o.direction is .None { if sample.lower is .Some(l) { o.direction = .Some(if l { "lower" } else { "higher" }) } }
+        }
+        if o.direction is .None { o.direction = .Some("lower") }
+    }
+    o
+}
+fn closes_issue(body: str) -> bool fails { Stop } {
+    try { hit(js_rule(CLOSING, "i")?, body)? } catch {
+        regex.Refused { why, .. } => fail internal(why)
+        Broken { why, .. } => fail internal(why)
+    }
+}
