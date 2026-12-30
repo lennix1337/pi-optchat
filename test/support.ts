@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Area } from '../src/projects.ts';
@@ -15,6 +16,9 @@ process.env.TMP = process.env.TMP || root;
 for (const name of ['HOME', 'USERPROFILE', 'OPTCHAT_HOME', 'PI_CODING_AGENT_DIR']) process.env[name] = mkdtempSync(join(root, `optchat-${name.toLowerCase()}-`));
 
 
+// external: Windows takes about 5 ms per fsync, which only matters if the machine loses power; a test that checks a flush mocks its own.
+fs.fsyncSync = () => {};
+syncBuiltinESMExports();
 process.env.OPTCHAT_WINPATH_GUARD = 'off';
 process.env.OPTCHAT_HOST_PROBES = 'off';
 for (const name of ['OPTCHAT_PROFILE', 'OPTCHAT_REFRESH_AT', 'OPTCHAT_EFFECT_APPROVALS']) delete process.env[name];
