@@ -11,7 +11,7 @@ import {
 } from './remote-login.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 
-/** external: ~/.pi/agent/bin/pi-restart.js touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
+/** external: the dotfiles command `pi-restart` touches `<agentDir>/self-restart/<pid>` right before it stops that Pi. */
 export const SELF_RESTART_DIR = 'self-restart';
 const SELF_RESTART_FRESH_MS = 2 * 60_000;
 export const RESTARTING = '🔄 Reiniciando o Pi, como pedido; a sessão nova continua daqui.';
