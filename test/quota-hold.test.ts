@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import './support.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -159,15 +160,19 @@ test('four workers that hit 429 on their first request are parked, not reported 
 test('a quota-parked writer can resume itself but excludes another writer', async t => {
   let limited = true;
   const h = await rig(t, {}, () => limited ? 'limit' : 'ok');
-  const repo = join(h.dir, 'repo');
-  mkdirSync(join(repo, '.git'), { recursive: true });
+  const main = join(h.dir, 'main-checkout'), repo = join(h.dir, 'repo');
+  const git = (...args: string[]) => execFileSync('git', ['-C', main, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { stdio: 'pipe' }).toString();
+  mkdirSync(main); git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'base'); git('worktree', 'add', '-q', repo);
   const task = 'Goal: test\nAcceptance: done\nEvidence: test\nAuthority: local only';
   const [id] = await h.children.spawn([{ task, kind: 'code', model: 'quota-test/child', cwd: repo }], h.dir);
   await until(() => !!h.children.history.records.get(id)?.parked && !h.children.live(id), 'writer parked');
+  await until(() => !!h.children.history.records.get(id)?.parked?.locked, 'worktree locked');
+  assert.throws(() => git('worktree', 'remove', '--force', repo), /waits for quota/);
   await assert.rejects(() => h.children.spawn([{ task, kind: 'code', model: 'quota-test/child', cwd: repo }], h.dir), /One writer per repo/);
   limited = false;
   await h.children.tell(id, 'continue');
   await until(() => h.children.history.records.get(id)?.state === 'completed', 'same writer completed');
+  await until(() => !/^locked/m.test(git('worktree', 'list', '--porcelain')), 'worktree unlocked');
 });
 
 test('a parked writer whose worktree was removed does not hold the parent repo', async t => {

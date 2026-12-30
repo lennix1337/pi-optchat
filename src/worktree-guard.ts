@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { commandWords, segments, unquote } from './effect-classifier.ts';
 
@@ -73,6 +73,12 @@ export async function worktreeRemovalRefusal(text: string, cwd: string, hasMerge
       const path = /^worktree (.+)$/m.exec(entry)?.[1]?.trim();
       if (!path || !within(path, target.path)) continue;
       const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1]?.trim();
+      if (existsSync(path)) {
+        const status = await run('git', ['status', '--porcelain', '--untracked-files=all'], path);
+        if (status === undefined) return `Blocked removal of worktree ${path} (branch ${branch ?? 'detached HEAD'}): Git could not list its uncommitted files.`;
+        const dirty = status.split('\n').filter(line => line && !(line === '?? node_modules' && lstatSync(join(path, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink()));
+        if (dirty.length) return `Blocked removal of worktree ${path} (branch ${branch ?? 'detached HEAD'}): ${dirty.length} uncommitted file(s) would be lost. Commit them or run "git stash -u" there first.`;
+      }
       const head = /^HEAD ([a-f0-9]+)$/m.exec(entry)?.[1];
       const base = await run('git', ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], target.repo);
       const ancestor = head && base && await run('git', ['merge-base', '--is-ancestor', head, base], target.repo) !== undefined;
