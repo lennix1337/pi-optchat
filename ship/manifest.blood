@@ -1,0 +1,251 @@
+/// The changes that promised a better number: `ship --metric` writes one down, `change-manifest` says later whether it kept the promise.
+namespace ship
+
+const MANIFEST_USAGE: str = "usage: change-manifest [--manifest ARQ] [--metrics-file ARQ] [--after NUM | --after METRICA=NUM] [--id ID] [--metric NOME] [--tolerance PCT] [--all] [--dry-run] [--json]"
+
+struct Sample { value: f64, unit: Option<str> = .None, lower: Option<bool> = .None }
+
+fn sample_of(j: J) -> Option<Sample> {
+    if j is .Num(n) { return .Some(Sample { value: n }) }
+    let .Some(value) = j.num("value") else { return .None }
+    let out = Sample { value }
+    if j.at("lowerIsBetter") is .Some(v) { if v is .Bool(b) { out.lower = .Some(b) } }
+    if !j.text("unit").is_empty() { out.unit = .Some(j.text("unit")) }
+    .Some(out)
+}
+fn own(j: J, key: str) -> Option<J> {
+    if j is .Arr(items) {
+        if key == "length" { return .Some(.Num(items.len().to_f64())) }
+        let i = std.num.parse_u64(key) catch { _ => return .None }
+        return if "$i" == key { items.get_cloned(i) } else { .None }
+    }
+    if j.at(key) is .Some(v) { .Some(v.to_owned()) } else { .None }
+}
+/// A metric in a flat object, in what the benchmark gate writes, or down a dotted path.
+fn metric_in(data: J, metric: str) -> Option<Sample> {
+    if data is .Arr(items) {
+        for item in items { if item.str_at("metric") is .Some(name) { if name == metric { return sample_of(item) } } }
+        return .None
+    }
+    if data.str_at("metric") is .Some(name) { if name == metric && data.has("value") { return sample_of(data) } }
+    if data.at(metric) is .Some(v) { if sample_of(v) is .Some(s) { return .Some(s.clone()) } }
+    let at = data.clone()
+    for part in std.text.split(metric, ".") {
+        let .Some(next) = own(at, part) else { return .None }
+        at = next.clone()
+    }
+    sample_of(at)
+}
+
+fn json_file(path: str) -> J needs { std.sys.Fs } fails { Broken } {
+    let text = read_file(path) catch { e => fail broken(why_of(e, "open", path)) }
+    if parsed(text) is .Some(j) { j.clone() } else { fail broken("o arquivo não é um JSON válido") }
+}
+fn metric_from_file(path: str, metric: str) -> Sample needs { std.sys.Fs } fails { Broken } {
+    let data = json_file(path) catch { e => fail broken("não consegui ler métricas de $path: ${e.why}") }
+    if metric_in(data, metric) is .Some(s) { s.clone() } else { fail broken("métrica \"$metric\" ausente ou não numérica em $path") }
+}
+
+// --- the file
+
+fn default_manifest() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken } {
+    let given = trimmed(var("SHIP_MANIFEST_PATH"))
+    if !given.is_empty() { return absolute(given) }
+    let root = std.sys.Env.var("OPTCHAT_HOME") ?? std.path.join(home(), ".optchat")
+    let mark = std.path.join(root, "last-profile")
+    let name = trimmed(read_file(mark) catch { e => if e.kind is .NotFound { "default" } else { fail broken(why_of(e, "open", mark)) } })
+    let first = if name.is_empty() { 0 } else { name.byte(0) }
+    if !(is_lower(first) || is_digit(first)) || !all_bytes(name, 1, 64, { b => is_lower(b) || is_digit(b) || b == '_' || b == '-' }) { fail broken("Invalid last-profile") }
+    std.path.join(std.path.join(std.path.join(root, "profiles"), name), "change-manifest.json")
+}
+
+fn read_manifest(path: str) -> J needs { std.sys.Fs } fails { Broken } {
+    let text = read_file(path) catch { e => if e.kind is .NotFound { return .Obj([Pair { key: "version", value: .Num(1.0) }, Pair { key: "entries", value: .Arr([]) }]) } else { fail broken(why_of(e, "open", path)) } }
+    let .Some(all) = parsed(text) else { fail broken("manifesto inválido em $path: o arquivo não é um JSON válido") }
+    if (all.num("version") ?? 0.0) == 1.0 && all.is_list("entries") { return all.clone() }
+    fail broken("manifesto em $path precisa de { version: 1, entries: [...] }")
+}
+fn write_manifest(path: str, all: J, move entries: Vec<J>) needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let next = all.pairs()
+    put(mut next, "entries", .Arr(entries))
+    replace_file(path, "${pretty(.Obj(next), "\n")}\n") catch { e => fail broken(why_of(e, "open", path)) }
+}
+/// Two spaces a level, as `JSON.stringify(value, null, 2)`: people read this file.
+fn pretty(j: J, gap: str) -> str {
+    let inner = "$gap  "
+    match j {
+        .Arr(items) => if items.is_empty() { "[]" } else { "[$inner${std.text.join(items.map { i => pretty(i, inner) }, ",$inner")}$gap]" }
+        .Obj(pairs) => if pairs.is_empty() { "{}" } else { "{$inner${std.text.join(pairs.map { p => "${quoted(p.key)}: ${pretty(p.value, inner)}" }, ",$inner")}$gap}" }
+        _ => j.to_text()
+    }
+}
+
+struct Promised { change: str, metric: str, before: f64, direction: str, unit: Option<str>, branch: str, commit: str, pr: Option<f64>, url: str }
+
+fn has_id(entries: Vec<J>, id: str) -> bool {
+    for e in entries { if e.str_at("id") is .Some(have) { if have == id { return true } } }
+    false
+}
+/// The id the entry got. An entry of the same change still without a verdict is replaced.
+fn record_change(path: str, c: Promised) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken } {
+    if is_blank(c.change) { fail broken("change é obrigatório para registrar no manifesto") }
+    let all = read_manifest(path)?
+    let entries = all.list("entries")
+    let base = "${if c.pr is .Some(n) { "pr-${number(n)}" } else if !c.commit.is_empty() { c.commit.clone() } else if !c.branch.is_empty() { c.branch.clone() } else { "change" }}:${c.metric}"
+    let open = entries.find_index { e => e.text("id") == base && !e.has("verdict") }
+    let id = base.clone()
+    let suffix: u64 = 2
+    if open is .None { while has_id(entries, id) {
+        id = "$base#$suffix"
+        suffix += 1
+    } }
+    let entry = object([
+        ("id", js(id)), ("at", js(iso_time(now_ms()))), ("change", js(trimmed(c.change))), ("metric", js(c.metric)), ("before", .Some(.Num(c.before))), ("direction", js(c.direction)),
+        ("unit", maybe(c.unit)), ("branch", some_text(c.branch)), ("commit", some_text(c.commit)), ("pr", if c.pr is .Some(n) { .Some(.Num(n)) } else { .None }), ("url", some_text(c.url)),
+    ])
+    if open is .Some(i) { entries[i] = entry } else { entries.push(entry) }
+    write_manifest(path, all, entries)?
+    id
+}
+
+// --- the verdict
+
+fn round6(n: f64) -> f64 { (n * 1.0e6 + 0.5).floor() / 1.0e6 }
+/// The number moved the wrong way, beyond the tolerance.
+fn is_worse(before: f64, after: f64, direction: str, tolerance: f64) -> bool {
+    let margin = if tolerance > 0.0 { before.abs() * (tolerance / 100.0) } else { 0.0 }
+    if direction == "lower" { after > before + margin } else { after < before - margin }
+}
+fn told(j: J, key: str) -> str { if j.at(key) is .Some(v) { v.shown() } else { "undefined" } }
+
+struct Look { manifest: Option<str> = .None, metrics: Option<str> = .None, named: Vec<(str, f64)> = [], after: Option<f64> = .None, id: Option<str> = .None, metric: Option<str> = .None, tolerance: f64 = 0.0, all: bool = false, dry_run: bool = false, json: bool = false, help: bool = false }
+/// What was typed is wrong: the usage follows the reason.
+struct Misuse { why: str }
+
+fn finite(raw: str, label: str) -> f64 fails { Misuse } {
+    if is_blank(raw) { fail Misuse { why: "$label precisa de um número finito" } }
+    let n = number_of(raw) ?? std.f64.NAN
+    if !n.is_finite() { fail Misuse { why: "$label inválido: \"$raw\"" } }
+    n
+}
+fn look_args(args: Vec<str>) -> Look needs { std.sys.Fs } fails { Misuse } {
+    let o = Look {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "-h" | "--help" => o.help = true
+            "--all" => o.all = true
+            "--dry-run" => o.dry_run = true
+            "--json" => o.json = true
+            "--manifest" | "--metrics-file" | "--id" | "--metric" | "--tolerance" | "--after" => {
+                let value = if i < args.len() { args[i].clone() } else { fail Misuse { why: "$arg precisa de um valor" } }
+                i += 1
+                let negative = arg == "--after" && value.len() > 1 && is_digit(value.byte(1))
+                if value.starts_with("-") && !negative { fail Misuse { why: "$arg precisa de um valor" } }
+                match arg {
+                    "--manifest" => o.manifest = .Some(absolute(value))
+                    "--metrics-file" => o.metrics = .Some(absolute(value))
+                    "--id" => o.id = .Some(value)
+                    "--metric" => o.metric = .Some(value)
+                    "--tolerance" => {
+                        o.tolerance = finite(value, "--tolerance")?
+                        if o.tolerance < 0.0 { fail Misuse { why: "--tolerance precisa ser >= 0" } }
+                    }
+                    _ => {
+                        let eq = value.find("=") ?? 0
+                        if eq > 0 {
+                            let name = trimmed(value[0..eq])
+                            if !safe_metric(name) { fail Misuse { why: "métrica inválida em --after: \"$name\"" } }
+                            let n = finite(value[eq + 1..], "--after $name")?
+                            o.named = o.named.filter { p => p.0 != name }
+                            o.named.push((name, n))
+                        } else {
+                            if o.after is .Some(_) { fail Misuse { why: "--after NUM só pode ser usado uma vez; use --after METRICA=NUM" } }
+                            o.after = .Some(finite(value, "--after")?)
+                        }
+                    }
+                }
+            }
+            _ => fail Misuse { why: "opção desconhecida: $arg" }
+        }
+    }
+    o
+}
+
+fn Look.after_of(o: Look, metric: str, data: Option<J>) -> Option<f64> {
+    for p in o.named { if p.0 == metric { return .Some(p.1) } }
+    if o.after is .Some(n) { return .Some(n) }
+    if data is .Some(d) { if metric_in(d, metric) is .Some(s) { return .Some(s.value) } }
+    .None
+}
+fn verdict_line(e: J, status: str, hint: str) -> str {
+    let unit = if e.text("unit").is_empty() { "" } else { " ${e.text("unit")}" }
+    if status == "PENDING" { return "PENDING ${told(e, "id")}  ${told(e, "metric")} before=${told(e, "before")}$unit  ${told(e, "change")}" }
+    let delta = e.num("delta") ?? round6((e.num("after") ?? std.f64.NAN) - (e.num("before") ?? std.f64.NAN))
+    "${if status == "KEEP" { "KEEP  " } else { "REVERT" }} ${told(e, "id")}  ${told(e, "metric")} ${told(e, "before")} -> ${told(e, "after")} (${if delta > 0.0 { "+" } else { "" }}${number(delta)}$unit)  ${told(e, "change")}${if hint.is_empty() { "" } else { "  [suggestion: $hint]" }}"
+}
+
+fn evaluate(o: Look) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Misuse, Broken } {
+    let data: Option<J> = if o.metrics is .Some(path) { .Some(json_file(path) catch { e => fail Misuse { why: "não consegui ler $path: ${e.why}" } }) } else { .None }
+    let path = if o.manifest is .Some(p) { p.clone() } else { default_manifest()? }
+    let all = read_manifest(path)?
+    let entries = all.list("entries")
+    let id = or_empty(o.id)
+    if o.after is .Some(_) && o.id is .None && o.metric is .None {
+        let names: Vec<str> = []
+        for e in entries { if (o.all || !e.has("verdict")) && !names.contains(told(e, "metric")) { names.push(told(e, "metric")) } }
+        if names.len() > 1 { fail Misuse { why: "--after NUM é ambíguo para várias métricas; passe --after METRICA=NUM, --metric ou --id" } }
+    }
+    let changed = false
+    let rows: Vec<str> = []
+    let shown: Vec<J> = []
+    let counts: [u64; 3] = [0, 0, 0]
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        if (!id.is_empty() && told(e, "id") != id) || (o.metric is .Some(_) && told(e, "metric") != (or_empty(o.metric))) { continue }
+        let judged = false
+        if o.all || !e.has("verdict") { if o.after_of(told(e, "metric"), data) is .Some(after) {
+            let .Some(before) = e.num("before") else { fail broken("before precisa ser um número finito") }
+            let way = if e.has("direction") { told(e, "direction") } else { "lower" }
+            if way != "lower" && way != "higher" { fail broken("direction inválida: \"$way\"") }
+            let next = e.pairs()
+            put(mut next, "after", .Num(after))
+            put(mut next, "delta", .Num(round6(after - before)))
+            put(mut next, "verdict", .Str(if is_worse(before, after, way, o.tolerance) { "REVERT" } else { "KEEP" }))
+            put(mut next, "measuredAt", .Str(iso_time(now_ms())))
+            e = .Obj(next)
+            entries[i] = e.clone()
+            judged = true
+            changed = true
+        } }
+        let status = if e.has("verdict") { told(e, "verdict") } else { "PENDING" }
+        let hint = if status != "REVERT" { "" } else if !e.text("commit").is_empty() { "git revert ${e.text("commit")}" } else if e.has("pr") { "revert PR #${told(e, "pr")}" } else { "manual revert" }
+        counts[if status == "KEEP" { 0 } else if status == "REVERT" { 1 } else { 2 }] += 1
+        rows.push(verdict_line(e, status, hint))
+        shown.push(object([("id", js(told(e, "id"))), ("status", js(status)), ("evaluated", jb(judged)), ("entry", .Some(e)), ("suggestion", if hint.is_empty() { .None } else { js(hint) })]))
+    }
+    if changed && !o.dry_run { write_manifest(path, all, entries)? }
+    if !o.json { return if rows.is_empty() { "no manifest entries" } else { std.text.join(rows, "\n") } }
+    let total = shown.len()
+    pretty(object([("path", js(path)), ("entries", jl(shown)), ("summary", .Some(object([("total", ji(total.to_i64())), ("keep", ji(counts[0].to_i64())), ("revert", ji(counts[1].to_i64())), ("pending", ji(counts[2].to_i64()))])))]), "\n")
+}
+
+fn manifest_main(args: Vec<str>) -> u8 needs { World } {
+    let text = try {
+        let o = look_args(args)?
+        if o.help { MANIFEST_USAGE.clone() } else { evaluate(o)? }
+    } catch {
+        Misuse { why } => {
+            std.sys.Stdio.eprintln("$why\n$MANIFEST_USAGE")
+            return 2
+        }
+        Broken { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("$text\n") ?? ()
+    0
+}

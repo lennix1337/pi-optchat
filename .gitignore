@@ -6,3 +6,4 @@ bench/baseline.local.json
 worktrees/
 .worktrees/
 assistant/blood/bin/
+ship/bin/

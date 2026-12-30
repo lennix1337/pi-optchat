@@ -1,0 +1,15 @@
+/// `ship`, `local-verify`, `revisor-day` and `change-manifest`: one program, which answers by the name it was called.
+namespace ship
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Account } {
+        let me = if std.sys.Env.arg0_bytes() is .Some(b) { base_of(text_of(b.view_of()).replace("\\", "/")) } else { "" }
+        let args = std.os.args()
+        match if me.ends_with(".exe") { me[0..me.len() - 4].clone() } else { me } {
+            "local-verify" => verify_main(args)
+            "revisor-day" => day_main(args)
+            "change-manifest" => manifest_main(args)
+            _ => ship_main(args)
+        }
+    }
+}

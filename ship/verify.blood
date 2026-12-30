@@ -1,0 +1,165 @@
+/// `local-verify`: runs a repository's own checks on a commit and leaves a receipt when they pass. The merge guard takes the receipt when GitHub Actions cannot run, so whoever asks for one never chooses what runs.
+namespace ship
+
+shareable extern service Account { fn uid() -> u32 = "getuid" }
+
+struct Refused { why: str, code: u8 = 2 }
+fn refused_check(why: str) -> Refused { Refused { why: why.clone() } }
+
+/// What to run and where. `name`: how the receipt calls it.
+struct Recipe { program: str, args: Vec<str>, name: str, env: Option<Vec<str>> = .None }
+
+fn git_in(dir: str, args: [str]) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Refused } {
+    let all: Vec<str> = ["-C", dir.clone()]
+    for a in args { all.push(a.clone()) }
+    let r = run(Ask { program: "git", args: all })
+    if !r.err.is_empty() { std.sys.Stdio.write_err_bytes(bytes_of(r.err)) ?? () }
+    if !(r.code is .Some(0)) || !r.broken.is_empty() { fail Refused { why: "git ${std.text.join(args.to_vec(), " ")} failed in $dir${if r.broken.is_empty() { "" } else { ": ${r.broken}" }}", code: 1 } }
+    trimmed(r.out)
+}
+
+/// The first of the three scripts that the tracked `package.json` has.
+fn package_recipe(dir: str, at_root: bool) -> Option<Recipe> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Refused } {
+    let file = std.path.join(dir, "package.json")
+    let entry = if at_root { git_in(dir, ["ls-tree", "--full-tree", "HEAD", "--", "package.json"])? } else { git_in(dir, ["ls-tree", "HEAD", "--", "package.json"])? }
+    let st = std.sys.Fs.lstat(file) catch { e => {
+        if !(e.kind is .NotFound | .NotDir) { fail Refused { why: why_of(e, "lstat", file), code: 1 } }
+        if !entry.is_empty() { fail refused_check("$file: package.json is tracked in HEAD but missing from the checkout.") }
+        return .None
+    } }
+    if !(st.kind is .File) || !(entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ")) { fail refused_check("$file: package.json must be a regular file tracked in HEAD.") }
+    let text = read_file(file) catch { e => fail Refused { why: why_of(e, "open", file), code: 1 } }
+    let .Some(all) = parsed(text) else { fail Refused { why: "$file is not valid JSON", code: 1 } }
+    for script in ["verify", "verify:fast", "test"] {
+        if all.get("scripts").str_at(script) is .None { continue }
+        let tool = if exists(std.path.join(dir, "pnpm-lock.yaml")) { "pnpm" } else { "npm" }
+        let a = shell_ask(tool, ["run", script.clone()], 0)
+        return .Some(Recipe { program: a.program, args: a.args, name: "$tool run $script" })
+    }
+    .None
+}
+
+/// Whether `file` is `dir` or under it. `real` also asks the disk, which knows a folder by any of its names.
+fn inside(dir: str, file: str, real: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = tidy(file)
+    if path == dir || path.starts_with(if dir.ends_with("/") { dir } else { "$dir/" }) { return true }
+    if !real { return false }
+    let root = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))?
+    while true {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if st.dev == root.dev && st.inode == root.inode { return true }
+        if path == "/" { return false }
+        path = folder_of(path)
+    }
+    false
+}
+
+/// The home of the account that runs this, as the system has it: `HOME` belongs to whoever calls.
+fn account_home() -> str needs { std.sys.Fs, Account } fails { Refused } {
+    let lost = "cannot locate the OS account home directory for local-verify-recipes.json"
+    let users = read_file("/etc/passwd") catch { e => fail refused_check("$lost: ${why_of(e, "open", "/etc/passwd")}") }
+    let me = "${Account.uid()}"
+    for row in lines_of(users) {
+        let parts = std.text.split(row, ":")
+        if parts.len() < 7 || parts[2] != me { continue }
+        if !parts[5].starts_with("/") { fail refused_check("the OS account has no absolute home directory for local-verify-recipes.json.") }
+        return parts[5].clone()
+    }
+    fail refused_check("$lost: no account has the id $me")
+}
+
+fn has_nul(j: J) -> bool { j.as_text().contains("\u{0}") }
+fn external_env(home: str, given: Option<J>, file: str) -> Vec<str> fails { Refused } {
+    let bad = "invalid recipes file $file: expected env to map environment variable names to strings without NUL bytes."
+    let all: Vec<Pair> = [Pair { key: "PATH", value: .Str("/usr/bin:/bin") }, Pair { key: "HOME", value: .Str(home.clone()) }]
+    if given is .Some(env) {
+        if !env.is_object() { fail refused_check(bad) }
+        for p in env.pairs() {
+            if p.key.is_empty() || is_digit(p.key.byte(0)) || !all_bytes(p.key, 1, 100_000, { b => is_word(b) }) || !(p.value is .Str(_)) || has_nul(p.value) { fail refused_check(bad) }
+            put(mut all, p.key, p.value.clone())
+        }
+    }
+    all.map { p => "${p.key}=${p.value.as_text()}" }
+}
+
+/// For a repository without a script of its own: what the account's recipes file says for this exact folder.
+fn external_recipe(dir: str) -> Recipe needs { std.sys.Fs, Account } fails { Refused } {
+    if std.path.host_flavor() is .Windows { fail refused_check("external recipes are not supported on Windows; a package.json verification script is required.") }
+    let home = account_home()?
+    let file = std.path.join(home, ".pi/agent/local-verify-recipes.json")
+    let within = "recipes file $file must be outside the repository ($dir)."
+    let missing = "no verify, verify:fast or test script in package.json and no recipe for $dir in $file."
+    let text = try {
+        if inside(dir, file, false)? { fail refused_check(within) }
+        let target = std.sys.Fs.resolve(file)?
+        if inside(dir, target, true)? { fail refused_check(within) }
+        read_file(target)?
+    } catch {
+        std.sys.IoError { kind, path } => fail refused_check(if kind is .NotFound { missing } else { "invalid recipes file $file: ${why_of(std.sys.IoError { kind, path }, "open", file)}" })
+        Refused { why, code } => fail Refused { why, code }
+    }
+    let .Some(all) = parsed(text) else { fail refused_check("invalid recipes file $file: it is not valid JSON") }
+    if !all.is_object() { fail refused_check("invalid recipes file $file: expected an object keyed by the real path of each repository root.") }
+    let .Some(entry) = all.at(dir) else { fail refused_check(missing) }
+    let list = if entry is .Arr(_) { entry.to_owned() } else { entry.to_owned().get("argv") }
+    let argv: Vec<str> = []
+    for a in list.items() {
+        if !(a is .Str(_)) || has_nul(a) {
+            argv = []
+            break
+        }
+        argv.push(a.as_text())
+    }
+    if argv.is_empty() { fail refused_check("invalid recipes file $file: expected a non-empty command argv for $dir.") }
+    let env = external_env(home, if entry is .Arr(_) { .None } else { own(entry.to_owned(), "env") }, file)?
+    let command = argv[0].clone()
+    if !command.starts_with("/") { fail refused_check("invalid recipes file $file: set an absolute executable path for $dir.") }
+    let real = try {
+        if inside(dir, command, false)? { fail refused_check("external recipe executable $command must be outside the repository ($dir).") }
+        let real = std.sys.Fs.resolve(command)?
+        let _ = std.sys.Fs.stat(real)?
+        if inside(dir, real, true)? { fail refused_check("external recipe executable $real must be outside the repository ($dir).") }
+        real
+    } catch {
+        std.sys.IoError { kind, path } => fail refused_check("cannot verify external recipe executable $command from $file: ${why_of(std.sys.IoError { kind, path }, "stat", command)}")
+        Refused { why, code } => fail Refused { why, code }
+    }
+    let args = argv.slice(1, argv.len())
+    let name: Vec<str> = [real]
+    for a in args { name.push(a.clone()) }
+    // It runs by the name in the file: some programs choose what to do by the name they were called.
+    Recipe { program: command, args, name: std.text.join(name, " "), env: .Some(env) }
+}
+
+fn verify(args: Vec<str>) -> u8 needs { World, Account } fails { Refused } {
+    if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) { fail refused_check("usage: local-verify [repo-dir]") }
+    let dir = absolute(if args.is_empty() { "." } else { args[0].clone() })
+    let sha = git_in(dir, ["rev-parse", "HEAD"])?
+    let clean = ["status", "--porcelain", "--untracked-files=no"]
+    if !git_in(dir, clean)?.is_empty() { fail Refused { why: "$dir has uncommitted changes; the receipt must describe ${cut(sha, 8)} exactly.", code: 3 } }
+    let cwd = dir.clone()
+    let own_recipe = package_recipe(dir, false)?
+    if own_recipe is .None {
+        let top = git_in(dir, ["rev-parse", "--show-toplevel"])?
+        cwd = std.sys.Fs.resolve(top) catch { e => fail Refused { why: why_of(e, "realpath", top), code: 1 } }
+        if cwd != dir { own_recipe = package_recipe(cwd, true)? }
+    }
+    let recipe = if own_recipe is .Some(r) { r.clone() } else { external_recipe(cwd)? }
+    std.sys.Stdio.write_out("running ${recipe.name} on ${cut(sha, 8)} in $cwd\n") ?? ()
+    let r = run(Ask { program: recipe.program.clone(), args: recipe.args.clone(), cwd: cwd.clone(), env: recipe.env.clone(), out: .Inherit, err: .Inherit, stdin: .Inherit })
+    let rc: u8 = r.code ?? 1
+    if rc == 0 && r.broken.is_empty() && git_in(dir, ["rev-parse", "HEAD"])? == sha && git_in(dir, clean)?.is_empty() {
+        let folder = std.sys.Env.var("PI_LOCAL_VERIFY_DIR") ?? std.path.join(home(), ".pi/agent/local-verify")
+        let receipt = object([("sha", js(sha)), ("dir", js(cwd)), ("command", js(recipe.name)), ("at", js(iso_time(now_ms())))])
+        replace_file(std.path.join(folder, "$sha.json"), "${receipt.to_text()}\n") catch { e => fail Refused { why: why_of(e, "open", folder), code: 1 } }
+    }
+    std.sys.Stdio.write_out("local_verify_rc=$rc sha=$sha\n") ?? ()
+    rc
+}
+
+fn verify_main(args: Vec<str>) -> u8 needs { World, Account } {
+    verify(args) catch { e => {
+        std.sys.Stdio.eprintln("local_verify_rc=${e.code} ${e.why}")
+        e.code
+    } }
+}
