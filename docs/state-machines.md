@@ -85,7 +85,9 @@ Findings:
 
 Flags `done`, `gone`, `grace` (timer) decide when a child counts as finished: `exit` → wait for pipes to be quiet → `close`
 or grace expiry. `finish` is guarded by `done`, the `error` path sets `done` and clears the timer. `live` (a `Set` of pids) is
-added to after spawn and removed in `finally`; the `process.once('exit')` hook kills what is left.
+added to after spawn and removed in `finally`; the `process.once('exit')` hook kills what is left. On Windows, when Pi publishes
+`Symbol.for('pi.windows-shell-job.v1')`, the shell runs in a Job Object: `waitForShellJob` feeds `exited` the shell's own exit,
+and closing the job kills every process left, also at a normal end.
 Findings: none. Every path clears the timer; resolve/reject after `done` are impossible.
 
 ## 4. Shell output alerts — `src/shell-alerts.ts:75` (`OutputAlerts`)

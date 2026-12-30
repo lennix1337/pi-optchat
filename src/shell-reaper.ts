@@ -132,9 +132,18 @@ const live = ((globalThis as Record<symbol, Set<number> | undefined>)[SHARED] ??
   return pids;
 })());
 
+interface WindowsShellJob {
+  shellJobHelper: string;
+  startWindowsShellJob(options: { signal?: AbortSignal; timeoutMs?: number; timeout?: number; spawnShell: (name: string) => ChildProcess }): Promise<{ child: ChildProcess; control: unknown; elapsedMs: number }>;
+  waitForShellJob(child: ChildProcess, control: unknown, wait: (shell: ChildProcess) => Promise<number | null>, onShellExit: () => void): Promise<number | null>;
+}
+const windowsShellJob = () => (globalThis as Record<symbol, WindowsShellJob | undefined>)[Symbol.for('pi.windows-shell-job.v1')];
+
 /**
- * Pi's local bash backend with a kill that reaches Git Bash pipeline stages. Outside Windows it is Pi's own,
- * which already kills the POSIX process group.
+ * Pi's local bash backend with a kill that reaches Git Bash pipeline stages: a kill-on-close Job Object when
+ * the running Pi carries the operator's shell job patch, so whatever the shell started dies with its command, also at a
+ * normal end; else the process listing above, which reaps only on a timeout or a cancellation. Outside Windows it is Pi's own, which already
+ * kills the POSIX process group.
  */
 export function reapingBashOperations(shellPath?: string): BashOperations {
   if (process.platform !== 'win32') return createLocalBashOperations({ shellPath });
@@ -146,20 +155,25 @@ export function reapingBashOperations(shellPath?: string): BashOperations {
       try { await access(cwd, constants.F_OK); } catch { throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`); }
       if (signal?.aborted) throw new Error('aborted');
       const stdin = config.commandTransport === 'stdin';
-      const child = spawn(config.shell, stdin ? config.args : [...config.args, command], {
+      const args = stdin ? config.args : [...config.args, command];
+      const start = (file: string, argv: string[]) => spawn(file, argv, {
         cwd, env: env ?? process.env, stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true,
       });
+      const jobs = windowsShellJob();
+      const job = await jobs?.startWindowsShellJob({ signal, timeoutMs: ms, timeout, spawnShell: name => start(jobs.shellJobHelper, [name, config.shell, ...args]) });
+      const child = job?.child ?? start(config.shell, args);
       if (stdin) { child.stdin?.on('error', () => {}); child.stdin?.end(command); }
       const pid = child.pid;
       if (pid) { live.add(pid); machineService()?.sense.spawned(pid, command, Date.now()); }
       let reaping: Promise<void> | undefined, timedOut = false;
-      const kill = () => { if (pid && !reaping) reaping = reapShellTree(pid, config.shell); };
-      const timer = ms === undefined ? undefined : setTimeout(() => { timedOut = true; kill(); }, ms);
+      const kill = () => { if (job) child.kill(); else if (pid && !reaping) reaping = reapShellTree(pid, config.shell); };
+      const timer = ms === undefined ? undefined : setTimeout(() => { timedOut = true; kill(); }, Math.max(0, ms - (job?.elapsedMs ?? 0)));
       child.stdout?.on('data', onData);
       child.stderr?.on('data', onData);
       if (signal?.aborted) kill(); else signal?.addEventListener('abort', kill, { once: true });
       try {
-        const code = await exited(child);
+        const code = await (job && jobs ? jobs.waitForShellJob(child, job.control, exited, () => {}) : exited(child))
+          .catch((error: unknown) => { if (timedOut || signal?.aborted) return null; throw error; });
         await reaping;
         if (signal?.aborted) throw new Error('aborted');
         if (timedOut) throw new Error(`timeout:${timeout}`);
