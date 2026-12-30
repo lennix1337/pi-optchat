@@ -54,7 +54,7 @@ import { quietGhTelemetry } from './gh-quiet.ts';
 import { basicPythonRepl } from './python-repl.ts';
 import { reportsBlockReload } from './pending-reports.ts';
 import { asUser, boundedMessage, atWork, budgetContext, buildContext, carriedTurns, coldBudget, logMessage, memoryViewBudget, messageChars, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, refreshTokens, lastStep, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, SLACK_EVENT_TYPE, stateless, stripTruncationContent, textContent, typedText, viewFromContext } from './transcript.ts';
-import { assertContextFits, inputTokenBudget, priceTierBudget, recordContextFault } from './run-context.ts';
+import { assertContextFits, charsPerToken, inputTokenBudget, PI_CHARS_PER_TOKEN, priceTierBudget, recordContextFault, reservedOutput } from './run-context.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { memoryTools, result, searchTool } from './tools.ts';
 import { Children, loadedBuiltins } from './agents.ts';
@@ -310,7 +310,7 @@ export default function optchat(host: ExtensionAPI) {
   /** After a mid-turn refresh (#146), the run is sent from here on, after its task; 0 sends it whole. */
   let keep = 0;
   /** The last request's messages after its head, and how many of the run's they told: the next turn may go on from them. */
-  let sent: { messages: AgentMessage[]; told: number; model: string; at: number } | undefined;
+  let sent: { messages: AgentMessage[]; told: number; model: string; chars: number; at: number } | undefined;
   /** The earlier turns this one goes on from, exactly as sent; the first holds the view. `state` is this turn's own, once built. */
   let carried: { turns: AgentMessage[]; from: number; outside: string; state?: { operations: string; text: string } } | undefined;
   /** Memory lines the runs did not write (a worker's quiet message, a Slack event) and no view or turn has told yet. */
@@ -1206,7 +1206,7 @@ export default function optchat(host: ExtensionAPI) {
     return { action: 'continue' };
   });
   const lastTurns = () => {
-    const from = active && view !== undefined && sent ? carriedTurns(sent.messages, run.slice(sent.told), active.config.carryTurnsK) : [];
+    const from = active && view !== undefined && sent ? carriedTurns(sent.messages, run.slice(sent.told), active.config.carryTurnsK, sent.chars) : [];
     return from.length ? { turns: from, model: sent!.model, at: sent!.at, view: view!, focusView, viewed, brief, epoch: viewEpoch } : undefined;
   };
   const goOn = (last: NonNullable<ReturnType<typeof lastTurns>>, ctx: ExtensionContext) => {
@@ -1418,13 +1418,13 @@ export default function optchat(host: ExtensionAPI) {
         return carried.state.text;
       };
       system.state = stateNow();
-      const window = ctx.model?.contextWindow;
-      const inputBudget = window ? inputTokenBudget(window, ctx.model?.maxTokens) : undefined;
+      const window = ctx.model?.contextWindow, chars = charsPerToken(ctx.model?.id);
+      const inputBudget = window ? inputTokenBudget(window, reservedOutput(ctx.model)) : undefined;
       const configuredBudget = a.config.contextBudgetK > 0 ? a.config.contextBudgetK * 1000 : undefined;
       const targetBudget = [inputBudget, priceTierBudget(ctx.model), configuredBudget]
         .filter((value): value is number => value !== undefined)
         .reduce((min, value) => Math.min(min, value), Infinity);
-      const contextBudget = Number.isFinite(targetBudget) ? targetBudget : undefined;
+      const contextBudget = Number.isFinite(targetBudget) ? Math.floor(targetBudget * chars / PI_CHARS_PER_TOKEN) : undefined;
       const noteStatus = () => {
         const last = run.at(-1), line = last && last.role !== 'toolResult' && !statusLines.has(last) && atWork(board?.view(12, true), deploy.active());
         if (last && line) statusLines.set(last, line);
@@ -1434,7 +1434,7 @@ export default function optchat(host: ExtensionAPI) {
       const projectedRun = a.config.recoverableOutput ? a.outputs.project(run) : run;
       a.metrics.record('projection', performance.now() - projectionStarted);
 
-      const refresh = refreshPoint(projectedRun, keep, coldBudget(refreshBudget(window, refreshFraction(a.config.refreshAt), refreshTokens(a.config.refreshTokensK)),
+      const refresh = refreshPoint(projectedRun, keep, coldBudget(refreshBudget(window, refreshFraction(a.config.refreshAt), refreshTokens(a.config.refreshTokensK), chars),
         lastRequestAt === undefined ? undefined : Date.now() - lastRequestAt), carried?.turns);
       const budgetStarted = performance.now();
       const withinBudget = () => contextBudget === undefined ? undefined
@@ -1450,7 +1450,7 @@ export default function optchat(host: ExtensionAPI) {
         const cut = refresh?.cut ?? lastStep(run);
         if (cut > keep) {
           const size = refresh?.size ?? run.slice(keep, cut).reduce((sum, message) => sum + messageChars(message), 0), began = Date.now();
-          ctx.ui.setWorkingMessage(`OptChat: moving this turn's ${Math.round(size / 4000)}k tokens into memory…`);
+          ctx.ui.setWorkingMessage(`OptChat: moving this turn's ${Math.round(size / chars / 1000)}k tokens into memory…`);
           try { flush(); await a.memory.settle(ctx.signal, 'turn', undefined, stepAt); } finally { ctx.ui.setWorkingMessage(); }
           if (!a.memory.readyBefore(stepAt)) {
             if (!budgeted || budgeted.fits) ctx.ui.notify('OptChat skipped this refresh: some summaries are still missing. The run goes on with its originals.', 'warning');
@@ -1461,7 +1461,7 @@ export default function optchat(host: ExtensionAPI) {
           } else {
             carried = undefined; view = captureView(a.memory, stepAt); focusView = a.focus.render(a.memory); keep = cut; viewEpoch++; system.state = stateNow();
             statusLines.clear(); noteStatus();
-            ctx.ui.notify(`OptChat moved ${Math.round(size / 4000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
+            ctx.ui.notify(`OptChat moved ${Math.round(size / chars / 1000)}k tokens of this turn into memory (${((Date.now() - began) / 1000).toFixed(1)}s).`, 'info');
             budgeted = withinBudget();
           }
         }
@@ -1473,7 +1473,7 @@ export default function optchat(host: ExtensionAPI) {
       const compat: Record<string, unknown> = record(ctx.model?.compat) ? ctx.model.compat : {};
       const assembleStarted = performance.now();
       const built = budgeted?.messages ?? buildContext(event.messages, refreshedRun(projectedRun, keep, TURN_REFRESHED), view, system.prompt, previous, system.state, statusLines, focusView, carried?.turns);
-      sent = { messages: built.slice(1), told: run.length, model: `${ctx.model?.provider}/${ctx.model?.id}`, at: Date.now() };
+      sent = { messages: built.slice(1), told: run.length, model: `${ctx.model?.provider}/${ctx.model?.id}`, chars, at: Date.now() };
       const messages = stableHead.apply(built,
         { model: `${ctx.model?.provider}/${ctx.model?.id}`, native: nativeHead(compat),
           cold: lastRequestAt === undefined || Date.now() - lastRequestAt >= coldAfter(ctx.model), epoch: viewEpoch,
@@ -1485,7 +1485,7 @@ export default function optchat(host: ExtensionAPI) {
         savedHead = head;
       }
       a.metrics.record('assemble', performance.now() - assembleStarted);
-      if (window) assertContextFits(messages, window, ctx.model?.maxTokens);
+      if (window) assertContextFits(messages, window, reservedOutput(ctx.model), chars);
       const telemetryStarted = performance.now();
       a.metrics.context(messages);
       a.metrics.record('telemetry', performance.now() - telemetryStarted);

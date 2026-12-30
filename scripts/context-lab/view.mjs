@@ -98,8 +98,8 @@ for (const spec of given.case) {
   messages.forEach((message, i) => {
     if (turns[next]?.at === i) {
       const gap = message.at - last; let tail = 0;
-      for (let k = from; k < i && tail <= carry * 4000; k++) tail += plain[k].length;
-      if (carry && shown && tail <= carry * 4000 && gap <= minutes * 60_000) kept++;
+      for (let k = from; k < i && tail <= carry * 2000; k++) tail += plain[k].length;
+      if (carry && shown && tail <= carry * 2000 && gap <= minutes * 60_000) kept++;
       else { view.fit(first + i, gap > COLD_MS); from = i; shown = view.text(); }
       const sight = `${shown}\n${plain.slice(from, i).join('\n')}`, { used, his: mine } = turns[next++];
       for (const { term, looked: fetched } of used) { const hit = sight.includes(term); for (const [tally, counts] of [[all, true], [his, mine], [looked, fetched]]) if (counts) { tally[1]++; tally[0] += hit; } }

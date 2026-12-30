@@ -26,7 +26,7 @@ import type { HandoffEvidence } from './handoff.ts';
 import { recordSubagentSignal } from './journal-spool.ts';
 import { atomicWrite } from './store.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
-import { inputTokenBudget, priceTierBudget } from './run-context.ts';
+import { inputTokenBudget, priceTierBudget, reservedOutput } from './run-context.ts';
 import { registerShellTools, workingShells, type ShellJobs } from './shells.ts';
 import { record } from './record.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
@@ -214,9 +214,9 @@ function childPromptBudget(contextWindow: number, fraction: number, maxOutputTok
 /** The price-tier budget (`priceTierBudget`) a child of this model compacts at, when the tier lies inside its prompt budget: past
  * Haiku 5.5's 100,000 tokens every token of the request costs five times as much. A tier beyond that budget never binds, so the
  * model is priced flat for its children: no focused history is forced and no tier cap applies. */
-export function bindingTierBudget(model: { contextWindow: number; maxTokens?: number; cost?: { tiers?: readonly { inputTokensAbove: number }[] } }, fraction: number) {
+export function bindingTierBudget(model: { contextWindow: number; maxTokens?: number; api?: string; cost?: { tiers?: readonly { inputTokensAbove: number }[] } }, fraction: number) {
   const tier = priceTierBudget(model);
-  return tier !== undefined && tier < childPromptBudget(model.contextWindow, fraction, model.maxTokens) ? tier : undefined;
+  return tier !== undefined && tier < childPromptBudget(model.contextWindow, fraction, reservedOutput(model)) ? tier : undefined;
 }
 /** Child sessions use Pi's compactor: it estimates the current system message (prompt plus active `toolsAdded`) and all
  * non-system messages, then compacts at `contextWindow - reserveTokens`. Keep that threshold within the child prompt budget,
@@ -225,10 +225,10 @@ export function subagentCompaction(contextWindow: number, fraction: number, maxO
   return { enabled: true, reserveTokens: Math.max(0, contextWindow - Math.min(childPromptBudget(contextWindow, fraction, maxOutputTokens), tierBudget ?? Infinity)) };
 }
 /** The compaction a child's session gets. A contract worker (`workerAt` set, from the `workerCompactAtTokens` setting) compacts at that
- * many context tokens when that is before its price tier; 0 or a child without a kind leaves the tier and prompt budget alone. */
+ * many context tokens, or before them where its own model's price tier or window ends; 0 or a child without a kind follows `fraction`. */
 export function childCompaction(model: Parameters<typeof bindingTierBudget>[0], fraction: number, workerAt = 0) {
-  const tier = bindingTierBudget(model, fraction);
-  return subagentCompaction(model.contextWindow, fraction, model.maxTokens, workerAt > 0 ? Math.min(tier ?? Infinity, workerAt) : tier);
+  if (workerAt > 0) return subagentCompaction(model.contextWindow, 0, reservedOutput(model), Math.min(priceTierBudget(model) ?? Infinity, workerAt));
+  return subagentCompaction(model.contextWindow, fraction, reservedOutput(model), bindingTierBudget(model, fraction));
 }
 /** Counts the usage of child sessions written while no process was recording them. Each session's counted size is kept on disk,
  * so a profile open reparses only the sessions that grew instead of every child session ever run (hundreds of MB). */

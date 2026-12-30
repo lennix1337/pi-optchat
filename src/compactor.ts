@@ -10,7 +10,7 @@ import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic, type SummaryVerdict } from './compactor-diagnostics.ts';
 import type { UsageAttribution } from './usage.ts';
-import { assertContextFits } from './run-context.ts';
+import { assertContextFits, charsPerToken, reservedOutput } from './run-context.ts';
 import { carriedFeedback, dropCarried, foreignIds } from './carried-ids.ts';
 import { cited, closedFeedback, dropClosed, type ClosedConflict } from './closed-conflicts.ts';
 
@@ -196,7 +196,7 @@ export function createCompressor(registry: ModelRegistry, choice: (level?: numbe
       for (;;) {
         signal.throwIfAborted();
         const context: AgentMessage[] = [{ role: 'system', content: base.systemPrompt, toolsAdded: base.tools, timestamp: 0 }, ...messages];
-        assertContextFits(context, model.contextWindow, model.maxTokens);
+        assertContextFits(context, model.contextWindow, reservedOutput(model), charsPerToken(model.id));
         const warmed = prefix ? await gate(prefix, signal) : () => {};
         const trace = new CompactorTrace(input, model, selected.thinking, thinking, ++request, base.tools?.length ?? 0, incidentId);
         Object.assign(trace.diagnostic, { sessionId, recoveryIncidentId });

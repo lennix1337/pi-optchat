@@ -9,7 +9,7 @@ node scripts/context-lab/cost.mjs [--days 4] --case VIEW:CARRY:REFRESH [--case .
 VIEW in KB, CARRY and REFRESH in K tokens. Input side only, at the list prices of Pi's models-store.json. An estimate: compare cases, do not read it as a bill.`;
 const { values: given } = parseArgs({ options: { days: { type: 'string', default: '4' }, case: { type: 'string', multiple: true }, help: { type: 'boolean' } } });
 if (given.help || !given.case) { console.log(USAGE); process.exit(given.help ? 0 : 2); }
-const agent = join(homedir(), '.pi', 'agent'), WARM_S = 270, HEAD = 24_000, STATE = 18_000, BRIEF = 10_000, GO_ON = 2500, CHARS = 3.4;
+const agent = join(homedir(), '.pi', 'agent'), WARM_S = 270, HEAD = 24_000, STATE = 18_000, BRIEF = 10_000, GO_ON = 2500, CHARS = 2;
 const prices = new Map(), collect = value => {
   if (!value || typeof value !== 'object') return;
   if (typeof value.id === 'string' && value.cost?.cacheWrite > 0) prices.set(value.id, value.cost);
@@ -35,7 +35,7 @@ for (const { file } of files) {
 const priced = turns.filter(({ model }) => prices.has(model));
 console.log(`${priced.length} turns, ${priced.reduce((sum, { steps }) => sum + steps.length, 0)} calls`);
 for (const spec of given.case) {
-  const [viewKB, carryK, refreshK] = spec.split(':').map(Number), view = viewKB * 270, carry = carryK * 1000, refresh = refreshK * 1000;
+  const [viewKB, carryK, refreshK] = spec.split(':').map(Number), view = viewKB * 1000 / CHARS, carry = carryK * 1000, refresh = refreshK * 1000;
   let usd = 0, wrote = 0, seen = 0, calls = 0, cuts = 0, kept = 0, tail = 0, model, brief = false;
   for (const turn of priced) {
     const { cacheRead, cacheWrite } = prices.get(turn.model), goesOn = carry && turn.gap < WARM_S && model === turn.model && tail <= carry && !(brief && turn.his);
