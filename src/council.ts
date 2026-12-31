@@ -2,9 +2,10 @@
 
 
 import { execFile } from 'node:child_process';
+import { modelId } from './model-family.ts';
 import { accounts } from './quota-health.ts';
 
-export const ADVISOR_MODEL = 'gpt-6.2-sol';
+export const ADVISOR_MODEL = 'sol';
 export interface Advisor { account: string; model: string; used: number }
 
 /** What agy-worker answered, from agy-pc's output: the lines after agy-worker's conversation line and before its
@@ -18,13 +19,13 @@ export function agyAnswer(output: string): string | undefined {
 }
 
 /** The Codex account that offers the advisor model with the most room now (lowest used % of its fullest window);
- *  undefined when none can answer. */
-export function pickAdvisor(state: unknown, now: number, offers: (account: string) => boolean = () => true): Advisor | undefined {
+ *  undefined when none can answer. `offers` gives the id an account has for the advisor model. */
+export function pickAdvisor(state: unknown, now: number, offers: (account: string) => string | undefined = () => ADVISOR_MODEL): Advisor | undefined {
   const usable = accounts(state, now)
-    .filter(a => a.id.startsWith('openai-codex') && offers(a.id) && a.blockedUntil === undefined && a.used !== undefined && a.used < 100)
+    .filter(a => a.id.startsWith('openai-codex') && offers(a.id) !== undefined && a.blockedUntil === undefined && a.used !== undefined && a.used < 100)
     .sort((a, b) => a.used! - b.used! || a.id.localeCompare(b.id));
   const best = usable[0];
-  return best && { account: best.id, model: `${best.id}/${ADVISOR_MODEL}`, used: best.used! };
+  return best && { account: best.id, model: `${best.id}/${offers(best.id)}`, used: best.used! };
 }
 
 /** The model behind the counsellor who runs on agy (Gemini, its own quota) on the PC, through agy-pc --ask. */
@@ -83,11 +84,15 @@ export async function holdCouncil(members: readonly Counsellor[], facts: string,
   }));
 }
 
-/** Whether a provider in Pi's models.json lists the advisor model; a missing or unreadable file offers none. */
-export function offersModel(modelsJson: string | undefined, model = ADVISOR_MODEL): (account: string) => boolean {
+/** The advisor model a provider lists in Pi's models.json, a family name as its newest version there; a missing or unreadable file offers none. */
+export function offersModel(modelsJson: string | undefined, model = ADVISOR_MODEL): (account: string) => string | undefined {
   let providers: Record<string, { models?: { id?: string }[] }> = {};
   try { providers = JSON.parse(modelsJson ?? '{}').providers ?? {}; } catch {   }
-  return account => !!providers[account]?.models?.some(m => m.id === model);
+  return account => {
+    const listed = (providers[account]?.models ?? []).flatMap(m => m.id ? [{ provider: account, id: m.id }] : []);
+    const id = modelId(listed, account, model);
+    return listed.some(m => m.id === id) ? id : undefined;
+  };
 }
 
 /** Runs the advisor (`pi -p ...` by default) and returns its answer or a short error. Stdin is closed at once:

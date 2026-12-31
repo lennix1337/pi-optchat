@@ -33,7 +33,7 @@ test('set_model refuses another account and leaves the model unchanged', async (
 
 test('set_model reports a refused switch, an ambiguous name and a thinking level the model lacks', async () => {
   await assert.rejects(run(fake('anthropic/claude-opus-5-5', true).host, { model: 'opus-5-6' }), /Pi refused anthropic\/claude-opus-5-6 \(no valid credential\?\); still on anthropic\/claude-opus-5-5/);
-  await assert.rejects(run(fake('anthropic/claude-opus-5-5').host, { model: 'opus' }), /vários modelos/);
+  await assert.rejects(run(fake('anthropic/claude-opus-5-5').host, { model: 'claude-opus' }), /vários modelos/);
   const f = fake('anthropic/claude-opus-5-5');
   await assert.rejects(run(f.host, { model: 'opus-5-6', thinking: 'max' }), /anthropic\/claude-opus-5-6 does not accept thinking "max"; it takes: low, medium, high\. Nothing changed\./);
   assert.deepEqual(f.calls, []);

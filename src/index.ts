@@ -40,7 +40,8 @@ import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
 import { knownProviders, pickWakeRoute } from './wake-route.ts';
-import { createCompressor, resolveModel } from './compactor.ts';
+import { createCompressor, resolveModel, type ModelChoice } from './compactor.ts';
+import { realChoice } from './model-family.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
 import { createProfile, dataHome, ensureProfile, holdProfile, instructions, isWindows, lastProfile, listProfiles, loadConfig, compactorFor, modelFor, profilePath, rememberProfile, roleModel, saveConfig, wakeModelFor, workerRoutes, wakeRoutes, ProfileBusyError, type MainModel, type ProfileConfig } from './profiles.ts';
 import { LEAN_PROMPT, PROMPT, TURN_PROMPT } from './recipe-prompt.ts';
@@ -582,6 +583,7 @@ export default function optchat(host: ExtensionAPI) {
     switching: (model, switching) => pi.events.emit('optchat:wake-model', { profile, provider: model.provider, model: model.id, active: switching }),
     current: () => ctx.model, find: (provider, model) => ctx.modelRegistry.find(provider, model), setModel: model => pi.setModel(model),
     thinking: () => pi.getThinkingLevel(), setThinking: level => pi.setThinkingLevel(level), notify: (text, level) => ctx.ui.notify(text, level) });
+  const realOn = (ctx: ExtensionContext) => (choice: ModelChoice) => realChoice(ctx.modelRegistry, choice);
   let wakeReloadTimer: ReturnType<typeof setTimeout> | undefined;
   const watchWakeReload = (ticket: string, ctx: ExtensionContext, profile: Active) => {
     if (wakeReloadTimer) clearTimeout(wakeReloadTimer);
@@ -659,7 +661,7 @@ export default function optchat(host: ExtensionAPI) {
         const config = own()?.config;
         if (!config) return undefined;
         const state = readQuotaState();
-        return pickWakeRoute(wakeRoutes(config, model, knownProviders(state, blocks), pi.getThinkingLevel()), state, blocks, Date.now(),
+        return pickWakeRoute(wakeRoutes(config, model, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)), state, blocks, Date.now(),
           choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
       },
 
@@ -703,7 +705,7 @@ export default function optchat(host: ExtensionAPI) {
         const text = wakeTurn(body !== undefined ? withWakeNotes(body, pace, parked) : composeWakeBody(beat.trigger, () => signalWakeText(idleMinutes(), heartbeatPlan(profile.config), note, instructions, top),
           () => wakeText(beat.text, beat.model ?? 'compactor', idleMinutes(), heartbeatPlan(profile.config), radar, instructions, top), note, pace, parked, beat.sweep), previousWake(profile.dir), body === undefined && beat.unchanged, instructions)
           + (refused.length ? `\nOperator refused these wake topics; do not propose them:\n${refused.map(topic => `- ${topic}`).join('\n')}` : '');
-        const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main);
+        const target = choice ? (choice.provider === main?.provider && choice.model === main.model ? undefined : choice) : wakeModelFor(profile.config, main, realOn(ctx));
         wakeOn(profile.dir, target, wakeHost(ctx)).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'))
           .then(() => deliverReport(dream ? `${text}\nLast night's dream, to pass on in your report as these three lines:\n${dream}` : text))
           .catch(error => { void wakeOff(profile.dir, wakeHost(ctx)).catch(() => undefined); ctx.ui.notify(`Heartbeat could not wake the agent: ${errorText(error)}`, 'error'); }); },
@@ -873,7 +875,7 @@ export default function optchat(host: ExtensionAPI) {
           const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id }), own = active?.config;
           if (!model || !own) return undefined;
           const state = readQuotaState();
-          const routes = wakeRoutes(own, model, knownProviders(state, learned), pi.getThinkingLevel());
+          const routes = wakeRoutes(own, model, knownProviders(state, learned), pi.getThinkingLevel()).map(realOn(ctx));
           const decision = pickWakeRoute(routes, state, learned, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
           return decision?.choice ? undefined : decision?.until;
         },
@@ -1250,10 +1252,10 @@ export default function optchat(host: ExtensionAPI) {
     await machineWakeOn(active.dir, active.config, event, wakeHost(ctx), current => {
       const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
       const picked = pickWakeRoute(
-        wakeRoutes(active!.config, current && { provider: current.provider, model: current.id }, knownProviders(state, blocks), pi.getThinkingLevel()),
+        wakeRoutes(active!.config, current && { provider: current.provider, model: current.id }, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)),
         state, blocks, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
       if (picked?.choice) return picked.choice;
-      return picked ? undefined : wakeModelFor(active!.config, current && { provider: current.provider, model: current.id });
+      return picked ? undefined : wakeModelFor(active!.config, current && { provider: current.provider, model: current.id }, realOn(ctx));
     }).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'));
     if (event.messageType === 'custom' && event.message.customType === RELOAD_RESUME) {
       const id = (event.message.details as { id?: unknown } | undefined)?.id;
@@ -1274,7 +1276,7 @@ export default function optchat(host: ExtensionAPI) {
     const router = `${a.config.routerMode ? `\n\n${ROUTER_DOC}` : ''}${a.config.managerMode ? `\n\n${MANAGER_DOC}` : ''}`;
     event.systemPromptOptions.customPrompt = allowSearch(`${turnPrompt(a.config)}${a.config.previousExchange ? CONTINUITY : ''}${a.config.memorySearch ? SEARCH_DOC : ''}${NAVIGATION_DOC}${router}`, a.config.memorySearch);
     const lessons = dreamLessons.get();
-    const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main), maxAgents: a.config.maxAgents, routes: workerRoutes(a.config), secrets: bot ? [] : vaultNames() });
+    const self = renderSelf({ name: bot?.name ?? `the agent of the OptChat profile "${a.name}"`, dir: a.dir, model: main && { ...main, thinking: pi.getThinkingLevel() }, wake: wakeModelFor(a.config, main, realOn(ctx)), maxAgents: a.config.maxAgents, routes: workerRoutes(a.config), secrets: bot ? [] : vaultNames() });
     event.systemPromptOptions.sections.instructions = `${self}${bot ? '' : `\n\n${missionNote(a.dir, Date.now())}`}\n\n${instructions(a.dir)}\n\n${IMPORT_GUIDANCE}${lessons ? `\n\n${lessons}` : ''}`;
     if (!bot && briefNote(a.dir)) event.systemPromptOptions.sections.instructions += `\n\n${briefNote(a.dir)}`;
     const skills = event.systemPromptOptions.skills && skillsList(event.systemPromptOptions.skills);

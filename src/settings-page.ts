@@ -3,6 +3,7 @@ import { DynamicBorder, type ExtensionContext, type Theme } from '@earendil-work
 import { defaults, modelFor, removeAlternate, roleModel, setAlternate, THINKING, type MainModel, type ProfileConfig, type Role } from './profiles.ts';
 import { invalid, isNumberKey, percent, SETTING_KEYS, SETTINGS, type NumberKey, type SettingKey } from './settings.ts';
 import type { ModelChoice } from './compactor.ts';
+import { modelId } from './model-family.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 
 const ROLES: Record<Role, { label: string; description: string; applies: string }> = {
@@ -86,14 +87,16 @@ class ModelStep extends Container {
   }
   private pickModel() {
     const { theme, current } = this, filter = new Input();
-    const items: SelectItem[] = this.models.map(({ name }) => ({ value: name, label: name, description: name === modelName(current) ? 'current' : undefined }));
+    const offered = this.models.map(({ name }) => ({ provider: name.slice(0, name.indexOf('/')), id: name.slice(name.indexOf('/') + 1) }));
+    const now = `${current.provider}/${modelId(offered, current.provider, current.model)}`;
+    const items: SelectItem[] = this.models.map(({ name }) => ({ value: name, label: name, description: name === now ? 'current' : undefined }));
     let list = new SelectList(items, 10, listTheme(theme));
     const build = () => {
       list = new SelectList(filter.getValue() ? fuzzyFilter(items, filter.getValue(), i => i.value) : items, 10, listTheme(theme));
       list.onSelect = item => this.pickThinking(item.value); list.onCancel = this.cancel;
       return list;
     };
-    build(); list.setSelectedIndex(Math.max(0, this.models.findIndex(m => m.name === modelName(current))));
+    build(); list.setSelectedIndex(Math.max(0, this.models.findIndex(m => m.name === now)));
     filter.focused = true;
     const box = step(theme, ROLES[this.role].label, `${ROLES[this.role].description} Now ${showModel(current)}.`, filter, 'Type to filter · Enter to choose · Esc to go back', [new Spacer(1), list]);
     this.show(box, data => {

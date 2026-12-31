@@ -7,13 +7,14 @@ import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createCompressor, type ModelChoice } from '../../src/compactor.ts';
 import { LEAN_PROMPT } from '../../src/recipe-prompt.ts';
 import type { Compression } from '../../src/memory.ts';
+import { realChoice } from '../../src/model-family.ts';
 
 const USAGE = `Which model writes the most faithful memory summaries: each writes the same real ones and a judge, not told who wrote which, counts errors against the source.
-node --experimental-transform-types scripts/context-lab/summaries.ts --profile NAME --writer MODEL:THINKING [--writer ...] [--items 60] [--deep] [--judge claude-opus-5-6] [--seed 7]
+node --experimental-transform-types scripts/context-lab/summaries.ts --profile NAME --writer MODEL:THINKING [--writer ...] [--items 60] [--deep] [--judge opus] [--seed 7]
 --deep takes only summaries of 16 messages or more. It calls the models: with 3 writers and 120 items, about US$5 at list price and 3 minutes. It writes nothing.
 Read "serious" and "missing" over at least 100 items: 20 or 30 swing by chance. A judge of the same family as a writer may favour it.`;
 const { values: given } = parseArgs({ options: { profile: { type: 'string' }, writer: { type: 'string', multiple: true }, items: { type: 'string', default: '60' }, deep: { type: 'boolean' },
-  judge: { type: 'string', default: 'claude-opus-5-6' }, seed: { type: 'string', default: '7' }, help: { type: 'boolean' } } });
+  judge: { type: 'string', default: 'opus' }, seed: { type: 'string', default: '7' }, help: { type: 'boolean' } } });
 if (given.help || !given.profile || !given.writer) { console.log(USAGE); process.exit(given.help ? 0 : 2); }
 type Message = { i: number; kind: string; text: string; date: string };
 type Line = { l: number; i: number; text: string };
@@ -36,7 +37,7 @@ const request = (line: Line): Compression => {
   if (!line.l) return { context, part, source: `${message.kind}: ${message.text.slice(0, 20_000)}`, days: [[day(from), day(from)]] };
   return { context, part, source: halves(line).map(({ text }) => flat(text)).join('\n'), days: [[day(from), day(from + half - 1)], [day(from + half), day(from + 2 * half - 1)]] };
 };
-const registry = new ModelRegistry(await ModelRuntime.create()), judge = registry.find('anthropic', given.judge);
+const registry = new ModelRegistry(await ModelRuntime.create()), judge = registry.find('anthropic', realChoice(registry, { provider: 'anthropic', model: given.judge }).model);
 if (!judge) throw new Error(`Unknown judge: ${given.judge}`);
 const tally = given.writer.map(writer => ({ writer, false: 0, serious: 0, missing: 0, best: 0, usd: 0, ms: 0 })), notes: string[] = [];
 let scored = 0, failed = 0;

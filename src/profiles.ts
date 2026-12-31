@@ -63,8 +63,8 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
 /** The main model the roles follow, as Pi's model_select reports it. */
 export interface MainModel { provider: string; model: string }
 export const defaults: ProfileConfig = {
-  compactor: { provider: 'anthropic', model: 'claude-haiku-5-5', thinking: 'xhigh' },
-  subagent: { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' },
+  compactor: { provider: 'anthropic', model: 'haiku', thinking: 'xhigh' },
+  subagent: { provider: 'anthropic', model: 'sonnet', thinking: 'medium' },
   ...DEFAULT_SETTINGS,
 };
 export const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -138,12 +138,13 @@ export function workerRoutes(config: ProfileConfig): WorkerRoutes | undefined {
 }
 /** The model a heartbeat wake switches to: the profile's wakeModel for the main model's provider family, on the account the
  * main model is serving; none (the wake stays on the main model) for a family without one, or when it is the main model already. */
-export function wakeModelFor(config: ProfileConfig, main: MainModel | undefined): ModelChoice | undefined {
+export function wakeModelFor(config: ProfileConfig, main: MainModel | undefined, real: (choice: ModelChoice) => ModelChoice = choice => choice): ModelChoice | undefined {
   if (!main) return undefined;
   const choices = wakeChoices(config);
   const wake = choices.find(choice => choice.provider === main.provider) ?? choices.find(choice => accountGroup(choice.provider) === accountGroup(main.provider));
   if (!wake) return undefined;
-  return wake.model === main.model ? undefined : { ...wake, provider: main.provider };
+  const chosen = real({ ...wake, provider: main.provider });
+  return chosen.model === main.model ? undefined : chosen;
 }
 
 const familyAccounts = (group: string, providers: string[]) => [...new Set(providers.filter(provider => accountGroup(provider) === group))]

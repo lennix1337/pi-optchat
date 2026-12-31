@@ -22,16 +22,16 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 const CONTRACT = 'Goal: rename foo to bar\nAcceptance: tests pass\nEvidence: npm test output\nAuthority: local commits only, no push';
 
 test('routeFor follows the main model\'s provider family and live account, and falls back to the first route', () => {
-  assert.deepEqual(routeFor('code', { provider: 'anthropic-account-2' }), { provider: 'anthropic-account-2', model: 'claude-sonnet-5-6', thinking: 'medium' });
-  assert.deepEqual(routeFor('mechanical', { provider: 'openai-codex' }), { provider: 'openai-codex', model: 'gpt-6-luna', thinking: 'medium' });
-  assert.deepEqual(routeFor('hard', { provider: 'anthropic' }), { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'high' });
+  assert.deepEqual(routeFor('code', { provider: 'anthropic-account-2' }), { provider: 'anthropic-account-2', model: 'sonnet', thinking: 'medium' });
+  assert.deepEqual(routeFor('mechanical', { provider: 'openai-codex' }), { provider: 'openai-codex', model: 'luna', thinking: 'medium' });
+  assert.deepEqual(routeFor('hard', { provider: 'anthropic' }), { provider: 'anthropic', model: 'sonnet', thinking: 'high' });
   assert.equal(routeFor('code', { provider: 'google' }).provider, 'anthropic', 'no route for the family: the first one');
-  assert.equal(routeFor('code', undefined).model, 'claude-sonnet-5-6');
-  assert.deepEqual(routeFor('code', { provider: 'openai-codex-account-2' }), { provider: 'openai-codex-account-2', model: 'gpt-6.1-terra', thinking: 'high' }, 'a Codex manager on a numbered account keeps that account');
-  assert.deepEqual(routeFor('code', { provider: 'anthropic' }), { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' });
+  assert.equal(routeFor('code', undefined).model, 'sonnet');
+  assert.deepEqual(routeFor('code', { provider: 'openai-codex-account-2' }), { provider: 'openai-codex-account-2', model: 'terra', thinking: 'high' }, 'a Codex manager on a numbered account keeps that account');
+  assert.deepEqual(routeFor('code', { provider: 'anthropic' }), { provider: 'anthropic', model: 'sonnet', thinking: 'medium' });
   const custom = { code: [{ provider: 'anthropic', model: 'claude-haiku-5-5', thinking: 'low' as const }] };
   assert.equal(routeFor('code', { provider: 'anthropic' }, custom).model, 'claude-haiku-5-5', 'a profile route replaces the default');
-  assert.equal(routeFor('plan', { provider: 'anthropic' }, custom).model, 'claude-sonnet-5-6', 'kinds it leaves out keep the default');
+  assert.equal(routeFor('plan', { provider: 'anthropic' }, custom).model, 'sonnet', 'kinds it leaves out keep the default');
 });
 
 test('an area is the header of its charter: it gives a repo, a path or a name its specialist, and a folder without one is no area', () => {
@@ -429,7 +429,7 @@ test('an explicit model that does not resolve fails the spawn, and a numbered ac
     for (const model of ['openai-codex-account-2/gpt-6.1-terra', 'openai-codex-account-3/gpt-6.1-terra', 'anthropic/nope', 'no-slash']) {
       await assert.rejects(children.start([{ task: CONTRACT, kind: 'code', model }], dir), /model .*(unavailable|not a model|is not provider\/model).*Nothing was started/s, model);
     }
-    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code' }], dir), /Worker model for "code" is unavailable: openai-codex-account-2\/gpt-6\.1-terra.*Nothing was started/s,
+    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code' }], dir), /Worker model for "code" is unavailable: openai-codex-account-2\/terra.*Nothing was started/s,
       'the default route fails instead of running on openai-codex');
     assert.equal(children.history.records.size, 0, 'nothing started');
     assert.match(await children.start([{ task: CONTRACT, kind: 'mechanical', cwd: dir }], dir), /on openai-codex-account-2\/gpt-6-luna/);

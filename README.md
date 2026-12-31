@@ -18,7 +18,7 @@ The direct merge guard reads severity only from a finding's leading `- [code:sev
 
 Known limits: click evidence is not tied to the reviewed SHA, and the reviewer does not receive complete validation logs.
 
-The default candidates are `openai-codex-account-2/gpt-6.2-sol`, `openai-codex/gpt-6.2-sol`, `anthropic-account-2/claude-sonnet-5-6`, and `agy/gemini-4-hydrogen-medium`. `SHIP_REVIEW_MODEL` accepts one ID or a comma-separated candidate list. For each review, Ship reads `quota-health.json` under `$OPTCHAT_HOME/profiles/$OPTCHAT_PROFILE` (defaults: `~/.optchat`, `default`) and tries the least-used account first. Unknown usage comes after known usage; exhausted accounts come last. Ties or a missing cache preserve the candidate list order. Pi disables tools and extensions. The Hydrogen route runs `~/.local/bin/agy-pc --ask` (or `SHIP_REVIEW_AGY_PC`, a command or an `.mjs` file), which uses agy in plan mode outside the checkout, not Pi.
+The default candidates are `openai-codex-account-2/sol`, `openai-codex/sol`, `anthropic-account-2/sonnet` (Pi opens the newest of each family), and `agy/gemini-4-hydrogen-medium`. `SHIP_REVIEW_MODEL` accepts one ID or a comma-separated candidate list. For each review, Ship reads `quota-health.json` under `$OPTCHAT_HOME/profiles/$OPTCHAT_PROFILE` (defaults: `~/.optchat`, `default`) and tries the least-used account first. Unknown usage comes after known usage; exhausted accounts come last. Ties or a missing cache preserve the candidate list order. Pi disables tools and extensions. The Hydrogen route runs `~/.local/bin/agy-pc --ask` (or `SHIP_REVIEW_AGY_PC`, a command or an `.mjs` file), which uses agy in plan mode outside the checkout, not Pi.
 
 The next model is tried only if the worker fails, times out, or returns an unparseable review, never to override a valid review. The PR and Ship output name the model that answered; if all attempts fail, Ship reports each model and a short reason without echoing worker output. To replace all transports with a trusted worker, set `SHIP_REVIEW_WORKER` to a Node script that receives `--model provider/model`, reads the prompt on stdin and emits review JSON on stdout.
 
@@ -331,10 +331,10 @@ Use character limits only when necessary, and follow next-page offsets until the
 | Role | Default | Change with |
 | --- | --- | --- |
 | Main agent | Whatever is selected in Pi | `/model` |
-| Subagents | Anthropic Sonnet 5.6, medium | `/optchat agents model` |
-| Compactor (summaries, imports, handoffs) | Anthropic Haiku 5.5, xhigh (the recipe's cheap model) | `/optchat model` |
+| Subagents | Anthropic Sonnet, newest, medium | `/optchat agents model` |
+| Compactor (summaries, imports, handoffs) | Anthropic Haiku, newest, xhigh (the recipe's cheap model) | `/optchat model` |
 
-Subagent and compactor settings are saved per profile; the model each role *actually* uses follows the account the main model is on. Authentication uses Pi's existing provider login.
+Subagent and compactor settings are saved per profile; the model each role *actually* uses follows the account the main model is on. A `model` may be a family name (`sonnet`, `opus`, `haiku`, `fable`, `terra`, `luna`, `sol`, `astra`), which runs the newest version Pi lists for that account; an exact id stays on that version (the model pickers save exact ids). Authentication uses Pi's existing provider login.
 
 Give each role a model per provider (**Per-provider fallbacks** in `/optchat settings`, or `/optchat fallback` · `/optchat agents fallback`):
 
@@ -350,8 +350,8 @@ A fallback may also be written by hand. One entry per provider family, so re-add
 
 ```json
 "alternates": {
-  "compactor": [{ "provider": "openai-codex", "model": "gpt-6-luna", "thinking": "high" }],
-  "subagent": [{ "provider": "openai-codex", "model": "gpt-6-luna", "thinking": "xhigh" }]
+  "compactor": [{ "provider": "openai-codex", "model": "luna", "thinking": "high" }],
+  "subagent": [{ "provider": "openai-codex", "model": "luna", "thinking": "xhigh" }]
 }
 ```
 
@@ -379,10 +379,10 @@ If `Compactor returned no text` or a stream interruption recurs, keep the matchi
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Compactor model | Haiku 5.5, xhigh | Same as `/optchat model`. Applies to the next summary. |
+| Compactor model | Haiku, newest, xhigh | Same as `/optchat model`. Applies to the next summary. |
 | `deepCompactor` (`config.json` only) | none | `{ provider, model, thinking }` for the summaries that cover 16 messages or more, about one in sixteen. They stay in the view for months and feed every line above them, so a stronger choice there costs little. Without it, or while the main model is on another provider family, the compactor model writes them. |
 | Compactor fallbacks | none | Per-provider models for the compactor, one per provider family. Same as `/optchat fallback`. Applies to the next summary. |
-| Subagent model | Sonnet 5.6, medium | Same as `/optchat agents model`. Applies to new subagents. |
+| Subagent model | Sonnet, newest, medium | Same as `/optchat agents model`. Applies to new subagents. |
 | Subagent fallbacks | none | Per-provider models for subagents, one per provider family. Same as `/optchat agents fallback`. Applies to subagents started after this. |
 | Subagent levels | 1 | 1: only the main agent starts subagents. 2 or more: subagents may start their own, that many levels deep. Applies to subagents started or resumed after the change. |
 | Max active agents | 8 | Subagents running at once in the profile, all levels together, so it also caps how deep a chain can go. |

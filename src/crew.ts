@@ -32,10 +32,10 @@ export type WorkerRoutes = Partial<Record<WorkerKind, ModelChoice[]>>;
 /** One entry per provider family; the one for the family the main model is on wins (see `routeFor`). In a family every kind has the same
  * everyday model where one is enough, and the kind sets the effort. */
 export const DEFAULT_ROUTES: Record<WorkerKind, ModelChoice[]> = {
-  code: [{ provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' }, { provider: 'openai-codex', model: 'gpt-6.1-terra', thinking: 'high' }],
-  mechanical: [{ provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'low' }, { provider: 'openai-codex', model: 'gpt-6-luna', thinking: 'medium' }],
-  hard: [{ provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'high' }, { provider: 'openai-codex', model: 'gpt-6.1-sol', thinking: 'high' }],
-  plan: [{ provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'high' }, { provider: 'openai-codex', model: 'gpt-6.1-sol', thinking: 'high' }],
+  code: [{ provider: 'anthropic', model: 'sonnet', thinking: 'medium' }, { provider: 'openai-codex', model: 'terra', thinking: 'high' }],
+  mechanical: [{ provider: 'anthropic', model: 'sonnet', thinking: 'low' }, { provider: 'openai-codex', model: 'luna', thinking: 'medium' }],
+  hard: [{ provider: 'anthropic', model: 'sonnet', thinking: 'high' }, { provider: 'openai-codex', model: 'sol', thinking: 'high' }],
+  plan: [{ provider: 'anthropic', model: 'sonnet', thinking: 'high' }, { provider: 'openai-codex', model: 'sol', thinking: 'high' }],
 };
 /** A specialist's memory stays small enough to load whole into every worker brief. */
 export const MEMORY_BYTES = 10 * 1024;
