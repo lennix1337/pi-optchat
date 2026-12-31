@@ -1,5 +1,5 @@
 import { brasiliaDayTime } from './quota-hold.ts';
-import { routeBlock } from './quota-health.ts';
+import { QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
 import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
 import { dayOf, ROLE_KEYS, type AccountEconomy, type Economy, type Points, type RoleKey, type Spend, type WindowEconomy } from './quota-economy.ts';
 import { paceText } from './quota-pace.ts';
@@ -14,12 +14,46 @@ export function resetText(at: number, now: number, always = false): string {
 export const usd = (value: number) => `US$${value.toFixed(2)}`;
 export const compactTokens = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n));
 
+/** State of a single 5h or 7d quota window at a point in time. */
+export type QuotaWindowState =
+  | { status: 'missing' }
+  | { status: 'open'; used: number; resetAt: number }
+  | { status: 'expired'; used: number; resetAt: number };
+
+/** Shared read-only classification of an account's cached quota state for `/cota` and Slack App Home. */
+export interface AccountQuotaState {
+  id: string;
+  authType: 'oauth' | 'api_key' | undefined;
+  invalidated: boolean;
+  apiKey: boolean;
+  w5h: QuotaWindowState;
+  w7d: QuotaWindowState;
+  hasOpenWindow: boolean;
+  hasWindow: boolean;
+  highUsage: boolean;
+  blockedUntil: number | undefined;
+  unserviceable: boolean;
+  fetchedAt: number | undefined;
+  stale: boolean;
+}
+
+function classifyWindow(w: QuotaWindowRow | undefined, now: number): QuotaWindowState {
+  if (!w) return { status: 'missing' };
+  return w.resetAt > now
+    ? { status: 'open', used: w.used, resetAt: w.resetAt }
+    : { status: 'expired', used: w.used, resetAt: w.resetAt };
+}
+
+function windowStateText(name: '5h' | '7d', w: QuotaWindowState, now: number): string | undefined {
+  if (w.status === 'missing') return undefined;
+  const used = Math.round(w.used * 10) / 10;
+  if (w.status === 'expired') return `${name} ${used}% na última leitura (janela já renovou)`;
+  return `${name} ${used}% usado, renova ${resetText(w.resetAt, now, name === '7d')}`;
+}
+
 /** `5h 5% usado, renova 14:59`; a window whose reset time has passed is an old reading, said as such instead of as current use. */
 export function windowText(name: '5h' | '7d', w: QuotaWindowRow | undefined, now: number): string | undefined {
-  if (!w) return undefined;
-  const used = Math.round(w.used * 10) / 10;
-  if (w.resetAt <= now) return `${name} ${used}% na última leitura (janela já renovou)`;
-  return `${name} ${used}% usado, renova ${resetText(w.resetAt, now, name === '7d')}`;
+  return windowStateText(name, classifyWindow(w, now), now);
 }
 
 /** Where the points of the main account's week went, one line for today and one for yesterday; a part under half a point is left out, and nothing is said without a history. */
@@ -45,26 +79,48 @@ export function authTag(type: 'oauth' | 'api_key' | undefined): string {
   return type === 'oauth' ? ' [OAuth]' : type === 'api_key' ? ' [API key]' : '';
 }
 
+/** Classifies a single account's cached quota state without polling any provider. */
+export function classifyAccountQuota(id: string, state: unknown, now: number): AccountQuotaState {
+  const data = asRecord(state);
+  const authType = authTypeOf(id, state);
+  const invalidated = Boolean(asRecord(data.invalidatedByProvider)[id]);
+  const usage = asRecord(asRecord(data.usageByProvider)[id]);
+  const raw = quotaWindows(usage);
+  const w5h = classifyWindow(raw.w5h, now);
+  const w7d = classifyWindow(raw.w7d, now);
+  const hasOpenWindow = w5h.status === 'open' || w7d.status === 'open';
+  const hasWindow = w5h.status !== 'missing' || w7d.status !== 'missing';
+  const apiKey = (usage.plan === 'api-key' || authType === 'api_key') && !hasWindow;
+  const highUsage = [w5h, w7d].some(w => w.status === 'open' && w.used >= 80);
+  const blockedUntil = routeBlock(state, id, '', now);
+  const unserviceable = usage.serviceable === false;
+  const fetchedAt = typeof usage.fetchedAt === 'number' && Number.isFinite(usage.fetchedAt) ? usage.fetchedAt : undefined;
+  const stale = fetchedAt !== undefined && now - fetchedAt > QUOTA_STALE_MS;
+  return { id, authType, invalidated, apiKey, w5h, w7d, hasOpenWindow, hasWindow, highUsage, blockedUntil, unserviceable, fetchedAt, stale };
+}
+
+/** Classifies every account present in `accountIds(state)` in sorted order. */
+export function classifyAccounts(state: unknown, now: number): AccountQuotaState[] {
+  return accountIds(state).map(id => classifyAccountQuota(id, state, now));
+}
+
 /**
  * One account's line (without its name): both windows with their resets, `esgotada até` when the cache says it cannot serve
  * (a window at 100%, a cooldown, or a fresh `serviceable: false`), `API key, sem limite de cota` for an API-key account.
  */
 export function accountText(id: string, state: unknown, now: number, economy?: AccountEconomy): string {
-  const authType = authTypeOf(id, state);
-  const invalidated = asRecord(asRecord(state).invalidatedByProvider)[id];
-  if (invalidated && typeof invalidated === 'object') {
-    return authType === 'api_key'
+  const info = classifyAccountQuota(id, state, now);
+  if (info.invalidated) {
+    return info.authType === 'api_key'
       ? '🔐 *API key recusada* — atualize com `/login` no terminal'
       : `🔐 *login OAuth expirado* — mande *login ${id}*`;
   }
-  const usage = asRecord(asRecord(asRecord(state).usageByProvider)[id]), { w5h, w7d } = quotaWindows(usage);
-  const until = routeBlock(state, id, '', now);
-  const parts = (usage.plan === 'api-key' || authType === 'api_key') && !w5h && !w7d ? ['API key, sem limite de cota']
-    : [windowText('5h', w5h, now), windowText('7d', w7d, now)].filter((p): p is string => Boolean(p));
-  if (!parts.length) parts.push(until ? 'sem medição de cota' : 'sem medição');
-  if (until) parts.push(`*esgotada até ${resetText(until, now, true)}*`);
-  else if (usage.serviceable === false && typeof usage.fetchedAt === 'number') parts.push(`*sem acesso na última leitura* (${brasiliaDayTime(usage.fetchedAt)})`);
-  if (!until && economy?.pace) parts.push(paceText(economy.pace));
+  const parts = info.apiKey ? ['API key, sem limite de cota']
+    : [windowStateText('5h', info.w5h, now), windowStateText('7d', info.w7d, now)].filter((p): p is string => Boolean(p));
+  if (!parts.length) parts.push(info.blockedUntil ? 'sem medição de cota' : 'sem medição');
+  if (info.blockedUntil) parts.push(`*esgotada até ${resetText(info.blockedUntil, now, true)}*`);
+  else if (info.unserviceable) parts.push(info.fetchedAt !== undefined ? `*sem acesso na última leitura* (${brasiliaDayTime(info.fetchedAt)})` : '*sem acesso na última leitura*');
+  if (!info.blockedUntil && economy?.pace) parts.push(paceText(economy.pace));
   return parts.join(' · ');
 }
 
