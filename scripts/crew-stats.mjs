@@ -7,7 +7,7 @@
 
 
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readTail } from '../src/file-tail.ts';
@@ -15,6 +15,7 @@ import { readTail } from '../src/file-tail.ts';
 const USAGE = `usage: crew-stats.mjs <profileDir> [sinceISO] [untilISO] [--metrics] [--wakes <file>] [--compare <baseline.json>]
        crew-stats.mjs <profileDir> --runs|--json [--days N]   worker runs per kind, model and effort (default 14 days)`;
 const SMALL_SAMPLE = 5;
+const CHUNK_BYTES = 1 << 16;
 const TOKEN_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite'];
 const AUTOMATIC = /^(?:\[shell |\[OptChat|\[optchat-reload|Your (?:previous )?model account |Pi restarted while you were working)/;
 const UNAVAILABLE = 'unavailable';
@@ -89,6 +90,25 @@ function readLines(path) {
   try { return readFileSync(path, 'utf8').split('\n').filter(Boolean); } catch { return undefined; }
 }
 
+function* linesOf(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const chunk = Buffer.alloc(CHUNK_BYTES);
+    let parts = [];
+    for (let read; (read = readSync(fd, chunk, 0, CHUNK_BYTES, null)) > 0;) {
+      const data = chunk.subarray(0, read);
+      let from = 0;
+      for (let end; (end = data.indexOf(10, from)) >= 0; from = end + 1) {
+        const tail = data.subarray(from, end);
+        yield parts.length ? Buffer.concat([...parts, tail]) : tail;
+        parts = [];
+      }
+      if (from < read) parts.push(Buffer.from(data.subarray(from)));
+    }
+    if (parts.length) yield Buffer.concat(parts);
+  } finally { closeSync(fd); }
+}
+
 function ledgerLinesSince(profileDir, sinceMs) {
   const file = join(profileDir, 'usage.jsonl');
   for (let bytes = 16 << 20; ; bytes *= 2) {
@@ -114,13 +134,14 @@ const round = (value, digits = 0) => Math.round(value * 10 ** digits) / 10 ** di
 
 
 function readSession(sessionFile) {
-  const lines = readLines(sessionFile);
-  if (!lines) return undefined;
+  if (!existsSync(sessionFile)) return undefined;
   const session = { toolCalls: 0, reads: 0, files: new Set(), tellParent: 0, contexts: [], startedAt: undefined, reportedAt: undefined, endedAt: undefined, tokens: 0, cost: 0, split: Object.fromEntries(TOKEN_KINDS.map(kind => [kind, 0])) };
-  for (const line of lines) {
-    const entry = parseJson(line), message = entry?.message;
+  for (const line of linesOf(sessionFile)) {
+    const head = line.subarray(0, 300), result = head.includes('"role":"toolResult"');
+    if (head.includes('"type":"compaction"')) continue;
+    const entry = result ? undefined : parseJson(line.toString('utf8')), message = result ? { role: 'toolResult' } : entry?.message;
     if (!message) continue;
-    const at = Date.parse(entry.timestamp);
+    const at = Date.parse(result ? /"timestamp":"([^"]+)"/.exec(head.toString('utf8'))?.[1] : entry.timestamp);
     session.startedAt ??= at;
     session.endedAt = at;
     if (message.role !== 'assistant') continue;
@@ -182,7 +203,7 @@ function workerMetrics(profileDir, sinceMs, untilMs) {
   };
 }
 
-/** Our own evidence for choosing a worker's model: per kind, model and effort, the runs of the window, how many failed or were sent back after their first report, and what one costs. */
+/** Our own evidence for choosing a worker's model: per kind, model and effort, the runs of the window, how many failed, were interrupted or were sent back after their first report, and what one costs. */
 export function runStats(profileDir, sinceMs = 0, untilMs = Infinity) {
   const runsDir = join(profileDir, 'runs'), groups = new Map();
   for (const name of existsSync(runsDir) ? readdirSync(runsDir) : []) {
@@ -194,10 +215,11 @@ export function runStats(profileDir, sinceMs = 0, untilMs = Infinity) {
     if (!(startedAt >= sinceMs && startedAt < untilMs)) continue;
     const kind = run.kind ?? 'plain', model = run.model.slice(run.model.indexOf('/') + 1), effort = run.thinking;
     const key = `${kind} ${model} ${effort}`;
-    const group = groups.get(key) ?? { kind, model, effort, runs: 0, failed: 0, followUp: 0, minutes: [], tokens: 0, cost: 0, priced: 0, split: Object.fromEntries(TOKEN_KINDS.map(token => [token, 0])) };
+    const group = groups.get(key) ?? { kind, model, effort, runs: 0, failed: 0, interrupted: 0, followUp: 0, minutes: [], tokens: 0, cost: 0, priced: 0, split: Object.fromEntries(TOKEN_KINDS.map(token => [token, 0])) };
     groups.set(key, group);
     group.runs++;
     if (run.state === 'failed') group.failed++;
+    if (run.state === 'interrupted') group.interrupted++;
     if (!session) continue;
     group.minutes.push(((session.reportedAt ?? session.endedAt) - startedAt) / 60_000);
     group.tokens += session.tokens;
@@ -216,8 +238,8 @@ export function runStats(profileDir, sinceMs = 0, untilMs = Infinity) {
 }
 
 function runTable({ since, until, rows, smallSample }) {
-  const head = ['kind', 'model', 'effort', 'runs', 'failed', 'followUp', 'minutes', 'tokens/run', 'US$/run'];
-  const cells = rows.map(r => [r.kind, r.model, r.effort, `${r.runs}${r.small ? '*' : ''}`, String(r.failed), `${r.followUp}/${r.measured}`,
+  const head = ['kind', 'model', 'effort', 'runs', 'failed', 'interrupted', 'followUp', 'minutes', 'tokens/run', 'US$/run'];
+  const cells = rows.map(r => [r.kind, r.model, r.effort, `${r.runs}${r.small ? '*' : ''}`, String(r.failed), String(r.interrupted), `${r.followUp}/${r.measured}`,
     String(r.medianMinutes ?? '-'), String(r.tokensPerRun ?? '-'), String(r.costPerRun ?? '-')]);
   const widths = head.map((title, i) => Math.max(title.length, ...cells.map(row => row[i].length)));
   const line = row => row.map((cell, i) => i < 3 ? cell.padEnd(widths[i]) : cell.padStart(widths[i])).join('  ');
