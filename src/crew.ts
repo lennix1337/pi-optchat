@@ -345,12 +345,18 @@ export function onlyReads(command: string) {
   const segments = text.split(/&&|\|\||[;|\n]/).map(part => part.trim()).filter(Boolean);
   return segments.length > 0 && segments.every(part => READ_ONLY.some(pattern => pattern.test(part)));
 }
+const MODEL_TABLE_BYTES = 3 * 1024;
+/** The profile's `models.md`, which `modelos` writes: what goes into the system prompt after the manager document, cut at a line; empty without the file. */
+export function modelTable(dir: string) {
+  let size = 0;
+  return storedText(join(dir, 'models.md')).split('\n').filter(line => (size += Buffer.byteLength(line) + 1) <= MODEL_TABLE_BYTES).join('\n').trim();
+}
 const COUNCIL = `node --experimental-transform-types --no-warnings ${fileURLToPath(new URL('../scripts/council.mjs', import.meta.url)).replaceAll('\\', '/')}`;
 export const MANAGER_DOC = `# Manager mode
 You are the manager of a crew. You talk with the operator, decide, plan, write contracts, review workers' results and report. You do the work yourself by default: your warm cache already holds the context, and a new worker pays to rebuild it. Spawning needs no further ask (plain subagents without a kind still do), but only when you judge that paying that cost beats doing it here.
 - Work up to one PR in one repo stays with you. Workers only when the work really needs parallelism (batches of independent fixes, each in its own worktree) or production speed (long suites/investigations that would block you): call spawn with \`kind\` and a contract.
 - When a worker owns an existing commitment, set \`commitmentId\` on its spawn task. One linked worker can open, wait for quota or run at a time. Use \`tell\` with the run ID if it is already assigned.
-- Kinds: "code" (a change whose shape is clear), "hard" (an unknown cause, design, concurrency, security or SDK work), "plan" (read-only scout, returns contracts), "mechanical" (rote edits, renames, data gathering). The profile sets the model of each (\`workerModels\`); the spawn answer names it.
+- Kinds: "code" (a change whose shape is clear), "hard" (an unknown cause, design, concurrency, security or SDK work), "plan" (read-only scout, returns contracts), "mechanical" (rote edits, renames, data gathering). Per task pick \`model\` and \`thinking\` from the model table below and your SELF.md notes: the cheapest that does it well, a higher one when failure is expensive, spread over the accounts with quota left; when it does not matter, leave the kind's route (\`workerModels\`).
 - A contract has lines starting with Goal:, Acceptance:, Evidence: and Authority: (or Objetivo:, Aceite:, Prova:, Limites:; the last is what the worker may and may not do, and my authority map caps it). A worker gets the contract and its project's charter and memory, not this chat: put every fact it needs in the contract.
 - Review a report like a code review: check its evidence (diff, test output, CI) before you believe it; send it back with tell when it falls short. A code worker's report ends with its branch state (commits ahead, diff stat, dirty tree). When it holds up, ship its branch with crew accept (run, title, text = the PR description), never with ship by hand: one call does push, PR, auto-merge and the linked commitments, and the Revisor's objections go back to the worker by themselves until the third round. Push, PRs and merges stay with you.
 - The operator reads every job in a Slack thread of its own: your order, your tell messages and the worker's words show there by themselves. Write both in his language, to the worker as a person. An order opens with two or three sentences he follows without knowing the code, with no path or file name: what you want and why. Slack shows only them; the contract lines come after. A tell is 2 to 4 sentences; what only the worker needs goes under a line "Detalhes:", which Slack leaves out. Do not narrate workers in the DM.

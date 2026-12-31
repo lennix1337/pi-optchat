@@ -37,3 +37,7 @@ export function crewMetrics(profileDir: string, sinceMs?: number, untilMs?: numb
 
 export interface MetricComparison { current?: number | Unavailable; baseline?: number | Unavailable; delta?: number }
 export function compareMetrics(current: unknown, baseline: unknown): Record<string, MetricComparison>;
+
+export interface RunStatsRow { kind: string; model: string; effort: string; runs: number; failed: number; followUp: number; measured: number; medianMinutes: number | null; tokensPerRun: number | null; splitPerRun: { input: number; output: number; cacheRead: number; cacheWrite: number } | null; costPerRun: number | null; priced: number; small: boolean }
+export interface RunStats { since: string; until: string; smallSample: number; rows: RunStatsRow[] }
+export function runStats(profileDir: string, sinceMs?: number, untilMs?: number): RunStats;
