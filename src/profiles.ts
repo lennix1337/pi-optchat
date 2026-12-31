@@ -64,7 +64,7 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
 export interface MainModel { provider: string; model: string }
 export const defaults: ProfileConfig = {
   compactor: { provider: 'anthropic', model: 'claude-haiku-5-5', thinking: 'xhigh' },
-  subagent: { provider: 'anthropic', model: 'claude-opus-5-5', thinking: 'high' },
+  subagent: { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' },
   ...DEFAULT_SETTINGS,
 };
 export const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;

@@ -711,7 +711,7 @@ export class Children {
       return { selected: { ...base, provider: resolved.provider }, model: resolved.model };
     }
     const explicit = task.model === undefined ? undefined : /^([^/\s]+)\/(\S+)$/.exec(task.model.trim());
-    if (task.model !== undefined && !explicit) throw new Error(`The model "${task.model}" is not provider/model (for example anthropic-account-2/claude-sonnet-5-5). Nothing was started.`);
+    if (task.model !== undefined && !explicit) throw new Error(`The model "${task.model}" is not provider/model (for example anthropic-account-2/claude-sonnet-5-6). Nothing was started.`);
     const selected = explicit ? { ...base, provider: explicit[1], model: explicit[2] } : base;
     const model = this.registry.find(selected.provider, selected.model);
     if (!model) {

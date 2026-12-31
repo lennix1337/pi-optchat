@@ -16,7 +16,7 @@ const freezeTree = <T>(value: T): T => {
 
 const spawnTask = { task: Type.String(), cwd: Type.Optional(Type.String({ description: CWD_DOC })),
     kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Manager mode worker; the task must then be a contract. The profile sets the model of each kind, in your own provider family and account, unless `model` is given.' })),
-    model: Type.Optional(Type.String({ description: 'Explicit model as provider/model, e.g. anthropic-account-2/claude-sonnet-5-5 or openai-codex-account-2/gpt-6.1-terra. Overrides the kind\'s tier and may use any account or provider; one that does not exist fails the spawn instead of being replaced. Omit it to spend your own quota.' })),
+    model: Type.Optional(Type.String({ description: 'Explicit model as provider/model, e.g. anthropic-account-2/claude-sonnet-5-6 or openai-codex-account-2/gpt-6.1-terra. Overrides the kind\'s model, keeps its effort, and may use any account or provider; one that does not exist fails the spawn instead of being replaced. Omit it to spend your own quota.' })),
     project: Type.Optional(Type.String({ description: 'Area (its folder, name or one of its repos) whose specialist briefs the worker; default from cwd.' })),
     mcp: Type.Optional(Type.Boolean({ description: 'true gives a worker the external MCP servers, called from codemode; only hard has them without it. false leaves them out.' })) };
 

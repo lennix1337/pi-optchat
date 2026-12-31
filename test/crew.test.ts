@@ -22,16 +22,16 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 const CONTRACT = 'Goal: rename foo to bar\nAcceptance: tests pass\nEvidence: npm test output\nAuthority: local commits only, no push';
 
 test('routeFor follows the main model\'s provider family and live account, and falls back to the first route', () => {
-  assert.deepEqual(routeFor('code', { provider: 'anthropic-account-2' }), { provider: 'anthropic-account-2', model: 'claude-sonnet-5-5', thinking: 'high' });
+  assert.deepEqual(routeFor('code', { provider: 'anthropic-account-2' }), { provider: 'anthropic-account-2', model: 'claude-sonnet-5-6', thinking: 'medium' });
   assert.deepEqual(routeFor('mechanical', { provider: 'openai-codex' }), { provider: 'openai-codex', model: 'gpt-6-luna', thinking: 'medium' });
-  assert.equal(routeFor('hard', { provider: 'anthropic' }).model, 'claude-opus-5-5');
+  assert.deepEqual(routeFor('hard', { provider: 'anthropic' }), { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'high' });
   assert.equal(routeFor('code', { provider: 'google' }).provider, 'anthropic', 'no route for the family: the first one');
-  assert.equal(routeFor('code', undefined).model, 'claude-sonnet-5-5');
+  assert.equal(routeFor('code', undefined).model, 'claude-sonnet-5-6');
   assert.deepEqual(routeFor('code', { provider: 'openai-codex-account-2' }), { provider: 'openai-codex-account-2', model: 'gpt-6.1-terra', thinking: 'high' }, 'a Codex manager on a numbered account keeps that account');
-  assert.deepEqual(routeFor('code', { provider: 'anthropic' }), { provider: 'anthropic', model: 'claude-sonnet-5-5', thinking: 'high' });
+  assert.deepEqual(routeFor('code', { provider: 'anthropic' }), { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' });
   const custom = { code: [{ provider: 'anthropic', model: 'claude-haiku-5-5', thinking: 'low' as const }] };
   assert.equal(routeFor('code', { provider: 'anthropic' }, custom).model, 'claude-haiku-5-5', 'a profile route replaces the default');
-  assert.equal(routeFor('plan', { provider: 'anthropic' }, custom).model, 'claude-opus-5-5', 'kinds it leaves out keep the default');
+  assert.equal(routeFor('plan', { provider: 'anthropic' }, custom).model, 'claude-sonnet-5-6', 'kinds it leaves out keep the default');
 });
 
 test('an area is the header of its charter: it gives a repo, a path or a name its specialist, and a folder without one is no area', () => {
@@ -390,13 +390,13 @@ test('a profile config keeps valid worker routes and refuses an unknown kind or 
   } finally { removeDir(dir); }
 });
 
-const FAMILIES = { anthropic: ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'], 'anthropic-account-2': ['claude-sonnet-5-5'],
+const FAMILIES = { anthropic: ['claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-opus-5-5'], 'anthropic-account-2': ['claude-sonnet-5-5', 'claude-sonnet-5-6'],
   'openai-codex': ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol'], 'openai-codex-account-2': ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol'] };
 
 test('with no model given, a worker runs its kind\'s tier on the manager\'s own provider and account, and the spawn result names it', async () => {
-  for (const [main, kind, expected] of [['anthropic', 'code', 'anthropic/claude-sonnet-5-5'], ['openai-codex', 'code', 'openai-codex/gpt-6.1-terra'],
+  for (const [main, kind, expected] of [['anthropic', 'code', 'anthropic/claude-sonnet-5-6'], ['openai-codex', 'code', 'openai-codex/gpt-6.1-terra'],
     ['openai-codex-account-2', 'code', 'openai-codex-account-2/gpt-6.1-terra'], ['openai-codex-account-2', 'mechanical', 'openai-codex-account-2/gpt-6-luna'],
-    ['anthropic-account-2', 'code', 'anthropic-account-2/claude-sonnet-5-5']] as const) {
+    ['anthropic-account-2', 'code', 'anthropic-account-2/claude-sonnet-5-6']] as const) {
     const { dir, children, prompts, done, close } = await crewHarness({ providers: FAMILIES, route: wanted => routeFor(wanted, { provider: main }) });
     try {
       const text = await children.start([{ task: CONTRACT, kind, cwd: dir }], dir);
