@@ -1105,8 +1105,9 @@ export default function optchat(host: ExtensionAPI) {
   const memoryUndo = registerMemoryUndo(pi, () => {
     if (!active || !inPhase('open') || working || !idle() || fault || pendingImport(active.dir)) return undefined;
     flush();
-    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
     return active.memory;
+  }, () => {
+    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
   });
   let loginAuthStorage: AuthStorageLike | undefined;
   let accountModels: ExtensionContext['modelRegistry'] | undefined;

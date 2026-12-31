@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { appendExecLog } from '../src/exec-log.ts';
 import { Memory, type Compressor, type Compression } from '../src/memory.ts';
 import { registerMemoryUndo } from '../src/memory-undo.ts';
+import { remoteCommand } from '../src/remote-commands.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
 
 function fixture(t: TestContext, compress: Compressor, budget = 128_000) {
@@ -324,4 +325,173 @@ test('summaries built for messages appended after undo persist to tree across re
   assert.ok(!calls.includes(2) && !calls.includes(3), 'post-undo leaves were persisted and not rebuilt');
   assert.doesNotMatch(reopened.render(), /hidden/);
   assert.match(reopened.render(), /after-one|after-two/);
+});
+
+test('terminal, Slack plain-text/reaction, and /optchat slash replies use channel-valid command syntax', async t => {
+  const { memory, dir } = fixture(t, identity);
+  for (const [text, key] of [
+    ['Primeira ação', 'slack:DFAKE:100.1'],
+    ['Segunda mensagem', 'slack:DFAKE:100.2'],
+    ['Terceira ação especial', 'slack:DFAKE:100.3'],
+    ['Quarta mensagem', 'slack:DFAKE:100.4'],
+  ] as const) {
+    memory.append('user', text, undefined, undefined, undefined, key);
+    memory.append('talk', `Resposta: ${text}`);
+  }
+  const handlers = new Map<string, (arg: string, ctx: { ui: { notify(text: string): void } }) => Promise<void>>();
+  const use = registerMemoryUndo({ registerCommand: ((name: string, { handler }: { handler: (arg: string, ctx: { ui: { notify(text: string): void } }) => Promise<void> }) => handlers.set(name, handler)) as never }, () => memory);
+  const runTerminal = async (action: 'undo' | 'redo', arg = '') => {
+    const notices: string[] = [];
+    await handlers.get(action)!(arg, { ui: { notify: text => notices.push(text) } });
+    return notices[0]!;
+  };
+
+  assert.match(await runTerminal('undo', 'abc'), /Use \/undo \[N\], com um número inteiro positivo\./);
+  assert.match(await runTerminal('undo', '0'), /Use \/undo \[N\], com um número inteiro positivo\./);
+  assert.match(await runTerminal('undo', 'match ab'), /Use \/undo match <texto>, com pelo menos 3 caracteres\./);
+  assert.match(await runTerminal('redo', 'extra'), /Use \/redo sem argumentos\./);
+  assert.match(await runTerminal('undo'), /Use \/redo para restaurar\./);
+  assert.match(await runTerminal('redo'), /Último lote restaurado/);
+
+  const posts: Array<{ path: string; body: any }> = [];
+  let inbox: object[] = [
+    { seq: 1, ts: '200.1', thread: null, channel: 'DFAKE', text: 'undo abc' },
+    { seq: 2, ts: '200.2', thread: null, channel: 'DFAKE', text: 'undo match ab' },
+    { seq: 3, ts: '200.3', thread: null, channel: 'DFAKE', text: 'undo' },
+    { seq: 4, ts: '200.4', thread: null, channel: 'DFAKE', text: 'redo' },
+    { seq: 5, ts: '200.5', thread: null, channel: 'DFAKE', text: '', undoTs: '100.1' },
+    { seq: 6, ts: '200.6', thread: null, channel: 'DFAKE', text: 'redo' },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: (() => assert.fail('undo/redo must not start a model turn')) as never }, () => ({ dir, name: 'fake' }), {
+    memoryUndo: use,
+    request: async (_owner, path, body) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/home') return {};
+      posts.push({ path, body });
+      return { parts: 1, ts: '210.1' };
+    },
+  });
+
+  await bridge.poll();
+  const dmReplies = posts.filter(p => p.path === '/v1/slack/send').map(p => p.body.text as string);
+  assert.equal(dmReplies.length, 6);
+  assert.match(dmReplies[0], /Use undo \[N\], com um número inteiro positivo\./);
+  assert.doesNotMatch(dmReplies[0], /\/undo/);
+  assert.match(dmReplies[1], /Use undo match <texto>, com pelo menos 3 caracteres\./);
+  assert.doesNotMatch(dmReplies[1], /\/undo/);
+  assert.match(dmReplies[2], /Use redo para restaurar\./);
+  assert.doesNotMatch(dmReplies[2], /\/redo/);
+  assert.match(dmReplies[3], /Último lote restaurado/);
+  assert.match(dmReplies[4], /Use redo para restaurar\./);
+  assert.doesNotMatch(dmReplies[4], /\/redo/);
+  assert.match(dmReplies[5], /Último lote restaurado/);
+
+  posts.length = 0;
+  const slashMsg = (seq: number, text: string) => ({
+    seq, ts: `300.${seq}`, thread: null, channel: 'C0PROJ', channelName: 'proj', sender: 'U0OWNER',
+    slash: true, responseUrl: `https://hooks.slack.com/commands/T0/1/${seq}`, text,
+  });
+  inbox = [
+    slashMsg(7, 'undo abc'),
+    slashMsg(8, 'undo match ab'),
+    slashMsg(9, 'undo'),
+    slashMsg(10, 'redo'),
+    slashMsg(11, 'undo 2'),
+    slashMsg(12, 'redo'),
+    slashMsg(13, 'undo match ação especial'),
+    slashMsg(14, 'redo'),
+  ];
+  await bridge.poll();
+  const ephemerals = posts.filter(p => p.path === '/v1/slack/ephemeral').map(p => p.body.text as string);
+  assert.equal(posts.filter(p => p.path === '/v1/slack/send').length, 0);
+  assert.equal(ephemerals.length, 8);
+  assert.match(ephemerals[0], /Use \/optchat undo \[N\], com um número inteiro positivo\./);
+  assert.match(ephemerals[1], /Use \/optchat undo match <texto>, com pelo menos 3 caracteres\./);
+  assert.match(ephemerals[2], /Use \/optchat redo para restaurar\./);
+  assert.match(ephemerals[3], /Último lote restaurado/);
+  assert.match(ephemerals[4], /Use \/optchat redo para restaurar\./);
+  assert.match(ephemerals[5], /Último lote restaurado/);
+  assert.match(ephemerals[6], /2 mensagens ocultadas da memória em 1 intervalo\. Use \/optchat redo para restaurar\./);
+  assert.match(ephemerals[7], /Último lote restaurado/);
+});
+
+test('comandos and /optchat comandos list undo and redo on Slack when wired and omit them on WhatsApp', async t => {
+  const { memory, dir } = fixture(t, identity);
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory);
+  const posts: Array<{ path: string; body: any }> = [];
+  let inbox: object[] = [
+    { seq: 1, ts: '100.1', thread: null, channel: 'DFAKE', text: 'comandos' },
+    { seq: 2, ts: '100.2', thread: null, channel: 'C0PROJ', channelName: 'proj', sender: 'U0OWNER', slash: true, responseUrl: 'https://hooks.slack.com/commands/T0/1/help', text: 'comandos' },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: (() => assert.fail('comandos must not start a model turn')) as never }, () => ({ dir, name: 'fake' }), {
+    memoryUndo: use,
+    request: async (_owner, path, body) => {
+      if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
+      if (path === '/v1/slack/home') return {};
+      posts.push({ path, body });
+      return { parts: 1, ts: '110.1' };
+    },
+  });
+
+  await bridge.poll();
+  const dmHelp = posts.find(p => p.path === '/v1/slack/send')?.body.text as string;
+  const slashHelp = posts.find(p => p.path === '/v1/slack/ephemeral')?.body.text as string;
+  for (const help of [dmHelp, slashHelp]) {
+    assert.match(help, /• \*undo\*:/);
+    assert.match(help, /• \*redo\*:/);
+  }
+
+  const waState = bridge.commandState('whatsapp');
+  assert.equal(waState.memoryUndo, undefined);
+  assert.equal(remoteCommand('undo', waState), undefined);
+  assert.equal(remoteCommand('redo', waState), undefined);
+  const waHelp = await remoteCommand('comandos', waState)!.command.run(waState, '');
+  assert.doesNotMatch(waHelp.text, /• \*undo\*:/);
+  assert.doesNotMatch(waHelp.text, /• \*redo\*:/);
+});
+
+test('invalid, duplicate, and no-op undo/redo calls preserve prompt cache state while mutations invalidate it', t => {
+  const { memory } = fixture(t, identity);
+  memory.append('user', 'Primeira mensagem visível');
+  memory.append('talk', 'Resposta visível');
+  let view: string | undefined = 'warm-view';
+  let focusView: string | undefined = 'warm-focus';
+  let sent: string | undefined = 'warm-sent';
+  let viewEpoch = 5;
+  const use = registerMemoryUndo({ registerCommand: () => {} }, () => memory, () => {
+    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
+  });
+  const expectWarm = (epoch: number) => {
+    assert.equal(view, 'warm-view');
+    assert.equal(focusView, 'warm-focus');
+    assert.equal(sent, 'warm-sent');
+    assert.equal(viewEpoch, epoch);
+  };
+
+  assert.match(use({ action: 'undo', arg: 'match ab', prefix: '' }), /pelo menos 3 caracteres/);
+  expectWarm(5);
+  assert.match(use({ action: 'undo', arg: 'abc', prefix: '' }), /número inteiro positivo/);
+  expectWarm(5);
+  assert.match(use({ action: 'undo', arg: '0', prefix: '' }), /número inteiro positivo/);
+  expectWarm(5);
+  assert.match(use({ action: 'undo', arg: 'match inexistente', prefix: '' }), /Nenhuma mensagem visível/);
+  expectWarm(5);
+  assert.match(use({ action: 'redo', arg: '', prefix: '' }), /Não há lote oculto/);
+  expectWarm(5);
+
+  assert.match(use({ action: 'undo', arg: '', seq: 10, prefix: '' }), /Mensagens ocultadas/);
+  assert.equal(view, undefined);
+  assert.equal(focusView, undefined);
+  assert.equal(sent, undefined);
+  assert.equal(viewEpoch, 6);
+
+  view = 'warm-view'; focusView = 'warm-focus'; sent = 'warm-sent';
+  assert.match(use({ action: 'undo', arg: '', seq: 10, prefix: '' }), /já foi aplicado/);
+  expectWarm(6);
+
+  assert.match(use({ action: 'redo', arg: '', seq: 11, prefix: '' }), /Último lote restaurado/);
+  assert.equal(view, undefined);
+  assert.equal(focusView, undefined);
+  assert.equal(sent, undefined);
+  assert.equal(viewEpoch, 7);
 });
