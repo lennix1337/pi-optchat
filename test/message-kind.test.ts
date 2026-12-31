@@ -18,6 +18,7 @@ const WAKE = '[OptChat heartbeat] You have been idle for 30 min and the operator
 
 const TABLE: [string, MessageKind][] = [
   ['[gitwatch] org/repo #56 MERGED', 'machine'],
+  ['[desktop-watch] "export": happened.', 'machine'],
   ['[shell 1234] finished · exit 0', 'shell'],
   [`${CLAIM_CHECK_PREFIX} confira`, 'claim-check'],
   ['[OptChat status] 1 shell running', 'machine'],
