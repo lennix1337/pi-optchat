@@ -15,6 +15,7 @@ import { hookedPi, tempDir, writeAreas } from './support.ts';
 
 const ORDER_TS = '1793000000.000100', THREAD_TS = '1793000000.000050';
 const TESTS = 'fe3ca5df-5507-42ca-a2e1-0dcb7ac99251', BUILD = '0b7d2c11-5507-42ca-a2e1-0dcb7ac99251', LOGO = '2c2c2c2c-5507-42ca-a2e1-0dcb7ac99251';
+const REMOVED = 'card removed';
 const MIN = 60_000, IDLE: HomeWork = { prs: [], commitments: [], workers: [] };
 const report = (id: string, body: string) => `[${id}] ${body}\n\nFull chat: zoom("${id}")`;
 type Post = { text: string; threadTs: string | null; channel?: string; broadcast?: true };
@@ -31,6 +32,7 @@ function session(dir: string, extra: Record<string, unknown> = {}, channels = ['
     request: async (_owner, path, body) => {
       if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.filter(m => m.seq > Number(new URLSearchParams(path.split('?')[1]).get('after'))) };
       if (path === '/v1/slack/update') { edits.push(body as never); return { ok: true }; }
+      if (path === '/v1/slack/delete') { edits.push({ ...body as { channel: string; ts: string }, text: REMOVED }); return { ok: true }; }
       if (path === '/v1/slack/react') reacts.push(`${(body as { remove: boolean }).remove ? '-' : '+'}${(body as { name: string }).name}`);
       if (path !== '/v1/slack/send') return {};
       const post = body as Post;
@@ -465,7 +467,7 @@ test('card: within 3 s of an order one post says what is happening, it changes i
   await pass(t, f, 270_000);
   await f.bridge.runEnded(says('Loja migrada.'));
   assert.deepEqual(f.posts.slice(1), [{ text: 'Loja migrada.', threadTs: null }], 'the answer is a post of its own');
-  assert.deepEqual(f.edits.at(-1), { ...CARD, text: '✅ *Respondido* em 6 min · Migra a loja e confere o &lt;estoque&gt;' });
+  assert.deepEqual(f.edits.at(-1), { ...CARD, text: REMOVED });
   const closed = f.edits.length;
   await pass(t, f, 60_000);
   assert.equal(f.edits.length, closed, 'a closed card stays closed');
@@ -525,7 +527,7 @@ test('card: what he writes meanwhile becomes a line on it, and a status chase is
   assert.equal(f.received.length, received + 1, 'a real question still goes to the chat');
   await f.bridge.report('Logo trocado.');
   await f.bridge.runEnded(says(''));
-  assert.match(f.edits.at(-1)!.text, /^✅ \*Respondido\* em 3 s · Migra a loja$/);
+  assert.match(f.edits.at(-1)!.text, /^card removed$/);
   assert.equal(f.posts.filter(p => p.text.startsWith('🔧')).length, 2, 'one card and one answer to the chase');
 });
 
@@ -540,10 +542,10 @@ test('card: an order that comes in just as the first one is answered takes over 
   await pass(t, f, 0);
   await pass(t, f, 3_000);
   assert.deepEqual(f.posts.slice(1), [{ text: 'Loja migrada.', threadTs: null }, { text: '🔧 *Trabalhando nisso*\n> Troca o logo\nAgora: lendo o pedido', threadTs: THREAD_TS }]);
-  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · Migra a loja');
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
   await f.bridge.runEnded(says('Logo trocado.'));
   assert.deepEqual(f.posts.at(-1), { text: 'Logo trocado.', threadTs: THREAD_TS, broadcast: true });
-  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · Troca o logo');
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
 });
 
 test('card: it does not wait for the attachments to be read', async t => {
@@ -571,7 +573,7 @@ test('card: an order that arrives while the chat does something else says so unt
   await pass(t, f, 0);
   assert.match(f.edits[0]!.text, /^🔧 \*Trabalhando nisso\*/);
   await f.bridge.runEnded(says('Migrada.'));
-  assert.match(f.edits.at(-1)!.text, /^✅/);
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
 });
 
 test('card: jobs left running are named, never by their command, and the turn of the last end closes the same card', async t => {
@@ -589,7 +591,7 @@ test('card: jobs left running are named, never by their command, and the turn of
   assert.equal(f.edits.at(-1)!.text, '🔧 *Trabalhando nisso* há 1 min\n> Publica o site\nAgora: lendo arquivos\n⏳ Em segundo plano: build do site, 1 agente');
   f.agentEnd('3b809131', 'Revisado.'); f.end(shellEnd(BUILD, { label: 'build do site' }));
   await f.bridge.runEnded(says('No ar.'));
-  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 1 min · Publica o site');
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
   assert.ok(f.edits.every(e => e.ts === CARD.ts) && f.posts.filter(p => p.text.startsWith('🔧')).length === 1);
 });
 
@@ -611,21 +613,21 @@ test('card: an order dropped by "parar" before its turn is closed, and the next 
     await pass(t, f, 3_000);
     assert.equal(f.dm().at(-1)!.text, '🔧 *Trabalhando nisso*\n> Troca o logo\nAgora: lendo o pedido');
     await f.bridge.runEnded(says('Trocado.'));
-    assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · Troca o logo');
+    assert.equal(f.edits.at(-1)!.text, REMOVED);
     t.mock.timers.reset();
   }
 });
 
 test('card: it ends the way its last end did when the bridge is the one that tells it', async t => {
   const { f } = carded(t);
-  for (const [failed, stop, how] of [[true, 'stop', '❌ *Falhou* depois de'], [false, 'error', '✅ *Respondido* em']] as const) {
+  for (const [failed, stop, how] of [[true, 'stop', '❌ *Falhou* depois de'], [false, 'error', '']] as const) {
     await f.order('Faz o build', null, `1793000000.0003${failed ? '01' : '02'}`);
     await pass(t, f, 3_000);
     f.shell(failed ? BUILD : LOGO, { label: 'build' });
     await f.bridge.runEnded(says('Rodando.'));
     f.end(shellEnd(failed ? BUILD : LOGO, { label: 'build', failed }));
     await f.bridge.runEnded(says('', stop));
-    assert.equal(f.edits.at(-1)!.text, `${how} 3 s · Faz o build`);
+    assert.equal(f.edits.at(-1)!.text, how ? `${how} 3 s · Faz o build` : REMOVED);
   }
   await f.order('Roda os testes', THREAD_TS, '1793000000.000303');
   await pass(t, f, 3_000);
@@ -650,7 +652,7 @@ test('card: a reply that goes out early in the turn of an end leaves its card to
   await pass(t, f, 20_000);
   assert.match(f.edits.at(-1)!.text, /Agora: mexendo no git$/);
   await f.bridge.runEnded(says(''));
-  assert.deepEqual([f.dm().at(-1)!.text, f.edits.at(-1)!.text], ['Build pronto.', '✅ *Respondido* em 23 s · Faz o build']);
+  assert.deepEqual([f.dm().at(-1)!.text, f.edits.at(-1)!.text], ['Build pronto.', REMOVED]);
 });
 
 test('card: the restart of Pi closes the one it left open, and he hears it when nothing went on with the order', async t => {
@@ -716,7 +718,7 @@ test('card: a restart in the turn of an end cuts no order: he hears the end, and
   after.end(shellEnd(BUILD, { label: 'build' }));
   await after.bridge.runEnded(says(''));
   assert.deepEqual(after.dm().slice(1).map(p => p.text), ['✅ *build* terminou em 2 min 3 s (pedido: “Publica o site”)']);
-  assert.match(after.edits.at(-1)!.text, /^✅ \*Respondido\*/);
+  assert.match(after.edits.at(-1)!.text, /^card removed$/);
   after.bridge.stop();
 });
 
@@ -731,25 +733,25 @@ test('card: an order the next Pi reads again goes on with the card it already ha
   await pass(t, after, 20_000);
   await after.bridge.runEnded(says('Migrada.'));
   assert.deepEqual(after.posts, [{ text: 'Migrada.', threadTs: null }]);
-  assert.deepEqual(after.edits.at(-1), { ...CARD, text: '✅ *Respondido* em 20 s · Migra a loja' });
+  assert.deepEqual(after.edits.at(-1), { ...CARD, text: REMOVED });
 });
 
-test('card: an end Slack did not take is written again', async t => {
+for (const [how, end, written] of [['removal', says('Migrada.'), REMOVED], ['update', says('', 'error'), '❌ *Falhou* depois de 3 s · Migra a loja']] as const) test(`card: an end Slack did not take is written again (${how})`, async t => {
   let down = false;
   const later: (() => void)[] = [], edits: string[] = [];
   const { f } = carded(t, { schedule: (run: () => void) => { later.push(run); }, request: async (_o: unknown, path: string, body: { text: string }) => {
     if (path.startsWith('/v1/slack/inbox')) return { messages: [{ seq: 1, ts: ORDER_TS, thread: null, text: 'Migra a loja', channel: 'D0TEST' }] };
-    if (path === '/v1/slack/update') { if (down) throw new HttpError(502); edits.push(body.text); }
+    if (path === '/v1/slack/update' || path === '/v1/slack/delete') { if (down) throw new HttpError(502); edits.push(body.text ?? REMOVED); }
     return { parts: 1, ts: CARD.ts, channel: 'D0TEST' }; } });
   await f.bridge.poll(); f.bridge.runStarted(true); f.bridge.sawUserMessage(f.received[0]!);
   await pass(t, f, 3_000);
   down = true;
-  await f.bridge.runEnded(says('Migrada.'));
+  await f.bridge.runEnded(end);
   assert.deepEqual(edits, []);
   down = false;
   for (const run of later.splice(0)) run();
   await new Promise(setImmediate);
-  assert.deepEqual(edits, ['✅ *Respondido* em 3 s · Migra a loja']);
+  assert.deepEqual(edits, [written]);
 });
 
 test('card: the run after a self reload goes on with the card of its order', async t => {
@@ -764,7 +766,7 @@ test('card: the run after a self reload goes on with the card of its order', asy
   after.bridge.runStarted(true); after.bridge.reloadResumed();
   after.bridge.toolStarted('bash', { command: 'echo ok' });
   await after.bridge.runEnded(says('No ar.'));
-  assert.deepEqual([after.posts.length, after.edits.at(-1)], [1, { ...CARD, text: '✅ *Respondido* em 20 s · Carrega a versão nova' }]);
+  assert.deepEqual([after.posts.length, after.edits.at(-1)], [1, { ...CARD, text: REMOVED }]);
 });
 
 test('card: a secret in the order never reaches it, and no step names a command, a query or a tool', async t => {
@@ -898,11 +900,11 @@ test('held wake: an order he already has the answer to is not answered again, it
   await ask('confere o estoque');
   await f.bridge.report('São 12 caixas.');
   await hold(...says(''));
-  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · confere o estoque');
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
   await ask('troca o logo', THREAD_TS, '1793000000.000200');
   await hold(...says('Logo trocado.'));
   assert.deepEqual(f.dm().at(-1), { text: 'Logo trocado.', threadTs: THREAD_TS, broadcast: true });
-  assert.equal(f.edits.at(-1)!.text, '✅ *Respondido* em 3 s · troca o logo');
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
 });
 
 test('held wake: an order that died never reads as answered; he is told once, unless something resumed it', async t => {
@@ -917,7 +919,7 @@ test('held wake: an order that died never reads as answered; he is told once, un
     await f.bridge.runEnded([...says('', 'error'), seen(other), ...says(resumed ? 'Loja migrada.' : 'Revisão feita.')], undefined, false, true, true);
     const own = f.dm().slice(2).filter(p => p.threadTs === THREAD_TS).map(p => p.text);
     if (resumed) assert.deepEqual(own, ['Loja migrada.']); else assert.match(own.join('|'), /^Recebi, mas a execução terminou sem resposta em texto[^|]*$/);
-    assert.match(f.edits.at(-1)!.text, resumed ? /^✅ \*Respondido\*/ : /^❌ \*Falhou\*/);
+    assert.match(f.edits.at(-1)!.text, resumed ? /^card removed$/ : /^❌ \*Falhou\*/);
     t.mock.timers.reset();
   }
   const { f, ask, hold } = heldWake(t);
@@ -936,7 +938,7 @@ test('card: the same words sent twice are two orders, and the first one is not s
   await f.say('Migra a loja', null, '1793000000.000200');
   for (const text of f.received) f.bridge.sawUserMessage(text);
   await f.bridge.runEnded(says('Migrada.'));
-  assert.deepEqual(f.edits.map(e => e.text.split('\n')[0]), ['👀 *Recebi*, já pego nisso', '🔧 *Trabalhando nisso*', '✅ *Respondido* em 3 s · Migra a loja']);
+  assert.deepEqual(f.edits.map(e => e.text.split('\n')[0]), ['👀 *Recebi*, já pego nisso', '🔧 *Trabalhando nisso*', REMOVED]);
   assert.ok(f.reacts.includes('+white_check_mark'));
 });
 

@@ -160,6 +160,7 @@ function taskThreadFixture(taskThreadAfterMs?: number, cardPost?: () => Promise<
         if ((body as { text: string }).text === CARD_TEXT) await cardPost?.();
       }
       if (path === '/v1/slack/update') edits.push((body as { text: string }).text);
+      if (path === '/v1/slack/delete') edits.push('card removed');
       return { parts: 1, ts: TOPIC_TS, channel: 'D0TEST' };
     },
   });
@@ -254,7 +255,7 @@ test('order card: the answer waits for the card on its way, and goes out also wh
       if (refusedCard) confirmation.reject(new Error('fake Slack post failed')); else confirmation.resolve();
       await final;
       assert.deepEqual(f.posted, [{ text: CARD_TEXT, threadTs: null }, { text: 'Feito.', threadTs: null }]);
-      assert.deepEqual(f.edits, refusedCard ? [] : ['✅ *Respondido* em 0 s · Confira a fila e os testes.']);
+      assert.deepEqual(f.edits, refusedCard ? [] : ['card removed']);
     } finally { f.close(); }
   }
 });

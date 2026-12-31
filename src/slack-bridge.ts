@@ -4,7 +4,7 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
-import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, threadOf, untitledEnd, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
+import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, stoppedByHer, threadOf, untitledEnd, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
@@ -225,7 +225,12 @@ function openingParagraph(text: string, max: number): string {
   return clipWords(first, max);
 }
 
-const orderText = (text: string) => slackEscape(openingParagraph(scrubSecrets(text), 120).replace(/\s+/g, ' '));
+const TAP_SUBJECT_AND_WORDS = /^Sobre "([\s\S]*?)" \([^)]*\): ([\s\S]+)$/;
+const orderText = (text: string) => {
+  const [, subject, words] = TAP_SUBJECT_AND_WORDS.exec(text) ?? [];
+  const title = words ? `${words}, sobre “${clipWords(subject!.replace(/[*\s]+/g, ' '), 60)}”` : text;
+  return slackEscape(openingParagraph(scrubSecrets(title), 120).replace(/\s+/g, ' '));
+};
 /**
  * A final answer repeats a slack_send when both texts are equal apart from leading and trailing whitespace. Anything
  * else, even a near copy, still goes out: a fuzzy match could swallow a correction.
@@ -567,7 +572,7 @@ export class SlackBridge {
     const orders = this.saved(), now = this.options.now();
     change(orders);
     for (const [id, job] of Object.entries(orders.jobs)) if (now - job.at > FOLLOW_UP_MS) delete orders.jobs[id];
-    for (const [ts, card] of Object.entries(orders.cards)) if ((card.end || !card.waiting) && now - card.since > FOLLOW_UP_MS) delete orders.cards[ts];
+    for (const [ts, card] of Object.entries(orders.cards)) if ((card.end !== undefined || !card.waiting) && now - card.since > FOLLOW_UP_MS) delete orders.cards[ts];
     for (const [key, pr] of Object.entries(orders.prs)) if (now - pr.at > PR_NEWS_MS) delete orders.prs[key];
     if (this.ordersDir) try { saveOrders(this.ordersDir, { ...orders, jobs: Object.fromEntries(Object.entries(orders.jobs).map(([id, job]) => [id, { ...job, order: orderOf(job.order) }])) }); }
     catch (error) { this.options.warn(`Slack orders not saved: ${error instanceof Error ? error.message : String(error)}`); }
@@ -1330,7 +1335,7 @@ export class SlackBridge {
       else if (job.end && carriedOn && !openJobs(orders, job.order)) { job.ended = this.options.now(); delete job.end; }
     } });
     for (const card of Object.values(this.saved().cards)) {
-      if (card.end) { await this.writeEnd(card); continue; }
+      if (card.end !== undefined) { await this.writeEnd(card); continue; }
       const jobs = openJobs(this.saved(), card.order);
       if (card.since >= since) continue;
       if (card.waiting && jobs) { if (first) await this.endCard(card, 'done'); continue; }
@@ -1413,7 +1418,7 @@ export class SlackBridge {
       const job = id ? this.job(id) : undefined, line = linked ? endLine(part, job?.label) : undefined, own = job && slackRun && sameOrder(job.order, slackRun);
       if (!job || !line || job.ended && id!.length > 8 && (!job.end || job.end === line)) continue;
       this.keep(() => { job.end = line; delete job.ended; });
-      if (slackRun && !own && untitledEnd(line)) { this.keep(() => { job.ended = this.options.now(); }); continue; }
+      if (slackRun && !own && (untitledEnd(line) || stoppedByHer(line))) { this.keep(() => { job.ended = this.options.now(); }); continue; }
       (slackRun && !own ? elsewhere : this.endings).set(orderKey(job.order), job.order);
     }
     for (const order of elsewhere.values()) void this.tell(order);
@@ -1498,6 +1503,11 @@ export class SlackBridge {
     if (owner) await this.options.request(owner, '/v1/slack/update', { channel, ts, text });
   }
 
+  private async removeCard({ channel, ts }: Pick<SavedCard, 'channel' | 'ts'>): Promise<void> {
+    const owner = this.owner();
+    if (owner) await this.options.request(owner, '/v1/slack/delete', { channel, ts });
+  }
+
   private dropCard(): void {
     clearTimeout(this.cardTimer);
     this.card = this.cardTimer = this.cardPost = undefined;
@@ -1528,7 +1538,7 @@ export class SlackBridge {
     this.keep(orders => { orders.cards[key] = card; });
     const write = () => this.cardEdits = this.cardEdits.catch(() => {}).then(async () => {
       if (this.saved().cards[key] !== card) return;
-      await this.editCard(card, card.end!);
+      await (card.end ? this.editCard(card, card.end) : this.removeCard(card));
       this.keep(orders => { if (card.waiting) delete card.end; else delete orders.cards[key]; });
     });
     try { await write(); }
