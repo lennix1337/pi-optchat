@@ -8,7 +8,7 @@ import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kin
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
 import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, stoppedByHer, threadOf, untitledEnd, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
-import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI, type ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
 import { assistantConfig, assistantRequest, HttpError } from './assistant-client.ts';
 import { readSlackCursor, writeSlackCursor } from './slack-cursor.ts';
@@ -16,6 +16,7 @@ import { JOB_TOPIC, keepTopic, openTopic, PR_TOPIC, readTopics } from './slack-t
 import { revisorText, revisorWords, shippedPr } from './revisor-notice.ts';
 import type { Settled } from './authorization.ts';
 import { promptText, wakeTask } from './heartbeat.ts';
+import type { QuickReply } from './quick-reply.ts';
 import { recordAnswer, recordInbound, statusChase } from './slack-metrics.ts';
 import { areaOfRepo, areaOfWork, areasOf, CrewFaceCache, delivers, faceOf, toolCalls, type Area, type Face } from './projects.ts';
 import type { JobTalk, RunInfo } from './runs.ts';
@@ -31,7 +32,7 @@ import { quotaResumeArmed } from './quota-hold.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE, textContent } from './transcript.ts';
 import { transcribeAudio } from './transcribe.ts';
-import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, isSlackEventAllowed, isSlackLifecycleEventKind, MID_RUN, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type SlackEventsPolicy, type WordBudgets } from './slack-policy.ts';
+import { budgetNote, CHANNEL_HISTORY_DEFAULT, isSlackActionAllowed, isSlackEventAllowed, isSlackLifecycleEventKind, MID_RUN, QUICK_RUN, withoutBridgeNotes, READ_HISTORY_MAX, READ_MESSAGE_MAX_CHARS, THREAD_CONTEXT_MAX_CHARS, THREAD_HISTORY_LIMIT, THREAD_REPLY_MAX_CHARS, THREAD_ROOT_MAX_CHARS, wordBudget, type SlackActionName, type SlackActionsPolicy, type SlackEventsPolicy, type WordBudgets } from './slack-policy.ts';
 import { clipWords, NO_WORK, type HomeWork } from './home-items.ts';
 import { homeBody, jarvisLines } from './home-dashboard.ts';
 import { memoryShapedReply } from './wake-noise.ts';
@@ -402,6 +403,8 @@ export class SlackBridge {
     /** The thinking level as `/thinking` sees it, and setting it: the `thinking` command and the Home's menu. */
     thinking?: CommandState['thinking']; setThinking?: CommandState['setThinking']; proactivityPaused?: CommandState['proactivityPaused']; homeLinks?: () => HomeLink[] | undefined;
     heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow'];
+    /** Answers a message that arrives while a run works (src/quick-reply.ts). */
+    quickReply?: QuickReply;
     /** On (setting `slackEveryAnswer`, for a Pi nobody watches at a terminal): the final answer of every run, not only of Slack and wakes, goes to the DM. */
     everyAnswer?: () => boolean;
     /** On: a shell that ends while its order's own run works also shows as a line in the thread of that order. */
@@ -795,7 +798,8 @@ export class SlackBridge {
     this.follow(origin);
     const extras = await this.enrich(owner, m, id);
     if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
-    let text = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}${this.midTurn ? MID_RUN : ''}`;
+    const asked = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}`, quick = this.midTurn && !owner.bot && this.options.quickReply;
+    let text = `${asked}${quick ? QUICK_RUN : this.midTurn ? MID_RUN : ''}`;
     while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
     origin.promptText = text;
     this.threads.set(text, origin);
@@ -804,7 +808,28 @@ export class SlackBridge {
     const inboundAt = this.options.now();
     this.measure(dir => recordInbound(dir, channel, metricText, inboundAt));
     this.options.onInbound?.(channel, inboundAt);
+    if (quick) void this.quickAnswer(quick, owner, origin, asked, body);
     return true;
+  }
+
+  /** Answers him while the run works on, and tells the run what was said. The reply goes out even if the run ended meanwhile; a failed one always reaches a run. */
+  private async quickAnswer(ask: QuickReply, owner: SlackOwner, { thread, channel }: Origin, asked: string, message: string): Promise<void> {
+    const { about = '', trail = [] } = this.work ?? {}, here = () => this.owner()?.dir === owner.dir;
+    const which = `his Slack message "${clipWords(scrubSecrets(message), 30)}"`;
+    let notice: string, failed = false;
+    try {
+      const reply = scrubSecrets(await ask(asked, [`Order: ${about || 'automatic work, no order of his'}`, ...trail.slice(-8).map(step => `- ${step.text}`)].join('\n')));
+      if (!here()) return;
+      if (!reply) throw new Error('empty answer');
+      await this.publish(reply, thread, channel);
+      notice = `[OptChat Slack event] Your quick call answered ${which}: "${reply}"`;
+    } catch (error) {
+      this.options.warn(`Quick Slack answer not sent: ${error instanceof Error ? error.message : String(error)}`);
+      notice = `[OptChat Slack event] The quick call did not answer ${which}: answer it yourself with slack_send${thread ? ` in thread ${thread}` : ''}.`;
+      failed = true;
+    }
+    if (!here()) return;
+    this.pi.sendMessage?.({ customType: SLACK_EVENT_TYPE, content: notice, display: true }, { deliverAs: 'steer', ...failed ? { triggerTurn: true } : {} });
   }
 
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
@@ -1358,7 +1383,7 @@ export class SlackBridge {
     this.cutWake = undefined;
     const wake = wakeTask(text) !== undefined || resumed !== undefined;
     const owedSlack = !match && !wake && !this.answering && !this.stalled && this.owed && this.owed !== 'terminal' && PROVIDER_RESUME.test(text) ? this.owed : undefined;
-    const about = wake || fromMachine(kindOf(text)) ? '' : scrubSecrets(text.replace(FROM_SLACK, '').replace(MID_RUN, '').split('\n')[0]!).slice(0, 300);
+    const about = wake || fromMachine(kindOf(text)) ? '' : scrubSecrets(withoutBridgeNotes(text.replace(FROM_SLACK, '')).split('\n')[0]!).slice(0, 300);
 
     if (!this.work || match) {
       this.work = { since: this.work?.since ?? resumed?.since ?? this.options.now(), origin: wake ? 'wake' : match || owedSlack ? 'Slack' : about ? 'terminal' : 'notice', about: owedSlack ? (owedSlack.about ?? '') : about, plain: this.work?.plain, steps: this.work?.steps ?? 0, shown: 0, trail: this.work?.trail, asked: this.options.now() };
@@ -2241,7 +2266,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; homeLinks?: () => HomeLink[] | undefined; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
+  options: { quickReply?: (registry: ModelRegistry, ...said: Parameters<QuickReply>) => Promise<string>; request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; homeLinks?: () => HomeLink[] | undefined; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;
@@ -2264,7 +2289,7 @@ export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | 
 
     select: async ({ provider, id }) => { const found = registry?.find(provider, id); return found ? pi.setModel(found as never) : false; },
     remoteLogin,
-    ...options,
+    ...options, quickReply: options.quickReply && ((...said) => options.quickReply!(registry as unknown as ModelRegistry, ...said)),
   });
   let unsubInvalidated: (() => void) | undefined;
   pi.on('session_start', (_event, ctx) => {

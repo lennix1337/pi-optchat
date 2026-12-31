@@ -7,7 +7,7 @@ import type { RunInfo } from './runs.ts';
 import type { ShellJob } from './shells.ts';
 import { areaNamed, areaOfRun, areaOfWork, areasOf } from './projects.ts';
 import { FROM_SLACK, kindOf } from './message-kind.ts';
-import { BUDGET_NOTE } from './slack-policy.ts';
+import { withoutBridgeNotes } from './slack-policy.ts';
 import { cleanText } from './text-clip.ts';
 import { textContent } from './transcript.ts';
 
@@ -33,7 +33,7 @@ const defaultRequest: Request = (owner, path, body) => assistantRequest(assistan
 export function classify(prompt: string): { channel: string; title: string } {
   const kind = kindOf(prompt);
   const slack = FROM_SLACK.exec(prompt);
-  if (slack) return { channel: slack[1] ? `Slack #${slack[1]}` : 'Slack', title: prompt.slice(slack[0].length).replace(BUDGET_NOTE, '') };
+  if (slack) return { channel: slack[1] ? `Slack #${slack[1]}` : 'Slack', title: withoutBridgeNotes(prompt.slice(slack[0].length)) };
   if (kind === 'wake') { const wake = wakeTask(prompt); return { channel: 'Wake', title: wake ? `Wake: ${wake}` : 'Wake agendado' }; }
   if (kind === 'shell') return { channel: 'Shell', title: prompt };
   return { channel: kind === 'worker' ? 'Subagente' : 'OptChat', title: prompt };
