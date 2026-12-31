@@ -15,7 +15,7 @@ import { registerToolInventory } from './tool-inventory.ts';
 import { lazyLoadout, lazySet } from './lazy-tools.ts';
 import { readManyTool } from './read-many.ts';
 import { registerInOrder } from './in-order.ts';
-import { logSent, registerSlackReports } from './slack-reports.ts';
+import { logSent, readDay, registerSlackReports } from './slack-reports.ts';
 import { briefNote, briefWriter } from './morning-brief.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { cachedEconomy } from './quota-load.ts';
@@ -83,6 +83,8 @@ import { registerRecursiveGrepNarrowing } from './bash-recursive-grep.ts';
 import { registerMergeCiGuard } from './merge-ci-guard.ts';
 import { registerBrowserPages } from './external-effects.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
+import { registerRepeatBrake } from './repeat-brake.ts';
+import { clarityLines } from './clarity.ts';
 import { registerCauseClaimGuard } from './cause-claim-guard.ts';
 import { registerAttachmentGuard } from './attachment-guard.ts';
 import { registerSendClaimGuard } from './send-claim-guard.ts';
@@ -232,6 +234,7 @@ export default function optchat(host: ExtensionAPI) {
 
   shells.setEndObserver(job => { const current = active; if (!current || stopping) return; recordShellOutcome(current.dir, current.sessionId, job); });
   registerExecLog(pi, () => active?.dir);
+  registerRepeatBrake(pi);
   mountToolGroups(pi);
   registerPerformance(pi, () => active?.metrics, (timestamp, latency) => active?.usage.timing(timestamp, latency));
   const recoveryIncidents = new Map<string, string>();
@@ -725,7 +728,7 @@ export default function optchat(host: ExtensionAPI) {
       const forge = prepareRetroForge(profile.dir, { toolDir: own()?.config.forgeToolDir?.trim(), now, tasks },
         error => ctx.ui.notify(`Daily retro could not save skill proposals: ${errorText(error)}`, 'warning'));
       void deliverReport(retroPrompt(new Date(now).toLocaleDateString('sv-SE'), machineService()?.insights(24 * 3_600_000, now), forge, ladderProposalLines(profile.dir, now, profile.config.autonomyLadder),
-        { friction: frictionOfDay(profile.memory.root, now, i => profile.memory.isHidden(i)), blocked: blockedOfDay(readExecLog(profile.dir), now), home: machineService()?.houseReport() })).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
+        { friction: frictionOfDay(profile.memory.root, now, i => profile.memory.isHidden(i)), blocked: blockedOfDay(readExecLog(profile.dir), now), home: machineService()?.houseReport(), clarity: clarityLines(readDay(profile.dir, now - 86_400_000)) })).catch(error => ctx.ui.notify(`Daily retro could not start: ${errorText(error)}`, 'error'));
     }, 60_000);
     retroTimer.unref?.();
   };

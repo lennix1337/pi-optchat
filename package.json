@@ -35,6 +35,7 @@
     "bench:gate": "node --experimental-transform-types --no-warnings scripts/bench-gate.ts",
     "manifest": "change-manifest",
     "replay": "node --experimental-transform-types --no-warnings scripts/gate-replay.mjs --rules",
+    "replay:chat": "node --experimental-transform-types scripts/turn-replay.mjs",
     "corrections": "node --experimental-transform-types --no-warnings scripts/correction-scan.mjs"
   },
   "devDependencies": {

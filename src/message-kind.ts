@@ -11,7 +11,7 @@ const SHELL_END_ID = /^\[shell ([^\]]+)\]/;
 const WORKER_ID = /^\[(?:([0-9a-f]{8})\] |([\w-]+)\] Message from subagent)/;
 const WORKER_HEAD = /^\[[\w-]+\] ((?:Message from subagent(?: \(still running\))?|Connected agent message|Watcher): )?/;
 const MACHINE = /^\[(?:OptChat[\] ]|gitwatch\]|optchat-reload-resume\])/;
-const MACHINE_TYPES = ['gitwatch', 'optchat-reload-resume'];
+const MACHINE_TYPES = ['gitwatch', 'optchat-reload-resume', 'optchat-brake'];
 
 /**
  * The one place that tells a wake prompt, a worker report, a notice, a chat message and the operator's own words apart.
