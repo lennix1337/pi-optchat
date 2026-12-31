@@ -1,3 +1,4 @@
+import type { HomeLink } from '../assistant/src/channels/home-view.ts';
 import { validateBots, type BotsConfig } from './bot-config.ts';
 import { dataHome, profilePath } from './profile-home.ts';
 import { createHash } from 'node:crypto';
@@ -50,6 +51,8 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   heartbeatInstructions?: HeartbeatInstructions;
   prodHealth?: ProductionHealthConfig;
   productionHosts?: string[];
+  /** Buttons at the top of the Slack Home, at most 10: the operator's own pages. Absent: none. */
+  homeLinks?: HomeLink[];
   /** Product reported in the weekly scoreboard (see BusinessTrack); no line without it. */
   businessTrack?: { label: string; repo: string; npm: string };
   /** A specialist's deadline findings go to a read-only patrol worker of that specialist, at most once per `minHours`, instead of waking the manager (see patrol.ts). Absent: they wake the manager. */
@@ -188,7 +191,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'workerCeiling', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'workerCeiling', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack', 'homeLinks'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -203,9 +206,14 @@ function validIssueAliases(value: unknown): boolean {
     return validRegex(pattern) && typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split('/').some(part => part === '.' || part === '..');
   });
 }
+function validHomeLinks(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= 10 && value.every(link => record(link) && Object.keys(link).length === 2
+    && typeof link.label === 'string' && !!link.label.trim() && link.label.length <= 40 && typeof link.url === 'string' && link.url.length <= 2000 && /^https?:\/\/[^\s<>/?#]+([/?#][^\s<>]*)?$/.test(link.url) && URL.canParse(link.url));
+}
 function validPersonalSettings(value: Record<string, unknown>): boolean {
   return validProjectPatterns(value.commitmentProjects) && validIssueAliases(value.issueAliases)
     && (value.businessTrack === undefined || record(value.businessTrack) && typeof value.businessTrack.label === 'string' && /^[\w.-]+\/[\w.-]+$/.test(String(value.businessTrack.repo)) && /^(@[\w.-]+\/)?[\w.-]+$/.test(String(value.businessTrack.npm)))
+    && (value.homeLinks === undefined || validHomeLinks(value.homeLinks))
     && (value.heartbeatInstructions === undefined || record(value.heartbeatInstructions) && Object.values(value.heartbeatInstructions).every(text => typeof text === 'string'))
     && (value.prodHealth === undefined || validProductionHealth(value.prodHealth))
     && (value.productionHosts === undefined || Array.isArray(value.productionHosts) && value.productionHosts.every(host => typeof host === 'string' && /^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$/.test(host)));
