@@ -3,7 +3,6 @@ import { record } from './record.ts';
 export type BotTools = { allow?: string[]; deny?: string[] };
 export type BotConfig = { channels: string[]; name?: string; icon?: string; tools?: BotTools; mcp?: string[] | false; refreshTokens?: number; envAllow?: string[] };
 export type BotsConfig = Record<string, BotConfig>;
-export const BOT_REFRESH_TOKENS = 100_000;
 export const profileId = (value: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value);
 export const slackProjectChannel = (value: unknown): value is string => typeof value === 'string' && /^[CG][A-Z0-9]{2,63}$/.test(value);
 const keys = (value: Record<string, unknown>, permitted: readonly string[]) => Object.keys(value).every(key => permitted.includes(key));
