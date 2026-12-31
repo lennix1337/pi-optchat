@@ -92,6 +92,11 @@ test('the ripwire hint needs the native ripwire tool to exist', () => {
   assert.equal(bashHint('ripwire . --for x', true), 'ripwire');
 });
 
+test('a recursive grep, rg or git grep over code points at the ripwire tool; output filters do not', () => {
+  for (const command of ['grep -rn "MAX_RETRIES" src', 'rg -n parseArgs src/', 'git grep -n wakeRetry', 'ls; rg foo', ' rg foo src', 'grep --directories=recurse foo src']) assert.equal(bashHint(command, true), 'codesearch', command);
+  for (const command of ['npm test 2>&1 | grep -E "not ok"', 'git log --oneline | rg fix', 'grep -n foo src/a.ts', 'rg --files src', 'rg error < log.txt', "grep --include='*.ts' foo src/a.ts"]) assert.equal(bashHint(command, true), undefined, command);
+});
+
 test('the edit hint wins over the read hint and ripwire hint', () => {
   assert.equal(bashHint('sed -i s/a/b/ src/a.ts', true), 'edit');
 });

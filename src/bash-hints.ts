@@ -4,7 +4,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 
 
-type HintKind = 'edit' | 'read' | 'ripwire' | 'script' | 'tmp' | 'poll' | 'ghauth' | 'du' | 'winpath' | 'ffonly' | 'stashclash' | 'ghlog' | 'ghattempt' | 'pushrejected' | 'renamed';
+type HintKind = 'edit' | 'read' | 'ripwire' | 'script' | 'tmp' | 'poll' | 'ghauth' | 'du' | 'winpath' | 'ffonly' | 'stashclash' | 'ghlog' | 'ghattempt' | 'pushrejected' | 'renamed' | 'codesearch';
 const HINTS: Record<HintKind, string> = {
   edit: 'Hint: use the native edit/write tools for source changes; fewer errors, line endings kept.',
   read: 'Hint: use the native read tool with offset/limit instead of bash sed/cat/head.',
@@ -20,6 +20,7 @@ const HINTS: Record<HintKind, string> = {
   pushrejected: 'Hint: the remote has commits this branch lacks; `git fetch` then `git rebase origin/<branch>` (or merge) and push again, never force-push and never reset away the local commits.',
   renamed: 'Hint: `ship`, `local-verify`, `revisor-day` and `change-manifest` are commands now, with the same options: `ship -m "…"` instead of `node …/scripts/ship.mjs -m "…"`.',
   du: 'Hint: du walks every file of a Windows tree (node_modules included) and timed out; use `git ls-files | wc -l`, `find . -maxdepth 2` or skip node_modules.',
+  codesearch: 'Hint: search code with the ripwire tool, not grep or rg: search (a literal), symbol, callers, impact, task (a question). Each hit comes with its symbol.',
   ripwire: 'Hint: use the native ripwire tool (map/task/search/symbol/callers/callees/impact/exemplar/edit_check/quality/test_gate); CLI only for other flags.',
 };
 /** The same hint is shown at most once per this many bash calls in a session. */
@@ -92,6 +93,8 @@ const GH_LOG_MISSING = /log not found|no logs? (?:available|found)/i;
 const GIT_PUSH = /\bgit\b[^\n]*\bpush\b/;
 const PUSH_REJECTED = /\[rejected\][^\n]*(?:non-fast-forward|fetch first)|Updates were rejected because/;
 
+const CODE_SEARCH = /(?:^|[;&\n(])\s*(?:timeout\s+\S+\s+)?(?:rg|git\s+grep|e?grep(?=[^|;&\n]*\s-(?:[A-Za-z]*[rR]|-recursive\b|d\s*recurse\b|-directories=recurse\b)))\s(?![^|;&\n]*(?:--files\b|\s<\s))/;
+
 const RIPWIRE_FLAGS = /(?:^|[;&|(]\s*)ripwire\b[^\n]*\s--(?:for|grep|callers|callees|impact|edit-check|quality-delta|test-gate)(?=[\s=]|$)/;
 
 /** First applicable hint, or undefined. Pure so patterns are testable without a session. */
@@ -110,6 +113,7 @@ export function bashHint(command: string, ripwireTool: boolean, output = ''): Hi
   if (GIT_PUSH.test(command) && PUSH_REJECTED.test(output)) return 'pushrejected';
   if (DU_SUMMARY.test(command) && TIMED_OUT.test(output)) return 'du';
   if (ripwireTool && RIPWIRE_FLAGS.test(command)) return 'ripwire';
+  if (ripwireTool && CODE_SEARCH.test(command)) return 'codesearch';
   if (readsOneFile(command)) return 'read';
   return undefined;
 }
