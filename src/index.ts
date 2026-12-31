@@ -74,7 +74,7 @@ import { registerBashHints } from './bash-hints.ts';
 import { shipCalls } from './ship-call.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
-import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, modelTable, pauseOnApiKey, routeFor } from './crew.ts';
+import { Crew, MANAGER_DOC, choicesFor, crewTool, crewWakeNote, goalOf, modelTable, pauseOnApiKey, routeFor } from './crew.ts';
 import { lastRunsOf, preTriage, type Signal } from './wake-signals.ts';
 import { areaNamed } from './projects.ts';
 import { collectWakeSweep } from '../scripts/wake-sweep.mjs';
@@ -859,7 +859,7 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => isUnattended(runContext, !!heartbeat?.waking), operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, workerRoutes(config)), ceiling: () => config.workerCeiling, crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
+          route: kind => routeFor(kind, main, workerRoutes(config)), kindRoutes: kind => choicesFor(kind, workerRoutes(config)), ceiling: () => config.workerCeiling, crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
@@ -1754,7 +1754,7 @@ export default function optchat(host: ExtensionAPI) {
     tell: (id, message) => tellWorker(call, id, message),
     shipped: (id, out, back) => showReview(out, { agent: id, own: false, back }) })), defaultActive: false });
   pi.registerTool({ name: 'spawn', label: 'Spawn background agents',
-    description: 'Start background subagents, returning IDs immediately. Use only when the user asks, or in manager mode for a worker: a task with `kind` must be a contract (lines Goal:, Acceptance:, Evidence:, Authority:) and gets its project\'s charter and memory instead of the chat. The result names the model of each worker (`kind` picks the tier in your own provider family and account; `model`, provider/model, overrides it with any account; `thinking` sets the effort). Give each task the cwd of the project it works on, so the subagent starts there with that project\'s AGENTS.md. Each receives the current memory view and read-only zoom/date. Whether children may delegate further, and how many agents may run at once, is set per profile. Completion reports arrive automatically; never poll or sleep waiting for them.',
+    description: 'Start background subagents, returning IDs immediately. Use only when the user asks, or in manager mode for a worker: a task with `kind` must be a contract (lines Goal:, Acceptance:, Evidence:, Authority:) and gets its project\'s charter and memory instead of the chat. The result names the model of each worker (`kind` picks the route, on the account whose quota should be spent first, `hard` on Claude; `model`, provider/model, overrides it with any account; `thinking` sets the effort). Give each task the cwd of the project it works on, so the subagent starts there with that project\'s AGENTS.md. Each receives the current memory view and read-only zoom/date. Whether children may delegate further, and how many agents may run at once, is set per profile. Completion reports arrive automatically; never poll or sleep waiting for them.',
     parameters: childToolSchemas.spawn,
     async execute(_id, args, signal, _update, ctx) {
       let runIds: string[] = [];
