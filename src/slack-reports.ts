@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
@@ -24,6 +25,7 @@ import { accountLines, weeklyLines } from './quota-format.ts';
 import { createSessionTally } from './turn-share.ts';
 import { createWakeYield, type WakeEvent } from './wake-yield.ts';
 import type { MergedPr } from './orders.ts';
+import { unclear } from './clarity.ts';
 import { cleanText } from './text-clip.ts';
 
 /**
@@ -37,10 +39,11 @@ export type Post = (text: string, channel: string | null, topic?: string, choice
 export type ReportOwner = { dir: string; name: string; bot?: boolean };
 
 const DAY = 'slack-day.jsonl';
-type DayEntry = { at: number; channel: string | null; line: string };
+/** One message he got: `digest` is of the whole text, which `line` cuts; no `unclear` in an entry written before messages were judged. */
+export type DayEntry = { at: number; channel: string | null; line: string; digest?: string; unclear?: string[] };
 export function logSent(dir: string, channel: string | null, text: string, now = Date.now()): void {
   if (/^(?:⏸|☀️)/u.test(text)) return;
-  appendRecent<DayEntry>(join(dir, DAY), { at: now, channel, line: cleanText(text.replace(/^\*Wake\* · /, ''), 200) }, 256 * 1024, 3 * 86_400_000);
+  appendRecent<DayEntry>(join(dir, DAY), { at: now, channel, line: cleanText(text.replace(/^\*Wake\* · /, ''), 200), digest: createHash('sha1').update(text).digest('hex').slice(0, 12), unclear: unclear(text) }, 256 * 1024, 3 * 86_400_000);
 }
 export const readDay = (dir: string, since: number): DayEntry[] => readJsonl<DayEntry>(join(dir, DAY), e => e.at >= since);
 
