@@ -17,10 +17,6 @@ export function ensureSpool(profileId: string): string {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   return path;
 }
-/** Outcomes travel on their own spool so a producer can record work without the service or a model. */
-export function outcomeSpoolPath(profileId: string): string {
-  return join(dirname(spoolPath(profileId)), 'outcomes.jsonl');
-}
 
 export type SpoolResult = { ingested: number; duplicates: number; invalid: number };
 /** What a spool drains into: the journal service, or an adapter that records one outcome. */
