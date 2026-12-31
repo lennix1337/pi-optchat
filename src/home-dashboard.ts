@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { slackAgo, slackEscape, type HomeActiveWorker, type HomeBody, type HomeItem, type HomeSettings } from '../assistant/src/channels/home-view.ts';
+import { slackAgo, slackEscape, type HomeActiveWorker, type HomeBody, type HomeItem, type HomeLink, type HomeSettings } from '../assistant/src/channels/home-view.ts';
 import type { HomeCard } from '../assistant/src/channels/home-card.ts';
 import type { WaitingItem } from './commitments.ts';
 import type { PaceForecast } from './quota-pace.ts';
@@ -29,6 +29,7 @@ export type HomeState = {
   /** `unread`: there is a command and it failed. */
   numbers?: HomeNumbers | 'unread' | undefined;
   paused?: boolean | undefined; heartbeat?: HeartbeatStatus | undefined; settings?: HomeSettings | undefined;
+  links?: readonly HomeLink[] | undefined;
 };
 
 const several = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -206,7 +207,7 @@ function heartbeatHomeLine(heartbeat?: HeartbeatStatus, paused?: boolean): strin
 }
 
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
-export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, heartbeat, settings }: HomeState): HomeBody {
+export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, heartbeat, settings, links }: HomeState): HomeBody {
   const production = homeProduction(dir, now), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
@@ -224,6 +225,7 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
+    ...links?.length ? { links } : {},
     items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...heartbeatLine ? [heartbeatLine] : []].join('\n'),
     ...workers.length ? { workers } : {},

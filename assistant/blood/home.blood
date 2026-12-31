@@ -3,6 +3,7 @@ namespace assistant
 
 priv const ITEMS: u64 = 10
 priv const WORKERS: u64 = 8
+priv const SHORTCUTS: u64 = 10
 priv const CONFIRM_STOP: str = "Interrompe o que estou fazendo agora, como Esc no terminal."
 
 fn line_rule(v: J) -> bool { bounded(v, SECTION) }
@@ -28,6 +29,10 @@ fn is_worker(v: J) -> bool {
 }
 fn is_level(v: J) -> bool { if v is .Str(s) { all_bytes(s, 2, 8) { b => is_lower(b) } } else { false } }
 fn is_link(v: J) -> bool { if v is .Str(s) { units(s) <= SECTION && https(s) } else { false } }
+/// A shortcut may lead to a private network, where there is no https.
+fn is_shortcut(v: J) -> bool {
+    fits(v, [Field { name: "label", rule: { t => bounded(t, 40) } }, Field { name: "url", rule: { t => if t is .Str(s) { is_link(t) || units(s) <= SECTION && s.starts_with("http://") && https("https://${s[7..]}") } else { false } } }], [])
+}
 fn is_tone(v: J) -> bool { one_of(v, ["good", "warn", "bad"]) }
 
 fn is_item(v: J) -> bool {
@@ -75,6 +80,7 @@ pub fn is_home(v: J) -> bool {
     ], [
         Field { name: "card", rule: { t => is_card(t) } }
         Field { name: "caption", rule: { t => line_rule(t) } }
+        Field { name: "links", rule: { t => list_rule(t, 1, SHORTCUTS, { l => is_shortcut(l) }) } }
         Field { name: "done", rule: { t => line_rule(t) } }
         Field { name: "settings", rule: { t => is_settings(t) } }
         Field { name: "heartbeat", rule: { t => is_heartbeat(t) } }
@@ -190,6 +196,12 @@ pub fn home_blocks(body: J, image: Option<str>, flat: bool, silent: Option<i64>)
     let down = joined(body.list("down"), "\n")
     if silent is .Some(at) { down = "🔴 *Rika parou de responder*, ${ago(at, "último sinal")}${if down.is_empty() { "" } else { "\n$down" }}" }
     if !down.is_empty() { out.push(section(cut(down, SECTION))) }
+    let links = body.list("links")
+    if !links.is_empty() {
+        let shortcuts: Vec<J> = []
+        for i in 0..links.len() { shortcuts.push(button("optchat_home_open_link_$i", links[i].text("label"), "optchat_home_open_link_$i", [("url", js(links[i].text("url")))])) }
+        out.push(actions(shortcuts))
+    }
     if body.has("card") {
         let card = body.get("card")
         out.push(if image is .Some(id) { object([("type", js("image")), ("slack_file", .Some(object([("id", js(id))]))), ("alt_text", js(card_text(card)))]) } else { section(escaped(card_text(card))) })
