@@ -1071,3 +1071,84 @@ test('thrown exceptions inside command execution or login input send a scrubbed 
   assert.match(sentTexts[1]!, /Tente novamente/);
   assert.equal(sentTexts[1]!.includes(leakedLoginSecret), false, 'login input error reply must scrub secrets');
 });
+
+test('WhatsApp rotinas commands execute without triggering a model turn and format *bold*-only replies', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-routines-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const agent: string[] = [];
+  const sentTexts: string[] = [];
+  const calls: string[] = [];
+  let messages: object[] = [];
+  const slack = new SlackBridge(
+    { sendUserMessage: (() => {}) as never },
+    () => ({ dir, name: 'swlucas05' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => ({}),
+      models: () => [],
+      schedule: () => {},
+      request: async (_o, path) => {
+        calls.push(path);
+        if (path === '/v1/routines') {
+          return { routines: [{ id: 'daily-brief', state: 'active', nextRunAt: NOW + 3_600_000, pausedReason: null, failures: 0, lastRun: null }] };
+        }
+        if (path === '/v1/routines/daily-brief/history?limit=10') {
+          return { runs: [{ routineId: 'daily-brief', slot: '2026-11-01T12:00', at: NOW - 1_800_000, status: 'done', jobId: 'j1', missed: 0, detail: null }] };
+        }
+        if (path === '/v1/routines/daily-brief/pause') {
+          return { routine: { id: 'daily-brief', state: 'paused', nextRunAt: null, pausedReason: 'operator', failures: 0, lastRun: null } };
+        }
+        if (path === '/v1/routines/daily-brief/resume') {
+          return { routine: { id: 'daily-brief', state: 'active', nextRunAt: NOW + 3_600_000, pausedReason: null, failures: 0, lastRun: null } };
+        }
+        if (path === '/v1/routines/daily-brief/run') {
+          return { status: 'claimed', slot: 'manual:wa', jobId: 'routine:daily-brief:manual:wa', detail: null };
+        }
+        return { parts: 1, ts: '1.1', channel: 'D1' };
+      },
+    },
+  );
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => slack.commandState('whatsapp'),
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'r1', ChatJID: ME, FromMe: true, Text: 'rotinas', Timestamp: at(1) },
+    { MsgID: 'r2', ChatJID: ME, FromMe: true, Text: 'rotinas historico daily-brief', Timestamp: at(2) },
+    { MsgID: 'r3', ChatJID: ME, FromMe: true, Text: 'rotinas pausar daily-brief', Timestamp: at(3) },
+    { MsgID: 'r4', ChatJID: ME, FromMe: true, Text: 'rotinas retomar daily-brief', Timestamp: at(4) },
+    { MsgID: 'r5', ChatJID: ME, FromMe: true, Text: 'rotinas rodar daily-brief', Timestamp: at(5) },
+  ];
+  assert.equal(await bridge.poll(), 5);
+  assert.deepEqual(agent, [], 'rotinas commands must never trigger a model turn on WhatsApp');
+  assert.equal(sentTexts.length, 5);
+  assert.match(sentTexts[0]!, /\*Rotinas\* \(1\):/);
+  assert.match(sentTexts[1]!, /\*Histórico de daily-brief\*:/);
+  assert.match(sentTexts[2]!, /Rotina \*daily-brief\* pausada/);
+  assert.match(sentTexts[3]!, /Rotina \*daily-brief\* retomada/);
+  assert.match(sentTexts[4]!, /Execução manual da rotina \*daily-brief\* na fila/);
+  for (const text of sentTexts) assert.doesNotMatch(text, /`|<!date|<https?:/);
+  assert.ok(calls.includes('/v1/routines'));
+  assert.ok(calls.includes('/v1/routines/daily-brief/history?limit=10'));
+  assert.ok(calls.includes('/v1/routines/daily-brief/pause'));
+  assert.ok(calls.includes('/v1/routines/daily-brief/resume'));
+  assert.ok(calls.includes('/v1/routines/daily-brief/run'));
+});
+

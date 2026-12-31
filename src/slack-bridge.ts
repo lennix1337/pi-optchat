@@ -22,7 +22,7 @@ import { readDay, recordRun } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { missionBrief, missionHome } from './mission-brief.ts';
-import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
+import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef, type RoutineCommands, type RoutineManualRunResult, type RoutineRunSummary, type RoutineSummary } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { quotaResumeArmed } from './quota-hold.ts';
@@ -298,6 +298,7 @@ export class SlackBridge {
   private homeAgain = false;
   private homeAt = 0;
   private homeDisabledDir: string | undefined;
+  private routinesUsed = false;
   /** A `[WhatsApp]` message entered the current run: its answer goes back there as each turn ends, before a check could hold it, and not to Slack. */
   whatsapp = false;
   /** Every message of this run so far was a machine notice: its answer is not news for the DM. */
@@ -999,8 +1000,67 @@ export class SlackBridge {
       ts, summary: request.summary, expires: request.expires,
       ...(request.sessionAllow && request.allowSession ? { sessionAllow: request.sessionAllow } : {}),
     }));
+    const routines = this.options.request === defaultRequest || this.routinesUsed
+      ? await this.routineCommands(owner).list().catch(() => undefined)
+      : undefined;
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
-      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }));
+      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir), routines }));
+  }
+
+  private routineCommands(owner: SlackOwner): RoutineCommands {
+    const request = this.options.request;
+    const isNotFound = (error: unknown) => error instanceof HttpError && error.status === 404;
+    return {
+      list: async () => {
+        this.routinesUsed = true;
+        try {
+          const data = await request(owner, '/v1/routines') as { routines?: RoutineSummary[] };
+          return Array.isArray(data?.routines) ? data.routines : [];
+        } catch (error) {
+          if (isNotFound(error)) return [];
+          throw error;
+        }
+      },
+      history: async (id: string, limit = 10) => {
+        this.routinesUsed = true;
+        try {
+          const data = await request(owner, `/v1/routines/${encodeURIComponent(id)}/history?limit=${limit}`) as { runs?: RoutineRunSummary[] };
+          return Array.isArray(data?.runs) ? data.runs : [];
+        } catch (error) {
+          if (isNotFound(error)) return undefined;
+          throw error;
+        }
+      },
+      pause: async (id: string) => {
+        this.routinesUsed = true;
+        try {
+          const data = await request(owner, `/v1/routines/${encodeURIComponent(id)}/pause`, {}) as { routine?: RoutineSummary };
+          return data?.routine;
+        } catch (error) {
+          if (isNotFound(error)) return undefined;
+          throw error;
+        }
+      },
+      resume: async (id: string) => {
+        this.routinesUsed = true;
+        try {
+          const data = await request(owner, `/v1/routines/${encodeURIComponent(id)}/resume`, { activatedBy: 'operator' }) as { routine?: RoutineSummary };
+          return data?.routine;
+        } catch (error) {
+          if (isNotFound(error)) return undefined;
+          throw error;
+        }
+      },
+      runNow: async (id: string, key?: string) => {
+        this.routinesUsed = true;
+        try {
+          return await request(owner, `/v1/routines/${encodeURIComponent(id)}/run`, key ? { key } : {}) as RoutineManualRunResult;
+        } catch (error) {
+          if (isNotFound(error)) return undefined;
+          throw error;
+        }
+      },
+    };
   }
 
   /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command.
@@ -1025,6 +1085,7 @@ export class SlackBridge {
     return { model, activity: () => this.activity(), failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
       ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg, channel) } : {}),
+      ...(profile && !profile.bot ? { routines: this.routineCommands(profile) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
       if (!owner) return 'Perfil indisponível.';

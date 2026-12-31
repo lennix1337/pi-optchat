@@ -54,7 +54,7 @@ fn prepare(config: Config) -> Result<Ready, str> needs { World, Owner, std.sys.E
     let .Some(app) = new_app(config, if config.slack is .Some(s) { s.clone() } else { no_slack() }) else { return .Err("Patterns could not be compiled.") }
     for i in 0..HTTP_WORKERS { app.gates.push(std.sync.Semaphore.new(0)) }
     let state = State {
-        tasks, relay: Db { handle: 0 }, ledger: Db { handle: 0 }, notices: .None, seats: [], screen: Screen { body: .None, silent: .None, seen: 0, alarm: .None, card: .None, flat: false }
+        tasks, relay: Db { handle: 0 }, ledger: Db { handle: 0 }, notices: .None, routines: .None, seats: [], screen: Screen { body: .None, silent: .None, seen: 0, alarm: .None, card: .None, flat: false }
         kids: [], waiting: [], errands: [], heard: Map.new(), plans: Map.new(), home_opened: Map.new(), held: [], open: 0, closing: false
     }
     if config.slack is .Some(_) {
@@ -74,6 +74,15 @@ fn prepare(config: Config) -> Result<Ready, str> needs { World, Owner, std.sys.E
             .Err(_) => return .Err("Notifications could not be initialized.")
         }
         warn("Local notifications need Windows; notices stay listed but are not shown.")
+    }
+    if config.routines {
+        let path = "$folder/routines.sqlite"
+        let made = try { prepare_database(path)? }
+        let opened = if made is .Ok(_) { try { open_routines(path)? } } else { Result<Db, SqlError>.Err(SqlError { code: 14 }) }
+        match opened {
+            .Ok(db) => state.routines = .Some(db)
+            .Err(_) => return .Err("Routines could not be initialized.")
+        }
     }
     .Ok(Ready { app, state })
 }
@@ -229,6 +238,7 @@ fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) n
         for kid in s.kids { if kid.pid > 0 { std.sys.close_raw(kid.input) } }
         for db in [s.tasks, s.relay, s.ledger] { if db.handle != 0 { db.close() } }
         if s.notices is .Some(db) { db.close() }
+        if s.routines is .Some(db) { db.close() }
         say("Assistant stopped: admission closed, requests drained, database closed.")
         std.sys.Process.exit(0)
     }
@@ -296,7 +306,7 @@ fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std
 
 /// Prints how one bot of a coordinator is started, for `npm run bot:smoke`: nothing is opened and the token is a made-up one.
 fn show_launch(main: str, id: str) -> u8 needs { World, std.sys.Env } {
-    let config = Config { profile: main.clone(), database: "/", endpoint: "http://127.0.0.1:1", port: 1, token: "smoke", slack: .None, notices: .None, beyond: .None, idle: false }
+    let config = Config { profile: main.clone(), database: "/", endpoint: "http://127.0.0.1:1", port: 1, token: "smoke", slack: .None, notices: .None, beyond: .None, idle: false, routines: false }
     let .Some(app) = new_app(config, no_slack()) else { return 1 }
     let bots = (parsed(std.sys.Fs.read("${profile_folder(app.data, main)}/config.json") ?? []) ?? .Null).get("bots")
     let why = bots_fault(bots, main)

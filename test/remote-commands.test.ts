@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { REMOTE_COMMANDS, modelName, remoteCommand, resolveModel, type CommandState, type ModelRef } from '../src/remote-commands.ts';
+import { REMOTE_COMMANDS, modelName, remoteCommand, resolveModel, type CommandState, type ModelRef, type RoutineSummary } from '../src/remote-commands.ts';
 import { SlackBridge } from '../src/slack-bridge.ts';
 
 const NOW = Date.UTC(2026, 10, 1, 18, 0);
@@ -220,3 +220,84 @@ test('confirmation-gated /optchat modelo routes approval buttons to DM and retur
     assert.deepEqual(selected, [{ provider: 'openai-codex', id: 'gpt-6.1-sol' }]);
   } finally { f.close(); }
 });
+
+test('rotinas command lists, inspects history, pauses, resumes, and runs routines with *bold*-only text', async () => {
+  const routinesState = new Map<string, RoutineSummary>([
+    ['daily-brief', { id: 'daily-brief', state: 'active', nextRunAt: NOW + 3_600_000, pausedReason: null, failures: 0, lastRun: { slot: '2026-11-01T12:00', at: NOW - 1_800_000, status: 'done', detail: null } }],
+    ['weekly-audit', { id: 'weekly-audit', state: 'paused', nextRunAt: null, pausedReason: 'operator', failures: 1, lastRun: null }],
+  ]);
+  const s = state({
+    routines: {
+      list: async () => [...routinesState.values()],
+      history: async id => id === 'daily-brief' ? [{ routineId: id, slot: '2026-11-01T12:00', at: NOW - 1_800_000, status: 'done', jobId: 'j1', missed: 0, detail: null }] : undefined,
+      pause: async id => {
+        const cur = routinesState.get(id);
+        if (!cur) return undefined;
+        const next = { ...cur, state: 'paused' as const, pausedReason: 'operator', nextRunAt: null };
+        routinesState.set(id, next);
+        return next;
+      },
+      resume: async id => {
+        const cur = routinesState.get(id);
+        if (!cur) return undefined;
+        const next = { ...cur, state: 'active' as const, pausedReason: null, nextRunAt: NOW + 7_200_000 };
+        routinesState.set(id, next);
+        return next;
+      },
+      runNow: async id => routinesState.has(id) ? { status: 'claimed' as const, slot: 'manual:1', jobId: `routine:${id}:manual:1`, detail: null } : undefined,
+    },
+  });
+
+  for (const text of ['rotinas', 'rotina', 'routines', '/rotinas', 'Rika rotinas', 'rotinas historico daily-brief', 'rotinas histórico daily-brief', 'rotinas pausar daily-brief', 'rotinas retomar weekly-audit', 'rotinas rodar daily-brief']) {
+    assert.equal(remoteCommand(text, s)?.command.name, 'rotinas', text);
+  }
+  for (const text of ['rotinas?', 'quais rotinas existem hoje', 'rotinas criar nova']) {
+    assert.equal(remoteCommand(text, s), undefined, text);
+  }
+
+  const listed = (await run('rotinas', s)).text;
+  assert.match(listed, /\*Rotinas\* \(2\):/);
+  assert.match(listed, /\*daily-brief\* · ativa · próxima/);
+  assert.match(listed, /\*weekly-audit\* · pausada \(operator\)/);
+  assert.doesNotMatch(listed, /`|<!date|<https?:/);
+
+  const hist = (await run('rotinas historico daily-brief', s)).text;
+  assert.match(hist, /\*Histórico de daily-brief\*:/);
+  assert.match(hist, /\*done\* \(2026-11-01T12:00\)/);
+
+  assert.match((await run('rotinas pausar daily-brief', s)).text, /Rotina \*daily-brief\* pausada/);
+  assert.match((await run('rotinas retomar weekly-audit', s)).text, /Rotina \*weekly-audit\* retomada/);
+  assert.match((await run('rotinas rodar daily-brief', s)).text, /Execução manual da rotina \*daily-brief\* na fila/);
+  assert.match((await run('rotinas pausar missing', s)).text, /não encontrada/);
+});
+
+test('rotinas commands execute via SlackBridge while an agent turn is running and refresh Home', async () => {
+  const f = bridgeFixture([
+    { seq: 1, ts: '1.0', thread: null, text: 'rotinas' },
+    { seq: 2, ts: '2.0', thread: null, text: 'rotinas pausar daily-brief' },
+    { seq: 3, ts: '3.0', thread: null, text: 'rotinas rodar daily-brief' },
+  ]);
+  const calls: string[] = [];
+  const origRequest = (f.bridge as any).options.request;
+  (f.bridge as any).options.request = async (o: unknown, path: string, body: any) => {
+    calls.push(path);
+    if (path === '/v1/routines') return { routines: [{ id: 'daily-brief', state: 'active', nextRunAt: NOW + 3_600_000, pausedReason: null, failures: 0, lastRun: null }] };
+    if (path === '/v1/routines/daily-brief/pause') return { routine: { id: 'daily-brief', state: 'paused', nextRunAt: null, pausedReason: 'operator', failures: 0 } };
+    if (path === '/v1/routines/daily-brief/run') return { status: 'claimed', slot: 'manual:1', jobId: 'routine:daily-brief:manual:1', detail: null };
+    return origRequest(o, path, body);
+  };
+  (f.bridge as any).running = true;
+  try {
+    await f.bridge.poll();
+    assert.deepEqual(f.agent, [], 'rotinas never triggers a model turn even while agent is busy');
+    const replies = f.posts.filter(p => p.path === '/v1/slack/send').map(p => p.body.text);
+    assert.equal(replies.length, 3);
+    assert.match(replies[0]!, /\*Rotinas\* \(1\):/);
+    assert.match(replies[1]!, /pausada/);
+    assert.match(replies[2]!, /na fila/);
+    assert.ok(calls.includes('/v1/routines'));
+    assert.ok(calls.includes('/v1/routines/daily-brief/pause'));
+    assert.ok(calls.includes('/v1/routines/daily-brief/run'));
+  } finally { f.close(); }
+});
+

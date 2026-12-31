@@ -2,6 +2,7 @@
 namespace assistant
 
 priv const ITEMS: u64 = 10
+priv const ROUTINES: u64 = 8
 priv const CONFIRM_STOP: str = "Interrompe o que estou fazendo agora, como Esc no terminal."
 
 fn line_rule(v: J) -> bool { bounded(v, SECTION) }
@@ -45,6 +46,13 @@ fn is_card(v: J) -> bool {
         Field { name: "rows", rule: { t => list_rule(t, 0, 6, { f => is_card_row(f) }) } }
     ], [Field { name: "foot", rule: { t => word_rule(t) } }])
 }
+fn is_home_routine(v: J) -> bool {
+    fits(v, [
+        Field { name: "id", rule: { t => is_routine_id(t) } }
+        Field { name: "state", rule: { t => one_of(t, ["active", "paused"]) } }
+        Field { name: "text", rule: { t => line_rule(t) } }
+    ], [])
+}
 /// What the service accepts from the session.
 pub fn is_home(v: J) -> bool {
     let fine = fits(v, [
@@ -60,8 +68,10 @@ pub fn is_home(v: J) -> bool {
         Field { name: "done", rule: { t => line_rule(t) } }
         Field { name: "settings", rule: { t => is_settings(t) } }
         Field { name: "itemsTotal", rule: { t => is_positive(t) } }
+        Field { name: "routines", rule: { t => list_rule(t, 0, ROUTINES, { r => is_home_routine(r) }) } }
+        Field { name: "routinesTotal", rule: { t => is_positive(t) } }
     ])
-    fine && (v.num("itemsTotal") ?? 1.0e9) >= v.list("items").len().to_f64()
+    fine && (v.num("itemsTotal") ?? 1.0e9) >= v.list("items").len().to_f64() && (v.num("routinesTotal") ?? 1.0e9) >= v.list("routines").len().to_f64()
 }
 
 /// The word a Home button stands for; each approval carries its row number at the end.
@@ -72,6 +82,9 @@ pub fn home_word(id: str) -> str {
         "optchat_home_approve" => "aprovar"
         "optchat_home_deny" => "negar"
         "optchat_home_approve_session" => "aprovar sessão"
+        "optchat_home_routine_pause" => "rotinas pausar"
+        "optchat_home_routine_resume" => "rotinas retomar"
+        "optchat_home_routine_run" => "rotinas rodar"
         _ => match id { "optchat_home_refresh" => "atualizar", "optchat_home_stop" => "parar", _ => "" }
     }
 }
@@ -94,6 +107,20 @@ fn item_blocks(item: J, at: u64, offline: bool, mut out: Vec<J>) {
     }
     out.push(section(if item.str_at("text") is .Some(t) { "*${escaped(title)}*\n$t" } else { "*${escaped(title)}*" }))
     if !buttons.is_empty() { out.push(actions(buttons)) }
+}
+
+fn routine_blocks(r: J, at: u64, offline: bool, mut out: Vec<J>) {
+    out.push(section(cut(r.text("text"), SECTION)))
+    if offline { return }
+    let id = r.text("id")
+    let buttons: Vec<J> = []
+    if r.text("state") == "active" {
+        buttons.push(button("optchat_home_routine_pause_$at", "Pausar", id.clone(), []))
+    } else {
+        buttons.push(button("optchat_home_routine_resume_$at", "Retomar", id.clone(), [("style", js("primary"))]))
+    }
+    buttons.push(button("optchat_home_routine_run_$at", "Rodar agora", id, []))
+    out.push(actions(buttons))
 }
 
 fn option_of(label: str, value: str) -> J { object([("text", .Some(plain_text(label))), ("value", js(value))]) }
@@ -154,6 +181,13 @@ pub fn home_blocks(body: J, image: Option<str>, flat: bool, silent: Option<i64>)
     out.push(section(if offline { "🔴 *Sem sinal*. O resto desta tela é de antes disso." } else { body.text("jarvis") }))
     if body.str_at("done") is .Some(d) { out.push(section(d)) }
     out.push(context(body.text("status")))
+    let routines = body.list("routines")
+    if !routines.is_empty() {
+        let routines_total = std.num.max((body.num("routinesTotal") ?? 0.0).to_u64(), routines.len())
+        out.push(header("Rotinas ($routines_total)"))
+        for i in 0..routines.len() { routine_blocks(routines[i], i, offline, mut out) }
+        if routines_total > routines.len() { out.push(context("e mais ${routines_total - routines.len()}")) }
+    }
     let details: Vec<J> = []
     for d in body.list("details") { details.push(section(d.as_text())) }
     if !offline && body.has("settings") { setting_blocks(body.get("settings"), mut details) }

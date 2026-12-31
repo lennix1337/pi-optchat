@@ -24,8 +24,10 @@ pub struct Config {
     notices: Option<bool>
     /// A block this program does not run, by name.
     beyond: Option<str>
-    /// The executor or the routines are configured; both are left alone.
+    /// The draft executor is configured; it is left alone.
     idle: bool
+    /// Routine management HTTP routes are enabled.
+    routines: bool
 }
 
 pub fn valid_profile(id: str) -> bool { all_bytes(id, 1, 64) { b => is_lower(b) || is_digit(b) || b == '_' || b == '-' } && id.byte(0) != '_' && id.byte(0) != '-' }
@@ -142,6 +144,7 @@ pub fn Config.read(path: str) -> Option<Config> needs { std.sys.Fs } {
         slack: slack_of(v.get("slack"))
         notices: if v.has("notifications") { .Some(v.get("notifications").yes("local")) } else { .None }
         beyond
-        idle: v.has("executor") || v.has("routines")
+        idle: v.has("executor")
+        routines: v.yes("routines")
     })
 }

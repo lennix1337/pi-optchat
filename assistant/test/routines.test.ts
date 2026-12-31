@@ -277,3 +277,55 @@ test('idle ticks with 100 active routines commit zero SQLite writes and add zero
     assert.equal(walSize() - walAfterDue, 0, 'post-run idle ticks must not grow the WAL');
   } finally { observer.close(); await r.close(); }
 }));
+
+test('RoutineManager.runNow creates an idempotent manual: slot, skips overlap, and preserves nextRunAt', () => withDir('routines-run-now-', async dir => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let ran = 0;
+  const r = await rig(dir, '2026-10-28T08:00:00Z', {
+    brief: async () => { ran++; if (ran === 1) await gate; return 'ok'; },
+  });
+  try {
+    r.routines.create(daily('morning', '09:00'));
+    r.routines.resume('morning', 'operator');
+    const scheduledNext = r.routines.get('morning').nextRunAt;
+    assert.ok(scheduledNext && scheduledNext > r.clock.now);
+
+    const first = r.routines.runNow('morning', 'tap-1');
+    assert.equal(first.status, 'claimed');
+    assert.equal(first.slot, 'manual:tap-1');
+    assert.equal(first.jobId, 'routine:morning:manual:tap-1');
+    assert.equal(r.routines.get('morning').nextRunAt, scheduledNext, 'manual run must not alter nextRunAt');
+
+    const dup = r.routines.runNow('morning', 'tap-1');
+    assert.equal(dup.status, 'duplicate');
+    assert.equal(dup.jobId, first.jobId);
+
+    const overlapBeforeTick = r.routines.runNow('morning', 'tap-2');
+    assert.equal(overlapBeforeTick.status, 'skipped_overlap');
+    assert.equal(overlapBeforeTick.detail, first.jobId);
+
+    const ticked = r.routines.tick();
+    assert.deepEqual(ticked.enqueued, [first.jobId]);
+    const runPromise = r.runtime.runOnce();
+    const overlapWhileRunning = r.routines.runNow('morning', 'tap-3');
+    assert.equal(overlapWhileRunning.status, 'skipped_overlap');
+
+    release();
+    await runPromise;
+    r.routines.tick();
+    assert.equal(r.routines.get('morning').nextRunAt, scheduledNext);
+    assert.equal(r.routines.history('morning')[0]!.status, 'skipped_overlap');
+    assert.ok(r.routines.history('morning').some(h => h.slot === 'manual:tap-1' && h.status === 'done'));
+
+    const second = r.routines.runNow('morning', 'tap-4');
+    assert.equal(second.status, 'claimed');
+    r.routines.tick();
+    await drain(r.runtime);
+    r.routines.tick();
+    assert.equal(ran, 2);
+
+    assert.throws(() => r.routines.runNow('missing', 'k'), /unknown_routine/);
+  } finally { release(); await r.close(); }
+}));
+

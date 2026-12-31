@@ -122,3 +122,51 @@ test('routine CLI refuses a service without routines and malformed commands', ()
     assert.equal(unknown.json.code, 'unknown_routine');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('RoutineService.runNow creates one queued task immediately without changing nextRunAt and rejects cross-profile routines', async () => {
+  const f = fixture();
+  try {
+    f.service.routines.create({ id: 'resumo', profileId: PROFILE, kind: TASK_KIND, input: { title: 'Resumo manual', channelId: 'Pessoal' }, schedule: every(30, f.clock.now) });
+    f.service.routines.create({ id: 'outro', profileId: 'other-profile', kind: TASK_KIND, input: { title: 'Alheio', channelId: 'Pessoal' }, schedule: every(30, f.clock.now) });
+    f.service.routines.resume('resumo', 'operador');
+    const nextBefore = f.service.routines.get('resumo').nextRunAt;
+
+    const run = await f.service.runNow('resumo', 'cli-1');
+    assert.equal(run.status, 'claimed');
+    assert.equal(run.slot, 'manual:cli-1');
+    assert.equal(f.service.routines.get('resumo').nextRunAt, nextBefore);
+    const tasks = f.store.list().tasks;
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]!.title, 'Resumo manual');
+    assert.match(f.store.creation(tasks[0]!.taskId)!.event.evidence.reference, /execução manual \(manual:cli-1\)/);
+    assert.deepEqual(f.service.routines.history('resumo').map(h => h.status), ['done']);
+
+    const dup = await f.service.runNow('resumo', 'cli-1');
+    assert.equal(dup.status, 'duplicate');
+    assert.equal(f.store.list().tasks.length, 1);
+
+    await assert.rejects(() => f.service.runNow('outro', 'x'), /unknown_routine/);
+  } finally { await f.close(); }
+});
+
+test('routine CLI run-now triggers a manual run and rejects unknown or cross-profile routines', () => {
+  const dir = join(tmpdir(), 'routine-cli-run-now-' + randomUUID()); createPrivateDirectory(dir);
+  try {
+    const config = join(dir, 'config.json');
+    const base = { version: 1, profileId: PROFILE, databasePath: join(dir, 'tasks.sqlite'), endpoint: 'http://127.0.0.1:1', token: 'routine-cli-token', routines: true };
+    writeFileSync(config, JSON.stringify(base));
+    const created = runScript('routine', ['create', '--config', config, '--id', 'manha', '--title', 'Resumo', '--channel', 'Pessoal', '--schedule', JSON.stringify(every(60, 1_700_000_000_000))]);
+    assert.equal(created.status, 0);
+    const run = runScript('routine', ['run-now', '--config', config, '--id', 'manha', '--key', 'k1']);
+    assert.equal(run.status, 0);
+    assert.equal(run.json.result, 'claimed');
+    assert.equal(run.json.slot, 'manual:k1');
+    const dup = runScript('routine', ['run-now', '--config', config, '--id', 'manha', '--key', 'k1']);
+    assert.equal(dup.status, 0);
+    assert.equal(dup.json.result, 'duplicate');
+    const missing = runScript('routine', ['run-now', '--config', config, '--id', 'nao-existe']);
+    assert.equal(missing.status, 1);
+    assert.equal(missing.json.code, 'unknown_routine');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

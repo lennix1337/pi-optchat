@@ -37,6 +37,7 @@ export type RoutineEvent = { source: string; deliveryId: string; type: string | 
 export const EVENT_BODY_MAX = 2500;
 export type RunStatus = 'claimed' | 'enqueued' | 'done' | 'failed' | 'skipped_overlap' | 'skipped_missed' | 'queue_full' | 'clock_skew';
 export type RunRecord = { routineId: string; slot: string; at: number; status: RunStatus; jobId: string | null; missed: number; detail: string | null };
+export type ManualRunResult = { status: 'claimed' | 'duplicate' | 'skipped_overlap'; slot: string; jobId: string | null; detail: string | null };
 export type RoutineOptions = {
   databasePath: string; runtime: WorkerRuntime; now?: () => number;
   /** Test seam: called after each durable boundary so a test process can die exactly there. */
@@ -285,6 +286,39 @@ export class RoutineManager {
       if (recorded) { result.created++; this.boundary('claimed', jobId); } else result.duplicate++;
     }
     return result;
+  }
+
+  /** Claims one idempotent manual run (`manual:<key>`) without altering `next_run` or `state`; skips if an overlapping job is active. */
+  runNow(id: string, key?: string): ManualRunResult {
+    const now = this.now();
+    const slot = `manual:${identifier(key ?? String(now))}`;
+    const result = this.transaction<ManualRunResult>(() => {
+      const row = this.row(id);
+      const existing = this.db.prepare('SELECT status, job_id, detail FROM routine_runs WHERE routine_id = ? AND slot = ?')
+        .get(id, slot) as { status: RunStatus; job_id: string | null; detail: string | null } | undefined;
+      if (existing) return { status: 'duplicate', slot, jobId: existing.job_id, detail: existing.detail };
+      if (row.current_job && this.activeJob(row.current_job)) {
+        this.record({ routineId: row.id, slot, at: now, status: 'skipped_overlap', missed: 0, detail: row.current_job });
+        return { status: 'skipped_overlap', slot, jobId: null, detail: row.current_job };
+      }
+      const jobId = `routine:${row.id}:${slot}`;
+      const input = encode({
+        routineId: row.id, profileId: row.profile_id, slot, scheduledAt: now, missed: 0,
+        capabilities: JSON.parse(row.capabilities), authorization: row.authorization, input: JSON.parse(row.input),
+      });
+      if (!this.record({ routineId: row.id, slot, at: now, status: 'claimed', jobId, missed: 0, input })) {
+        return { status: 'duplicate', slot, jobId: null, detail: null };
+      }
+      this.db.prepare('UPDATE routines SET current_job = ? WHERE id = ?').run(jobId, id);
+      return { status: 'claimed', slot, jobId, detail: null };
+    });
+    if (result.status === 'claimed' && result.jobId) this.boundary('claimed', result.jobId);
+    return result;
+  }
+
+  private activeJob(jobId: string): boolean {
+    if (!this.finished(jobId)) return true;
+    return Boolean(this.db.prepare("SELECT 1 FROM routine_runs WHERE job_id = ? AND status = 'claimed' LIMIT 1").get(jobId));
   }
   /** Inserts a run record once per (routine, slot); returns false when the slot was already recorded. */
   private record(run: { routineId: string; slot: string; at: number; status: RunStatus; jobId?: string; missed?: number; detail?: string | null; input?: string }): boolean {

@@ -69,6 +69,7 @@ fn answer(a: App, st: view Shared<Mutex<State>>, r: Request, slot: u64) -> Reply
     }
     if !r.proves(a.config.token) { return refusal(401, "Unauthorized") }
     if r.path.starts_with("/v1/slack/") && a.chat { return slack_route(a, st, r, 0, slot)? }
+    if (r.path == "/v1/routines" || r.path.starts_with("/v1/routines/")) && a.config.routines { return routines_route(a, st, r)? }
     let get = r.method == "GET"
     if get && r.path == "/v1/fleet" { return if r.only([]) { reply(200, fleet_status(a, st)) } else { bad() } }
     tasks_route(a, st, r, get)?

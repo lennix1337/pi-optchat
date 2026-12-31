@@ -410,6 +410,11 @@ fn home_tap(a: App, mut s: State, user: str, at: str, id: str, action: J, body: 
         if !is_setting(value) { return out("ignored") }
         word = "${if id == "optchat_home_model" { "modelo" } else { "thinking" }} ${value.as_text()}"
     }
+    if word == "rotinas pausar" || word == "rotinas retomar" || word == "rotinas rodar" {
+        let value = action.get("value")
+        if !is_routine_id(value) { return out("ignored") }
+        word = "$word ${value.as_text()}"
+    }
     if !a.trusted(s, user)? { return out("unauthorized_sender") }
     if id == "optchat_home_instruction" {
         if cut_blank(body, "trigger_id") is .Some(trigger) { s.ask_soon(a, .Open { trigger, window: .Home { ts: at.clone() }, later: .None }) } else {

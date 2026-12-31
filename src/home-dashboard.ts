@@ -1,9 +1,10 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { slackAgo, slackEscape, type HomeBody, type HomeItem, type HomeSettings } from '../assistant/src/channels/home-view.ts';
+import { slackAgo, slackEscape, type HomeBody, type HomeItem, type HomeRoutine, type HomeSettings } from '../assistant/src/channels/home-view.ts';
 import type { HomeCard } from '../assistant/src/channels/home-card.ts';
 import type { WaitingItem } from './commitments.ts';
 import type { PaceForecast } from './quota-pace.ts';
+import type { RoutineSummary } from './remote-commands.ts';
 import { safeIdentifier } from './diagnostic-metadata.ts';
 import { day, readDay } from './home-day.ts';
 import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
@@ -29,6 +30,7 @@ export type HomeState = {
   /** `unread`: there is a command and it failed. */
   numbers?: HomeNumbers | 'unread' | undefined;
   paused?: boolean | undefined; settings?: HomeSettings | undefined;
+  routines?: readonly RoutineSummary[] | undefined;
 };
 
 const several = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -122,8 +124,22 @@ function block<T>(title: string, items: readonly T[], format: (item: T) => strin
   return items.length ? [[`*${title}*`, ...items.slice(0, max).map(format), ...items.length > max ? [`e mais ${items.length - max}`] : []].join('\n')] : [];
 }
 
+const MAX_HOME_ROUTINES = 8;
+const ROUTINE_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
+
+function formatHomeRoutine(r: RoutineSummary): HomeRoutine | undefined {
+  if (!ROUTINE_ID_RE.test(r.id)) return undefined;
+  const icon = r.state === 'active' ? '🟢' : '⏸️';
+  const status = r.state === 'active'
+    ? `ativa${r.nextRunAt ? ` · próxima ${brasiliaDayTime(r.nextRunAt)}` : ''}`
+    : `pausada${r.pausedReason ? ` (${slackEscape(clipWords(r.pausedReason, 60))})` : ''}`;
+  const last = r.lastRun ? ` · última: ${slackEscape(clipWords(r.lastRun.status, 40))}, ${slackAgo(r.lastRun.at, 'executada')}` : '';
+  const text = `${icon} *${slackEscape(r.id)}* · ${status}${last}`.slice(0, 2900);
+  return { id: r.id, state: r.state, text };
+}
+
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
-export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
+export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings, routines }: HomeState): HomeBody {
   const production = homeProduction(dir, now), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
@@ -135,6 +151,11 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     ...approvalItems,
     ...waiting.slice(0, 10 - approvalItems.length).map(waitingItem),
   ];
+  const validRoutines = routines?.filter(r => ROUTINE_ID_RE.test(r.id)) ?? [];
+  const homeRoutines: HomeRoutine[] = validRoutines.slice(0, MAX_HOME_ROUTINES).flatMap(r => {
+    const formatted = formatHomeRoutine(r);
+    return formatted ? [formatted] : [];
+  });
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
@@ -142,6 +163,7 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
     status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], ...quotaLines(quota, now, pace), slackAgo(now, 'Conferido')].join('\n'),
+    ...homeRoutines.length ? { routines: homeRoutines, ...validRoutines.length > homeRoutines.length ? { routinesTotal: validRoutines.length } : {} } : {},
     details: [
       ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs, pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`),
       ...block('Marcado para depois', work.commitments, c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`),

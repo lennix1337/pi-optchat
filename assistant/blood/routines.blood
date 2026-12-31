@@ -1,0 +1,278 @@
+/// Routines HTTP management over `routines.sqlite`: list, history, pause, resume, and idempotent manual run.
+namespace assistant
+
+const ROUTINE_ROUTE: str = "/v1/routines/"
+
+pub fn is_routine_id(v: J) -> bool {
+    let .Str(s) = v else { return false }
+    all_bytes(s, 1, 120) { b => is_word(b) || b == '.' || b == ':' || b == '-' }
+}
+
+pub fn open_routines(path: str) -> Db needs { Sqlite } fails { SqlError } {
+    let db = Db.open(path)?
+    let ready = try {
+        db.exec("""
+            PRAGMA busy_timeout=5000;
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS routines (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, schedule TEXT NOT NULL,
+              capabilities TEXT NOT NULL, authorization TEXT, missed TEXT NOT NULL, grace_ms INTEGER NOT NULL, max_failures INTEGER NOT NULL, source TEXT NOT NULL,
+              state TEXT NOT NULL, paused_reason TEXT, activated_by TEXT, next_run INTEGER, failures INTEGER NOT NULL DEFAULT 0,
+              last_tick INTEGER NOT NULL DEFAULT 0, current_job TEXT);
+            CREATE INDEX IF NOT EXISTS routines_state_next_run ON routines (state, next_run);
+            CREATE TABLE IF NOT EXISTS routine_runs (routine_id TEXT NOT NULL, slot TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
+              job_id TEXT, missed INTEGER NOT NULL DEFAULT 0, detail TEXT, input TEXT, PRIMARY KEY (routine_id, slot));
+            CREATE INDEX IF NOT EXISTS routine_runs_status_at ON routine_runs (status, at);
+            CREATE TABLE IF NOT EXISTS jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, parent_id TEXT, input TEXT NOT NULL,
+              state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, cancel_requested INTEGER NOT NULL DEFAULT 0, fence INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
+            """)?
+    }
+    if ready is .Err(e) {
+        db.close()
+        fail e
+    }
+    db
+}
+
+fn r_floor_div(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { 0 - ((b - 1 - a) / b) } }
+
+fn tz_offset_ms(tz: str) -> i64 {
+    match tz {
+        "America/Sao_Paulo" | "America/Fortaleza" | "America/Bahia" | "America/Belem" | "America/Recife" | "America/Argentina/Buenos_Aires" => 0 - 3 * HOUR
+        _ => 0
+    }
+}
+
+fn parse_hm(at: str) -> Option<(i64, i64)> {
+    if at.len() != 5 || at.byte(2) != ':' { return .None }
+    let h = std.num.parse_u64(at[0..2].clone()) ?? 99
+    let m = std.num.parse_u64(at[3..5].clone()) ?? 99
+    if h > 23 || m > 59 { .None } else { .Some((h.to_i64(), m.to_i64())) }
+}
+
+fn has_weekday(days: Vec<J>, weekday: i64) -> bool {
+    for d in days { if d is .Num(n) && n.to_i64() == weekday { return true } }
+    false
+}
+
+/// First occurrence strictly after `after`; nothing for event triggers.
+fn next_run_at(schedule: J, after: i64) -> Option<i64> {
+    let kind = schedule.text("kind")
+    if kind == "event" { return .None }
+    if kind == "interval" {
+        let minutes = (schedule.num("minutes") ?? 0.0).to_i64()
+        let anchor = (schedule.num("anchor") ?? 0.0).to_i64()
+        if minutes < 1 { return .None }
+        let step = minutes * MINUTE
+        let k = if after < anchor { 0 } else { r_floor_div(after - anchor, step) + 1 }
+        return .Some(anchor + k * step)
+    }
+    if kind == "daily" || kind == "weekly" {
+        let .Some((hour, minute)) = parse_hm(schedule.text("at")) else { return .None }
+        let offset = tz_offset_ms(schedule.text("timeZone"))
+        let start_day = r_floor_div(after + offset, DAY)
+        let days = schedule.list("days")
+        for i in 0..9 {
+            let day = start_day + i.to_i64()
+            let weekday = ((day + 4) % 7 + 7) % 7
+            if kind == "weekly" && !has_weekday(days.clone(), weekday) { continue }
+            let at = day * DAY + hour * HOUR + minute * MINUTE - offset
+            if at > after { return .Some(at) }
+        }
+    }
+    .None
+}
+
+fn parsed_or_null(text: str) -> J { parsed(bytes_of(text)) ?? .Null }
+
+fn routine_json(r: Row, last_run: Option<J>) -> J {
+    let next_val: Option<J> = if r.cells[14] is .Int(n) { ji(n) } else { .Some(.Null) }
+    let base: Vec<(str, Option<J>)> = [
+        ("id", js(r.text(0)))
+        ("profileId", js(r.text(1)))
+        ("kind", js(r.text(2)))
+        ("input", .Some(parsed_or_null(r.text(3))))
+        ("schedule", .Some(parsed_or_null(r.text(4))))
+        ("capabilities", .Some(parsed_or_null(r.text(5))))
+        ("authorization", or_null(r.maybe(6)))
+        ("missed", js(r.text(7)))
+        ("graceMs", ji(r.int(8)))
+        ("maxFailures", ji(r.int(9)))
+        ("source", js(r.text(10)))
+        ("state", js(r.text(11)))
+        ("pausedReason", or_null(r.maybe(12)))
+        ("activatedBy", or_null(r.maybe(13)))
+        ("nextRunAt", next_val)
+        ("failures", ji(r.int(15)))
+    ]
+    if last_run is .Some(lr) { base.push(("lastRun", .Some(lr.clone()))) }
+    object(base)
+}
+
+fn last_run_of(db: Db, id: str) -> Option<J> needs { Sqlite } fails { SqlError } {
+    let .Some(r) = db.one("SELECT slot, at, status, detail FROM routine_runs WHERE routine_id = ? ORDER BY rowid DESC LIMIT 1", [vt(id)])? else { return .Some(.Null) }
+    .Some(object([("slot", js(r.text(0))), ("at", ji(r.int(1))), ("status", js(r.text(2))), ("detail", or_null(r.maybe(3)))]))
+}
+
+fn run_json(r: Row) -> J {
+    object([
+        ("routineId", js(r.text(0)))
+        ("slot", js(r.text(1)))
+        ("at", ji(r.int(2)))
+        ("status", js(r.text(3)))
+        ("jobId", or_null(r.maybe(4)))
+        ("missed", ji(r.int(5)))
+        ("detail", or_null(r.maybe(6)))
+    ])
+}
+
+fn list_routines(db: Db, profile: str) -> J needs { Sqlite } fails { SqlError } {
+    let rows = db.all("SELECT id, profile_id, kind, input, schedule, capabilities, authorization, missed, grace_ms, max_failures, source, state, paused_reason, activated_by, next_run, failures FROM routines WHERE profile_id = ? AND state != 'deleted' ORDER BY id", [vt(profile)])?
+    let out: Vec<J> = []
+    for r in rows {
+        let lr = last_run_of(db, r.text(0))?
+        out.push(routine_json(r, lr))
+    }
+    object([("routines", jl(out))])
+}
+
+fn routine_history(db: Db, profile: str, id: str, limit: i64) -> Option<J> needs { Sqlite } fails { SqlError } {
+    if !db.has("SELECT 1 FROM routines WHERE id = ? AND profile_id = ? AND state != 'deleted'", [vt(id), vt(profile)])? { return .None }
+    let rows = db.all("SELECT routine_id, slot, at, status, job_id, missed, detail FROM routine_runs WHERE routine_id = ? ORDER BY rowid DESC LIMIT ?", [vt(id), .Int(limit)])?
+    let runs: Vec<J> = []
+    for r in rows { runs.push(run_json(r)) }
+    .Some(object([("routineId", js(id)), ("runs", jl(runs))]))
+}
+
+fn pause_tx(db: Db, profile: str, id: str, reason: str) -> Option<J> needs { Sqlite } fails { SqlError } {
+    if !db.has("SELECT 1 FROM routines WHERE id = ? AND profile_id = ? AND state != 'deleted'", [vt(id), vt(profile)])? { return .None }
+    let _ = db.run("UPDATE routines SET state = 'paused', paused_reason = ?, next_run = NULL WHERE id = ? AND profile_id = ?", [vt(reason), vt(id), vt(profile)])?
+    let .Some(row) = db.one("SELECT id, profile_id, kind, input, schedule, capabilities, authorization, missed, grace_ms, max_failures, source, state, paused_reason, activated_by, next_run, failures FROM routines WHERE id = ? AND profile_id = ?", [vt(id), vt(profile)])? else { return .None }
+    .Some(object([("routine", .Some(routine_json(row, .None)))]))
+}
+
+fn pause_routine(db: Db, profile: str, id: str, reason: str) -> Option<J> needs { Sqlite } fails { SqlError } {
+    db.together() { try { pause_tx(db, profile, id, reason)? } }?
+}
+
+fn resume_tx(db: Db, profile: str, id: str, by: str, now: i64) -> Option<J> needs { Sqlite } fails { SqlError } {
+    let .Some(cur) = db.one("SELECT state, schedule FROM routines WHERE id = ? AND profile_id = ? AND state != 'deleted'", [vt(id), vt(profile)])? else { return .None }
+    if cur.text(0) != "active" {
+        let next = next_run_at(parsed_or_null(cur.text(1)), now)
+        let next_v: V = if next is .Some(n) { .Int(n) } else { .Null }
+        let _ = db.run("UPDATE routines SET state = 'active', paused_reason = NULL, activated_by = ?, next_run = ?, failures = 0 WHERE id = ? AND profile_id = ?", [vt(by), next_v, vt(id), vt(profile)])?
+    }
+    let .Some(row) = db.one("SELECT id, profile_id, kind, input, schedule, capabilities, authorization, missed, grace_ms, max_failures, source, state, paused_reason, activated_by, next_run, failures FROM routines WHERE id = ? AND profile_id = ?", [vt(id), vt(profile)])? else { return .None }
+    .Some(object([("routine", .Some(routine_json(row, .None)))]))
+}
+
+fn resume_routine(db: Db, profile: str, id: str, by: str, now: i64) -> Option<J> needs { Sqlite } fails { SqlError } {
+    db.together() { try { resume_tx(db, profile, id, by, now)? } }?
+}
+
+fn job_active(db: Db, job_id: str) -> bool needs { Sqlite } fails { SqlError } {
+    if db.has("SELECT 1 FROM jobs WHERE id = ? AND state IN ('queued', 'running', 'dispatching') LIMIT 1", [vt(job_id)])? { return true }
+    db.has("SELECT 1 FROM routine_runs WHERE job_id = ? AND status = 'claimed' LIMIT 1", [vt(job_id)])?
+}
+
+fn run_now_tx(db: Db, profile: str, id: str, slot: str, now: i64) -> Option<J> needs { Sqlite } fails { SqlError } {
+    let .Some(row) = db.one("SELECT id, profile_id, input, capabilities, authorization, current_job FROM routines WHERE id = ? AND profile_id = ? AND state != 'deleted'", [vt(id), vt(profile)])? else { return .None }
+    if db.one("SELECT status, job_id, detail FROM routine_runs WHERE routine_id = ? AND slot = ?", [vt(id), vt(slot)])? is .Some(existing) {
+        return .Some(object([("status", js("duplicate")), ("slot", js(slot)), ("jobId", or_null(existing.maybe(1))), ("detail", or_null(existing.maybe(2)))]))
+    }
+    if row.maybe(5) is .Some(cur_job) {
+        if job_active(db, cur_job)? {
+            let _ = db.run("INSERT OR IGNORE INTO routine_runs (routine_id, slot, at, status, job_id, missed, detail, input) VALUES (?, ?, ?, 'skipped_overlap', NULL, 0, ?, NULL)", [vt(id), vt(slot), .Int(now), vt(cur_job)])?
+            return .Some(object([("status", js("skipped_overlap")), ("slot", js(slot)), ("jobId", .Some(.Null)), ("detail", js(cur_job))]))
+        }
+    }
+    let job_id = "routine:$id:$slot"
+    let payload = object([
+        ("routineId", js(id))
+        ("profileId", js(profile))
+        ("slot", js(slot))
+        ("scheduledAt", ji(now))
+        ("missed", ji(0))
+        ("capabilities", .Some(parsed_or_null(row.text(3))))
+        ("authorization", or_null(row.maybe(4)))
+        ("input", .Some(parsed_or_null(row.text(2))))
+    ]).to_text()
+    let inserted = db.run("INSERT OR IGNORE INTO routine_runs (routine_id, slot, at, status, job_id, missed, detail, input) VALUES (?, ?, ?, 'claimed', ?, 0, NULL, ?)", [vt(id), vt(slot), .Int(now), vt(job_id), vt(payload)])?
+    if inserted == 0 {
+        return .Some(object([("status", js("duplicate")), ("slot", js(slot)), ("jobId", .Some(.Null)), ("detail", .Some(.Null))]))
+    }
+    let _ = db.run("UPDATE routines SET current_job = ? WHERE id = ? AND profile_id = ?", [vt(job_id), vt(id), vt(profile)])?
+    .Some(object([("status", js("claimed")), ("slot", js(slot)), ("jobId", js(job_id)), ("detail", .Some(.Null))]))
+}
+
+fn run_routine_now(db: Db, profile: str, id: str, key: str, now: i64) -> Option<J> needs { Sqlite } fails { SqlError } {
+    let slot = "manual:$key"
+    db.together() { try { run_now_tx(db, profile, id, slot, now)? } }?
+}
+
+fn optional_json(r: Request) -> Option<J> {
+    if r.body.is_empty() { return .Some(.Obj([])) }
+    r.json()
+}
+
+pub fn routines_route(a: App, st: view Shared<Mutex<State>>, r: Request) -> Reply needs { World } fails { SqlError } {
+    let who = a.config.profile.clone()
+    if r.method == "GET" && r.path == "/v1/routines" {
+        if !r.only([]) { return bad() }
+        let out = (locked(st) { mut s =>
+            if s.routines is .Some(db) { try { Option<J>.Some(list_routines(db, who)?) } } else { Result<Option<J>, SqlError>.Ok(.None) }
+        })?
+        return if out is .Some(j) { reply(200, j) } else { missing() }
+    }
+    if !r.path.starts_with(ROUTINE_ROUTE) { return missing() }
+    let rest = r.path[ROUTINE_ROUTE.len()..].clone()
+    let act = ""
+    for tail in ["/history", "/pause", "/resume", "/run"] {
+        if rest.ends_with(tail) {
+            act = tail[1..].clone()
+            rest = rest[0..rest.len() - tail.len()].clone()
+        }
+    }
+    if act.is_empty() || rest.is_empty() || rest.contains("/") { return missing() }
+    let id = ""
+    let fine = try { std.enc.push_percent_decode(mut id, rest)? }
+    if fine is .Err(_) || !is_routine_id(.Str(id.clone())) { return bad() }
+    if act == "history" {
+        if r.method != "GET" { return missing() }
+        let .Some(limit) = r.whole("limit", 20, 1, 100) else { return bad() }
+        if !r.only(["limit"]) { return bad() }
+        let out = (locked(st) { mut s =>
+            if s.routines is .Some(db) { try { routine_history(db, who, id, limit)? } } else { Result<Option<J>, SqlError>.Ok(.None) }
+        })?
+        return if out is .Some(j) { reply(200, j) } else { missing() }
+    }
+    if r.method != "POST" { return missing() }
+    if !r.only([]) { return bad() }
+    let .Some(body) = optional_json(r) else { return bad() }
+    let now = now_ms()
+    match act {
+        "pause" => {
+            if !fits(body, [], [Field { name: "reason", rule: { t => is_routine_id(t) } }]) { return bad() }
+            let reason = body.str_at("reason") ?? "operator"
+            let out = (locked(st) { mut s =>
+                if s.routines is .Some(db) { try { pause_routine(db, who, id, reason)? } } else { Result<Option<J>, SqlError>.Ok(.None) }
+            })?
+            if out is .Some(j) { reply(200, j) } else { missing() }
+        }
+        "resume" => {
+            if !fits(body, [], [Field { name: "activatedBy", rule: { t => is_routine_id(t) } }]) { return bad() }
+            let by = body.str_at("activatedBy") ?? "operator"
+            let out = (locked(st) { mut s =>
+                if s.routines is .Some(db) { try { resume_routine(db, who, id, by, now)? } } else { Result<Option<J>, SqlError>.Ok(.None) }
+            })?
+            if out is .Some(j) { reply(200, j) } else { missing() }
+        }
+        _ => {
+            if !fits(body, [], [Field { name: "key", rule: { t => is_routine_id(t) } }]) { return bad() }
+            let key = body.str_at("key") ?? uuid()
+            let out = (locked(st) { mut s =>
+                if s.routines is .Some(db) { try { run_routine_now(db, who, id, key, now)? } } else { Result<Option<J>, SqlError>.Ok(.None) }
+            })?
+            if out is .Some(j) { reply(200, j) } else { missing() }
+        }
+    }
+}

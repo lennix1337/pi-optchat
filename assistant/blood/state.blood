@@ -61,6 +61,7 @@ pub struct State {
     relay: Db
     ledger: Db
     notices: Option<Db>
+    routines: Option<Db>
     seats: Vec<Seat>
     screen: Screen
     kids: Vec<Kid>

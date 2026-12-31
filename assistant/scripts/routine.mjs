@@ -8,6 +8,7 @@ const usage = `Usage: node assistant/scripts/routine.mjs <command> --config <abs
   create --id <id> --title <task title> --channel <channel> --schedule <json> [--missed once|skip]
   resume --id <id> --by <operator>      activates it from now; time spent paused is never "missed"
   pause --id <id>
+  run-now --id <id> [--key <key>]       queues one manual run without changing next_run
   delete --id <id>                      its run history stays
   history --id <id> [--limit <n>]
 Schedules: {"kind":"daily","at":"HH:MM","timeZone":"<IANA>"}, {"kind":"weekly","days":[0..6],"at":"HH:MM","timeZone":"<IANA>"},
@@ -18,13 +19,13 @@ started with "routines":true. Each due slot becomes one queued task in the chann
 when that channel is one of its own. Running this command is the operator's authority; the service needs no restart.`;
 
 const commands = {
-  list: [], create: ['id', 'title', 'channel', 'schedule'], resume: ['id', 'by'], pause: ['id'], delete: ['id'], history: ['id'],
+  list: [], create: ['id', 'title', 'channel', 'schedule'], resume: ['id', 'by'], pause: ['id'], 'run-now': ['id'], delete: ['id'], history: ['id'],
 };
-const optional = { create: ['missed'], history: ['limit'] };
+const optional = { create: ['missed'], 'run-now': ['key'], history: ['limit'] };
 
 cli(usage, {
   config: { type: 'string', required: true, path: true }, id: { type: 'string' }, title: { type: 'string' }, channel: { type: 'string' },
-  schedule: { type: 'string' }, missed: { type: 'string' }, by: { type: 'string' }, limit: { type: 'string' },
+  schedule: { type: 'string' }, missed: { type: 'string' }, by: { type: 'string' }, key: { type: 'string' }, limit: { type: 'string' },
 }, async (values, positionals) => {
   const [command] = positionals;
   const needed = commands[command];
@@ -45,6 +46,10 @@ cli(usage, {
       }
       case 'resume': return { result: 'active', routine: routines.resume(owned(routines, values.id, config), values.by) };
       case 'pause': return { result: 'paused', routine: routines.pause(owned(routines, values.id, config)) };
+      case 'run-now': {
+        const run = routines.runNow(owned(routines, values.id, config), values.key);
+        return { result: run.status, ...run };
+      }
       case 'delete': routines.delete(owned(routines, values.id, config)); return { result: 'deleted' };
       case 'history': return { result: 'ok', runs: routines.history(owned(routines, values.id, config), values.limit === undefined ? 50 : Number(values.limit)) };
     }

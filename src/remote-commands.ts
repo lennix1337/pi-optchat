@@ -14,6 +14,41 @@ import { isFamily, modelId } from './model-family.ts';
  * pi-multi-account sees an ordinary user switch; one that changes the account waits for the operator's approval.
  */
 export type ModelRef = { provider: string; id: string };
+/** Compact routine snapshot returned by `GET /v1/routines` and routine mutation endpoints. */
+export type RoutineSummary = {
+  id: string;
+  state: 'active' | 'paused';
+  schedule?: unknown;
+  nextRunAt: number | null;
+  pausedReason: string | null;
+  failures: number;
+  lastRun?: { slot: string; at: number; status: string; detail: string | null } | null;
+};
+/** One execution record returned by `GET /v1/routines/:id/history`. */
+export type RoutineRunSummary = {
+  routineId: string;
+  slot: string;
+  at: number;
+  status: string;
+  jobId: string | null;
+  missed: number;
+  detail: string | null;
+};
+/** Outcome of `POST /v1/routines/:id/run`. */
+export type RoutineManualRunResult = {
+  status: 'claimed' | 'duplicate' | 'skipped_overlap';
+  slot: string;
+  jobId: string | null;
+  detail?: string | null;
+};
+/** Routine management operations backed by the assistant `/v1/routines` API. */
+export interface RoutineCommands {
+  list(): Promise<readonly RoutineSummary[]>;
+  history(id: string, limit?: number): Promise<readonly RoutineRunSummary[] | undefined>;
+  pause(id: string): Promise<RoutineSummary | undefined>;
+  resume(id: string): Promise<RoutineSummary | undefined>;
+  runNow(id: string, key?: string): Promise<RoutineManualRunResult | undefined>;
+}
 export interface CommandState {
   /** The selected model, `provider/id`; with pi-multi-account the provider is the account. */
   model(): string | undefined;
@@ -41,6 +76,8 @@ export interface CommandState {
   sales?(): Promise<string>;
   /** Starts remote OAuth re-authentication for an account (without a model turn). */
   login?(arg: string): CommandResult | Promise<CommandResult>;
+  /** Routine management backed by the assistant `/v1/routines` API. */
+  routines?: RoutineCommands;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -116,6 +153,56 @@ function changeThinking(state: CommandState, arg: string): CommandResult {
   return { text: `Thinking agora em *${state.setThinking(level)}*.` };
 }
 
+const ROUTINE_ACTIONS = new Set(['historico', 'history', 'pausar', 'pause', 'retomar', 'resume', 'rodar', 'run']);
+
+function formatRoutineLine(r: RoutineSummary): string {
+  const status = r.state === 'active'
+    ? `ativa${r.nextRunAt ? ` · próxima ${brasiliaDayTime(r.nextRunAt)}` : ''}`
+    : `pausada${r.pausedReason ? ` (${r.pausedReason})` : ''}`;
+  const last = r.lastRun ? ` · última: ${r.lastRun.status} (${brasiliaDayTime(r.lastRun.at)})` : '';
+  return `• *${r.id}* · ${status}${last}`;
+}
+
+async function runRoutinesCommand(state: CommandState, arg: string): Promise<CommandResult> {
+  if (!state.routines) return { text: 'Rotinas indisponíveis nesta sessão.' };
+  const trimmed = arg.trim();
+  if (!trimmed) {
+    const list = await state.routines.list();
+    if (!list.length) return { text: 'Nenhuma rotina configurada.' };
+    const lines = list.slice(0, MAX_LISTED).map(formatRoutineLine);
+    const more = list.length > MAX_LISTED ? [`e mais ${list.length - MAX_LISTED}`] : [];
+    return { text: [`*Rotinas* (${list.length}):`, ...lines, ...more, 'Use *rotinas historico|pausar|retomar|rodar ID*.'].join('\n') };
+  }
+  const parts = trimmed.split(/\s+/);
+  const sub = plain(parts[0] ?? '');
+  const id = parts[1] ?? '';
+  if (!id) return { text: `Informe o ID da rotina. Ex: *rotinas ${sub || 'pausar'} <id>*.` };
+  if (sub === 'historico' || sub === 'history') {
+    const runs = await state.routines.history(id, 10);
+    if (!runs) return { text: `Rotina *${id}* não encontrada.` };
+    if (!runs.length) return { text: `Sem execuções registradas para *${id}*.` };
+    const lines = runs.map(run => `• ${brasiliaDayTime(run.at)} · *${run.status}* (${run.slot})${run.detail ? ` · ${run.detail}` : ''}`);
+    return { text: [`*Histórico de ${id}*:`, ...lines].join('\n') };
+  }
+  if (sub === 'pausar' || sub === 'pause') {
+    const updated = await state.routines.pause(id);
+    return { text: updated ? `⏸️ Rotina *${updated.id}* pausada.` : `Rotina *${id}* não encontrada.` };
+  }
+  if (sub === 'retomar' || sub === 'resume') {
+    const updated = await state.routines.resume(id);
+    if (!updated) return { text: `Rotina *${id}* não encontrada.` };
+    return { text: `▶️ Rotina *${updated.id}* retomada.${updated.nextRunAt ? ` Próxima execução: ${brasiliaDayTime(updated.nextRunAt)}.` : ''}` };
+  }
+  if (sub === 'rodar' || sub === 'run') {
+    const run = await state.routines.runNow(id);
+    if (!run) return { text: `Rotina *${id}* não encontrada.` };
+    if (run.status === 'skipped_overlap') return { text: `⚠️ Rotina *${id}* já tem uma execução em andamento; execução manual ignorada.` };
+    if (run.status === 'duplicate') return { text: `ℹ️ Execução manual da rotina *${id}* já estava registrada.` };
+    return { text: `▶️ Execução manual da rotina *${id}* na fila (agenda regular inalterada).` };
+  }
+  return { text: 'Uso: *rotinas*, *rotinas historico <id>*, *rotinas pausar <id>*, *rotinas retomar <id>* ou *rotinas rodar <id>*.' };
+}
+
 export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   { name: 'recusas', aliases: [], summary: 'lista os assuntos recusados; *recusas ID* libera um', run: (state, arg) => ({ text: state.wakeRefusals?.(arg) ?? 'Não consigo ler as recusas nesta sessão.' }) },
   { name: 'resumo', aliases: ['recap', 'voltei'], summary: 'o que aconteceu desde sua última mensagem e o próximo passo', run: state => ({ text: state.recap?.() ?? 'Não consigo ler os registros nesta sessão.' }) },
@@ -153,27 +240,39 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => state.login ? state.login(arg) : { text: 'Login remoto indisponível nesta sessão. Rode `/login` no terminal.' },
   },
   {
+    name: 'rotinas', aliases: ['rotina', 'routines'], summary: 'lista rotinas; *rotinas historico|pausar|retomar|rodar ID*',
+    run: (state, arg) => runRoutinesCommand(state, arg),
+  },
+  {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
     run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'rotinas']);
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
- * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`), or undefined
+ * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`, `rotinas rodar id`), or undefined
  * for anything else. A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
  * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
 export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
-  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
+  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:çãáéíóúâêô-]{1,80}(?:\s+[\w.:-]{1,120})?))?\s*$/i.exec(text);
   const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
+  if (command.name === 'rotinas') {
+    if (arg) {
+      const [sub] = arg.split(/\s+/);
+      if (!ROUTINE_ACTIONS.has(plain(sub ?? ''))) return undefined;
+    }
+    return { command, arg };
+  }
+  if (arg && !/^[\w./:-]{1,80}(?:\s+\d{1,2})?$/i.test(arg)) return undefined;
   if (/\s/.test(arg) && command.name !== 'login') return undefined;
   return { command, arg };
 }

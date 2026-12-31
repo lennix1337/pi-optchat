@@ -180,6 +180,23 @@ test('homeBody forwards sessionAllow onto approval items and omits blank scopes'
   ]);
 });
 
+test('homeBody formats active and paused routines, caps displayed entries at 8, and tracks routinesTotal', () => {
+  const routines = Array.from({ length: 12 }, (_, i) => ({
+    id: `routine-${i + 1}`,
+    state: (i % 2 === 0 ? 'active' : 'paused') as 'active' | 'paused',
+    nextRunAt: i % 2 === 0 ? NOW + (i + 1) * HOUR : null,
+    pausedReason: i % 2 === 0 ? null : 'operator',
+    failures: 0,
+    lastRun: i === 0 ? { slot: '2026-12-22T20:00', at: NOW - HOUR, status: 'done', detail: null } : null,
+  }));
+  const body = home({ routines });
+  assert.equal(body.routines?.length, 8);
+  assert.equal(body.routinesTotal, 12);
+  assert.match(body.routines![0]!.text, /^🟢 \*routine-1\* · ativa · próxima .* · última: done/);
+  assert.match(body.routines![1]!.text, /^⏸️ \*routine-2\* · pausada \(operator\)$/);
+  for (const r of body.routines!) assert.ok(r.text.length <= 3000);
+});
+
 test('the service accepts every Home the cases above built', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'home-service-')), slack = new FakeSlack(dir);
   await slack.open();
