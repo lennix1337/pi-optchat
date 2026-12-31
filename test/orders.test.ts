@@ -527,7 +527,7 @@ test('card: what he writes meanwhile becomes a line on it, and a status chase is
   assert.equal(f.received.length, received + 1, 'a real question still goes to the chat');
   await f.bridge.report('Logo trocado.');
   await f.bridge.runEnded(says(''));
-  assert.match(f.edits.at(-1)!.text, /^card removed$/);
+  assert.equal(f.edits.at(-1)!.text, REMOVED);
   assert.equal(f.posts.filter(p => p.text.startsWith('🔧')).length, 2, 'one card and one answer to the chase');
 });
 

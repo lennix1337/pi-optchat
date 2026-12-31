@@ -76,7 +76,7 @@ export const owed = ({ jobs }: Orders, order: Order): [string, OrderJob][] => Ob
 /** A shell with no title that went well: no news once he has an answer, or a line that says more. */
 export const plainEnd = (end: string) => end.startsWith('✅ O que');
 export const untitledEnd = (end: string) => /^(?:✅|❌|⏹️) O que/.test(end) && !end.endsWith(CUT);
-/** An end worth a post of its own: one that says what ended, one the restart killed. Any other waits for the order's last job. */
+/** An end worth a post of its own: a failure, a shell with a title, one the restart killed. Any other waits for the order's last job. */
 export const worthTelling = (end: string) => /^(?:❌|✅ \*)/.test(end) || end.endsWith(CUT);
 /** A stop is Rika's own doing: no news in the middle of another order. */
 export const stoppedByHer = (end: string) => end.startsWith('⏹️') && !end.endsWith(CUT);
@@ -95,10 +95,9 @@ export function mergedPost(prs: readonly MergedPr[]): string {
   const lines = prs.map(({ key, url, title }) => `<${url}|${key.split('/')[1]}> ${oneLine(title, 120)}`);
   return lines.length === 1 ? `✅ Entrou na versão principal: ${lines[0]}` : `✅ Entraram na versão principal:\n${lines.map(line => `• ${line}`).join('\n')}`;
 }
-/** How an order stands by the ends that no answer covered. A later job with the same label is a second try and replaces the first; jobs are kept in the order they started. */
+/** How an order stands by the ends that no answer covered. */
 export function endedAs({ jobs }: Orders, order: Order): Outcome {
-  const tries = new Map(Object.entries(jobs).flatMap(([id, job]) => job.end && sameOrder(job.order, order) ? [[job.label ?? id, job.end] as const] : []));
-  const ends = [...tries.values()];
+  const ends = Object.values(jobs).flatMap(job => job.end && sameOrder(job.order, order) ? [job.end] : []);
   return ends.some(end => end.startsWith('❌')) ? 'failed' : ends.some(end => end.startsWith('⏹️')) ? 'interrupted' : 'done';
 }
 

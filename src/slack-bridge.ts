@@ -80,7 +80,7 @@ export type SlackOwner = { dir: string; name: string; bot?: boolean };
 export type RunAbortCause = 'context-over-budget-missing-summaries';
 const CONTEXT_ABORT = '⚠️ O contexto passou do limite e faltam resumos. Os originais foram mantidos.';
 type SlackFile = { id: string; name: string; mimetype: string; url: string };
-type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent };
+type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; about?: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent };
 type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string };
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
@@ -225,12 +225,10 @@ function openingParagraph(text: string, max: number): string {
   return clipWords(first, max);
 }
 
-const TAP_SUBJECT_AND_WORDS = /^Sobre "([\s\S]*?)" \([^)]*\): ([\s\S]+)$/;
-const orderText = (text: string) => {
-  const [, subject, words] = TAP_SUBJECT_AND_WORDS.exec(text) ?? [];
-  const title = words ? `${words}, sobre “${clipWords(subject!.replace(/[*\s]+/g, ' '), 60)}”` : text;
-  return slackEscape(openingParagraph(scrubSecrets(title), 120).replace(/\s+/g, ' '));
-};
+const BUTTON_TAP = /^Sobre "([\s\S]*)": ([^"]+)$/;
+const orderText = (text: string) => slackEscape(openingParagraph(scrubSecrets(text), 120).replace(/\s+/g, ' '));
+const tapText = (words: string, subject: string) => orderText(`${words}, sobre “${clipWords(subject.replace(/[*\s]+/g, ' '), 60)}”`);
+const buttonText = (text: string) => { const [, subject, words] = BUTTON_TAP.exec(text) ?? []; return words ? tapText(words, subject!) : orderText(text); };
 /**
  * A final answer repeats a slack_send when both texts are equal apart from leading and trailing whitespace. Anything
  * else, even a near copy, still goes out: a fuzzy match could swallow a correction.
@@ -702,7 +700,9 @@ export class SlackBridge {
             writeSlackCursor(owner.dir, m.seq);
             continue;
           }
-          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
+          const words = tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text;
+          m.about = tapText(words, item.text);
+          m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${words}`;
         }
         const isSlash = m.slash === true;
         const botHistory = !isSlash && channel && owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
@@ -817,7 +817,7 @@ export class SlackBridge {
   private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
     const thread = typeof m.thread === 'string' ? m.thread : null;
     const startsTask = !this.midTurn && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
-    return { thread, channel, about: orderText(m.text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}) };
+    return { thread, channel, about: m.about ?? buttonText(m.text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}) };
   }
 
   /**
