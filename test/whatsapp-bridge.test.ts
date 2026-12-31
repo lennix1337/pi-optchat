@@ -1071,3 +1071,71 @@ test('thrown exceptions inside command execution or login input send a scrubbed 
   assert.match(sentTexts[1]!, /Tente novamente/);
   assert.equal(sentTexts[1]!.includes(leakedLoginSecret), false, 'login input error reply must scrub secrets');
 });
+
+test('WhatsApp executes heartbeat status, pause, resume, and wake commands via shared CommandState without starting a model turn', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-hb-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let paused = false;
+  let wakes = 1;
+  const hbStatus = () => ({
+    paused,
+    minutes: 30,
+    cap: 4,
+    usedToday: wakes,
+    used24h: wakes,
+    remaining24h: Math.max(0, 4 - wakes),
+    ...(paused ? {} : { nextWakeAt: NOW + 30 * 60_000 }),
+  });
+  const agent: string[] = [];
+  const sentTexts: string[] = [];
+  let messages: object[] = [];
+  const slack = new SlackBridge(
+    { sendUserMessage: (() => {}) as never },
+    () => ({ dir, name: 'p' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => ({}),
+      models: () => [],
+      proactivityPaused: () => paused,
+      heartbeatStatus: hbStatus,
+      setHeartbeatPaused: next => { paused = next; return hbStatus(); },
+      wakeNow: async () => { wakes++; return { ok: true, at: NOW, used24h: wakes, remaining24h: Math.max(0, 4 - wakes), cap: 4 }; },
+      schedule: () => {},
+      request: async () => ({ parts: 1, ts: '1.1', channel: 'D1' }),
+    },
+  );
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => slack.commandState('whatsapp'),
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'h1', ChatJID: ME, FromMe: true, Text: 'heartbeat', Timestamp: at(1) },
+    { MsgID: 'h2', ChatJID: ME, FromMe: true, Text: 'heartbeat pausar', Timestamp: at(2) },
+    { MsgID: 'h3', ChatJID: ME, FromMe: true, Text: 'heartbeat retomar', Timestamp: at(3) },
+    { MsgID: 'h4', ChatJID: ME, FromMe: true, Text: 'heartbeat acordar', Timestamp: at(4) },
+  ];
+  assert.equal(await bridge.poll(), 4);
+  assert.deepEqual(agent, []);
+  assert.equal(sentTexts.length, 4);
+  assert.match(sentTexts[0]!, /3 de 4 wakes restantes/);
+  assert.match(sentTexts[1]!, /Heartbeat pausado/);
+  assert.match(sentTexts[2]!, /Heartbeat retomado/);
+  assert.match(sentTexts[3]!, /Wake manual iniciado/);
+  assert.match(sentTexts[3]!, /2 de 4 wakes restantes/);
+});

@@ -11,6 +11,7 @@ import { brasiliaDayTime } from './quota-hold.ts';
 import { classifyAccounts, resetText, type QuotaWindowState } from './quota-format.ts';
 import { asRecord } from './record.ts';
 import { accountLabel } from './remote-login.ts';
+import type { HeartbeatStatus } from './remote-commands.ts';
 
 /** What the mission's `Home` command prints, as JSON: the day's card (left out when it has nothing to show), and in Slack mrkdwn the line under it, what is down and what is up. */
 export type HomeNumbers = { card?: HomeCard; caption?: string; down?: string[]; up?: string };
@@ -25,7 +26,7 @@ export type HomeState = {
   pace?: readonly Pick<PaceForecast, 'provider' | 'verdict'>[] | undefined;
   /** `unread`: there is a command and it failed. */
   numbers?: HomeNumbers | 'unread' | undefined;
-  paused?: boolean | undefined; settings?: HomeSettings | undefined;
+  paused?: boolean | undefined; heartbeat?: HeartbeatStatus | undefined; settings?: HomeSettings | undefined;
 };
 
 const several = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -166,8 +167,19 @@ function block<T>(title: string, items: readonly T[], format: (item: T) => strin
   return items.length ? [[`*${title}*`, ...items.slice(0, max).map(format), ...items.length > max ? [`e mais ${items.length - max}`] : []].join('\n')] : [];
 }
 
+function heartbeatHomeLine(heartbeat?: HeartbeatStatus, paused?: boolean): string | undefined {
+  if (heartbeat) {
+    const budget = `${heartbeat.remaining24h}/${heartbeat.cap} wakes em 24h (${heartbeat.usedToday} hoje)`;
+    if (heartbeat.paused) return `⏸️ Proatividade pausada · ${budget}.`;
+    if (heartbeat.minutes <= 0) return `⚪ Heartbeat desligado · ${budget}.`;
+    const next = heartbeat.nextWakeAt !== undefined ? ` · próximo às ${brasiliaDayTime(heartbeat.nextWakeAt).slice(6)}` : '';
+    return `⏱️ Heartbeat ativo · ${budget}${next}.`;
+  }
+  return paused ? '⏸️ Proatividade pausada.' : undefined;
+}
+
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
-export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
+export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, heartbeat, settings }: HomeState): HomeBody {
   const production = homeProduction(dir, now), done = doneToday(dir, now);
   const read = numbers === 'unread' ? undefined : numbers, up = [...read?.up ? [read.up] : [], ...production.up.length > 3 ? [`${production.up.length} sites`] : production.up.map(slackEscape)];
   const itemsTotal = approvals.length + waiting.length;
@@ -179,11 +191,12 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     ...approvalItems,
     ...waiting.slice(0, 10 - approvalItems.length).map(waitingItem),
   ];
+  const heartbeatLine = heartbeatHomeLine(heartbeat, paused);
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
     items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
-    jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
+    jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...heartbeatLine ? [heartbeatLine] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
     status: boundStatus(
       [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : []],
@@ -195,5 +208,6 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
       ...block('Marcado para depois', work.commitments, c => `${c.due ? `${brasiliaDayTime(c.due)} · ` : ''}${slackEscape(headline(c.text, 90))}`),
     ],
     ...settings ? { settings } : {},
+    ...heartbeat ? { heartbeat: { paused: heartbeat.paused, canWake: heartbeat.minutes > 0 } } : {},
   };
 }
