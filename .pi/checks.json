@@ -11,6 +11,11 @@
       "argv": ["node", "--experimental-transform-types", "--no-warnings", "--import", "./test/support.ts", "--test", "test/quota-health.test.ts", "test/pc-health.test.ts", "test/prod-health.test.ts", "test/slack-reports.test.ts", "test/forecast.test.ts", "test/self-fix.test.ts"],
       "timeoutMs": 60000
     },
+    "assistant-blood-tests": {
+      "description": "Blood unit tests for the assistant service (assistant/blood/*.blood; Linux only)",
+      "argv": ["bash", "assistant/blood/build.sh", "--test"],
+      "timeoutMs": 300000
+    },
     "assistant-contracts": {
       "description": "Standalone Node 24 assistant versioned contracts; offline, no profile changes",
       "argv": ["node", "--test", "assistant/test/contracts.test.ts", "assistant/test/task-ids.test.ts", "assistant/test/unicode.test.ts"],

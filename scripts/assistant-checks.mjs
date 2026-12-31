@@ -6,6 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 
 
+const LINUX_ONLY = {
+  'assistant-blood-tests': 'Linux only (assistant/blood/build.sh)',
+};
 const NEEDS_MACHINE = {
   'assistant-computer': 'Docker engine and a prebuilt node image',
   'assistant-browser-egress-docker': 'Docker engine and the prebuilt egress image',
@@ -90,6 +93,15 @@ if (hasOnly) {
     (withMutations || !name.endsWith('-mutations')));
 }
 
+const skippedPlatform = [];
+if (process.platform !== 'linux') {
+  selected = selected.filter(([name]) => {
+    if (!Object.hasOwn(LINUX_ONLY, name)) return true;
+    skippedPlatform.push([name, LINUX_ONLY[name]]);
+    return false;
+  });
+}
+
 const coveredFiles = new Set();
 for (const [, check] of selected) {
   for (const arg of check.argv) {
@@ -140,6 +152,7 @@ if (!hasOnly) {
   for (const [file, reason] of Object.entries(NEEDS_MACHINE_FILES)) console.log(`skipped ${file}: needs ${reason}`);
   if (!withMutations) console.log('skipped *-mutations: run with --mutations');
 }
+for (const [name, reason] of skippedPlatform) console.log(`skipped ${name}: ${reason}`);
 console.log(failed.length
   ? `\nFAILED ${failed.length}/${totalSteps}: ${failed.join(', ')}`
   : hasOnly
