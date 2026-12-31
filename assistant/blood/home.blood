@@ -2,6 +2,7 @@
 namespace assistant
 
 priv const ITEMS: u64 = 10
+priv const WORKERS: u64 = 8
 priv const CONFIRM_STOP: str = "Interrompe o que estou fazendo agora, como Esc no terminal."
 
 fn line_rule(v: J) -> bool { bounded(v, SECTION) }
@@ -13,6 +14,18 @@ fn list_rule(v: J, least: u64, most: u64, rule: J -> bool) -> bool {
     true
 }
 pub fn is_setting(v: J) -> bool { if v is .Str(s) { all_bytes(s, 1, 80) { b => is_word(b) || b == '.' || b == '/' || b == ':' || b == '-' } } else { false } }
+pub fn is_worker_id(v: J) -> bool { if v is .Str(s) { all_bytes(s, 1, 64) { b => is_word(b) || b == '-' } } else { false } }
+fn is_worker(v: J) -> bool {
+    fits(v, [
+        Field { name: "id", rule: { t => is_worker_id(t) } }
+        Field { name: "kind", rule: { t => one_of(t, ["agent", "shell"]) } }
+        Field { name: "label", rule: { t => bounded(t, 160) } }
+        Field { name: "started", rule: { t => is_whole(t, 0.0, MAX_SAFE) } }
+    ], [
+        Field { name: "repo", rule: { t => bounded(t, 80) } }
+        Field { name: "step", rule: { t => bounded(t, 160) } }
+    ])
+}
 fn is_level(v: J) -> bool { if v is .Str(s) { all_bytes(s, 2, 8) { b => is_lower(b) } } else { false } }
 fn is_link(v: J) -> bool { if v is .Str(s) { units(s) <= SECTION && https(s) } else { false } }
 fn is_tone(v: J) -> bool { one_of(v, ["good", "warn", "bad"]) }
@@ -60,8 +73,10 @@ pub fn is_home(v: J) -> bool {
         Field { name: "done", rule: { t => line_rule(t) } }
         Field { name: "settings", rule: { t => is_settings(t) } }
         Field { name: "itemsTotal", rule: { t => is_positive(t) } }
+        Field { name: "workers", rule: { t => list_rule(t, 0, WORKERS, { w => is_worker(w) }) } }
+        Field { name: "workersTotal", rule: { t => is_positive(t) } }
     ])
-    fine && (v.num("itemsTotal") ?? 1.0e9) >= v.list("items").len().to_f64()
+    fine && (v.num("itemsTotal") ?? 1.0e9) >= v.list("items").len().to_f64() && (v.num("workersTotal") ?? 1.0e9) >= v.list("workers").len().to_f64()
 }
 
 /// The word a Home button stands for; each approval carries its row number at the end.
@@ -94,6 +109,27 @@ fn item_blocks(item: J, at: u64, offline: bool, mut out: Vec<J>) {
     }
     out.push(section(if item.str_at("text") is .Some(t) { "*${escaped(title)}*\n$t" } else { "*${escaped(title)}*" }))
     if !buttons.is_empty() { out.push(actions(buttons)) }
+}
+
+fn worker_block(w: J, at: u64, mut out: Vec<J>) {
+    let wid = w.text("id")
+    let kind = w.text("kind")
+    let is_shell = kind == "shell"
+    let icon = if is_shell { "🖥️" } else { "🤖" }
+    let kind_label = if is_shell { "Shell" } else { "Agente" }
+    let label = w.text("label")
+    let repo_part = if w.str_at("repo") is .Some(r) { " · ${escaped(r)}" } else { "" }
+    let started_part = ago((w.num("started") ?? 0.0).to_i64(), "começou")
+    let step_part = if w.str_at("step") is .Some(st) { "\n_${escaped(st)}_" } else { "" }
+    let text = cut("$icon *$kind_label* `$wid`$repo_part · $started_part\n${escaped(label)}$step_part", SECTION)
+    let confirm = object([
+        ("title", .Some(plain_text(if is_shell { "Parar shell?" } else { "Parar agente?" })))
+        ("text", .Some(plain_text(cut("Interrompe apenas $kind_label $wid ($label). O turno principal e o histórico continuam intactos.", 300))))
+        ("confirm", .Some(plain_text("Parar")))
+        ("deny", .Some(plain_text("Continuar")))
+    ])
+    let stop_btn = button("optchat_home_stop_worker_$at", "Parar", "$kind:$wid", [("style", js("danger")), ("confirm", .Some(confirm))])
+    out.push(object([("type", js("section")), ("text", .Some(object([("type", js("mrkdwn")), ("text", js(text))]))), ("accessory", .Some(stop_btn))]))
 }
 
 fn option_of(label: str, value: str) -> J { object([("text", .Some(plain_text(label))), ("value", js(value))]) }
@@ -152,6 +188,12 @@ pub fn home_blocks(body: J, image: Option<str>, flat: bool, silent: Option<i64>)
     if total > items.len() { out.push(context("e mais ${total - items.len()}")) }
     out.push(header("Rika"))
     out.push(section(if offline { "🔴 *Sem sinal*. O resto desta tela é de antes disso." } else { body.text("jarvis") }))
+    if !offline {
+        let workers = body.list("workers")
+        let workers_total = std.num.max((body.num("workersTotal") ?? 0.0).to_u64(), workers.len())
+        for i in 0..workers.len() { worker_block(workers[i], i, mut out) }
+        if workers_total > workers.len() { out.push(context("e mais ${workers_total - workers.len()} em segundo plano")) }
+    }
     if body.str_at("done") is .Some(d) { out.push(section(d)) }
     out.push(context(body.text("status")))
     let details: Vec<J> = []

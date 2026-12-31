@@ -10,8 +10,8 @@ import { record } from './record.ts';
  */
 export type PrItem = { repo: string; number: number; title: string; url: string; checks: 'verdes' | 'vermelhos' | 'pendentes' | 'não rodaram' | 'sem checks' };
 export type CommitmentItem = { text: string; due?: number };
-/** A subagent or a background shell, and the repository it works in. */
-export type HomeWorker = { id: string; started: number; repo?: string; shell?: true };
+/** A subagent or a background shell, and the repository, summary, and current step it works on. */
+export type HomeWorker = { id: string; started: number; repo?: string; shell?: true; label?: string; step?: string };
 export type HomeWork = { prs: PrItem[]; prsKnown?: boolean; commitments: CommitmentItem[]; workers?: readonly HomeWorker[] };
 export const NO_WORK: HomeWork = { prs: [], commitments: [] };
 

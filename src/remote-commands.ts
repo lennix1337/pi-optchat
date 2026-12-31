@@ -5,6 +5,8 @@ import type { Economy } from './quota-economy.ts';
 import { asRecord } from './record.ts';
 import { accountGroup } from './account.ts';
 import { isFamily, modelId } from './model-family.ts';
+import type { RemoteSupervision } from './remote-supervision.ts';
+export type { RemoteSupervision } from './remote-supervision.ts';
 
 /**
  * Commands the operator sends from a remote channel (Slack today, any other channel later) and that the extension
@@ -41,6 +43,8 @@ export interface CommandState {
   sales?(): Promise<string>;
   /** Starts remote OAuth re-authentication for an account (without a model turn). */
   login?(arg: string): CommandResult | Promise<CommandResult>;
+  /** Zero-cost remote supervision for background subagents and managed shells. */
+  supervision?: RemoteSupervision;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -116,13 +120,100 @@ function changeThinking(state: CommandState, arg: string): CommandResult {
   return { text: `Thinking agora em *${state.setThinking(level)}*.` };
 }
 
+async function runStopCommand(state: CommandState, arg: string): Promise<CommandResult> {
+  if (!arg) {
+    return {
+      text: !state.abort
+        ? 'Não consigo parar daqui nesta sessão.'
+        : state.abort()
+          ? '\u23f9 Parei o trabalho em andamento. Mande a próxima instrução quando quiser.'
+          : 'Nada rodando agora; não havia o que parar.',
+    };
+  }
+  if (!state.supervision) return { text: 'Parada direcionada de subagentes ou shells indisponível nesta sessão.' };
+  const tokens = arg.trim().split(/\s+/);
+  if (tokens.length === 2) {
+    const [kind, id] = tokens as [string, string];
+    const normalized = kind.toLowerCase();
+    if (normalized === 'agente' || normalized === 'agent' || normalized === 'subagente' || normalized === 'subagent') {
+      return { text: await state.supervision.stopAgent(id) };
+    }
+    if (normalized === 'shell') {
+      return { text: state.supervision.stopShell(id) };
+    }
+  }
+  return { text: await state.supervision.stopTarget(tokens[0]!) };
+}
+
+async function runAgentsCommand(state: CommandState, arg: string): Promise<CommandResult> {
+  const sup = state.supervision;
+  if (!sup) return { text: 'Supervisão de subagentes indisponível nesta sessão.' };
+  const tokens = arg ? arg.trim().split(/\s+/) : [];
+  if (!tokens.length) return { text: sup.listAgents() };
+  const sub = tokens[0]!.toLowerCase();
+  if (sub === 'list' || sub === 'listar') return { text: sup.listAgents() };
+  if (sub === 'info' || sub === 'ver') {
+    const id = tokens[1];
+    if (!id) return { text: 'Informe o ID do subagente. Ex: *agentes info ID* (mande *agentes* para listar).' };
+    return { text: sup.agentInfo(id) };
+  }
+  if (sub === 'log' || sub === 'logs') {
+    const id = tokens[1];
+    if (!id) return { text: 'Informe o ID do subagente. Ex: *agentes log ID [limite] [tools]*.' };
+    let limit: number | undefined;
+    let tools = false;
+    for (const extra of tokens.slice(2)) {
+      if (/^\d{1,3}$/.test(extra)) limit = Number(extra);
+      else if (extra.toLowerCase() === 'tools') tools = true;
+    }
+    return { text: sup.agentLog(id, { ...(limit !== undefined ? { limit } : {}), ...(tools ? { tools } : {}) }) };
+  }
+  if (sub === 'parar' || sub === 'pare' || sub === 'stop') {
+    const id = tokens[1];
+    if (!id) return { text: 'Informe o ID do subagente. Ex: *agentes parar ID* (mande *agentes* para listar).' };
+    return { text: await sup.stopAgent(id) };
+  }
+  return { text: sup.agentInfo(tokens[0]!) };
+}
+
+function runShellsCommand(state: CommandState, arg: string): CommandResult {
+  const sup = state.supervision;
+  if (!sup) return { text: 'Supervisão de shells indisponível nesta sessão.' };
+  const tokens = arg ? arg.trim().split(/\s+/) : [];
+  if (!tokens.length) return { text: sup.listShells() };
+  const sub = tokens[0]!.toLowerCase();
+  if (sub === 'list' || sub === 'listar') return { text: sup.listShells() };
+  if (sub === 'log' || sub === 'logs' || sub === 'poll' || sub === 'info' || sub === 'ver') {
+    const id = tokens[1];
+    if (!id) return { text: 'Informe o ID do shell. Ex: *shells log ID [linhas]* (mande *shells* para listar).' };
+    const lines = tokens[2] && /^\d{1,3}$/.test(tokens[2]) ? Number(tokens[2]) : undefined;
+    return { text: sup.shellLog(id, lines !== undefined ? { lines } : {}) };
+  }
+  if (sub === 'parar' || sub === 'pare' || sub === 'stop') {
+    const id = tokens[1];
+    if (!id) return { text: 'Informe o ID do shell. Ex: *shells parar ID* (mande *shells* para listar).' };
+    return { text: sup.stopShell(id) };
+  }
+  return { text: sup.shellLog(tokens[0]!) };
+}
+
 export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   { name: 'recusas', aliases: [], summary: 'lista os assuntos recusados; *recusas ID* libera um', run: (state, arg) => ({ text: state.wakeRefusals?.(arg) ?? 'Não consigo ler as recusas nesta sessão.' }) },
   { name: 'resumo', aliases: ['recap', 'voltei'], summary: 'o que aconteceu desde sua última mensagem e o próximo passo', run: state => ({ text: state.recap?.() ?? 'Não consigo ler os registros nesta sessão.' }) },
   { name: 'status', aliases: ['estado'], summary: 'o que estou fazendo, modelo e conta atuais', run: state => ({ text: withSwitch(state, [state.activity(), modelLine(state)]) }) },
   {
-    name: 'parar', aliases: ['pare', 'stop'], summary: 'interrompe o trabalho em andamento (como Esc no terminal)',
-    run: state => ({ text: !state.abort ? 'Não consigo parar daqui nesta sessão.' : state.abort() ? '\u23f9 Parei o trabalho em andamento. Mande a próxima instrução quando quiser.' : 'Nada rodando agora; não havia o que parar.' }),
+    name: 'parar', aliases: ['pare', 'stop'], summary: 'interrompe o trabalho atual; *parar ID* para só um subagente ou shell',
+    run: (state, arg) => runStopCommand(state, arg),
+  },
+  {
+    name: 'agentes', aliases: ['agente', 'agents', 'agent', 'subagents', 'subagentes', 'workers', 'ajudantes'],
+    summary: 'lista subagentes; *agentes info|log|parar ID* inspeciona ou para um',
+    run: (state, arg) => runAgentsCommand(state, arg),
+  },
+  {
+    name: 'shells', aliases: ['shell', 'jobs', 'poll'],
+    summary: 'lista shells em segundo plano; *shells log|parar ID* vê a saída ou para um',
+    run: (state, arg) => runShellsCommand(state, arg),
   },
   { name: 'vendas', aliases: ['anuncios', 'anúncios'], summary: 'vendas e anúncios agora', available: state => !!state.sales, run: async state => ({ text: await state.sales!() }) },
   { name: 'cota', aliases: ['cotas', 'quota'], summary: 'cota de cada conta (leitura em cache)', run: state => ({ text: ['*Cota* (leitura em cache):', ...pointLines(state.economy?.() ?? {}), ...quotaLines(state)].join('\n') }) },
@@ -159,22 +250,56 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'parar', 'agentes', 'shells']);
+const AGENT_SUBS = new Set(['list', 'listar', 'info', 'ver', 'log', 'logs', 'parar', 'pare', 'stop']);
+const SHELL_SUBS = new Set(['list', 'listar', 'log', 'logs', 'poll', 'info', 'ver', 'parar', 'pare', 'stop']);
+const STOP_KINDS = new Set(['agente', 'agent', 'subagente', 'subagent', 'shell']);
+
+function validMultiTokenArg(name: string, tokens: readonly string[]): boolean {
+  if (tokens.length <= 1) return true;
+  if (name === 'login') return tokens.length === 2 && /^\d{1,2}$/.test(tokens[1]!);
+  if (name === 'parar') return tokens.length === 2 && STOP_KINDS.has(tokens[0]!.toLowerCase());
+  if (name === 'agentes') {
+    const sub = tokens[0]!.toLowerCase();
+    if (!AGENT_SUBS.has(sub)) return false;
+    if (sub === 'list' || sub === 'listar') return false;
+    if (sub === 'log' || sub === 'logs') {
+      if (tokens.length > 4) return false;
+      return tokens.slice(2).every(t => /^\d{1,3}$/.test(t) || t.toLowerCase() === 'tools');
+    }
+    return tokens.length === 2;
+  }
+  if (name === 'shells') {
+    const sub = tokens[0]!.toLowerCase();
+    if (!SHELL_SUBS.has(sub)) return false;
+    if (sub === 'list' || sub === 'listar') return false;
+    if (sub === 'log' || sub === 'logs' || sub === 'poll' || sub === 'info' || sub === 'ver') {
+      if (tokens.length > 3) return false;
+      return tokens.length === 2 || /^\d{1,3}$/.test(tokens[2]!);
+    }
+    return tokens.length === 2;
+  }
+  return false;
+}
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
- * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`), or undefined
- * for anything else. A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
+ * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`,
+ * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`), or undefined for anything else.
+ * A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
  * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
 export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
-  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
-  const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2] ?? '';
+  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
+  const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2]?.trim() ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
-  if (/\s/.test(arg) && command.name !== 'login') return undefined;
+  if (arg) {
+    const tokens = arg.split(/\s+/);
+    if (!validMultiTokenArg(command.name, tokens)) return undefined;
+  }
   return { command, arg };
 }
 

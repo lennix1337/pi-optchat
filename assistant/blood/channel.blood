@@ -322,7 +322,7 @@ fn tap(a: App, mut s: State, body: J) -> Received needs { Judge } fails { SqlErr
     }
 }
 fn one_digit(id: str, prefix: str) -> bool { id.len() == prefix.len() + 1 && id.starts_with(prefix) && is_digit(id.byte(prefix.len())) }
-fn is_home_tap(id: str) -> bool { id == "optchat_home_instruction" || id == "optchat_home_model" || id == "optchat_home_thinking" || id.starts_with("optchat_home_choice_") || !home_word(id).is_empty() }
+fn is_home_tap(id: str) -> bool { id == "optchat_home_instruction" || id == "optchat_home_model" || id == "optchat_home_thinking" || id.starts_with("optchat_home_choice_") || id.starts_with("optchat_home_stop_worker_") || !home_word(id).is_empty() }
 
 /// The same authority as typing the answer in that post's thread; the post loses its buttons.
 fn approval(a: App, mut s: State, t: Tap, answer: str, label: str) -> Received needs { Judge } fails { SqlError } {
@@ -404,6 +404,16 @@ fn home_tap(a: App, mut s: State, user: str, at: str, id: str, action: J, body: 
     if id.starts_with("optchat_home_choice_") {
         word = action.text("value")
         if !word.starts_with("Sobre \"") || units(word) > 400 { return out("ignored") }
+    }
+    if id.starts_with("optchat_home_stop_worker_") {
+        let raw = action.text("value")
+        if raw.starts_with("agent:") && is_worker_id(.Str(raw["agent:".len()..].clone())) {
+            word = "agentes parar ${raw["agent:".len()..]}"
+        } else if raw.starts_with("shell:") && is_worker_id(.Str(raw["shell:".len()..].clone())) {
+            word = "shells parar ${raw["shell:".len()..]}"
+        } else {
+            return out("ignored")
+        }
     }
     if id == "optchat_home_model" || id == "optchat_home_thinking" {
         let value = action.get("selected_option").get("value")

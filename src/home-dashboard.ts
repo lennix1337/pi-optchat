@@ -1,12 +1,14 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { slackAgo, slackEscape, type HomeBody, type HomeItem, type HomeSettings } from '../assistant/src/channels/home-view.ts';
+import { slackAgo, slackEscape, type HomeActiveWorker, type HomeBody, type HomeItem, type HomeSettings } from '../assistant/src/channels/home-view.ts';
 import type { HomeCard } from '../assistant/src/channels/home-card.ts';
 import type { WaitingItem } from './commitments.ts';
 import type { PaceForecast } from './quota-pace.ts';
 import { safeIdentifier } from './diagnostic-metadata.ts';
 import { day, readDay } from './home-day.ts';
-import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
+import { clipWords, headline, type HomeWork, type HomeWorker, type PrItem } from './home-items.ts';
+import { scrubSecrets } from './secret-scrub.ts';
+import { plainText } from './shells.ts';
 import { readMission } from './mission.ts';
 import { brasiliaDayTime } from './quota-hold.ts';
 import { authTypeOf, resetText } from './quota-format.ts';
@@ -122,6 +124,31 @@ function block<T>(title: string, items: readonly T[], format: (item: T) => strin
   return items.length ? [[`*${title}*`, ...items.slice(0, max).map(format), ...items.length > max ? [`e mais ${items.length - max}`] : []].join('\n')] : [];
 }
 
+const MAX_HOME_WORKERS = 8;
+const WORKER_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function cleanWorkerText(text: string | undefined, max: number): string {
+  if (!text) return '';
+  return clipWords(scrubSecrets(plainText(text)).replace(/\s+/g, ' ').trim(), max);
+}
+
+function activeWorkerRow(worker: HomeWorker): HomeActiveWorker | undefined {
+  const short = worker.id.trim().slice(0, 8);
+  if (!WORKER_ID.test(short)) return undefined;
+  const label = cleanWorkerText(worker.label, 120) || (worker.shell ? 'Comando em segundo plano' : 'Ajudante');
+  const repo = cleanWorkerText(worker.repo, 60);
+  const step = cleanWorkerText(worker.step, 120);
+  const started = Number.isFinite(worker.started) && worker.started >= 0 ? Math.trunc(worker.started) : 0;
+  return {
+    id: short,
+    kind: worker.shell ? 'shell' : 'agent',
+    label,
+    started,
+    ...repo ? { repo } : {},
+    ...step ? { step } : {},
+  };
+}
+
 /** The whole Home, from the state as it is now. Every age is written so that the phone keeps it right. */
 export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace, numbers, paused, settings }: HomeState): HomeBody {
   const production = homeProduction(dir, now), done = doneToday(dir, now);
@@ -135,11 +162,15 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     ...approvalItems,
     ...waiting.slice(0, 10 - approvalItems.length).map(waitingItem),
   ];
+  const allWorkers = work.workers ?? [];
+  const workers = allWorkers.slice(0, MAX_HOME_WORKERS).map(activeWorkerRow).filter((row): row is HomeActiveWorker => row !== undefined);
   return {
     down: [...read?.down ?? [], ...production.down.map(({ probe, since }) => `🔴 *${slackEscape(probe)}* com falha, ${slackAgo(since, 'começou')}`)],
     ...read ? { ...read.card ? { card: read.card } : {}, ...read.caption ? { caption: read.caption } : {} } : numbers ? { caption: '⚪ Vendas e anúncios sem leitura agora.' } : {},
     items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
+    ...workers.length ? { workers } : {},
+    ...allWorkers.length > workers.length ? { workersTotal: allWorkers.length } : {},
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
     status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], ...quotaLines(quota, now, pace), slackAgo(now, 'Conferido')].join('\n'),
     details: [
