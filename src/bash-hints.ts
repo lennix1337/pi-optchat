@@ -93,7 +93,7 @@ const GH_LOG_MISSING = /log not found|no logs? (?:available|found)/i;
 const GIT_PUSH = /\bgit\b[^\n]*\bpush\b/;
 const PUSH_REJECTED = /\[rejected\][^\n]*(?:non-fast-forward|fetch first)|Updates were rejected because/;
 
-const CODE_SEARCH = /(?:^|[;&\n(])\s*(?:timeout\s+\S+\s+)?(?:rg|git\s+grep|e?grep(?=[^|;&\n]*\s-(?:[A-Za-z]*[rR]|-recursive\b|d\s*recurse\b|-directories=recurse\b)))\s(?![^|;&\n]*(?:--files\b|\s<\s))/;
+const CODE_SEARCH = /(?:^|[;&\n(])\s*(?:timeout\s+\S+\s+)?(?:rg|git\s+grep|grep(?=[^|;&\n]*\s-(?:[A-Za-z]*[rR]|-recursive\b|d\s*recurse\b|-directories=recurse\b)))\s(?!(?:(?!(?<=\s)--\s)[^|;&\n])*\s?--files(?![\w-])|[^|;&\n]*[\w\s]<\s*[\w.\/~])/;
 
 const RIPWIRE_FLAGS = /(?:^|[;&|(]\s*)ripwire\b[^\n]*\s--(?:for|grep|callers|callees|impact|edit-check|quality-delta|test-gate)(?=[\s=]|$)/;
 
