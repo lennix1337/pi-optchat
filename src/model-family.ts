@@ -1,9 +1,9 @@
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 
-/** A family name stands for its newest version, so no configuration has to name one. */
 const FAMILY = /^(?:sonnet|opus|haiku|fable|terra|luna|sol|astra)$/;
+/** A family name stands for its newest version, so no configuration has to name one. */
 export const isFamily = (name: string) => FAMILY.test(name);
-// Anthropic writes `claude-<family>-<major>[-<minor>]`, OpenAI `gpt-<major>[.<minor>]-<family>`, both with an optional date; any other suffix is another product.
+// external: Anthropic writes `claude-<family>-<major>[-<minor>]`, OpenAI `gpt-<major>[.<minor>]-<family>`, both with an optional date; any other suffix is another product.
 const CLAUDE = /^claude-(?<family>sonnet|opus|haiku|fable)-(?<major>\d+)(?:-(?<minor>\d{1,2}))?(?<date>-\d{8})?$/;
 const GPT = /^gpt-(?<major>\d+)(?:\.(?<minor>\d+))?-(?<family>terra|luna|sol|astra)(?<date>-\d{4}-\d{2}-\d{2})?$/;
 
@@ -15,7 +15,6 @@ function parse(id: string) {
 }
 const newestFirst = (a: { major: number; minor: number }, b: { major: number; minor: number }) => b.major - a.major || b.minor - a.minor;
 
-/** One id per version of `family` at `provider`, newest first; a dated snapshot stands for its version only without the undated id. */
 function versions(models: readonly Offered[], provider: string, family: string) {
   const all = models.flatMap(model => {
     const found = model.provider === provider ? parse(model.id) : undefined;
