@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { advance, configuredProbes, defaultFetch, PROBE_BODY_LIMIT, healthSignals, prodHealthReadBytes, registerProdHealth, tellTransitions, FAILURES_BEFORE_ALERT, healthLines, PC_FILE, ProdHealth, readHealth, runProbe, type Fetcher, type HealthState, type ProductionHealthConfig } from '../src/prod-health.ts';
+import { advance, configuredProbes, defaultFetch, PROBE_BODY_LIMIT, healthSignals, oomHealthLine, prodHealthReadBytes, registerProdHealth, tellTransitions, FAILURES_BEFORE_ALERT, healthLines, PC_FILE, ProdHealth, readHealth, runProbe, type Fetcher, type HealthState, type ProductionHealthConfig } from '../src/prod-health.ts';
 import { QUOTA_HEALTH_FILE } from '../src/quota-health.ts';
 import { composeSummary } from '../src/slack-reports.ts';
 import { defaults, loadConfig, saveConfig } from '../src/profiles.ts';
@@ -262,4 +262,25 @@ test('the default fetcher reads only the head of the page: a probe never downloa
     assert.ok(result.body.length <= PROBE_BODY_LIMIT, `body ${result.body.length} > ${PROBE_BODY_LIMIT}`);
     assert.equal((await runProbe(web, async () => result, () => T0)).build, '9781524fc90c09a4acfe8f92dc28a6862d548360');
   } finally { server.closeAllConnections(); server.close(); }
+});
+
+test('/optchat-health includes Linux OOM watcher health and flags non-running states as warning', async () => {
+  assert.equal(oomHealthLine(undefined), undefined);
+  assert.equal(oomHealthLine({ state: 'running' }), '✅ OOM watcher: running');
+  assert.equal(oomHealthLine({ state: 'unavailable', detail: 'journalctl not found' }), '⚪ OOM watcher: unavailable (journalctl not found)');
+  assert.equal(oomHealthLine({ state: 'failed', detail: 'journalctl exited (1) (4 times in a row)' }), '🔴 OOM watcher: failed (journalctl exited (1) (4 times in a row))');
+
+  const dir = mkdtempSync(join(tmpdir(), 'health-oom-'));
+  const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+  const notices: [string, string][] = [];
+  let oom: { state: 'running' | 'unavailable' | 'failed'; detail?: string } = { state: 'running' };
+  const pi = { on: () => {}, registerCommand: (name: string, c: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, c) };
+  registerProdHealth(pi as never, () => ({ dir }), async () => undefined, () => undefined, [], 300_000, () => undefined, () => oom);
+  try {
+    await commands.get('optchat-health')!.handler('', { ui: { notify: (m: string, level: string) => notices.push([m, level]) } });
+    assert.deepEqual(notices.at(-1), ['✅ OOM watcher: running', 'info']);
+    oom = { state: 'unavailable', detail: 'Permission denied' };
+    await commands.get('optchat-health')!.handler('', { ui: { notify: (m: string, level: string) => notices.push([m, level]) } });
+    assert.deepEqual(notices.at(-1), ['⚪ OOM watcher: unavailable (Permission denied)', 'warning']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
