@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { atomicWrite, atomicWriteAsync, atomicWriteEphemeral } from './atomic-write.ts';
 import { runSync } from './sliced.ts';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Entry, HiddenState, Summary } from './memory.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { ripgrepLineStarts } from './ripgrep-lines.ts';
