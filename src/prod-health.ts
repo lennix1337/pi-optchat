@@ -10,6 +10,8 @@ import { loadedCodeProbe, LOADED_CODE_HEALTH_FILE } from './loaded-code-health.t
 import { providerLogProbe, PROVIDER_LOG_HEALTH_FILE, quotaProbe, QUOTA_HEALTH_FILE } from './quota-health.ts';
 import { prometheusProbes, PROMETHEUS_HEALTH_FILE, MACHINE_WAKE_NOTE } from './machine/prometheus.ts';
 import { SERVICE_HEALTH_FILE, serviceProbes } from './machine/systemd.ts';
+import type { MemoryKillsStatus } from './machine/memory-kills.ts';
+import { machineService } from './machine/service.ts';
 import { sampleQuotaRound } from './quota-load.ts';
 import { applyRemedies, type Remedy } from './self-fix.ts';
 import { appendSignals } from './journal-spool.ts';
@@ -313,6 +315,13 @@ export type HealthOwner = { dir: string; prodHealth?: ProductionHealthConfig };
 /** Soon after start, so the state files a reload continuation reads already describe the code just loaded. */
 export const FIRST_ROUND_MS = 5_000;
 
+/** One health line describing the Linux OOM watcher state, or undefined when not applicable. */
+export function oomHealthLine(status: MemoryKillsStatus | undefined): string | undefined {
+  if (!status) return undefined;
+  const icon = status.state === 'running' ? '✅' : status.state === 'failed' || status.state === 'restarting' ? '🔴' : '⚪';
+  return `${icon} OOM watcher: ${status.state}${status.detail ? ` (${status.detail})` : ''}`;
+}
+
 /** Every 5 minutes while a profile with the assistant is open: a down transition posts to the configured channel and wakes the agent
  * once; a recovery only posts. `/optchat-health` shows the state; `/optchat-health test` runs the alert path on a
  * synthetic probe, marked as a test, to prove the wiring end to end.
@@ -320,7 +329,8 @@ export const FIRST_ROUND_MS = 5_000;
 export function registerProdHealth(pi: ExtensionAPI, owner: () => HealthOwner | undefined, post: (text: string, channel: string | null) => Promise<unknown>,
   wake: (text: string) => Promise<unknown> | void, monitors?: Monitor[], intervalMs = 5 * 60_000,
   /** Runs once per round: the quota history rows (src/quota-history.ts) ride this timer instead of a second one. */
-  sample: (dir: string, now: number) => unknown = sampleQuotaRound) {
+  sample: (dir: string, now: number) => unknown = sampleQuotaRound,
+  oomStatus: () => MemoryKillsStatus | undefined = () => machineService()?.status.oom) {
   let timer: ReturnType<typeof setInterval> | undefined, busy = false, lastError: string | undefined;
   const tell = (transitions: Transition[], test = false, route?: Route) => tellTransitions(transitions, post, wake, test, route);
   const round = async () => {
@@ -355,8 +365,14 @@ export function registerProdHealth(pi: ExtensionAPI, owner: () => HealthOwner | 
         return;
       }
       await round();
-      const lines = [...(monitors ?? defaultMonitors(o.prodHealth)).flatMap(m => healthLines(readHealth(o.dir, m.health.file))), ...lastError ? [`Last round failed: ${lastError}`] : []];
-      ctx.ui.notify(lines.join('\n') || 'No probe has run yet (the assistant service must be configured).', lastError ? 'warning' : 'info');
+      const oom = oomStatus(), oomLine = oomHealthLine(oom);
+      const lines = [
+        ...(monitors ?? defaultMonitors(o.prodHealth)).flatMap(m => healthLines(readHealth(o.dir, m.health.file))),
+        ...oomLine ? [oomLine] : [],
+        ...lastError ? [`Last round failed: ${lastError}`] : [],
+      ];
+      const degraded = Boolean(lastError) || (oom !== undefined && oom.state !== 'running');
+      ctx.ui.notify(lines.join('\n') || 'No probe has run yet (the assistant service must be configured).', degraded ? 'warning' : 'info');
     },
   });
 }

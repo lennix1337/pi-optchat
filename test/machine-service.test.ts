@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { retroPrompt } from '../src/daily-retro.ts';
-import { machineTool, mcpReadBytes, mcpSignatures, renderHistory, renderNow, renderTop } from '../src/machine/service.ts';
+import { MachineService, machineTool, mcpReadBytes, mcpSignatures, renderHistory, renderNow, renderTop } from '../src/machine/service.ts';
 import type { LedgerRow } from '../src/machine/ledger.ts';
 import { ShellJobs } from '../src/shells.ts';
 import { shellEnded, tempDir } from './support.ts';
@@ -58,6 +58,13 @@ test('now renders machine numbers and a compact owner table, hiding owners that 
     '(1 more owners under 0.5% CPU and 150 MB)',
   ].join('\n'));
   assert.equal(renderNow(undefined, { state: 'unsupported', detail: 'only Windows has a sampler' }), 'machine sampler: unsupported (only Windows has a sampler). No sample yet.');
+  assert.equal(renderNow(now, { state: 'running', oom: { state: 'running' } }), renderNow(now, { state: 'running' }), 'running OOM watcher adds no noise');
+  assert.match(renderNow(now, { state: 'running', oom: { state: 'unavailable', detail: 'journalctl not found' } }), /OOM watcher: unavailable \(journalctl not found\)$/);
+  assert.match(renderNow(now, { state: 'running', oom: { state: 'failed', detail: 'journalctl exited (1) (4 times in a row)' } }), /OOM watcher: failed \(journalctl exited \(1\) \(4 times in a row\)\)$/);
+  assert.equal(
+    renderNow(undefined, { state: 'starting', oom: { state: 'restarting', detail: 'journalctl exited (1); retry 1/3' } }),
+    'machine sampler: starting. No sample yet.\nOOM watcher: restarting (journalctl exited (1); retry 1/3)',
+  );
 });
 
 const row = (minute: number, owner: string, cpuS: number, rssMb = 100, kind = 'own', detail?: string): LedgerRow => ({ t: Date.parse('2026-11-10T21:00:00Z') + minute * 60_000, owner, kind, ...detail ? { detail } : {}, cpuS, rssMb, procs: 3, wallS: 60, host: 1 });
@@ -100,4 +107,24 @@ test('mcpSignatures caches unchanged mcp.json across 5s sampler ticks and invali
     writeFileSync(file, JSON.stringify({ mcpServers: { sentry: { command: 'npx', args: ['-y', '@sentry/mcp-server@0.49.0'] }, plane: { command: 'uvx', args: ['plane-mcp-server'] } } }));
     assert.equal(mcpSignatures(file).length, 2);
   } finally { close(); }
+});
+
+test('on Linux MachineService tracks OOM watcher status and stops cleanly', { skip: process.platform !== 'linux' }, () => {
+  const { dir, close } = tempDir('optchat-machine-svc-');
+  const service = MachineService.start({
+    agentDir: dir,
+    dir,
+    notify: () => {},
+    lowerOwn: () => false,
+    runs: () => [],
+    surveyFailed: () => {},
+  });
+  try {
+    assert.ok(service.status.oom, 'Linux MachineService exposes status.oom');
+    assert.ok(['starting', 'running', 'restarting', 'unavailable', 'failed'].includes(service.status.oom.state));
+  } finally {
+    service.stop();
+    assert.equal(service.status.oom?.state, 'stopped');
+    close();
+  }
 });

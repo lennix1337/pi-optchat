@@ -6,7 +6,7 @@ import type { McpSignature } from './attribution.ts';
 import { costCentres, hours, machineInsights, type LedgerRow } from './ledger.ts';
 import { HouseKeeper, houseLines } from './house.ts';
 import { LinuxSampler } from './linux-sampler.ts';
-import { killNotice, MemoryKills } from './memory-kills.ts';
+import { killNotice, MemoryKills, type MemoryKillsStatus } from './memory-kills.ts';
 import type { Sampler, SamplerOptions, SamplerStatus } from './sample.ts';
 import { MachineSense, type MachineNow, type MachineSenseOptions } from './sense.ts';
 import { dataHome } from '../profiles.ts';
@@ -64,6 +64,9 @@ export interface ServiceOptions {
   surveyFailed: (error: unknown) => void;
 }
 
+/** Status of the machine sampler and, on Linux, its OOM journal watcher. */
+export interface MachineStatus extends SamplerStatus { oom?: MemoryKillsStatus }
+
 export class MachineService {
   readonly sense: MachineSense;
   /** The daily survey of what the machine holds; only where the machine is the agent's own. */
@@ -71,6 +74,7 @@ export class MachineService {
   readonly surveyFailed: (error: unknown) => void;
   private houseTimer?: ReturnType<typeof setInterval>;
   private kills?: MemoryKills;
+  private oomState?: MemoryKillsStatus;
   private sampler: Sampler;
   private state: SamplerStatus = { state: 'starting' };
   private constructor(options: ServiceOptions) {
@@ -88,11 +92,17 @@ export class MachineService {
     if (process.platform === 'linux') {
       const house = this.house = HouseKeeper.of(sampler.dir, () => this.sense.processes());
       this.houseTimer = setInterval(() => void house.refresh().catch(options.surveyFailed), HOUSE_CHECK_MS); this.houseTimer.unref();
-      this.kills = new MemoryKills({ dir: sampler.dir, onKill: kill => options.notify(killNotice(kill, this.sense.who(kill.pid))), failed: options.surveyFailed });
+      this.oomState = { state: 'starting' };
+      this.kills = new MemoryKills({
+        dir: sampler.dir,
+        onKill: kill => options.notify(killNotice(kill, this.sense.who(kill.pid))),
+        failed: options.surveyFailed,
+        onStatus: status => { this.oomState = status; },
+      });
       this.kills.start();
     }
   }
-  get status() { return this.state; }
+  get status(): MachineStatus { return this.oomState ? { ...this.state, oom: this.oomState } : this.state; }
   /** Starts the sampler of this process, replacing one a /reload left behind. */
   static start(options: ServiceOptions) {
     holder[SERVICE]?.stop();
@@ -123,13 +133,21 @@ const gb = (mb: number) => (mb / 1024).toFixed(1);
 const clock = (t: number) => new Date(t).toLocaleTimeString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 const head = (text: string | undefined) => text ? ` ${text}` : '';
 
-export function renderNow(now: MachineNow | undefined, status: SamplerStatus, limit = 8): string {
-  if (!now) return `machine sampler: ${status.state}${status.detail ? ` (${status.detail})` : ''}. No sample yet.`;
+const oomStatusLine = (oom?: MemoryKillsStatus) =>
+  oom && oom.state !== 'running' ? `OOM watcher: ${oom.state}${oom.detail ? ` (${oom.detail})` : ''}` : undefined;
+
+export function renderNow(now: MachineNow | undefined, status: MachineStatus, limit = 8): string {
+  const oom = oomStatusLine(status.oom);
+  if (!now) {
+    const base = `machine sampler: ${status.state}${status.detail ? ` (${status.detail})` : ''}. No sample yet.`;
+    return oom ? `${base}\n${oom}` : base;
+  }
   const lines = [`${clock(now.t)} cpu ${pct(now.cpu)} of ${now.threads} threads, memory ${gb(now.memUsedMb)}/${gb(now.memTotalMb)} GB (${Math.round(now.memUsedMb / now.memTotalMb * 100)}%), ${now.processes} processes, operator idle ${now.idleS === null ? '?' : `${Math.round(now.idleS)} s`}${now.lowered ? `, ${now.lowered} of ours lowered to Idle` : ''}`];
   const shown = now.owners.filter(o => o.cpuPct >= 0.5 || o.rssMb >= 150).slice(0, limit);
   lines.push('owner | kind | cpu% of machine | MB | procs');
   for (const o of shown) lines.push(`${o.group}${head(o.detail)} | ${o.kind} | ${o.cpuPct.toFixed(1)} | ${Math.round(o.rssMb)} | ${o.procs}`);
   if (now.owners.length > shown.length) lines.push(`(${now.owners.length - shown.length} more owners under 0.5% CPU and 150 MB)`);
+  if (oom) lines.push(oom);
   return lines.join('\n');
 }
 
