@@ -135,7 +135,7 @@ fn Trip.judge(mut t: Trip) needs { std.sys.Env } fails { Broken } { if t.judge.i
 /// Reviews `c`, whose body gets the rounds of the ledger. A review that asks for changes, or that could not run, cancels the merge already queued.
 fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict needs { World } fails { Stop } {
     let body = with_ledger(c.body, t.ledger)
-    let change = Change { body: body.clone(), answer: or_empty(o.answer), skip: or_empty(o.skip_review), dry_run: c.dry_run || (o.dry_run && !o.review_model), full_diff: o.review_model, allow_rules: o.allow_rules, ..c.clone() }
+    let change = Change { body: body.clone(), answer: or_empty(o.answer), skip: or_empty(o.skip_review), dry_run: c.dry_run || (o.dry_run && !o.review_model), full_diff: o.review_model, seen: read_file("${t.ledger}.diff") catch { _ => "" }, allow_rules: o.allow_rules, ..c.clone() }
     let tried = try {
         t.judge()?
         let v = t.judge[0].review(change)?
@@ -159,7 +159,9 @@ fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict n
         if !t.ledger.is_empty() { replace_file(t.ledger, "$kept\n") catch { e => {
             if v.verdict != "approve" { t.cancel(o, queued)? }
             fail internal(why_of(e, "open", t.ledger))
-        } } }
+        } }
+            replace_file("${t.ledger}.diff", change.diff) catch { _ => {} }
+        }
         set_text(mut t.lines, "review_model", v.model)
         set(mut t.lines, "review_round", .Num(v.round.to_f64()))
         set(mut t.lines, "review_previous", if stopped_last(body) { s("stopped") } else { .Null })
