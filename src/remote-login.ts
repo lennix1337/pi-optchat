@@ -5,6 +5,7 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { scrubSecrets } from './secret-scrub.ts';
 import { record } from './record.ts';
 import { atomicWrite } from './store.ts';
+import { modelId } from './model-family.ts';
 
 export type OAuthFamily = 'anthropic' | 'openai-codex';
 export type LoginChannel = 'slack' | 'whatsapp';
@@ -275,10 +276,10 @@ export async function activateLoggedInProvider(
   const pool = state.models().filter(m => m.provider === provider);
   if (!pool.length) return state.model();
   const currentId = current?.includes('/') ? current.slice(current.indexOf('/') + 1) : undefined;
+  const newest = (family: string) => pool.find(m => m.id === modelId(pool, provider, family));
   const target =
     (currentId ? pool.find(m => m.id === currentId) : undefined)
-    ?? pool.find(m => /opus/i.test(m.id))
-    ?? pool.find(m => /sonnet|gpt-6\.2-sol|gpt-6\.1-sol/i.test(m.id))
+    ?? newest('opus') ?? newest('sonnet') ?? newest('sol')
     ?? pool[0]!;
   const ok = await state.select(target).catch(() => false);
   return ok ? `${target.provider}/${target.id}` : state.model();

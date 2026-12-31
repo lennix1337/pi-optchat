@@ -14,6 +14,7 @@ import { allowSearch, CONNECTED, cutOffChildren, delegation, NO_DELEGATION, NOT_
 import { memoryTools, runPage, searchPage, searchTool } from './tools.ts';
 import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
+import { realChoice } from './model-family.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
 import { markBriefPrefix, relativeContext } from './worker-prefix.ts';
 import { CUT_OFF, LAST_WORDS, NO_REPORT, NOT_BACK, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
@@ -709,11 +710,11 @@ export class Children {
     if (!route && task.model === undefined) {
       const resolved = resolveModel(this.registry, base);
       if (!resolved) throw new Error(`Subagent model unavailable: ${base.provider}/${base.model}. Nothing was started.`);
-      return { selected: { ...base, provider: resolved.provider }, model: resolved.model };
+      return { selected: realChoice(this.registry, { ...base, provider: resolved.provider }), model: resolved.model };
     }
     const explicit = task.model === undefined ? undefined : /^([^/\s]+)\/(\S+)$/.exec(task.model.trim());
-    if (task.model !== undefined && !explicit) throw new Error(`The model "${task.model}" is not provider/model (for example anthropic-account-2/claude-sonnet-5-5). Nothing was started.`);
-    const selected = explicit ? { ...base, provider: explicit[1], model: explicit[2] } : base;
+    if (task.model !== undefined && !explicit) throw new Error(`The model "${task.model}" is not provider/model (for example anthropic-account-2/sonnet). Nothing was started.`);
+    const selected = realChoice(this.registry, explicit ? { ...base, provider: explicit[1], model: explicit[2] } : base);
     const model = this.registry.find(selected.provider, selected.model);
     if (!model) {
       const whose = task.model !== undefined ? `The model ${selected.provider}/${selected.model} you asked for` : `Worker model for "${task.kind}"`;
@@ -1396,8 +1397,9 @@ export class Children {
   }
   private resumeModel(id: string, run: RunInfo, route?: RouteOverride) {
     const selected = route?.model ?? run.model, slash = selected.indexOf('/'), provider = selected.slice(0, slash);
-    const model = slash > 0 ? this.registry.find(provider, selected.slice(slash + 1)) : undefined;
-    if (!model || route && (!this.registry.hasConfiguredAuth(model) || model.provider !== provider || model.id !== selected.slice(slash + 1))) throw new Error(`${id}'s model ${selected} is not available, so it cannot be resumed.`);
+    const wanted = realChoice(this.registry, { provider, model: selected.slice(slash + 1) }).model;
+    const model = slash > 0 ? this.registry.find(provider, wanted) : undefined;
+    if (!model || route && (!this.registry.hasConfiguredAuth(model) || model.provider !== provider || model.id !== wanted)) throw new Error(`${id}'s model ${selected} is not available, so it cannot be resumed.`);
     const level = route?.thinking ?? run.thinking;
     if (route && !(getSupportedThinkingLevels(model) as readonly string[]).includes(level)) throw new Error(`Thinking level ${level} is not available for ${selected}.`);
     return { provider, model, thinking: level as ModelChoice['thinking'] };

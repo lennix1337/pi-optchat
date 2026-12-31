@@ -11,7 +11,7 @@ export interface SelfModelHost {
 }
 
 const parameters = Type.Object({
-  model: Type.String({ minLength: 1, description: 'provider/id, an id, or a unique part of one (e.g. "opus-5-6").' }),
+  model: Type.String({ minLength: 1, description: 'A family (e.g. "opus": its newest version), provider/id, an id, or a unique part of one.' }),
   thinking: Type.Optional(Type.String({ description: 'Thinking level for the new model; omitted keeps the current one.' })),
 }, { additionalProperties: false });
 

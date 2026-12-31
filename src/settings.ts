@@ -91,7 +91,7 @@ export const SETTINGS = {
     description: 'The most main-agent turns the heartbeat may start in 24 hours; each one costs a full main-model turn. Checks that find nothing do not count. A quarter of them is kept for urgent signals.',
     applies: 'Applies to the next check.' },
   managerMode: { kind: 'toggle', label: 'Manager mode', default: false,
-    description: 'The main agent manages a crew: it decides, plans, writes contracts and reviews, and hands edits, builds and tests to workers started with spawn and a kind (code: Sonnet, mechanical: Haiku, hard and plan: Opus; workerModels in config.json overrides). A contract worker gets its project\'s charter and capped memory, not the chat. A reminder joins the result of every Nth execution call of a turn. Off: as before.',
+    description: 'The main agent manages a crew: it decides, plans, writes contracts and reviews, and hands edits, builds and tests to workers started with spawn and a kind (Sonnet at medium effort for code, low for mechanical, high for hard and plan; workerModels in config.json overrides). A contract worker gets its project\'s charter and capped memory, not the chat. A reminder joins the result of every Nth execution call of a turn. Off: as before.',
     applies: 'Applies from the next turn.' },
   stallMinutes: { kind: 'number', label: 'Stalled worker notice', default: 15, min: 0, unit: 'min',
     description: 'A running subagent silent this long is reported to its parent once (no model call), until it shows activity again. 0: off.',

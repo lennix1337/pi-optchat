@@ -11,7 +11,7 @@ const state = (usage: Record<string, number>, cooldowns: Record<string, number> 
 
 test('the advisor is the least used Codex account, never Claude itself', () => {
   const pick = pickAdvisor(state({ 'anthropic-account-2': 2, 'openai-codex': 30, 'openai-codex-account-2': 5 }), now);
-  assert.deepEqual(pick, { account: 'openai-codex-account-2', model: 'openai-codex-account-2/gpt-6.2-sol', used: 5 });
+  assert.deepEqual(pick, { account: 'openai-codex-account-2', model: 'openai-codex-account-2/sol', used: 5 });
 });
 
 test('only an account whose models.json lists the advisor model advises', () => {

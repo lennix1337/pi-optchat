@@ -43,7 +43,7 @@ if (vote !== undefined) {
     bento: async prompt => {
       const advisor = pickAdvisor(readQuotaState(), Date.now(), offersModel(read(join(homedir(), '.pi', 'agent', 'models.json'))));
       return advisor ? askAdvisor(['-p', '--no-session', '--no-extensions', '--no-skills', '--no-context-files', '--no-tools', '--model', advisor.model, '--thinking', 'high', prompt])
-        : { error: `nenhuma conta Codex com ${ADVISOR_MODEL} e cota livre agora` };
+        : { error: `nenhuma conta Codex com um modelo ${ADVISOR_MODEL} e cota livre agora` };
     },
     iris: async prompt => existsSync(agyPc) ? new Promise(resolve => {
       const child = execFile(agyPc, ['--ask', '--name', 'council', '--model', AGY_MODEL, '--timeout', String(ANSWER_MS / 1000 - 10)], { timeout: ANSWER_MS, maxBuffer: 1 << 20 }, (error, stdout) => {

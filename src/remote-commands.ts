@@ -3,6 +3,8 @@ import { readQuotaState } from './quota-health.ts';
 import { accountLines, authTag, pointLines } from './quota-format.ts';
 import type { Economy } from './quota-economy.ts';
 import { asRecord } from './record.ts';
+import { accountGroup } from './account.ts';
+import { isFamily, modelId } from './model-family.ts';
 
 /**
  * Commands the operator sends from a remote channel (Slack today, any other channel later) and that the extension
@@ -62,14 +64,24 @@ const withSwitch = (state: CommandState, lines: string[]) => [...lines, ...(last
 const MAX_LISTED = 40;
 
 /**
- * The model `query` names: `provider/id` exactly, else an id or a unique part of one, first on the current account,
- * then on any account. Returns the match or why there is none.
+ * The model `query` names: `provider/id` exactly; a family name (`sonnet`, `provider/sonnet`) as its newest version; else an
+ * id or a unique part of one, first on the current account, then on any account. Returns the match or why there is none.
  */
 export function resolveModel(query: string, models: readonly ModelRef[], current: string | undefined): ModelRef | string {
   const q = query.trim().toLowerCase();
   const exact = models.find(m => refName(m).toLowerCase() === q);
   if (exact) return exact;
   const account = current?.split('/')[0];
+  const [, asked, family = ''] = /^(?:([^/]+)\/)?([a-z]+)$/.exec(q) ?? [];
+  if (isFamily(family)) {
+    const numbered = (provider: string) => Number(accountGroup(provider) !== provider);
+    const providers = asked ? [asked] : [account ?? '', ...models.map(m => m.provider).sort((a, b) => numbered(a) - numbered(b))];
+    for (const provider of providers) {
+      const id = modelId(models, provider, family);
+      const found = models.find(m => m.provider === provider && m.id === id);
+      if (found) return found;
+    }
+  }
   for (const pool of [models.filter(m => m.provider === account), models]) {
     const id = pool.filter(m => m.id.toLowerCase() === q);
     if (id.length === 1) return id[0]!;

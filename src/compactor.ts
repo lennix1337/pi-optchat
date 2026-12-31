@@ -3,6 +3,7 @@ import { clampThinkingLevel, type Api, type AssistantMessage, type Message, type
 import type { AgentMessage, ThinkingLevel } from '@earendil-works/pi-agent-core';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { accountGroup } from './profiles.ts';
+import { olderIds, realChoice } from './model-family.ts';
 import { PROMPT } from './recipe-prompt.ts';
 import { IMPORT_GUIDANCE, SUMMARY_SIGNPOSTS, compaction, tooLong } from './prompts.ts';
 import { bytes, NODE, start, type Compression, type Compressor, type Part } from './memory.ts';
@@ -20,10 +21,11 @@ const published = (registry: ModelRegistry, provider: string) => registry.getAll
 /** The chosen model, with the base provider as the fallback: a published numbered account that lacks the model still runs it on the family's base account.
  * One not published yet resolves to nothing: the base account is another account, with its own bill (a reload sent summaries to an `anthropic` key with no credit). */
 export function resolveModel(registry: ModelRegistry, selected: ModelChoice): { provider: string; model: Model<Api> } | undefined {
-  const model = registry.find(selected.provider, selected.model);
+  const find = (provider: string) => registry.find(provider, realChoice(registry, { provider, model: selected.model }).model);
+  const model = find(selected.provider);
   if (model) return { provider: selected.provider, model };
   const base = accountGroup(selected.provider);
-  const fallback = base === selected.provider || !published(registry, selected.provider) ? undefined : registry.find(base, selected.model);
+  const fallback = base === selected.provider || !published(registry, selected.provider) ? undefined : find(base);
   return fallback && { provider: base, model: fallback };
 }
 
@@ -150,9 +152,8 @@ function retryable(error: unknown, trace: CompactorTrace, failures: number, retr
   return !signal.aborted && failures < retries.length && trace.diagnostic.httpStatus !== 200
     && (category === 'connection_failure' || category === 'unavailable' || category === 'timeout' || interruptedBeforeResponse);
 }
-// external: Anthropic's permitted targets, in order, when a safety classifier declines a request (docs: refusals-and-fallback).
-const REFUSAL_FALLBACKS = new Map([['anthropic/claude-sonnet-5-6', ['claude-sonnet-5-5', 'claude-sonnet-5']],
-  ['anthropic/claude-opus-5-6', ['claude-opus-5-5', 'claude-opus-5']]]);
+// external: when a safety classifier declines a request, Anthropic's way out is another model (docs: refusals-and-fallback); here, the previous versions of its family.
+const refusalFallbacks = (registry: ModelRegistry, model: Model<Api>) => model.provider === 'anthropic' ? olderIds(registry.getAll(), model.provider, model.id).slice(0, 2) : [];
 /** The model is asked for 512-byte lines; shared keeps turn prompts/tools aligned and each attempt records metadata only. */
 export function createCompressor(registry: ModelRegistry, choice: (level?: number) => ModelChoice,
   onUsage: (message: AssistantMessage, attribution: UsageAttribution) => void = () => {}, accepted = () => DEFAULT_SETTINGS.summaryAcceptBytes,
@@ -173,7 +174,7 @@ export function createCompressor(registry: ModelRegistry, choice: (level?: numbe
     }
     if (!resolved) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /optchat model.`);
     let model = resolved.model, thinking = reasoningFor(model, selected.thinking);
-    const fallbacks = [...REFUSAL_FALLBACKS.get(`${model.provider}/${model.id}`) ?? []];
+    let fallbacks: string[] | undefined;
     const sourceBytes = bytes(input.source), limit = Math.min(accepted(), sourceBytes - 1);
     const target = Math.floor(Math.min(NODE, limit) * 7 / 8);
     const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${task(input, target, lean)}`;
@@ -237,6 +238,7 @@ export function createCompressor(registry: ModelRegistry, choice: (level?: numbe
         if (retryError !== undefined) {
           if (isPolicyRefusal(retryError)) {
             let fallback: ReturnType<typeof resolveModel>;
+            fallbacks ??= refusalFallbacks(registry, model);
             while (!fallback && fallbacks.length) fallback = resolveModel(registry, { ...selected, model: fallbacks.shift()! });
             if (!fallback) throw policyRefusalError();
             model = fallback.model; thinking = reasoningFor(model, selected.thinking);
