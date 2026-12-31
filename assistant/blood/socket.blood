@@ -38,7 +38,10 @@ fn link(a: App, st: view Shared<Mutex<State>>) -> Next needs { World } {
         say("Slack Socket Mode connection refused: $error.")
         return if error == "invalid_auth" || error == "not_allowed_token_type" || error == "token_revoked" { .Stop } else { .Again }
     }
-    let (host, target) = split_url(url)
+    let .Some((host, target)) = split_url(url) else {
+        say("Slack Socket Mode connection refused: invalid_url.")
+        return .Again
+    }
     let w = Wire.open(a, host, within(15_000)) catch { _ => return .Again }
     let end = converse(a, st, w, host, target)
     w.close()

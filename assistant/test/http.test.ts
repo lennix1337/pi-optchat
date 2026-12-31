@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
-import { noService, pause, startService, until, type Service } from './service-host.ts';
+import { FakeSlack, noService, pause, startService, until, type Service } from './service-host.ts';
 
 const context = (sourceEventId: string) => ({ sessionId: 'session', channelId: 'channel', runId: 'run', sourceEventId, evidenceReference: 'evidence' });
 const task = { version: 1, profileId: 'profile', taskId: "id/' OR 1=1", title: 'task', status: 'queued', verification: 'not_verified', revision: 1, inputRevision: 1, sourceEventId: 'source-1' };
@@ -109,3 +109,42 @@ test('a database failure yields one safe diagnostic and 500, and the service goe
     assert.equal((await read()).status, 200);
   } finally { db.close(); }
 }));
+
+test('Slack download and ephemeral routes reject URLs with CRLF, whitespace, control bytes, or fragments with 400 and zero outbound requests', { skip: noService, timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-url-')), slack = new FakeSlack(dir);
+  await slack.open();
+  let service: Service | undefined;
+  try {
+    service = await startService({
+      database: join(dir, 'store.db'),
+      profileId: 'profile',
+      config: { slack: { appToken: 'xapp-1-disposable', team: 'T0TEAM', appId: 'A0APP', operators: ['U0DONO'], botToken: 'xoxb-disposable' } },
+      env: { ...slack.env, OPTCHAT_HOME: join(dir, 'home'), HOME: dir },
+    });
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(service!.endpoint + route, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${service!.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.text() };
+    };
+    const badSuffixes = ['\r\nX-Inject: 1', '\nX-Inject: 1', '\rX-Inject: 1', ' HTTP/1.1', '\tbad', '\x00bad', '\x7fbad', '#frag'];
+    for (const suffix of badSuffixes) {
+      assert.equal((await post('/v1/slack/download', { url: `https://files.slack.com/files-pri/T1-F1/a.png${suffix}`, name: 'a.png' })).status, 400);
+      assert.equal((await post('/v1/slack/ephemeral', { text: 'hi', responseUrl: `https://hooks.slack.com/commands/1/2${suffix}` })).status, 400);
+    }
+    assert.equal(slack.calls.length, 0);
+
+    slack.answer = call => {
+      if (call.call.startsWith('files.slack.com/')) return { headers: { 'content-type': 'image/png' }, raw: 'png-bytes' };
+      if (call.call.startsWith('hooks.slack.com/')) return { raw: 'ok' };
+      return { ok: true };
+    };
+    const validDownload = await post('/v1/slack/download', { url: 'https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1&y=2:3_4-5', name: 'a.png' });
+    assert.equal(validDownload.status, 200);
+    const validEphemeral = await post('/v1/slack/ephemeral', { text: 'hi', responseUrl: 'https://hooks.slack.com/commands/1/2?a=b%20c&k=v:1_2-3' });
+    assert.equal(validEphemeral.status, 200);
+    assert.equal(slack.calls.length, 2);
+  } finally { await service?.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
+});

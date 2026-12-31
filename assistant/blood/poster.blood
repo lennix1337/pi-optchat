@@ -181,7 +181,7 @@ fn scope_fault(f: Fault, method: str) -> Fault {
 fn send_bytes(a: App, bytes: Vec<u8>, name: str, target: Option<str>, thread: Option<str>) -> str needs { World } fails { Fault } {
     let slot = call(a, "files.getUploadURLExternal", object([("filename", js(name)), ("length", ji(bytes.len().to_i64()))]), true)?
     let url = slot.text("upload_url")
-    if !url.starts_with("https://files.slack.com/") || !is_file(slot.get("file_id")) { fail refused("slack_upload_slot") }
+    if !url.starts_with("https://files.slack.com/") || !is_clean_url(url) || !is_file(slot.get("file_id")) { fail refused("slack_upload_slot") }
     let put = fetch(a, Ask { url, body: bytes.clone(), seconds: 60 }) catch { l => fail lost_fault(l) }
     if !put.ok() { fail Fault { code: "slack_upload_failed" } }
     let id = slot.text("file_id")
@@ -667,7 +667,7 @@ fn save(a: App, url: str, part: str) -> Take needs { World } {
 }
 /// Saves a file Slack hosts; it only gets its name when it is whole.
 pub fn download(a: App, url: str, name: str) -> (str, u64) needs { World } fails { Fault } {
-    if !url.starts_with("https://files.slack.com/") { fail Fault { code: "invalid_file_url" } }
+    if !url.starts_with("https://files.slack.com/") || !is_clean_url(url) { fail Fault { code: "invalid_file_url" } }
     let folder = "${a.folder}/slack-files"
     let safe = safe_name(name)
     let part = "$folder/.tmp-${now_ms()}-${uuid()}-$safe"

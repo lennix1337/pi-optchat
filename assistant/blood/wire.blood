@@ -155,10 +155,22 @@ pub fn fetch(a: App, ask: Ask) -> Got needs { Ssl, std.sys.Net, std.sys.Dns, std
     } })?
     Got { status, headers, body }
 }
+fn valid_header_name(name: str) -> bool { printable(name, 1, name.len()) && !name.contains(":") }
+fn valid_header_value(value: str) -> bool {
+    for b in bytes_of(value) { if b == 0 || b == '\r' || b == '\n' || (b < 0x20 && b != '\t') || b == 0x7f { return false } }
+    true
+}
+pub fn valid_outbound_request(host: str, target: str, headers: Vec<(str, str)>) -> bool {
+    if !valid_host(host) || !valid_target(target) { return false }
+    for h in headers { if !valid_header_name(h.0) || !valid_header_value(h.1) { return false } }
+    true
+}
+
 /// Asks and hands the body over in pieces. `begin` sees the head and `take` each piece; either can stop it.
 pub fn fetch_into(a: App, ask: Ask, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
     let until = within(ask.seconds * 1000)
-    let (host, target) = split_url(ask.url)
+    let .Some((host, target)) = split_url(ask.url) else { fail Lost { reached: false } }
+    if !valid_outbound_request(host, target, ask.headers) { fail Lost { reached: false } }
     let w = Wire.open(a, host, until)?
     let done = try { exchange(w, ask, host, target, until, begin, take)? }
     w.close()
@@ -168,6 +180,7 @@ pub fn fetch_into(a: App, ask: Ask, begin: (u16, str) -> bool, take: ([u8]) -> b
     }
 }
 fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+    if !valid_outbound_request(host, target, ask.headers) { fail Lost { reached: false } }
     let head = std.bytes.Bytes.new()
     head.push_str("${if ask.post { "POST" } else { "GET" }} $target HTTP/1.1\r\nhost: $host\r\nconnection: close\r\nuser-agent: optchat-assistant\r\naccept: */*\r\n")
     for h in ask.headers { head.push_str("${h.0}: ${h.1}\r\n") }
