@@ -2,6 +2,7 @@ import { brasiliaDayTime } from './quota-hold.ts';
 import { readQuotaState } from './quota-health.ts';
 import { accountLines, authTag, pointLines } from './quota-format.ts';
 import type { Economy } from './quota-economy.ts';
+import type { WakeNowResult } from './heartbeat.ts';
 import { asRecord } from './record.ts';
 import { accountGroup } from './account.ts';
 import { isFamily, modelId } from './model-family.ts';
@@ -14,6 +15,18 @@ import { isFamily, modelId } from './model-family.ts';
  * pi-multi-account sees an ordinary user switch; one that changes the account waits for the operator's approval.
  */
 export type ModelRef = { provider: string; id: string };
+/** Current heartbeat state and rolling 24-hour wake budget for remote chat commands and Slack App Home. */
+export interface HeartbeatStatus {
+  paused: boolean;
+  minutes: number;
+  cap: number;
+  usedToday: number;
+  used24h: number;
+  remaining24h: number;
+  nextWakeAt?: number;
+  report?: string;
+}
+export type { WakeNowResult };
 export interface CommandState {
   /** The selected model, `provider/id`; with pi-multi-account the provider is the account. */
   model(): string | undefined;
@@ -34,6 +47,12 @@ export interface CommandState {
   /** Sets it through Pi and answers the level now in force. */
   setThinking?(level: string): string;
   proactivityPaused?(): boolean;
+  /** Reads heartbeat pause state, 24-hour wake budget, next wake time, and today's report. */
+  heartbeatStatus?(): HeartbeatStatus | undefined;
+  /** Persists `heartbeatPaused` and updates the heartbeat timer and App Home. */
+  setHeartbeatPaused?(paused: boolean): HeartbeatStatus | undefined;
+  /** Triggers an immediate guarded wake when idle, enabled, and quota allows. */
+  wakeNow?(): Promise<WakeNowResult>;
   wakeRefusals?(ts: string): string;
   /** What happened since the operator's last message, from the profile's records. */
   recap?(): string;
@@ -116,10 +135,69 @@ function changeThinking(state: CommandState, arg: string): CommandResult {
   return { text: `Thinking agora em *${state.setThinking(level)}*.` };
 }
 
+function heartbeatLine(state: CommandState): string | undefined {
+  const hb = state.heartbeatStatus?.();
+  if (hb) {
+    const mode = hb.paused ? 'pausado' : hb.minutes > 0 ? 'ativo' : 'desligado';
+    const next = !hb.paused && hb.minutes > 0 && hb.nextWakeAt !== undefined ? ` · próximo ${brasiliaDayTime(hb.nextWakeAt)}` : '';
+    return `*Heartbeat:* ${mode} · ${hb.remaining24h}/${hb.cap} wakes restantes em 24h${next}`;
+  }
+  if (state.proactivityPaused !== undefined) return `*Heartbeat:* ${state.proactivityPaused() ? 'pausado' : 'ativo'}`;
+  return undefined;
+}
+
+function formatHeartbeatStatus(hb: HeartbeatStatus): string {
+  const mode = hb.paused ? 'pausado' : hb.minutes > 0 ? `ativo (a cada ${hb.minutes} min)` : 'desligado';
+  const todayLabel = hb.usedToday === 1 ? '1 wake hoje' : `${hb.usedToday} wakes hoje`;
+  const lines = [
+    `*Heartbeat:* ${mode}`,
+    `Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes (${todayLabel}).`,
+  ];
+  if (!hb.paused && hb.minutes > 0 && hb.nextWakeAt !== undefined) {
+    lines.push(`Próximo wake: ${brasiliaDayTime(hb.nextWakeAt)}.`);
+  }
+  const reportLines = hb.report ? hb.report.split('\n').slice(1).filter(line => line.trim()) : [];
+  if (reportLines.length) lines.push(...reportLines);
+  return lines.join('\n');
+}
+
+async function runHeartbeatCommand(state: CommandState, arg: string): Promise<CommandResult> {
+  const sub = arg.trim().toLowerCase();
+  if (!sub || sub === 'status' || sub === 'report') {
+    const hb = state.heartbeatStatus?.();
+    if (hb) return { text: formatHeartbeatStatus(hb) };
+    if (state.proactivityPaused !== undefined) return { text: `*Heartbeat:* ${state.proactivityPaused() ? 'pausado' : 'ativo'}.` };
+    return { text: 'Não consigo ler o heartbeat nesta sessão.' };
+  }
+  if (sub === 'pausar' || sub === 'pause' || sub === 'off' || sub === 'desligar') {
+    if (!state.setHeartbeatPaused) return { text: 'Não consigo pausar o heartbeat nesta sessão.' };
+    const hb = state.setHeartbeatPaused(true);
+    if (!hb) return { text: 'Perfil indisponível para pausar o heartbeat.' };
+    return { text: `⏸️ *Heartbeat pausado.* Wakes autônomos interrompidos até retomar. Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes.` };
+  }
+  if (sub === 'retomar' || sub === 'resume' || sub === 'on' || sub === 'ativar') {
+    if (!state.setHeartbeatPaused) return { text: 'Não consigo retomar o heartbeat nesta sessão.' };
+    const hb = state.setHeartbeatPaused(false);
+    if (!hb) return { text: 'Perfil indisponível para retomar o heartbeat.' };
+    const schedule = hb.nextWakeAt !== undefined
+      ? ` Próximo wake: ${brasiliaDayTime(hb.nextWakeAt)}.`
+      : hb.minutes <= 0 ? ' (intervalo desligado nas configurações).' : '';
+    return { text: `▶️ *Heartbeat retomado.*${schedule} Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes.` };
+  }
+  if (sub === 'acordar' || sub === 'wake' || sub === 'now' || sub === 'agora') {
+    if (!state.wakeNow) return { text: 'Não consigo acionar wake manual nesta sessão.' };
+    const res = await state.wakeNow();
+    if (!res.ok) return { text: res.text };
+    return { text: `⚡ *Wake manual iniciado.* Orçamento 24h: ${res.remaining24h} de ${res.cap} wakes restantes.` };
+  }
+  return { text: `Opção "${arg}" não reconhecida. Use *heartbeat* [status|pausar|retomar|acordar].` };
+}
+
 export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   { name: 'recusas', aliases: [], summary: 'lista os assuntos recusados; *recusas ID* libera um', run: (state, arg) => ({ text: state.wakeRefusals?.(arg) ?? 'Não consigo ler as recusas nesta sessão.' }) },
   { name: 'resumo', aliases: ['recap', 'voltei'], summary: 'o que aconteceu desde sua última mensagem e o próximo passo', run: state => ({ text: state.recap?.() ?? 'Não consigo ler os registros nesta sessão.' }) },
-  { name: 'status', aliases: ['estado'], summary: 'o que estou fazendo, modelo e conta atuais', run: state => ({ text: withSwitch(state, [state.activity(), modelLine(state)]) }) },
+  { name: 'status', aliases: ['estado'], summary: 'o que estou fazendo, modelo, conta e heartbeat atuais', run: state => ({ text: withSwitch(state, [state.activity(), modelLine(state), ...(heartbeatLine(state) ? [heartbeatLine(state)!] : [])]) }) },
+  { name: 'heartbeat', aliases: ['proatividade', 'hb'], summary: 'status e orçamento 24h; *heartbeat pausar*, *retomar* ou *acordar*', run: (state, arg) => runHeartbeatCommand(state, arg) },
   {
     name: 'parar', aliases: ['pare', 'stop'], summary: 'interrompe o trabalho em andamento (como Esc no terminal)',
     run: state => ({ text: !state.abort ? 'Não consigo parar daqui nesta sessão.' : state.abort() ? '\u23f9 Parei o trabalho em andamento. Mande a próxima instrução quando quiser.' : 'Nada rodando agora; não havia o que parar.' }),
@@ -159,7 +237,7 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat']);
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();

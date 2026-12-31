@@ -180,6 +180,26 @@ test('homeBody forwards sessionAllow onto approval items and omits blank scopes'
   ]);
 });
 
+test('homeBody renders live heartbeat wake budget, next wake time, and heartbeat controls state', () => {
+  const active = home({
+    heartbeat: { paused: false, minutes: 30, cap: 6, usedToday: 2, used24h: 2, remaining24h: 4, nextWakeAt: NOW + 30 * 60_000 },
+  });
+  assert.match(active.jarvis, /Heartbeat ativo · 4\/6 wakes em 24h \(2 hoje\) · próximo às 20:30\./);
+  assert.deepEqual(active.heartbeat, { paused: false, canWake: true });
+
+  const paused = home({
+    heartbeat: { paused: true, minutes: 30, cap: 6, usedToday: 2, used24h: 2, remaining24h: 4 },
+  });
+  assert.match(paused.jarvis, /Proatividade pausada · 4\/6 wakes em 24h \(2 hoje\)\./);
+  assert.deepEqual(paused.heartbeat, { paused: true, canWake: true });
+
+  const disabled = home({
+    heartbeat: { paused: false, minutes: 0, cap: 6, usedToday: 0, used24h: 0, remaining24h: 6 },
+  });
+  assert.match(disabled.jarvis, /Heartbeat desligado · 6\/6 wakes em 24h \(0 hoje\)\./);
+  assert.deepEqual(disabled.heartbeat, { paused: false, canWake: false });
+});
+
 test('the service accepts every Home the cases above built', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'home-service-')), slack = new FakeSlack(dir);
   await slack.open();
@@ -190,6 +210,51 @@ test('the service accepts every Home the cases above built', { skip: noService, 
       const response = await fetch(`${service.endpoint}/v1/slack/home`, { method: 'POST', headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       assert.equal(response.status, 200, JSON.stringify(body));
     }
-    assert.equal(slack.calls.filter(call => call.call === 'views.publish').length, built.length);
+    const published = slack.calls.filter(call => call.call === 'views.publish');
+    assert.equal(published.length, built.length);
+
+    const actionIds = (call: (typeof published)[number]) => {
+      const blocks = ((call.sent as { view?: { blocks?: { type?: string; elements?: { action_id?: string }[] }[] } })?.view?.blocks ?? []);
+      return blocks.filter(b => b.type === 'actions').flatMap(b => (b.elements ?? []).map(e => e.action_id ?? ''));
+    };
+    const activeCall = published[built.length - 3]!;
+    const pausedCall = published[built.length - 2]!;
+    const disabledCall = published[built.length - 1]!;
+    assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_pause'));
+    assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_wake'));
+    assert.ok(actionIds(pausedCall).includes('optchat_home_heartbeat_resume'));
+    assert.ok(actionIds(pausedCall).includes('optchat_home_heartbeat_wake'));
+    assert.ok(actionIds(disabledCall).includes('optchat_home_heartbeat_pause'));
+    assert.ok(!actionIds(disabledCall).includes('optchat_home_heartbeat_wake'));
+
+    const invalid = await fetch(`${service.endpoint}/v1/slack/home`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...built[0], heartbeat: { paused: 'yes' } }),
+    });
+    assert.equal(invalid.status, 400);
+
+    for (const [i, actionId] of ['optchat_home_heartbeat_pause', 'optchat_home_heartbeat_resume', 'optchat_home_heartbeat_wake'].entries()) {
+      const ack = await slack.event('interactive', {
+        type: 'block_actions',
+        team: { id: 'T0TEST' },
+        api_app_id: 'A0TEST',
+        user: { id: 'U0OWNER' },
+        view: { type: 'home' },
+        actions: [{ action_id: actionId, action_ts: `176600100${i}.000001`, value: actionId }],
+      });
+      assert.ok(ack !== null, actionId);
+    }
+    const inboxRes = await fetch(`${service.endpoint}/v1/slack/inbox?after=0`, { headers: { authorization: `Bearer ${service.token}` } });
+    assert.equal(inboxRes.status, 200);
+    const inbox = await inboxRes.json() as { messages: { channel: string; text: string }[] };
+    assert.deepEqual(
+      inbox.messages.map(m => [m.channel, m.text]),
+      [
+        ['home', 'heartbeat pausar'],
+        ['home', 'heartbeat retomar'],
+        ['home', 'heartbeat acordar'],
+      ],
+    );
   } finally { await service.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
 });

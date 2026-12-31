@@ -116,6 +116,7 @@ function wakeLine(wake: WakeRecord) {
   const trigger = wake.trigger === 'pre-triage' ? `pre-triage: ${clipText(wake.reason, 80)}`
     : wake.trigger === 'check' ? `check: ${clipText(wake.reason, 80)}`
     : wake.trigger === 'signal' ? clipText(wake.reason, 80)
+    : wake.trigger === 'manual' ? (wake.reason && wake.reason !== 'manual wake' ? `manual: ${clipText(wake.reason, 80)}` : 'manual')
     : wake.trigger === 'build' ? 'build' : 'fixed schedule';
   if (wake.outcome === 'dropped') return [`  ${clock(wake.at)} ${trigger} → dropped`];
   const took = wake.endedAt === undefined ? '' : ` after ${Math.round((wake.endedAt - wake.at) / 60_000)} min, ${plural(wake.tools ?? 0, 'tool')}`;
@@ -131,6 +132,16 @@ export function renderReport(log: WakeRecord[], { now, cap, minutes, wakes, prop
   const used = (wakes ?? log.filter(wake => wake.outcome !== 'dropped').map(wake => wake.at)).filter(at => now - at < DAY).length;
   const head = `${minutes > 0 ? `Heartbeat every ${minutes} min` : 'Heartbeat is off (see Heartbeat in /optchat settings)'}: ${todayWakes.length ? `${plural(todayWakes.length, 'wake')} today` : 'no wakes today'} · ${Math.max(0, cap - used)} of ${cap} wakes left in 24 h`;
   return [head, ...today.flatMap(wakeLine), ...proposals?.length ? ['', ...proposals] : []].join('\n');
+}
+
+/** Structured wake counts and report text for today and the rolling 24-hour budget. */
+export function heartbeatBudget(dir: string, context: ReportContext): { usedToday: number; used24h: number; remaining24h: number; report: string } {
+  const saved = readHeartbeat(dir);
+  const usedToday = saved.wakeLog.filter(wake => wake.outcome !== 'dropped' && new Date(wake.at).toDateString() === new Date(context.now).toDateString()).length;
+  const used24h = saved.wakes.filter(at => context.now - at < DAY).length;
+  const remaining24h = Math.max(0, context.cap - used24h);
+  const report = heartbeatCommand('', { dir, ...context });
+  return { usedToday, used24h, remaining24h, report };
 }
 
 /** `/heartbeat`: the text to show. */
