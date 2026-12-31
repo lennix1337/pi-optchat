@@ -137,14 +137,25 @@ test('Slack download and ephemeral routes reject URLs with CRLF, whitespace, con
     assert.equal(slack.calls.length, 0);
 
     slack.answer = call => {
+      if (call.call === 'files.info') {
+        const id = (call.sent as { file?: string } | undefined)?.file;
+        const url = id === 'F0BADURL1'
+          ? 'https://files.slack.com/files-pri/T1-F1/a.png\r\nX-Inject: 1'
+          : 'https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1&y=2:3_4-5';
+        return { ok: true, file: { id, name: 'a.png', mimetype: 'image/png', size: 9, ims: ['D01234567'], url_private_download: url } };
+      }
+      if (call.call === 'conversations.info') return { ok: true, channel: { id: 'D01234567', is_im: true, user: 'U0DONO' } };
       if (call.call.startsWith('files.slack.com/')) return { headers: { 'content-type': 'image/png' }, raw: 'png-bytes' };
       if (call.call.startsWith('hooks.slack.com/')) return { raw: 'ok' };
       return { ok: true };
     };
-    const validDownload = await post('/v1/slack/download', { url: 'https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1&y=2:3_4-5', name: 'a.png' });
+    const rejectedByFileUrl = await post('/v1/slack/download', { fileId: 'F0BADURL1' });
+    assert.equal(rejectedByFileUrl.status, 502);
+    assert.equal(slack.calls.filter(c => c.call.startsWith('files.slack.com/')).length, 0);
+    const validDownload = await post('/v1/slack/download', { fileId: 'F01234567' });
     assert.equal(validDownload.status, 200);
     const validEphemeral = await post('/v1/slack/ephemeral', { text: 'hi', responseUrl: 'https://hooks.slack.com/commands/1/2?a=b%20c&k=v:1_2-3' });
     assert.equal(validEphemeral.status, 200);
-    assert.equal(slack.calls.length, 2);
+    assert.equal(slack.calls.filter(c => c.call.startsWith('files.slack.com/') || c.call.startsWith('hooks.slack.com/')).length, 2);
   } finally { await service?.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
 });

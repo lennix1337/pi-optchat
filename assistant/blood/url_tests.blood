@@ -69,11 +69,13 @@ test "is_answer_link accepts valid hooks urls and rejects whitespace, fragments,
     assert !is_answer_link(.Null)
 }
 
-test "extra_fits download validates url against whitespace, fragments, and controls" {
-    let ok_body = object([("url", js("https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1:2_3-4")), ("name", js("a.png"))])
-    assert extra_fits("download", ok_body)
+test "extra_fits download requires fileId and rejects raw url payloads" {
+    assert extra_fits("download", object([("fileId", js("F01234567"))]))
+    assert extra_fits("download", object([("fileId", js("F01234567")), ("channel", js("C01234567"))]))
+    let raw_url = object([("url", js("https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1:2_3-4")), ("name", js("a.png"))])
+    assert !extra_fits("download", raw_url)
     let other_host = object([("url", js("https://fora.com/a")), ("name", js("a"))])
-    assert extra_fits("download", other_host)
+    assert !extra_fits("download", other_host)
     for bad in [
         "https://files.slack.com/a\r\nX-Inject: 1"
         "https://files.slack.com/a\nX-Inject: 1"

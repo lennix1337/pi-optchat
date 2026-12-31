@@ -1457,7 +1457,7 @@ test('files he sends are saved and pointed to; Slack links he pastes are read an
   const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
     request: async (_o, path, body: any) => {
       if (path.startsWith('/v1/slack/inbox')) return { messages: inbox };
-      if (path === '/v1/slack/download') { if (body.name === 'tela.png') throw new Error('slack_file_forbidden'); return { path: `C:/x/${body.name}` }; }
+      if (path === '/v1/slack/download') { if (body.fileId === 'F2') throw new Error('slack_file_forbidden'); return { path: `C:/x/${body.fileId === 'F1' ? 'audio.m4a' : body.fileId}` }; }
       if (path === '/v1/slack/fetch') { if (body.channel === 'C0PRIV') throw new Error('not_in_channel'); return { user: 'U0ALICE', text: 'o servidor caiu' }; }
       return { ok: true };
     },
@@ -1505,7 +1505,7 @@ test('a voice note he sends arrives transcribed; a failed transcription says why
   const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { sent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
     request: async (_o, path, body: any) => {
       if (path.startsWith('/v1/slack/inbox')) return { messages: inbox };
-      if (path === '/v1/slack/download') return { path: `/tmp/x/${body.name}` };
+      if (path === '/v1/slack/download') return { path: `/tmp/x/${body.fileId === 'F1' ? 'audio.m4a' : 'ruido.webm'}` };
       return { ok: true };
     },
     transcribe: async path => { if (path.endsWith('.webm')) throw new Error('modelo ausente'); return ' faz o deploy da landing \n'; },
@@ -1779,7 +1779,7 @@ function slowEnrichment(ms: number) {
     inFlight++; peak = Math.max(peak, inFlight);
     await new Promise(resolve => setTimeout(resolve, ms));
     inFlight--;
-    if (path === '/v1/slack/download') return { path: `C:/x/${body.name}` };
+    if (path === '/v1/slack/download') return { path: `C:/x/${String(body.fileId).toLowerCase()}.png` };
     return { user: 'U0ALICE', text: `texto de ${body.ts}` };
   };
   return { request, peak: () => peak };
@@ -2582,7 +2582,7 @@ test('a second rapid App Home approval tap after the first decided it posts an e
 test('threaded reply hydrates up to 20 recent replies with resolved authors and downloads root attachments once per thread', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-thread-'));
   const sent: string[] = [];
-  const downloads: { url: string; name: string; channel?: string }[] = [];
+  const downloads: { fileId: string; channel?: string }[] = [];
   const rootFiles = [
     { id: 'F1', name: 'spec.png', mimetype: 'image/png', url: 'https://files.slack.com/files-pri/T1-F1/spec.png' },
     { id: 'F2', name: 'notes.pdf', mimetype: 'application/pdf', url: 'https://files.slack.com/files-pri/T1-F2/notes.pdf' },
@@ -2605,7 +2605,7 @@ test('threaded reply hydrates up to 20 recent replies with resolved authors and 
     request: async (_o, path, body: any) => {
       if (path.startsWith('/v1/slack/inbox')) { const batch = inbox; inbox = []; return { messages: batch }; }
       if (path === '/v1/slack/thread') return { messages: threadMessages, hasMore: false };
-      if (path === '/v1/slack/download') { downloads.push(body); return { path: `/tmp/slack-files/${body.name}` }; }
+      if (path === '/v1/slack/download') { downloads.push(body); return { path: `/tmp/slack-files/${body.fileId === 'F1' ? 'spec.png' : 'notes.pdf'}` }; }
       return { ok: true };
     },
   });
@@ -2619,7 +2619,7 @@ test('threaded reply hydrates up to 20 recent replies with resolved authors and 
     assert.match(first, /- Alice Silva: reply-24/);
     assert.doesNotMatch(first, /reply-4\b/, 'older replies beyond 20 are omitted');
     assert.doesNotMatch(first, /- Lucas: pode seguir com o plano\?/, 'triggering message is excluded from hydrated replies');
-    assert.deepEqual(downloads.map(d => [d.name, d.channel]), [['spec.png', 'C0PROJ'], ['notes.pdf', 'C0PROJ']]);
+    assert.deepEqual(downloads, [{ fileId: 'F1', channel: 'C0PROJ' }, { fileId: 'F2', channel: 'C0PROJ' }]);
 
     inbox = [
       { seq: 2, ts: '1793000000.000201', thread: '1793000000.000100', channel: 'C0PROJ', channelName: 'proj', text: 'e os testes?' },

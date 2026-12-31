@@ -353,7 +353,7 @@ fn extra_fits(name: str, b: J) -> bool {
         "channels" => fits(b, [], [limit, Field { name: "types", rule: { t => is_types(t) } }])
         "home" => is_home(b)
         "upload" => fits(b, [Field { name: "path", rule: { t => bounded(t, 500) } }], [Field { name: "channel", rule: { t => is_channel_name(t) } }, Field { name: "threadTs", rule: { t => is_ts(t) } }])
-        _ => if b.has("fileId") { fits(b, [Field { name: "fileId", rule: { t => is_file(t) } }], [channel]) } else { fits(b, [Field { name: "url", rule: { t => if t is .Str(s) { units(s) < 2000 && is_clean_url(s) } else { false } } }, Field { name: "name", rule: { t => bounded(t, 200) } }], [channel]) }
+        _ => fits(b, [Field { name: "fileId", rule: { t => is_file(t) } }], [channel])
     }
 }
 fn moment(b: J, key: str) -> f64 { std.num.parse_f64(slack_moment(b.text(key)) ?? "0") ?? 0.0 }
@@ -366,7 +366,6 @@ fn extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J) -> Rep
     if name == "thread" && ((tail && (b.has("before") || b.has("after"))) || (b.has("excludeTs") && !tail)) { return bad() }
     let channel = b.text("channel")
     if at > 0 {
-        if name == "download" && !b.has("fileId") && channel.is_empty() { return bad() }
         let asked = among(OWN_CHANNEL, name) || (name == "download" && !channel.is_empty())
         if asked && a.desk_of(channel) != .Some(at) { return refusal(403, "Forbidden") }
     }
@@ -426,10 +425,7 @@ fn run_extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J, ch
             fine
         }
         "upload" => upload(a, st, at, b.text("path"), b.str_at("channel"), b.str_at("threadTs"))?
-        _ => if b.has("fileId") { download_by_id(a, st, at, b.text("fileId"), b.str_at("channel"))? } else {
-            let (path, bytes) = download(a, b.text("url"), b.text("name"))?
-            object([("path", js(path)), ("bytes", ji(bytes.to_i64()))])
-        }
+        _ => download_by_id(a, st, at, b.text("fileId"), b.str_at("channel"))?
     }
 }
 
