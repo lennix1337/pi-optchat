@@ -6,7 +6,7 @@ const BRAKE_AT = 3;
 
 function errorKey(tool: string, text: string): string | undefined {
   const said = text.replace(/\s*Command exited with code \d+\s*$/, '').replace(/^\(no output\)$/, '').trim();
-  const plain = said.slice(0, 400).replace(/\b[\w:-]*\d[\w:-]*\b/g, word => /^[45]\d\d$/.test(word) ? word : '#').replace(/\s+/g, ' ').trim();
+  const plain = said.slice(0, 400).replace(/\b[\w-]*\d[\w-]*\b/g, word => /^[45]\d\d$/.test(word) ? word : '#').replace(/\s+/g, ' ').trim();
   return /\p{L}/u.test(plain) ? `${tool} ${plain}` : undefined;
 }
 

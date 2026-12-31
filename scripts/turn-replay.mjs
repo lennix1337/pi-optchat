@@ -36,7 +36,7 @@ if (existsSync(join(profile, 'crew'))) for (const area of readdirSync(join(profi
   if (existsSync(charter)) cpSync(charter, join(dir, 'crew', area, 'charter.md'));
 }
 
-let now = 0, brakes = 0;
+let now = 0, brakes = 0, open = false;
 const day = [], clock = () => new Date(now).toLocaleTimeString('pt-BR');
 const show = (where, text) => { if (now >= since && !values.unclear) console.log(`${clock()} ${where} ${text.replace(/\s*\n\s*/g, ' ⏎ ')}`); };
 const owner = { dir, name: 'replay', bot: false };
@@ -82,10 +82,10 @@ try {
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
     const at = Date.parse(entry.timestamp);
-    if (at > until && !run.length) break;
+    if (at > until && !open) break;
     if (at) now = at;
     if (entry.type === 'custom' && entry.customType === 'optchat.run') {
-      if (entry.data?.state === 'start') { hooks.get('agent_start')(); bridge.runStarted(); } else await end();
+      if (entry.data?.state === 'start') { open = true; hooks.get('agent_start')(); bridge.runStarted(); } else { open = false; await end(); }
     } else if (entry.type === 'custom_message') {
       const text = textContent(entry.content, false);
       if (entry.customType === 'optchat-report') notice(text); else if (entry.customType === 'gitwatch') seen(text);
@@ -94,5 +94,5 @@ try {
   await new Promise(resolve => setImmediate(resolve));
   const { sent, clear, score, marked } = clarityOf(day);
   if (values.unclear) for (const { line, reasons } of marked) console.log(`${reasons.join(', ')} | ${line.replace(/\s*\n\s*/g, ' ⏎ ').slice(0, 300)}`);
-  console.log(`\n${sent} messages, ${clear} clear (${score ?? '-'}%), ${marked.length ? 'see the marked ones' : 'none unclear'}; brake fired ${brakes}x`);
+  console.log(`\n${sent} messages, ${clear} clear (${score ?? '-'}%), ${marked.length ? 'list them with --unclear' : 'none unclear'}; brake fired ${brakes}x`);
 } finally { bridge.stop(); rmSync(dir, { recursive: true, force: true }); }

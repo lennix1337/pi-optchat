@@ -21,7 +21,7 @@ export function unclear(text: string): string[] {
   return reasons;
 }
 
-export type Clarity = { sent: number; clear: number; score: number | null; marked: { at: number; line: string; reasons: string[] }[] };
+export type Clarity = { sent: number; clear: number; score: number | null; marked: { line: string; reasons: string[] }[] };
 
 /** How many of the judged messages he got were clear, and each that was not; #wakes is a log he does not read. */
 export function clarityOf(entries: readonly DayEntry[]): Clarity {
@@ -32,7 +32,7 @@ export function clarityOf(entries: readonly DayEntry[]): Clarity {
     sent++;
     const before = last.get(digest), all = before !== undefined && at - before < REPEAT_MS ? [...reasons, 'repetida'] : reasons;
     last.set(digest, at);
-    if (all.length) marked.push({ at, line, reasons: all });
+    if (all.length) marked.push({ line, reasons: all });
   }
   const clear = sent - marked.length;
   return { sent, clear, score: sent ? Math.round(clear / sent * 100) : null, marked };
