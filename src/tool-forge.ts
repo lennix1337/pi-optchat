@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { commandWords, segments, unquote } from './effect-classifier.ts';
 import { readExecLog, type ExecEntry } from './exec-log.ts';
 import type { RunInfo } from './runs.ts';
 import { scrubSecrets } from './secret-scrub.ts';
@@ -19,7 +18,6 @@ export const FORGE_RUN_GAP_MS = 10 * 60_000;
 
 const DAY_MS = 86_400_000;
 const SKILL_MIN_RUNS = 3;
-const SHELL_TOOLS = new Set(['bash', 'shell_start', 'powershell']);
 const FILE_WITH_EXT = /^[\w.-]+\.(?:ts|tsx|js|mjs|cjs|json|jsonl|md|txt|log|csv|xml|yml|yaml|toml|sh|ps1|py|sql|html|css|env|cfg|conf|ini|lock|gz|tar|zip|bak|out|err|diff|patch)$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
