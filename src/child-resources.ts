@@ -16,7 +16,7 @@ const freezeTree = <T>(value: T): T => {
 
 const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const spawnTask = { task: Type.String(), cwd: Type.Optional(Type.String({ description: CWD_DOC })),
-    kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Manager mode worker; the task must then be a contract. The profile sets the model of each kind, in your own provider family and account, unless `model` is given.' })),
+    kind: Type.Optional(stringEnum(WORKER_KINDS, { description: 'Manager mode worker; the task must then be a contract. Unless `model` is given, the profile\'s route of the kind runs on the account whose quota should be spent first.' })),
     model: Type.Optional(Type.String({ description: 'Explicit model as provider/model, e.g. anthropic-account-2/sonnet or openai-codex-account-2/terra (a family name is its newest version) or an exact id. Overrides the kind\'s model, keeps its effort, and may use any account or provider; one that does not exist fails the spawn instead of being replaced. Omit it to spend your own quota.' })),
     thinking: Type.Optional(stringEnum(EFFORTS, { description: 'Effort for this task, with or without `model`; omitted keeps the kind\'s.' })),
     project: Type.Optional(Type.String({ description: 'Area (its folder, name or one of its repos) whose specialist briefs the worker; default from cwd.' })),
