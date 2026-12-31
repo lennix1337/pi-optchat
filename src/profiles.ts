@@ -13,6 +13,8 @@ import { invalidPatrol, type PatrolPlan } from './patrol-divert.ts';
 import { invalidTriage } from './wake-signals.ts';
 import { validRoutes, WORKER_KINDS, type WorkerRoutes } from './crew.ts';
 import { accountGroup } from './account.ts';
+import { isFamily } from './model-family.ts';
+import type { WorkerCeiling } from './worker-ceiling.ts';
 import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
@@ -30,6 +32,8 @@ export type Role = 'compactor' | 'subagent';
 export interface ProfileConfig extends Settings { compactor: ModelChoice; subagent: ModelChoice; alternates?: Partial<Record<Role, ModelChoice[]>>; heartbeat?: HeartbeatPlan; heartbeatRadar?: string[]; wakeModel?: ModelChoice | ModelChoice[]; workerModels?: WorkerRoutes;
   /** The one place that names the everyday model of each provider family: wakes and every worker kind use it unless `wakeModel` or `workerModels` names another for that family. */
   teamModel?: ModelChoice[];
+  /** The highest effort a worker may run, per model family (see `underCeiling`). Absent: no limit. */
+  workerCeiling?: WorkerCeiling;
   /** The compactor for lines of 16 messages or more (`compactorFor`); absent, `compactor` writes them all. */
   deepCompactor?: ModelChoice;
   /** Whether a wake whose main-model family is out of quota may run on another family's wakeModel (default true; see wakeRoutes). */
@@ -184,7 +188,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
+const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'workerCeiling', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -215,6 +219,7 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.machineTurnsOnWakeModel !== undefined && typeof value.machineTurnsOnWakeModel !== 'boolean'
     || !validPersonalSettings(value)
     || value.workerModels !== undefined && !validRoutes(value.workerModels, modelChoice)
+    || value.workerCeiling !== undefined && !(record(value.workerCeiling) && Object.entries(value.workerCeiling).every(([family, limit]) => isFamily(family) && THINKING.some(level => level === limit)))
     || value.lazyTools !== undefined && !(Array.isArray(value.lazyTools) && value.lazyTools.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.deployCommands !== undefined && !(Array.isArray(value.deployCommands) && value.deployCommands.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')

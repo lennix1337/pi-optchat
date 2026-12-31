@@ -516,7 +516,7 @@ export function paidDelegationCode(code: string) {
   const literal = /\btools\.spawn\s*\(\s*\{\s*tasks\s*:\s*\[([^\[\]]*)\]\s*\}\s*\)/g;
   const task = /^\s*\{\s*task\s*:\s*(["'])[^"'\\]*\1(?:\s*,\s*model\s*:\s*(["'])([^"'\\]*)\2)?\s*\}\s*$/;
   const remaining = code.replace(literal, (whole, body: string) => {
-    const tasks = body.split(/(?<=\})\s*,/).map(part => task.exec(part));
+    const tasks = body.split(/(?<=\})\s*,/).map(part => task.exec(part.replace(/,\s*thinking\s*:\s*(["'])[a-z]+\1/, '')));
     return tasks.length && tasks.every(match => match && (match[3] === undefined || planModel(match[3]))) ? '' : whole;
   });
   return /\btools\.(?:subagent|spawn)\s*\(/.test(remaining);

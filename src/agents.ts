@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, getAgentDir, type AgentSession, type SessionEntry, type AgentSessionEvent, type ExtensionAPI, type InlineExtension, type ModelRegistry } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, getAgentDir, type AgentSession, type SessionEntry, type AgentSessionEvent, type ExtensionAPI, type ExtensionContext, type InlineExtension, type ModelRegistry } from '@earendil-works/pi-coding-agent';
 import * as sdk from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
@@ -15,6 +15,10 @@ import { memoryTools, runPage, searchPage, searchTool } from './tools.ts';
 import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
 import { realChoice } from './model-family.ts';
+import { underCeiling, type WorkerCeiling } from './worker-ceiling.ts';
+import { pickWakeRoute, quotaOrder } from './wake-route.ts';
+import { readQuotaHistory } from './quota-history.ts';
+import { accountGroup } from './account.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
 import { markBriefPrefix, relativeContext } from './worker-prefix.ts';
 import { CUT_OFF, LAST_WORDS, NO_REPORT, NOT_BACK, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
@@ -104,6 +108,8 @@ interface Options { parentSession?: string; usage?: UsageLedger; operations?: Op
   summarizeHandoff?: (run: RunInfo, messages: AgentMessage[], descendants?: HandoffEvidence[]) => Promise<string>;
 
   route?: (kind: WorkerKind) => ModelChoice; crew?: Crew;
+  ceiling?: () => WorkerCeiling | undefined;
+  kindRoutes?: (kind: WorkerKind) => ModelChoice[];
 
   profileInstructions?: () => string;
 
@@ -171,11 +177,11 @@ export function specialistMemoryTool(crew: () => Crew, project: Specialist, tran
 }
 /**
  * One spawn task: a plain subagent, or with `kind` a contract worker that gets its project's brief instead of the chat.
- * `model` is `provider/model` and overrides the kind's route; it may be any account or provider.
+ * `model` is `provider/model` and overrides the kind's route; it may be any account or provider. `thinking` overrides its effort.
  * `patrol`: a read-only worker of the project (see patrol.ts), started by the heartbeat only; its report is recorded, never delivered, unless it fails.
  * `mcp`: starts the external MCP servers, or not; unset, only `hard` starts them.
  */
-export interface SpawnTask { task: string; cwd?: string; kind?: WorkerKind; project?: Specialist; model?: string; patrol?: boolean; mcp?: boolean; commitmentId?: string }
+export interface SpawnTask { task: string; cwd?: string; kind?: WorkerKind; project?: Specialist; model?: string; thinking?: ModelChoice['thinking']; patrol?: boolean; mcp?: boolean; commitmentId?: string }
 
 
 const packageName = (path: string): string | undefined => {
@@ -272,6 +278,8 @@ export class Children {
   private readonly deleting = new Set<string>();
   private settling = 0;
   private readonly launches = new Set<Promise<unknown>>();
+  /** The accounts each launch in progress has picked, so launches made together see each other. */
+  private readonly picking = new Set<string[]>();
   private readonly completions = new Set<Promise<void>>();
   /** Covers session opening, before a linked run is visible in history. */
   private readonly commitmentReservations = new Map<string, string>();
@@ -544,8 +552,9 @@ export class Children {
   /** The spawn tools' answer, saying how this spawn's reports will come back. */
   async start(tasks: SpawnTask[], cwd: string, signal?: AbortSignal, parentId?: string, launched?: (ids: string[]) => void) {
     const earlier = this.finishedAlready(tasks, cwd, parentId);
-    const { ids, grouped, models, queued } = await this.launch(tasks, cwd, signal, parentId, false, launched);
-    const waiting = queued.length ? `${ids.length ? ' ' : ''}${queuedText(queued, this.now())}` : '';
+    const { ids, grouped, models, queued, lowered, reasons } = await this.launch(tasks, cwd, signal, parentId, false, launched);
+    const capped = `${reasons.length ? ` By quota: ${reasons.join('; ')}.` : ''}${lowered.length ? ` Effort lowered by workerCeiling: ${lowered.join(', ')}.` : ''}`;
+    const waiting = `${queued.length ? `${ids.length ? ' ' : ''}${queuedText(queued, this.now())}` : ''}${capped}`;
     if (!ids.length) return waiting;
     return `Started: ${ids.join(', ')}. Model${ids.length > 1 ? 's' : ''}: ${ids.map((id, i) => `${id} on ${models[i]}`).join(', ')}. ${grouped && ids.length > 1 ? 'Their reports will arrive together, as one message, once all of them have finished.' : 'Reports will arrive automatically.'}${waiting}${earlier}`;
   }
@@ -582,12 +591,22 @@ export class Children {
     if (this.closing) throw new Error('Profile is closing.');
     const slot = this.admit(parentId, tasks.length);
     let reserved: ReturnType<Children['reserveCommitments']>;
-    let launched: LiveRun[], views: string[], queued: QueuedTask[] = [];
+    let launched: LiveRun[], views: string[], queued: QueuedTask[] = [], lowered: string[], reasons: string[];
+    const picked: string[] = [];
+    this.picking.add(picked);
     try {
       reserved = this.reserveCommitments(tasks, parentId === undefined && !connected);
       this.checkWorkers(tasks, cwd, parentId, replay);
       const renderingAt = performance.now();
-      const allModels = tasks.map(task => this.modelOf(task));
+      const load = this.accountLoad();
+      const allModels = tasks.map(task => {
+        const model = this.modelOf(task, connected, load), { provider } = model.selected;
+        picked.push(provider);
+        load.set(provider, (load.get(provider) ?? 0) + 1);
+        return model;
+      });
+      reasons = [...new Set(allModels.flatMap(({ why }) => why ? [why] : []))];
+      lowered = [...new Set(allModels.flatMap(({ selected, lowered: asked }) => asked ? [`${selected.provider}/${selected.model} ${asked} to ${selected.thinking}`] : []))];
       const resets = this.quotaResets(tasks, allModels, replay === undefined && parentId === undefined && !connected);
       const ready = tasks.flatMap((_task, i) => resets[i] === undefined ? [i] : []);
       const queue = (i: number, id?: string) => this.queue(tasks[i], allModels[i].selected, cwd, depth, parkUntil(this.now(), 0, resets[i]), id);
@@ -603,6 +622,7 @@ export class Children {
       const ids = reservation ? ready.map(i => reservation.ids[i]) : replay === undefined ? undefined : [replay];
       launched = run.length || accept ? await this.track(this.launchBatch({ tasks: run, cwd, depth, parentId, connected, models, signal, cancelled, ids, slot: slot.profile, accept })) : [];
     } finally {
+      this.picking.delete(picked);
       slot.profile.release(); slot.own?.release();
       for (const link of reserved?.links ?? []) this.commitmentReservations.delete(link.commitmentId);
     }
@@ -614,7 +634,7 @@ export class Children {
     this.changed();
     this.watch();
     for (const item of queued) this.arm(item.id);
-    return { ids, grouped, models: launched.map(c => c.info.model), queued };
+    return { ids, grouped, models: launched.map(c => c.info.model), queued, lowered, reasons };
   }
   private executeBatch(launched: LiveRun[], views: string[], batch: LiveRun['batch']) {
     for (const [i, live] of launched.entries()) {
@@ -662,7 +682,7 @@ export class Children {
         .map(route => route.split('/')).filter(parts => parts.length >= 2)
         .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
       if (!model) return reset;
-      models[i] = { selected: { ...selected, provider: model.provider }, model };
+      models[i] = { ...models[i], selected: { ...selected, provider: model.provider }, model };
       return undefined;
     });
   }
@@ -704,9 +724,36 @@ export class Children {
   /** A task's model: its explicit `provider/model`, else its kind's route in manager mode, else the subagent role's model. Only the role's
    * model may fall back from a numbered account to its base provider; a route or an explicit model runs exactly where it says, since another
    * account is another bill, and one that does not resolve refuses the spawn. */
-  private modelOf(task: SpawnTask) {
-    const route = task.kind && this.options.route ? this.options.route(task.kind) : undefined;
-    const base = route ?? this.choice();
+  private modelOf(task: SpawnTask, connected: boolean, load: ReadonlyMap<string, number>): { selected: ModelChoice; model: Model<Api>; lowered?: ModelChoice['thinking']; why?: string } {
+    const { route, why } = this.kindRoute(task, load), picked = this.pickedModel(task, route);
+    if (connected) return picked;
+    const { thinking, lowered } = underCeiling(this.options.ceiling?.(), picked.model, picked.selected.thinking);
+    return { ...picked, selected: { ...picked.selected, thinking }, lowered, why };
+  }
+  /** Workers per account now, running or being opened: what a new one adds to. */
+  private accountLoad() {
+    const load = new Map<string, number>();
+    for (const provider of [...[...this.running.values()].map(live => live.info.model.split('/')[0]!), ...[...this.picking].flat()]) load.set(provider, (load.get(provider) ?? 0) + 1);
+    return load;
+  }
+  /** A contract task that names no model: the kind's route whose quota should be spent first; `hard` stays on Claude. Without a readable quota, the main family's route. */
+  private kindRoute(task: SpawnTask, load: ReadonlyMap<string, number>): { route?: ModelChoice; why?: string } {
+    const fallback = task.kind && this.options.route ? this.options.route(task.kind) : undefined;
+    if (!task.kind || task.model !== undefined || !this.options.kindRoutes) return { route: fallback };
+    const all = this.options.kindRoutes(task.kind), claude = task.kind === 'hard' ? all.filter(choice => accountGroup(choice.provider) === 'anthropic') : [];
+    const state = this.options.quotaState?.(), now = this.now();
+    const open = quotaOrder(claude.length ? claude : all, state, readQuotaHistory(this.profileDirectory), now, provider => load.get(provider) ?? 0).flatMap(({ choice, why }) => {
+      const real = realChoice(this.registry, choice), model = this.registry.find(real.provider, real.model);
+      if (!model || !this.registry.hasConfiguredAuth(model)) return [];
+      try { underCeiling(this.options.ceiling?.(), model, task.thinking ?? real.thinking); } catch { return []; }
+      return [{ choice: real, why }];
+    });
+    const chosen = pickWakeRoute(open.map(entry => entry.choice), state, {}, now)?.choice;
+    if (chosen) return { route: chosen, why: claude.length ? undefined : open.find(entry => entry.choice === chosen)!.why };
+    return { route: claude.length && fallback && accountGroup(fallback.provider) !== 'anthropic' ? claude[0] : fallback };
+  }
+  private pickedModel(task: SpawnTask, route: ModelChoice | undefined) {
+    const own = route ?? this.choice(), base = task.thinking ? { ...own, thinking: task.thinking } : own;
     if (!route && task.model === undefined) {
       const resolved = resolveModel(this.registry, base);
       if (!resolved) throw new Error(`Subagent model unavailable: ${base.provider}/${base.model}. Nothing was started.`);
@@ -841,13 +888,28 @@ export class Children {
       extensionFactories: [...builtinExtensions(workerBuiltins(this.options.builtins?.() ?? [], { kind, mcp: o.mcp })), pi => {
         registerPerformance(pi, () => metrics);
         registerInOrder(pi, directory);
-        pi.on('model_select', event => {
+        const hold = async (model: Model<Api>, previous: Model<Api> | undefined, ctx: ExtensionContext) => {
+          if (connected) return true;
+          try {
+            const { thinking } = underCeiling(this.options.ceiling?.(), model, pi.getThinkingLevel());
+            if (thinking !== pi.getThinkingLevel()) pi.setThinkingLevel(thinking);
+            return true;
+          } catch (error) {
+            this.warn(`${id} stopped: ${error instanceof Error ? error.message : String(error)}`);
+            ctx.abort();
+            if (previous) await pi.setModel(previous);
+            return false;
+          }
+        };
+        pi.on('model_select', async (event, ctx) => {
+          if (!await hold(event.model, event.previousModel, ctx)) return;
           const live = this.running.get(id);
           if (live) { live.info.model = `${event.model.provider}/${event.model.id}`; live.info.thinking = pi.getThinkingLevel(); this.save(live.info); }
         });
-        pi.on('thinking_level_select', event => {
+        pi.on('thinking_level_select', async (_event, ctx) => {
+          if (ctx.model && !await hold(ctx.model, undefined, ctx)) return;
           const live = this.running.get(id);
-          if (live) { live.info.thinking = event.level; this.save(live.info); }
+          if (live) { live.info.thinking = pi.getThinkingLevel(); this.save(live.info); }
         });
         pi.on('message_end', event => {
           const cleaned = stripTruncationContent(event.message);
@@ -1218,7 +1280,7 @@ export class Children {
     try {
 
       if (run.parked.queued || !this.transcribed(run)) {
-        const task: SpawnTask = { task: run.task, model: run.model, ...run.kind && (WORKER_KINDS as readonly string[]).includes(run.kind) ? { kind: run.kind as WorkerKind, project: run.project } : {} };
+        const task: SpawnTask = { task: run.task, model: run.model, thinking: run.thinking as ModelChoice['thinking'], ...run.kind && (WORKER_KINDS as readonly string[]).includes(run.kind) ? { kind: run.kind as WorkerKind, project: run.project } : {} };
         await this.track(this.launch([task], run.cwd, undefined, undefined, false, undefined, id));
       } else {
         const work = this.resume(id, QUOTA_BACK, undefined, undefined, generation);
@@ -1402,7 +1464,7 @@ export class Children {
     if (!model || route && (!this.registry.hasConfiguredAuth(model) || model.provider !== provider || model.id !== wanted)) throw new Error(`${id}'s model ${selected} is not available, so it cannot be resumed.`);
     const level = route?.thinking ?? run.thinking;
     if (route && !(getSupportedThinkingLevels(model) as readonly string[]).includes(level)) throw new Error(`Thinking level ${level} is not available for ${selected}.`);
-    return { provider, model, thinking: level as ModelChoice['thinking'] };
+    return { provider, model, thinking: underCeiling(this.options.ceiling?.(), model, level as ModelChoice['thinking']).thinking };
   }
   private retargetUnchanged(id: string, run: RunInfo, snapshot: { state: RunInfo['state']; parked: RunInfo['parked']; generation: number | undefined; provider: string; model: string; thinking: ModelChoice['thinking'] }) {
     const model = this.registry.find(snapshot.provider, snapshot.model);

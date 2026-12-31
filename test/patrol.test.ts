@@ -272,6 +272,57 @@ test('patrol bash: ANSI-C quoting, locale quoting, and comment-hidden quotes are
   for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /read-only/, bad);
 });
 
+test('patrol bash: shell parameter expansion outside single quotes is refused while single-quoted, escaped, and literal $ stay allowed', () => {
+  const safe = [
+    "grep -rn '$foo' src",
+    "echo '${u}'",
+    "echo '$1 $@ $* $# $? $- $$ $!'",
+    'echo \\$foo',
+    'echo \\${u}',
+    'echo "\\$foo"',
+    'echo "\\${u}"',
+    'echo "\\\\\\$foo"',
+    'echo "$\'a\'"',
+    'echo $',
+    'echo "$"',
+    'echo "$ "',
+    'grep -rn "foo$" src',
+    'git status # check $HOME',
+  ];
+  for (const ok of safe) assert.equal(patrolBashRefusal(ok), undefined, ok);
+
+  const blocked = [
+    'find . -maxdepth 0 -exec${u} touch /tmp/canary \\;',
+    'find . -maxdepth 0 "-exec${u}" touch /tmp/canary \\;',
+    'find . -maxdepth 0 -delete$u',
+    'rg --pre$u=sh pattern file.txt',
+    'rg "--pre${u}=sh" pattern file.txt',
+    'sort -o$u /tmp/canary /tmp/input.txt',
+    'sort "--output${u}=/tmp/canary" /tmp/input.txt',
+    'git diff --output${u}=/tmp/canary',
+    'git diff "--output$u=/tmp/canary"',
+    'gh api -X${u} POST repos/o/r/issues',
+    'gh api "-X$u" POST repos/o/r/issues',
+    'echo $HOME',
+    'echo "$HOME"',
+    'echo $_',
+    'echo $0',
+    'echo $1',
+    'echo "$9"',
+    'echo $@',
+    'echo "$*"',
+    'echo $#',
+    'echo $?',
+    'echo $-',
+    'echo $$',
+    'echo $!',
+    'echo "$[1+1]"',
+    'echo "\\\\$u"',
+    'echo \\\\$u',
+  ];
+  for (const bad of blocked) assert.match(patrolBashRefusal(bad) ?? '', /parameter expansion/, bad);
+});
+
 test('a patrol worker has no edit, write or spawn tool', () => {
   for (const tool of ['edit', 'write', 'shell_start', 'spawn', 'tell', 'tell_parent']) assert.ok(!PATROL_TOOLS.includes(tool), tool);
   assert.ok(PATROL_TOOLS.includes('commitments') && PATROL_TOOLS.includes('bash') && PATROL_TOOLS.includes('read'));

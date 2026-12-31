@@ -165,6 +165,36 @@ test('ANSI-C quoting, locale quoting, and comment-hidden quote bypasses are refu
   }
 });
 
+test('parameter expansion bypasses are refused by toolVerdict and registerEffectApprovals in unattended, routine, and patrol contexts', async () => {
+  const patrol = derive({ source: 'worker', parent: person, patrol: true }, 'p1');
+  const bypasses = [
+    'find . -maxdepth 0 -exec${u} touch /tmp/canary \\;',
+    'find . -maxdepth 0 "-exec${u}" touch /tmp/canary \\;',
+    'rg --pre$u=sh pattern file.txt',
+    'git diff --output${u}=/tmp/canary',
+    'gh api -X${u} POST repos/o/r/issues',
+    'echo "\\\\$u"',
+  ];
+  const safeReads = [
+    "grep -rn '$foo' src",
+    'echo "\\$foo"',
+    'echo "$\'a\'"',
+  ];
+  for (const ctx of [wake, read, act, patrol]) {
+    const call = hooks({ runContext: () => ctx });
+    for (const command of bypasses) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, false, `${ctx.kind}: ${command}`);
+      const blocked = await call('bash', { command });
+      assert.equal(blocked?.block, true, `${ctx.kind} hook: ${command}`);
+    }
+    for (const command of safeReads) {
+      assert.equal(toolVerdict(ctx, 'bash', { command }).allow, true, `${ctx.kind} safe: ${command}`);
+      assert.equal(await call('bash', { command }), undefined, `${ctx.kind} hook safe: ${command}`);
+    }
+  }
+  assert.equal(toolVerdict(person, 'bash', { command: bypasses[0] }).allow, true, 'person runs remain unaffected');
+});
+
 test('a person keeps the intersection with the powers of the agent', () => {
   const no = (tool: string) => tool !== 'slack_send';
   assert.equal(toolVerdict(person, 'slack_send', undefined, no).allow, false);

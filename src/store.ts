@@ -3,14 +3,14 @@ import { homedir } from 'node:os';
 import { open, readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
-import { atomicWrite, atomicWriteEphemeral } from './atomic-write.ts';
+import { atomicWrite, atomicWriteAsync, atomicWriteEphemeral } from './atomic-write.ts';
 import { runSync } from './sliced.ts';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Entry, HiddenState, Summary } from './memory.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { ripgrepLineStarts } from './ripgrep-lines.ts';
 
-export { atomicWrite, atomicWriteEphemeral };
+export { atomicWrite, atomicWriteAsync, atomicWriteEphemeral };
 
 /** The image types memory keeps, and the file extension each is saved under. */
 export const EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as const;
