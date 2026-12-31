@@ -7,7 +7,7 @@ import { QUOTA_HISTORY_FILE, quotaHistoryReadBytes, quotaWindows, readQuotaHisto
 import { analyzeQuota, baseProvider, intervalsOf, readRates, roleKey, toCall, WEEK_MS, type Call, type RateTable } from '../src/quota-economy.ts';
 import { cachedEconomy, loadEconomy, sampleQuotaRound } from '../src/quota-load.ts';
 import { aggregateCalls, readUsageAggregate, scanTail, updateUsageAggregate, USAGE_AGGREGATE_FILE } from '../src/usage-aggregate.ts';
-import { accountLines, accountText, pointLines, reportText, resetText, weeklyLines, windowText } from '../src/quota-format.ts';
+import { accountLines, accountText, classifyAccounts, pointLines, reportText, resetText, weeklyLines, windowText } from '../src/quota-format.ts';
 import { quotaCommandText } from '../src/quota-command.ts';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -232,6 +232,30 @@ test('each account line shows both windows with resets, API key and no-data acco
   assert.equal(accountText('cooldown', state, NOW), 'sem medição de cota · *esgotada até 11/11 11:00*');
   assert.deepEqual(accountLines(state, NOW).map(l => l.split(':')[0]), ['• anthropic', '• anthropic-account-2', '• cooldown', '• empty', '• openai-codex']);
   assert.deepEqual(accountLines({}, NOW), ['sem leitura de cota (o pi-multi-account ainda não mediu nenhuma conta)']);
+});
+
+test('classifyAccounts evaluates every accountId with open, expired, missing, API-key, and unserviceable states', () => {
+  const state = {
+    usageByProvider: {
+      open: { fetchedAt: NOW, primary: { usedPercent: 15, resetAt: NOW + HOUR, windowSeconds: 18_000 } },
+      expired: { fetchedAt: NOW - 2 * HOUR, primary: { usedPercent: 85, resetAt: NOW - 1, windowSeconds: 18_000 } },
+      unserviceable: { fetchedAt: NOW - 20 * 60_000, serviceable: false },
+    },
+    authTypeByProvider: { anthropic: 'api_key' },
+    invalidatedByProvider: { lost: { at: NOW, reason: 'invalid_grant' } },
+  };
+  const classified = new Map(classifyAccounts(state, NOW).map(a => [a.id, a]));
+  assert.deepEqual([...classified.keys()], ['anthropic', 'expired', 'lost', 'open', 'unserviceable']);
+  assert.equal(classified.get('open')!.w5h.status, 'open');
+  assert.equal(classified.get('open')!.w7d.status, 'missing');
+  assert.equal(classified.get('open')!.hasOpenWindow, true);
+  assert.equal(classified.get('expired')!.w5h.status, 'expired');
+  assert.equal(classified.get('expired')!.hasOpenWindow, false);
+  assert.equal(classified.get('expired')!.highUsage, false);
+  assert.equal(classified.get('anthropic')!.apiKey, true);
+  assert.equal(classified.get('unserviceable')!.unserviceable, true);
+  assert.equal(classified.get('unserviceable')!.blockedUntil, undefined);
+  assert.equal(classified.get('lost')!.invalidated, true);
 });
 
 test('the report and the terminal /cota print every cached account with the same lines, plus history, window economy and weeks', async t => {
