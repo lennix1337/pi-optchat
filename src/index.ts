@@ -6,7 +6,10 @@ import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
-import { NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
+import { clipWords, NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
+import { plainStep } from './orders.ts';
+import { createRemoteSupervision } from './remote-supervision.ts';
+import { scrubSecrets } from './secret-scrub.ts';
 import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -120,7 +123,7 @@ import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { runsForever } from './long-commands.ts';
-import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, workingShells } from './shells.ts';
+import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, shellTitle, workingShells } from './shells.ts';
 import { deriveRunContext, isUnattended, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
@@ -1126,6 +1129,7 @@ export default function optchat(host: ExtensionAPI) {
   });
   pi.on('session_shutdown', () => { remoteLogin.stop(); loginAuthStorage = undefined; });
 
+  const supervision = createRemoteSupervision({ children: () => active?.children, shells: () => shells });
   const readHeartbeatStatus = () => {
     const a = active;
     if (!a || !inPhase('open', 'import-paused')) return undefined;
@@ -1158,7 +1162,7 @@ export default function optchat(host: ExtensionAPI) {
   };
 
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
-    { accepting: () => inPhase('open'), memoryUndo, remoteLogin, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
+    { accepting: () => inPhase('open'), memoryUndo, remoteLogin, supervision, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
       heartbeatStatus: readHeartbeatStatus, setHeartbeatPaused, wakeNow: wakeHeartbeatNow,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
@@ -1169,8 +1173,28 @@ export default function optchat(host: ExtensionAPI) {
       items: () => {
         const a = active;
         if (!a || !inPhase('open', 'import-paused')) return NO_WORK;
-        const runs = a.children.ids.flatMap(id => a.children.live(id)?.info ?? []).filter(r => r.state === 'running');
-        return readHomeWork(a.dir, [...runs.map(r => ({ id: r.id, started: r.started, repo: repoOf(r.cwd) })), ...runningShells(shells).map(({ id, started }) => ({ id, started, shell: true as const }))], Date.now());
+        const runs = a.children.ids
+          .flatMap(id => {
+            const live = a.children.live(id);
+            return live && live.info.state === 'running' ? [live] : [];
+          })
+          .map(live => ({
+            id: live.info.id,
+            started: live.info.started,
+            repo: repoOf(live.info.cwd),
+            label: clipWords(scrubSecrets(live.info.task).replace(/\s+/g, ' ').trim(), 120),
+            ...(live.lastTool ? { step: plainStep(live.lastTool.name, live.lastTool.args) } : {}),
+          }));
+        const activeShells = runningShells(shells)
+          .filter(job => job.state === 'running')
+          .map(job => ({
+            id: job.id,
+            started: job.started,
+            repo: repoOf(job.cwd),
+            shell: true as const,
+            label: clipWords(scrubSecrets(shellTitle(job)).replace(/\s+/g, ' ').trim(), 120),
+          }));
+        return readHomeWork(a.dir, [...runs, ...activeShells], Date.now());
       } });
 
   /** Shows on Slack what the Revisor said in a command's output: in the job of the worker that ran it (`agent`), else of the one whose worktree it ran in. */

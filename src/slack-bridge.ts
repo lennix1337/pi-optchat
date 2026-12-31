@@ -22,7 +22,7 @@ import { readDay, recordRun } from './home-day.ts';
 import type { Economy } from './quota-economy.ts';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { missionBrief, missionHome } from './mission-brief.ts';
-import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef } from './remote-commands.ts';
+import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef, type RemoteSupervision } from './remote-commands.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { quotaResumeArmed } from './quota-hold.ts';
@@ -431,7 +431,9 @@ export class SlackBridge {
     /** A voice note he sent, as text (src/transcribe.ts). */
     transcribe: (path: string) => Promise<string>;
     /** Remote OAuth login coordinator for headless re-authentication via Slack DM. */
-    remoteLogin?: RemoteLoginManager };
+    remoteLogin?: RemoteLoginManager;
+    /** Zero-cost remote supervision for background subagents and managed shells. */
+    supervision?: RemoteSupervision };
   /** The current run: since when, from where, what was asked, its latest step in plain words and how many. */
   private work: { since: number; origin: string; about: string; plain?: string; steps: number; shown: number; trail?: LiveStep[]; asked?: number } | undefined;
   private readonly live = new LiveFile({
@@ -1025,7 +1027,7 @@ export class SlackBridge {
 
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
   commandState(channel: LoginChannel = 'slack', undoContext?: { seq?: number; prefix?: string }): CommandState {
-    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, heartbeatStatus, setHeartbeatPaused, wakeNow, remoteLogin, memoryUndo } = this.options;
+    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, heartbeatStatus, setHeartbeatPaused, wakeNow, remoteLogin, memoryUndo, supervision } = this.options;
     const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity(), failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
       ...(heartbeatStatus ? { heartbeatStatus } : {}),
@@ -1033,6 +1035,7 @@ export class SlackBridge {
       ...(wakeNow ? { wakeNow } : {}),
       ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg, channel) } : {}),
+      ...(supervision ? { supervision } : {}),
       ...(channel === 'slack' && memoryUndo ? { memoryUndo: (action, arg) => memoryUndo({ action, arg, seq: undoContext?.seq, prefix: undoContext?.prefix ?? '' }) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
@@ -2235,7 +2238,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager } = {}): SlackBridge {
+  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

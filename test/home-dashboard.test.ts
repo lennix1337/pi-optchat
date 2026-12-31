@@ -288,6 +288,38 @@ test('homeBody forwards sessionAllow onto approval items and omits blank scopes'
   ]);
 });
 
+test('homeBody populates structured active workers and shells and caps rendered rows with workersTotal', () => {
+  const rich = home({
+    work: {
+      prs: [],
+      commitments: [],
+      workers: [
+        { id: 'abc11111-1234-5678-90ab-cdef12345678', started: NOW - 5 * 60_000, repo: 'pi-optchat', label: 'Corrigir <parser> & testes', step: 'Rodando npm test' },
+        { id: 'bc222222-1234-5678-90ab-cdef12345678', started: NOW - 2 * 60_000, repo: 'site', shell: true, label: '\u001b[32mnpm run build\u001b[0m' },
+      ],
+    },
+  });
+  assert.deepEqual(rich.workers, [
+    { id: 'abc11111', kind: 'agent', label: 'Corrigir <parser> & testes', started: NOW - 5 * 60_000, repo: 'pi-optchat', step: 'Rodando npm test' },
+    { id: 'bc222222', kind: 'shell', label: 'npm run build', started: NOW - 2 * 60_000, repo: 'site' },
+  ]);
+  assert.equal(rich.workersTotal, undefined);
+
+  const many = home({
+    work: {
+      prs: [],
+      commitments: [],
+      workers: Array.from({ length: 12 }, (_, i) => ({
+        id: `worker${String(i).padStart(2, '0')}-uuid`,
+        started: NOW - i * 1000,
+        label: `Tarefa ${i}`,
+      })),
+    },
+  });
+  assert.equal(many.workers?.length, 8);
+  assert.equal(many.workersTotal, 12);
+});
+
 test('homeBody renders live heartbeat wake budget, next wake time, and heartbeat controls state', () => {
   const active = home({
     heartbeat: { paused: false, minutes: 30, cap: 6, usedToday: 2, used24h: 2, remaining24h: 4, nextWakeAt: NOW + 30 * 60_000 },
@@ -308,7 +340,7 @@ test('homeBody renders live heartbeat wake budget, next wake time, and heartbeat
   assert.deepEqual(disabled.heartbeat, { paused: false, canWake: false });
 });
 
-test('the service accepts every Home the cases above built', { skip: noService, timeout: 60_000 }, async () => {
+test('the service accepts every Home the cases above built, and routes heartbeat and targeted Stop controls', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'home-service-')), slack = new FakeSlack(dir);
   await slack.open();
   const service = await startService({ database: join(dir, 'tasks.sqlite'), profileId: 'home', config: { slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-disposable' } }, env: { ...slack.env, HOME: dir, OPTCHAT_HOME: join(dir, 'home'), OPTCHAT_DOT_PATH: '/nonexistent' } });
@@ -318,16 +350,30 @@ test('the service accepts every Home the cases above built', { skip: noService, 
       const response = await fetch(`${service.endpoint}/v1/slack/home`, { method: 'POST', headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
       assert.equal(response.status, 200, JSON.stringify(body));
     }
-    const published = slack.calls.filter(call => call.call === 'views.publish');
-    assert.equal(published.length, built.length);
+    const publishes = slack.calls.filter(call => call.call === 'views.publish');
+    assert.equal(publishes.length, built.length);
 
-    const actionIds = (call: (typeof published)[number]) => {
+    const richPublish = publishes.find(call => JSON.stringify(call.sent).includes('agent:abc11111'));
+    assert.ok(richPublish, 'expected a published Home view with per-worker Stop controls');
+    const blocks = (richPublish.sent as { view: { blocks: any[] } }).view.blocks;
+    const workerSections = blocks.filter(b => b.type === 'section' && typeof b.accessory?.action_id === 'string' && b.accessory.action_id.startsWith('optchat_home_stop_worker_'));
+    assert.equal(workerSections.length, 2);
+    for (const sec of workerSections) {
+      assert.ok(sec.text.text.length <= 3000);
+      assert.ok(sec.accessory.text.text.length <= 75);
+      assert.equal(sec.accessory.style, 'danger');
+      assert.ok(sec.accessory.confirm?.title?.text, 'per-row Stop button requires confirmation dialog');
+    }
+    assert.equal(workerSections[0]!.accessory.value, 'agent:abc11111');
+    assert.equal(workerSections[1]!.accessory.value, 'shell:bc222222');
+
+    const actionIds = (call: (typeof publishes)[number]) => {
       const blocks = ((call.sent as { view?: { blocks?: { type?: string; elements?: { action_id?: string }[] }[] } })?.view?.blocks ?? []);
       return blocks.filter(b => b.type === 'actions').flatMap(b => (b.elements ?? []).map(e => e.action_id ?? ''));
     };
-    const activeCall = published[built.length - 3]!;
-    const pausedCall = published[built.length - 2]!;
-    const disabledCall = published[built.length - 1]!;
+    const activeCall = publishes[built.length - 3]!;
+    const pausedCall = publishes[built.length - 2]!;
+    const disabledCall = publishes[built.length - 1]!;
     assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_pause'));
     assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_wake'));
     assert.ok(actionIds(pausedCall).includes('optchat_home_heartbeat_resume'));
@@ -338,9 +384,41 @@ test('the service accepts every Home the cases above built', { skip: noService, 
     const invalid = await fetch(`${service.endpoint}/v1/slack/home`, {
       method: 'POST',
       headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ ...built[0], heartbeat: { paused: 'yes' } }),
+      body: JSON.stringify({ ...built[0], workers: [{ id: 'bad id!', kind: 'agent', label: 'x', started: NOW }] }),
     });
     assert.equal(invalid.status, 400);
+
+    await slack.event('interactive', {
+      type: 'block_actions',
+      team: { id: 'T0TEST' },
+      api_app_id: 'A0TEST',
+      user: { id: 'U0OWNER' },
+      view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_stop_worker_0', action_ts: '1700000000.000100', value: 'agent:abc11111' }],
+    });
+    await slack.event('interactive', {
+      type: 'block_actions',
+      team: { id: 'T0TEST' },
+      api_app_id: 'A0TEST',
+      user: { id: 'U0OWNER' },
+      view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_stop_worker_1', action_ts: '1700000000.000200', value: 'shell:bc222222' }],
+    });
+    await slack.event('interactive', {
+      type: 'block_actions',
+      team: { id: 'T0TEST' },
+      api_app_id: 'A0TEST',
+      user: { id: 'U0OWNER' },
+      view: { type: 'home' },
+      actions: [{ action_id: 'optchat_home_stop_worker_2', action_ts: '1700000000.000300', value: 'agent:bad value' }],
+    });
+
+    const invalidHeartbeat = await fetch(`${service.endpoint}/v1/slack/home`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...built[0], heartbeat: { paused: 'yes' } }),
+    });
+    assert.equal(invalidHeartbeat.status, 400);
 
     for (const [i, actionId] of ['optchat_home_heartbeat_pause', 'optchat_home_heartbeat_resume', 'optchat_home_heartbeat_wake'].entries()) {
       const ack = await slack.event('interactive', {
@@ -359,6 +437,8 @@ test('the service accepts every Home the cases above built', { skip: noService, 
     assert.deepEqual(
       inbox.messages.map(m => [m.channel, m.text]),
       [
+        ['home', 'agentes parar abc11111'],
+        ['home', 'shells parar bc222222'],
         ['home', 'heartbeat pausar'],
         ['home', 'heartbeat retomar'],
         ['home', 'heartbeat acordar'],
