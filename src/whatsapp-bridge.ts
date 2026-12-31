@@ -7,6 +7,7 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
+import { mapBounded } from './map-bounded.ts';
 import { DEFAULT_MAX_OUTBOUND_FILE_BYTES, OutboundFileError, readValidatedOutboundFile } from './outbound-file-guard.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
 import {
@@ -49,18 +50,6 @@ const MAX_TEXT = 4000;
 const MAX_CAPTION = 1024;
 const MAX_CHUNKS = 5;
 const TRUNCATION_NOTICE = '\n\n… (resposta truncada por limite do WhatsApp)';
-
-async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      out[index] = await run(items[index]!);
-    }
-  }));
-  return out;
-}
 
 function safeCut(text: string, limit: number): number {
   let cut = Math.min(limit, text.length);
