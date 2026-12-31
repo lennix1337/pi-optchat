@@ -134,10 +134,197 @@ export function mostDue(view: readonly Part[], total: number, built: (part: Part
 
 
 
-function digits(n: number) {
+export function digits(n: number) {
   let count = 1;
   for (let v = n; v >= 10; v = Math.floor(v / 10)) count++;
   return count;
+}
+
+export interface CoarsenOptions {
+  /** Whether a parent node `(l, i)` exists and is eligible for merging. */
+  hasParent: (l: number, i: number) => boolean;
+  /** Return `false` before popping the next pair to stop coarsening. */
+  shouldContinue: () => boolean;
+  /** Invoked after each merge `step` (1-based) replacing `(left, right)` with `parent` at `(pL, pI)`. */
+  onMerge: (
+    step: number,
+    left: number,
+    right: number,
+    parent: number,
+    aL: number,
+    aI: number,
+    bI: number,
+    pL: number,
+    pI: number,
+    forEach: (visit: (id: number, l: number, i: number) => void) => void,
+  ) => void;
+  /** Optional target step (`0..merged`) to roll back the linked list to after the loop exits. */
+  rollbackTo?: () => number;
+}
+
+export interface CoarsenResult {
+  readonly merged: number;
+  forEach: (visit: (id: number, l: number, i: number) => void) => void;
+}
+
+/** Shared O(P log P) typed-array doubly-linked list and max-heap coarsening engine matching `mostDue` priority and oldest-first tie-breaking. */
+export function coarsenParts(initial: readonly Part[], total: number, options: CoarsenOptions): CoarsenResult {
+  const lines = initial.length;
+  if (lines < 2) {
+    return {
+      merged: 0,
+      forEach(visit) {
+        for (let k = 0; k < lines; k++) visit(k, initial[k].l, initial[k].i);
+      },
+    };
+  }
+
+  const maxNodes = lines * 2 - 1;
+  const nodeL = new Int32Array(maxNodes);
+  const nodeI = new Float64Array(maxNodes);
+  const nodePrev = new Int32Array(maxNodes);
+  const nodeNext = new Int32Array(maxNodes);
+  const nodeAlive = new Uint8Array(maxNodes);
+  for (let k = 0; k < lines; k++) {
+    const p = initial[k];
+    nodeL[k] = p.l;
+    nodeI[k] = p.i;
+    nodePrev[k] = k - 1;
+    nodeNext[k] = k + 1 < lines ? k + 1 : -1;
+    nodeAlive[k] = 1;
+  }
+
+  const heapCap = lines >> 1;
+  const heapLeft = new Int32Array(heapCap);
+  const heapRight = new Int32Array(heapCap);
+  const heapAge = new Float64Array(heapCap);
+  const heapStart = new Float64Array(heapCap);
+  let heapSize = 0;
+
+  const better = (ageA: number, startA: number, ageB: number, startB: number) =>
+    ageA > ageB || (ageA === ageB && startA < startB);
+
+  const pushPair = (left: number, right: number) => {
+    const l = nodeL[left];
+    if (l !== nodeL[right]) return;
+    const aI = nodeI[left], bI = nodeI[right];
+    if (aI % 2 || bI !== aI + 1) return;
+    if (!options.hasParent(l + 1, aI / 2)) return;
+    const span = 2 ** l;
+    const pos = aI * span;
+    const age = (total - (bI * span + span - 1)) / 2 ** (l * SIZE_WEIGHT);
+    let idx = heapSize++;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      const pAge = heapAge[parent], pStart = heapStart[parent];
+      if (!better(age, pos, pAge, pStart)) break;
+      heapLeft[idx] = heapLeft[parent];
+      heapRight[idx] = heapRight[parent];
+      heapAge[idx] = pAge;
+      heapStart[idx] = pStart;
+      idx = parent;
+    }
+    heapLeft[idx] = left;
+    heapRight[idx] = right;
+    heapAge[idx] = age;
+    heapStart[idx] = pos;
+  };
+
+  for (let k = 0; k + 1 < lines; k++) pushPair(k, k + 1);
+
+  const mergeLeft = options.rollbackTo ? new Int32Array(lines - 1) : undefined;
+  const mergeRight = options.rollbackTo ? new Int32Array(lines - 1) : undefined;
+
+  let head = 0;
+  let nextId = lines;
+  let merged = 0;
+
+  const forEach = (visit: (id: number, l: number, i: number) => void) => {
+    for (let id = head; id >= 0; id = nodeNext[id]) visit(id, nodeL[id], nodeI[id]);
+  };
+
+  while (heapSize > 0 && options.shouldContinue()) {
+    const left = heapLeft[0], right = heapRight[0];
+    const last = --heapSize;
+    if (last > 0) {
+      const lLeft = heapLeft[last], lRight = heapRight[last], lAge = heapAge[last], lStart = heapStart[last];
+      let idx = 0;
+      for (;;) {
+        let best = idx;
+        let bestAge = lAge, bestStart = lStart;
+        const c1 = idx * 2 + 1;
+        if (c1 < last && better(heapAge[c1], heapStart[c1], bestAge, bestStart)) {
+          best = c1; bestAge = heapAge[c1]; bestStart = heapStart[c1];
+        }
+        const c2 = c1 + 1;
+        if (c2 < last && better(heapAge[c2], heapStart[c2], bestAge, bestStart)) {
+          best = c2;
+        }
+        if (best === idx) break;
+        heapLeft[idx] = heapLeft[best];
+        heapRight[idx] = heapRight[best];
+        heapAge[idx] = heapAge[best];
+        heapStart[idx] = heapStart[best];
+        idx = best;
+      }
+      heapLeft[idx] = lLeft;
+      heapRight[idx] = lRight;
+      heapAge[idx] = lAge;
+      heapStart[idx] = lStart;
+    }
+
+    if (!nodeAlive[left] || !nodeAlive[right]) continue;
+
+    const aL = nodeL[left], aI = nodeI[left], bI = nodeI[right];
+    const pL = aL + 1, pI = aI / 2;
+
+    nodeAlive[left] = 0;
+    nodeAlive[right] = 0;
+    const p = nextId++;
+    const prev = nodePrev[left];
+    const next = nodeNext[right];
+    nodeL[p] = pL;
+    nodeI[p] = pI;
+    nodePrev[p] = prev;
+    nodeNext[p] = next;
+    nodeAlive[p] = 1;
+    if (prev >= 0) nodeNext[prev] = p; else head = p;
+    if (next >= 0) nodePrev[next] = p;
+
+    if (mergeLeft && mergeRight) {
+      mergeLeft[merged] = left;
+      mergeRight[merged] = right;
+    }
+    merged++;
+    options.onMerge(merged, left, right, p, aL, aI, bI, pL, pI, forEach);
+
+    if (!options.shouldContinue()) break;
+
+    if (pI % 2 === 0) {
+      if (next >= 0) pushPair(p, next);
+    } else if (prev >= 0) {
+      pushPair(prev, p);
+    }
+  }
+
+  if (options.rollbackTo && mergeLeft && mergeRight && merged > 0) {
+    const target = Math.max(0, Math.min(merged, options.rollbackTo()));
+    for (let s = merged - 1; s >= target; s--) {
+      const p = lines + s;
+      const left = mergeLeft[s];
+      const right = mergeRight[s];
+      const prev = nodePrev[p];
+      const next = nodeNext[p];
+      nodePrev[left] = prev;
+      nodeNext[left] = right;
+      nodePrev[right] = left;
+      nodeNext[right] = next;
+      if (prev >= 0) nodeNext[prev] = left; else head = left;
+      if (next >= 0) nodePrev[next] = right;
+    }
+  }
+
+  return { merged, forEach };
 }
 
 export class Sawtooth {
@@ -178,130 +365,24 @@ export class Sawtooth {
       return false;
     }
 
-    const maxNodes = lines * 2 - 1;
-    const nodeL = new Int32Array(maxNodes);
-    const nodeI = new Float64Array(maxNodes);
-    const nodePrev = new Int32Array(maxNodes);
-    const nodeNext = new Int32Array(maxNodes);
-    const nodeAlive = new Uint8Array(maxNodes);
-    for (let k = 0; k < lines; k++) {
-      const p = this.parts[k];
-      nodeL[k] = p.l;
-      nodeI[k] = p.i;
-      nodePrev[k] = k - 1;
-      nodeNext[k] = k + 1 < lines ? k + 1 : -1;
-      nodeAlive[k] = 1;
-    }
+    const result = coarsenParts(this.parts, total, {
+      hasParent: (l, i) => this.hasNode(l, i),
+      shouldContinue: () => this.size > this.low,
+      onMerge: (_step, _left, _right, _parent, aL, aI, bI, pL, pI) => {
+        this.measured += this.lineSize(pL, pI) - this.lineSize(aL, aI) - this.lineSize(aL, bI);
+      },
+    });
 
-    const heapCap = lines >> 1;
-    const heapLeft = new Int32Array(heapCap);
-    const heapRight = new Int32Array(heapCap);
-    const heapAge = new Float64Array(heapCap);
-    const heapStart = new Float64Array(heapCap);
-    let heapSize = 0;
-
-    const better = (ageA: number, startA: number, ageB: number, startB: number) =>
-      ageA > ageB || (ageA === ageB && startA < startB);
-
-    const pushPair = (left: number, right: number) => {
-      const l = nodeL[left];
-      if (l !== nodeL[right]) return;
-      const aI = nodeI[left], bI = nodeI[right];
-      if (aI % 2 || bI !== aI + 1) return;
-      if (!this.hasNode(l + 1, aI / 2)) return;
-      const span = 2 ** l;
-      const pos = aI * span;
-      const age = (total - (bI * span + span - 1)) / span ** SIZE_WEIGHT;
-      let idx = heapSize++;
-      while (idx > 0) {
-        const parent = (idx - 1) >> 1;
-        const pAge = heapAge[parent], pStart = heapStart[parent];
-        if (!better(age, pos, pAge, pStart)) break;
-        heapLeft[idx] = heapLeft[parent];
-        heapRight[idx] = heapRight[parent];
-        heapAge[idx] = pAge;
-        heapStart[idx] = pStart;
-        idx = parent;
-      }
-      heapLeft[idx] = left;
-      heapRight[idx] = right;
-      heapAge[idx] = age;
-      heapStart[idx] = pos;
-    };
-
-    for (let k = 0; k + 1 < lines; k++) pushPair(k, k + 1);
-
-    let head = 0;
-    let nextId = lines;
-    let merged = 0;
-
-    while (this.size > this.low && heapSize > 0) {
-      const left = heapLeft[0], right = heapRight[0];
-      const last = --heapSize;
-      if (last > 0) {
-        const lLeft = heapLeft[last], lRight = heapRight[last], lAge = heapAge[last], lStart = heapStart[last];
-        let idx = 0;
-        for (;;) {
-          let best = idx;
-          let bestAge = lAge, bestStart = lStart;
-          const c1 = idx * 2 + 1;
-          if (c1 < last && better(heapAge[c1], heapStart[c1], bestAge, bestStart)) {
-            best = c1; bestAge = heapAge[c1]; bestStart = heapStart[c1];
-          }
-          const c2 = c1 + 1;
-          if (c2 < last && better(heapAge[c2], heapStart[c2], bestAge, bestStart)) {
-            best = c2;
-          }
-          if (best === idx) break;
-          heapLeft[idx] = heapLeft[best];
-          heapRight[idx] = heapRight[best];
-          heapAge[idx] = heapAge[best];
-          heapStart[idx] = heapStart[best];
-          idx = best;
-        }
-        heapLeft[idx] = lLeft;
-        heapRight[idx] = lRight;
-        heapAge[idx] = lAge;
-        heapStart[idx] = lStart;
-      }
-
-      if (!nodeAlive[left] || !nodeAlive[right]) continue;
-
-      const aL = nodeL[left], aI = nodeI[left], bI = nodeI[right];
-      const pL = aL + 1, pI = aI / 2;
-      this.measured += this.lineSize(pL, pI) - this.lineSize(aL, aI) - this.lineSize(aL, bI);
-
-      nodeAlive[left] = 0;
-      nodeAlive[right] = 0;
-      const p = nextId++;
-      const prev = nodePrev[left];
-      const next = nodeNext[right];
-      nodeL[p] = pL;
-      nodeI[p] = pI;
-      nodePrev[p] = prev;
-      nodeNext[p] = next;
-      nodeAlive[p] = 1;
-      if (prev >= 0) nodeNext[prev] = p; else head = p;
-      if (next >= 0) nodePrev[next] = p;
-      merged++;
-
-      if (pI % 2 === 0) {
-        if (next >= 0) pushPair(p, next);
-      } else if (prev >= 0) {
-        pushPair(prev, p);
-      }
-    }
-
-    if (merged > 0) {
+    if (result.merged > 0) {
       let out = 0;
-      for (let id = head; id >= 0; id = nodeNext[id]) {
-        this.parts[out++] = id < lines ? this.parts[id] : { l: nodeL[id], i: nodeI[id] };
-      }
+      result.forEach((id, l, i) => {
+        this.parts[out++] = id < lines ? this.parts[id] : { l, i };
+      });
       this.parts.length = out;
     }
 
     if (this.size <= this.low) this.merging = false;
-    return merged > 0;
+    return result.merged > 0;
   }
 }
 function object(value: unknown): value is Record<string, unknown> {

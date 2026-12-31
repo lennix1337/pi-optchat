@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import { estimateTokens, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { getCurrentSystemMessage, type SystemMessage, type UserMessage } from '@earendil-works/pi-ai';
-import { CAP, PAGE, VIEW, cap, end, flat, isView, mostDue, start, type Memory, type Part } from './memory.ts';
+import { CAP, PAGE, VIEW, cap, coarsenParts, digits, end, flat, isView, start, type Memory, type Part } from './memory.ts';
 import { estimatedContextTokens, PI_CHARS_PER_TOKEN } from './run-context.ts';
 import { STATUS_NOTE } from './prompts.ts';
 import { boardNote, type BoardView } from './waiting-board.ts';
@@ -210,11 +210,8 @@ function labelWakeEvents(run: AgentMessage[]): AgentMessage[] {
   });
 }
 
-/** Keep one completed exchange plus the current run; all other history comes from the view.
- * `state` follows the view; `status` holds the status line that goes after each input it was sent with.
- * `carried`: the last request as it was sent, which holds the view; `state` then goes before the new task. */
-export function buildContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
-  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []): AgentMessage[] {
+function assembleContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []) {
 
   const system = getCurrentSystemMessage(canonical);
   const head: SystemMessage = { role: 'system', content: prompt, toolsAdded: system?.toolsAdded, timestamp: 0 };
@@ -236,10 +233,27 @@ export function buildContext(canonical: AgentMessage[], run: AgentMessage[], vie
       ...(state ? [{ type: 'text' as const, text: `\n\n${state}` }] : []),
       ...(first ? [paragraph(first)] : []), ...rest] };
   };
-  return [head, ...carried, ...history.flatMap(message => {
+  let anchorIndex = -1;
+  let anchorCount = 0;
+  const messages: AgentMessage[] = [head, ...carried];
+  for (const message of history) {
+    if (!held && message === anchor && (message.role === 'user' || message.role === 'custom')) {
+      anchorIndex = messages.length;
+      anchorCount++;
+    }
+    messages.push(withView(message));
     const note = notes.get(message);
-    return note ? [withView(message), { role: 'user' as const, content: [{ type: 'text' as const, text: note }], timestamp: message.timestamp }] : [withView(message)];
-  })];
+    if (note) messages.push({ role: 'user' as const, content: [{ type: 'text' as const, text: note }], timestamp: message.timestamp });
+  }
+  return { messages, anchorIndex: anchorCount === 1 ? anchorIndex : -1 };
+}
+
+/** Keep one completed exchange plus the current run; all other history comes from the view.
+ * `state` follows the view; `status` holds the status line that goes after each input it was sent with.
+ * `carried`: the last request as it was sent, which holds the view; `state` then goes before the new task. */
+export function buildContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
+  previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []): AgentMessage[] {
+  return assembleContext(canonical, run, view, prompt, previous, state, status, focus, carried).messages;
 }
 
 const VIEW_OPEN = '<chat>\n';
@@ -248,7 +262,7 @@ const VIEW_CLOSE = '\n</chat>';
 function viewParts(view: string) {
   if (!isView(view) || !view.endsWith(VIEW_CLOSE)) return;
   const body = view.slice(VIEW_OPEN.length, -VIEW_CLOSE.length), lines = body ? body.split('\n') : [];
-  const parts: { part: Part; text: string }[] = [];
+  const parts: { part: Part; text: string; length: number }[] = [];
   let covered = 0;
   for (const line of lines) {
     const match = /^(\d+)\+(\d+)\|(.*)$/.exec(line);
@@ -258,10 +272,16 @@ function viewParts(view: string) {
     const part = { l: level, i: at / size };
     if (start(part) !== covered) return;
     covered = end(part);
-    parts.push({ part, text: match[3] });
+    parts.push({ part, text: match[3], length: line.length });
   }
   return parts;
 }
+
+function replaceAnchorView(anchor: AgentMessage, view: string): AgentMessage {
+  if ((anchor.role !== 'user' && anchor.role !== 'custom') || !Array.isArray(anchor.content)) return anchor;
+  return { ...anchor, content: [{ type: 'text' as const, text: view }, ...anchor.content.slice(1)] };
+}
+
 /** Estimates the complete assembled request and coarsens only through already-built summary nodes. */
 export function budgetContext(memory: Memory, canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string, inputBudget: number,
   previous: readonly AgentMessage[] = [], state?: string, status?: ReadonlyMap<AgentMessage, string>, focus?: string, carried: readonly AgentMessage[] = []): { messages: AgentMessage[]; tokens: number; fits: boolean } {
@@ -271,30 +291,91 @@ export function budgetContext(memory: Memory, canonical: AgentMessage[], run: Ag
     const tokens = estimatedContextTokens(messages);
     if (tokens <= inputBudget) return { messages, tokens, fits: true };
   }
-  const build = (text: string) => buildContext(canonical, run, text, prompt, previous, state, status, undefined, carried);
-  let messages = build(view);
-
-  const headTokens = estimatedContextTokens(messages.slice(0, 1));
-  const count = (request: AgentMessage[]) => headTokens + estimatedContextTokens(request.slice(1));
-  let tokens = count(messages), best = { messages, tokens, fits: tokens <= inputBudget };
+  const { messages, anchorIndex } = assembleContext(canonical, run, view, prompt, previous, state, status, undefined, carried);
+  let otherTokens = 0;
+  let anchorTokens = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const estimated = estimateTokens(messages[i]);
+    if (i === anchorIndex) anchorTokens = estimated;
+    else otherTokens += estimated;
+  }
+  const initialTokens = otherTokens + anchorTokens;
+  const best = { messages, tokens: initialTokens, fits: initialTokens <= inputBudget };
   if (best.fits || carried.length) return best;
   const lines = viewParts(view);
-  if (!lines) return best;
+  if (!lines || lines.length < 2 || anchorIndex < 0) return best;
+
+  const initialAnchor = messages[anchorIndex];
+  const anchorTailChars = (initialAnchor.role === 'user' || initialAnchor.role === 'custom') && Array.isArray(initialAnchor.content)
+    ? initialAnchor.content.slice(1).reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : block.type === 'image' ? IMAGE_CHARS : 0), 0)
+    : 0;
+  const fastTokens = anchorTokens === Math.ceil((view.length + anchorTailChars) / PI_CHARS_PER_TOKEN);
+
+  const initialCount = lines.length;
   const parts = lines.map(line => line.part);
-  while (parts.length > 1) {
-    const at = mostDue(parts, end(parts.at(-1)!), part => !!memory.node(part));
-    if (at < 0) break;
-    const first = parts[at], parent = { l: first.l + 1, i: first.i / 2 };
-    const summary = memory.node(parent);
-    if (!summary) break;
-    parts.splice(at, 2, parent);
-    lines.splice(at, 2, { part: parent, text: flat(summary.text) });
-    const text = `${VIEW_OPEN}${lines.map(({ part, text: line }) => `${start(part)}+${2 ** part.l}|${line}`).join('\n')}${VIEW_CLOSE}`;
-    messages = build(text); tokens = count(messages);
-    if (tokens <= inputBudget) return { messages, tokens, fits: true };
-    if (tokens < best.tokens) best = { messages, tokens, fits: false };
-  }
-  return best;
+  const total = end(parts[initialCount - 1]);
+  const lineLen = new Int32Array(initialCount * 2 - 1);
+  for (let k = 0; k < initialCount; k++) lineLen[k] = lines[k].length;
+
+  const parentTexts = new Map<number, string | undefined>();
+  const partKey = (l: number, i: number) => l * 2 ** 40 + i;
+  const hasParent = (l: number, i: number) => {
+    const k = partKey(l, i);
+    if (parentTexts.has(k)) return parentTexts.get(k) !== undefined;
+    const summary = memory.node({ l, i });
+    const text = summary ? flat(summary.text) : undefined;
+    parentTexts.set(k, text);
+    return text !== undefined;
+  };
+  const renderView = (forEach: (visit: (id: number, l: number, i: number) => void) => void) => {
+    const rendered: string[] = [];
+    forEach((id, l, i) => {
+      const span = 2 ** l;
+      const text = id < initialCount ? lines[id].text : parentTexts.get(partKey(l, i))!;
+      rendered.push(`${i * span}+${span}|${text}`);
+    });
+    return `${VIEW_OPEN}${rendered.join('\n')}${VIEW_CLOSE}`;
+  };
+
+  let viewChars = view.length;
+  let bestTokens = initialTokens;
+  let bestStep = 0;
+  let fits = false;
+
+  const result = coarsenParts(parts, total, {
+    hasParent,
+    shouldContinue: () => !fits,
+    onMerge(step, left, right, parent, _aL, _aI, _bI, pL, pI, forEach) {
+      const span = 2 ** pL;
+      const parentText = parentTexts.get(partKey(pL, pI))!;
+      const parentLineLen = digits(pI * span) + digits(span) + 2 + parentText.length;
+      lineLen[parent] = parentLineLen;
+      viewChars += parentLineLen - lineLen[left] - lineLen[right] - 1;
+
+      const candidateTokens = fastTokens
+        ? otherTokens + Math.ceil((viewChars + anchorTailChars) / PI_CHARS_PER_TOKEN)
+        : otherTokens + estimateTokens(replaceAnchorView(initialAnchor, renderView(forEach)));
+
+      if (candidateTokens <= inputBudget) {
+        fits = true;
+        bestTokens = candidateTokens;
+        bestStep = step;
+      } else if (candidateTokens < bestTokens) {
+        bestTokens = candidateTokens;
+        bestStep = step;
+      }
+    },
+    rollbackTo: () => bestStep,
+  });
+
+  if (!fits && bestStep === 0) return best;
+
+  const finalView = renderView(result.forEach);
+  const finalAnchor = replaceAnchorView(initialAnchor, finalView);
+  const finalMessages = messages.slice();
+  finalMessages[anchorIndex] = finalAnchor;
+  const finalTokens = otherTokens + estimateTokens(finalAnchor);
+  return { messages: finalMessages, tokens: finalTokens, fits: finalTokens <= inputBudget };
 }
 
 /** Scales the Sawtooth memory view budget proportionally below VIEW so tight `contextBudgetK` caps avoid mid-turn coarsening. */

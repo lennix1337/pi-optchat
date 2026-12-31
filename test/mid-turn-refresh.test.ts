@@ -11,7 +11,7 @@ import { Children } from '../src/agents.ts';
 import { addCommitment } from '../src/commitments.ts';
 import { createProfile, loadConfig, profilePath, saveConfig } from '../src/profiles.ts';
 import { budgetContext, buildContext, memoryViewBudget, messageChars, refreshBudget, refreshedRun, refreshFraction, refreshPoint, refreshTokens, textContent, viewFromContext } from '../src/transcript.ts';
-import { Memory, type Part } from '../src/memory.ts';
+import { Memory, end, flat, mostDue, start, type Part } from '../src/memory.ts';
 import { parsePercent } from '../src/settings-page.ts';
 import { invalid } from '../src/settings.ts';
 import { bindingTierBudget, subagentCompaction } from '../src/agents.ts';
@@ -335,4 +335,217 @@ test('memoryViewBudget scales tight context caps below VIEW and viewFromContext 
   const view = '<chat>\n0+2|coarsened summary\n</chat>';
   const messages = buildContext([], [{ role: 'user', content: 'task', timestamp: 1 }], view, 'system');
   assert.equal(viewFromContext(messages), view);
+});
+
+function referenceBudgetContext(
+  memory: Memory,
+  canonical: AgentMessage[],
+  run: AgentMessage[],
+  view: string,
+  prompt: string,
+  inputBudget: number,
+  previous: readonly AgentMessage[] = [],
+  state?: string,
+  status?: ReadonlyMap<AgentMessage, string>,
+  focus?: string,
+  carried: readonly AgentMessage[] = [],
+) {
+  if (focus) {
+    const messages = buildContext(canonical, run, view, prompt, previous, state, status, focus, carried);
+    const tokens = estimatedContextTokens(messages);
+    if (tokens <= inputBudget) return { messages, tokens, fits: true };
+  }
+  const build = (text: string) => buildContext(canonical, run, text, prompt, previous, state, status, undefined, carried);
+  let messages = build(view);
+  let tokens = estimatedContextTokens(messages);
+  let best = { messages, tokens, fits: tokens <= inputBudget };
+  if (best.fits || carried.length) return best;
+  const open = '<chat>\n';
+  const close = '\n</chat>';
+  if (!view.startsWith(open) || !view.endsWith(close)) return best;
+  const body = view.slice(open.length, -close.length);
+  const rawLines = body ? body.split('\n') : [];
+  const lines: { part: Part; text: string }[] = [];
+  let covered = 0;
+  for (const line of rawLines) {
+    const match = /^(\d+)\+(\d+)\|(.*)$/.exec(line);
+    if (!match) return best;
+    const at = Number(match[1]), size = Number(match[2]), level = Math.log2(size);
+    if (!Number.isSafeInteger(at) || !Number.isSafeInteger(size) || size < 1 || !Number.isInteger(level) || at % size) return best;
+    const part = { l: level, i: at / size };
+    if (start(part) !== covered) return best;
+    covered = end(part);
+    lines.push({ part, text: match[3] });
+  }
+  const parts = lines.map(line => line.part);
+  while (parts.length > 1) {
+    const at = mostDue(parts, end(parts.at(-1)!), part => !!memory.node(part));
+    if (at < 0) break;
+    const first = parts[at], parent = { l: first.l + 1, i: first.i / 2 };
+    const summary = memory.node(parent);
+    if (!summary) break;
+    parts.splice(at, 2, parent);
+    lines.splice(at, 2, { part: parent, text: flat(summary.text) });
+    const text = `${open}${lines.map(({ part, text: line }) => `${start(part)}+${2 ** part.l}|${line}`).join('\n')}${close}`;
+    messages = build(text);
+    tokens = estimatedContextTokens(messages);
+    if (tokens <= inputBudget) return { messages, tokens, fits: true };
+    if (tokens < best.tokens) best = { messages, tokens, fits: false };
+  }
+  return best;
+}
+
+function makeBudgetRng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+test('budgetContext matches reference mostDue + splice + buildContext across random views, rollbacks, tight budgets, and image anchors', () => {
+  const rng = makeBudgetRng(0x5eedcafe);
+
+  for (let trial = 0; trial < 80; trial++) {
+    const total = 4 + Math.floor(rng() * 72);
+    const summaries = new Map<string, { text: string }>();
+    for (let i = 0; i < total; i++) {
+      const len = 10 + Math.floor(rng() * 160);
+      summaries.set(`0:${i}`, { text: `leaf-${i}-${'a'.repeat(len)}` });
+    }
+    for (let l = 1; (1 << l) <= total; l++) {
+      const count = Math.floor(total / (1 << l));
+      for (let i = 0; i < count; i++) {
+        if (rng() < 0.8) {
+          const longer = rng() < 0.25;
+          const len = longer ? 240 + Math.floor(rng() * 260) : 8 + Math.floor(rng() * 110);
+          const text = rng() < 0.15 ? `line1\nline2-${l}:${i}-${'b'.repeat(len)}` : `node-${l}:${i}-${'b'.repeat(len)}`;
+          summaries.set(`${l}:${i}`, { text });
+        }
+      }
+    }
+
+    const viewLines: string[] = [];
+    let pos = 0;
+    while (pos < total) {
+      let maxL = 0;
+      while ((pos % (1 << (maxL + 1)) === 0) && pos + (1 << (maxL + 1)) <= total && summaries.has(`${maxL + 1}:${pos / (1 << (maxL + 1))}`)) {
+        maxL++;
+      }
+      const l = maxL > 0 && rng() < 0.4 ? 1 + Math.floor(rng() * maxL) : 0;
+      const i = pos / (1 << l);
+      const span = 1 << l;
+      const text = flat(summaries.get(`${l}:${i}`)!.text);
+      viewLines.push(`${pos}+${span}|${text}`);
+      pos += span;
+    }
+    const view = `<chat>\n${viewLines.join('\n')}\n</chat>`;
+    const memory = { node: (part: Part) => summaries.get(`${part.l}:${part.i}`) } as unknown as Memory;
+
+    const canonical: AgentMessage[] = [{
+      role: 'system',
+      content: '',
+      toolsAdded: [{ name: 'zoom', description: 'Zoom memory', parameters: { type: 'object', properties: { id: { type: 'number' } } } }],
+      timestamp: 0,
+    }];
+    const prompt = `System prompt trial ${trial}.`;
+    const withImage = rng() < 0.35;
+    const customAnchor = !withImage && rng() < 0.2;
+    const task: AgentMessage = withImage
+      ? { role: 'user', content: [{ type: 'text', text: `Task ${trial}` }, { type: 'image', data: '', mimeType: 'image/png' }], timestamp: 10 }
+      : customAnchor
+        ? { role: 'custom', customType: 'wake', content: `Wake ${trial}`, display: true, timestamp: 10 }
+        : { role: 'user', content: `Task ${trial}`, timestamp: 10 };
+    const run: AgentMessage[] = [
+      task,
+      assistantMessage([{ type: 'toolCall', id: `tc-${trial}`, name: 'read', arguments: { path: `/file-${trial}.ts` } }], 'toolUse'),
+      { role: 'toolResult', toolCallId: `tc-${trial}`, toolName: 'read', content: [{ type: 'text', text: 'result text' }], isError: false, timestamp: 12 },
+    ];
+    const previous: AgentMessage[] = rng() < 0.3
+      ? [
+          withImage
+            ? { role: 'user', content: [{ type: 'text', text: 'Prev with image' }, { type: 'image', data: '', mimeType: 'image/png' }], timestamp: 1 }
+            : { role: 'user', content: 'Previous turn', timestamp: 1 },
+          assistantMessage([{ type: 'text', text: 'Previous answer' }], 'stop'),
+        ]
+      : [];
+    const state = rng() < 0.5 ? 'Working directory: /workspace/repo' : undefined;
+    const status = rng() < 0.4 ? new Map([[run[0], 'Background worker active.']]) : undefined;
+    const focus = rng() < 0.25 ? 'Focused recall snippet.' : undefined;
+
+    const fullTokens = estimatedContextTokens(buildContext(canonical, run, view, prompt, previous, state, status));
+    const budgetRoll = rng();
+    const inputBudget = budgetRoll < 0.3
+      ? 1
+      : budgetRoll < 0.85
+        ? Math.max(1, fullTokens - Math.floor(rng() * Math.max(1, Math.floor(fullTokens * 0.6))))
+        : fullTokens + 50;
+
+    const actual = budgetContext(memory, canonical, run, view, prompt, inputBudget, previous, state, status, focus);
+    const expected = referenceBudgetContext(memory, canonical, run, view, prompt, inputBudget, previous, state, status, focus);
+    assert.deepEqual(actual, expected, `trial=${trial} (total=${total}, budget=${inputBudget})`);
+  }
+
+  const rollbackView = `<chat>\n0+1|${'a'.repeat(400)}\n1+1|${'b'.repeat(400)}\n2+1|${'c'.repeat(400)}\n3+1|${'d'.repeat(400)}\n</chat>`;
+  const rollbackSummaries = new Map<string, { text: string }>([
+    ['1:0', { text: 'short-left' }],
+    ['1:1', { text: 'short-right' }],
+    ['2:0', { text: 'x'.repeat(2_000) }],
+  ]);
+  const rollbackMemory = { node: (part: Part) => rollbackSummaries.get(`${part.l}:${part.i}`) } as unknown as Memory;
+  const rollbackRun: AgentMessage[] = [{ role: 'user', content: [{ type: 'text', text: 'check rollback' }, { type: 'image', data: '', mimeType: 'image/png' }], timestamp: 1 }];
+  const actualRollback = budgetContext(rollbackMemory, [], rollbackRun, rollbackView, 'sys', 1);
+  const expectedRollback = referenceBudgetContext(rollbackMemory, [], rollbackRun, rollbackView, 'sys', 1);
+  assert.deepEqual(actualRollback, expectedRollback, 'bestStep rollback must restore exact minimum-token intermediate state');
+  assert.equal(actualRollback.fits, false);
+  assert.equal(viewFromContext(actualRollback.messages), '<chat>\n0+2|short-left\n2+2|short-right\n</chat>');
+});
+
+test('budgetContext serializes each assistant toolCall argument once per call and invokes memory.node O(P) times', () => {
+  const partCount = 64;
+  const summaries = new Map<string, { text: string }>();
+  for (let i = 0; i < partCount; i++) summaries.set(`0:${i}`, { text: `leaf-${i} ${'x'.repeat(200)}` });
+  for (let l = 1; (1 << l) <= partCount; l++) {
+    for (let i = 0; i < (partCount >> l); i++) {
+      summaries.set(`${l}:${i}`, { text: `sum-${l}:${i} ${'y'.repeat(40)}` });
+    }
+  }
+  const view = `<chat>\n${Array.from({ length: partCount }, (_, i) => `${i}+1|${summaries.get(`0:${i}`)!.text}`).join('\n')}\n</chat>`;
+
+  let nodeCalls = 0;
+  const memory = {
+    node(part: Part) {
+      nodeCalls++;
+      return summaries.get(`${part.l}:${part.i}`);
+    },
+  } as unknown as Memory;
+
+  const toolCallCounts = new Array<number>(8).fill(0);
+  const makeArgs = (idx: number) => ({
+    toJSON() {
+      toolCallCounts[idx]++;
+      return { path: `/src/file-${idx}.ts`, content: 'payload '.repeat(30) };
+    },
+  }) as unknown as Record<string, string>;
+
+  const run: AgentMessage[] = [{ role: 'user', content: 'Refactor module.', timestamp: 1 }];
+  for (let i = 0; i < toolCallCounts.length; i++) {
+    run.push(assistantMessage([{ type: 'toolCall', id: `call-${i}`, name: 'edit', arguments: makeArgs(i) }], 'toolUse'));
+    run.push({ role: 'toolResult', toolCallId: `call-${i}`, toolName: 'edit', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: i + 2 });
+  }
+
+  const exhausted = budgetContext(memory, [], run, view, 'system prompt', 1);
+  assert.equal(exhausted.fits, false);
+  assert.deepEqual(toolCallCounts, new Array(8).fill(1), 'each toolCall argument object is serialized exactly once during full coarsening');
+  assert.ok(nodeCalls <= partCount * 2, `expected O(P) memory.node calls (<= ${partCount * 2}), got ${nodeCalls}`);
+  assert.equal(exhausted.tokens, estimatedContextTokens(exhausted.messages));
+
+  const midBudget = Math.floor((estimatedContextTokens(buildContext([], run, view, 'system prompt')) + exhausted.tokens) / 2);
+  toolCallCounts.fill(0);
+  nodeCalls = 0;
+  const fitted = budgetContext(memory, [], run, view, 'system prompt', midBudget);
+  assert.equal(fitted.fits, true);
+  assert.deepEqual(toolCallCounts, new Array(8).fill(1), 'each toolCall argument object is serialized exactly once during partial coarsening');
+  assert.ok(nodeCalls <= partCount * 2, `expected O(P) memory.node calls (<= ${partCount * 2}), got ${nodeCalls}`);
+  assert.equal(fitted.tokens, estimatedContextTokens(fitted.messages));
 });
