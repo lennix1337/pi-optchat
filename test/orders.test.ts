@@ -27,7 +27,7 @@ function session(dir: string, extra: Record<string, unknown> = {}, channels = ['
   let now = 1_793_000_000_000, seq = readSlackCursor(dir), refused = () => false;
   const inbox: Inbox[] = [], received: string[] = [], posts: Post[] = [], edits: { channel: string; ts: string; text: string }[] = [], reacts: string[] = [];
   const bridge = new SlackBridge({ sendUserMessage: (text: string) => { received.push(text); } } as never, () => ({ dir, name: 'p' }), {
-    now: () => now, mirrorJobs: () => true, schedule: () => {},
+    now: () => now, schedule: () => {},
     request: async (_owner, path, body) => {
       if (path.startsWith('/v1/slack/inbox')) return { messages: inbox.filter(m => m.seq > Number(new URLSearchParams(path.split('?')[1]).get('after'))) };
       if (path === '/v1/slack/update') { edits.push(body as never); return { ok: true }; }
@@ -83,7 +83,7 @@ test('a job end whose turn writes nothing still tells him in one line, once the 
   f.end(shellEnd(BUILD, { label: 'build do site', failed: true, output: 'compilando\nfalta o arquivo <config>' }));
   await f.bridge.runEnded(says(''));
   const last = f.dm().at(-1)!;
-  assert.deepEqual(last, { text: '❌ *build do site* falhou em 2 min 3 s: falta o arquivo &lt;config&gt; (pedido: “roda os testes e o build”)', threadTs: THREAD_TS, broadcast: true });
+  assert.deepEqual(last, { text: '❌ *build do site* falhou em 2 min 3 s (pedido: “roda os testes e o build”)', threadTs: THREAD_TS, broadcast: true });
   assert.ok(f.posts.every(p => p.channel || !/npm run|Command:/.test(p.text)), 'a command never reaches the DM');
 });
 
@@ -100,7 +100,7 @@ test('a job end answered with slack_send, or that is only an alert, adds no line
   assert.deepEqual(f.dm().map(p => p.text), ['Rodando.', 'Testes verdes.']);
 });
 
-test('shell ends leave the DM: a titled or failed one goes to its order’s thread while that order runs, the rest is not posted', async t => {
+test('shell ends leave the DM: the answer of the run that got one covers it', async t => {
   const f = session(folder(t));
   await f.order('publica o site');
   f.shell(TESTS); f.shell(BUILD, { label: 'build do site' });
@@ -113,11 +113,10 @@ test('shell ends leave the DM: a titled or failed one goes to its order’s thre
   await f.bridge.runEnded(says('No ar.'));
   assert.deepEqual(f.dm(), [
     { text: 'Publicando.', threadTs: null },
-    { text: '✅ *logo novo* terminou em 2 min 3 s', threadTs: THREAD_TS },
     { text: 'Trocado.', threadTs: THREAD_TS, broadcast: true },
     { text: 'No ar.', threadTs: null },
   ]);
-  assert.equal(f.posts.length, 4, 'a shell nobody ordered shows nowhere');
+  assert.equal(f.posts.length, 3, 'a shell nobody ordered shows nowhere');
 });
 
 test('a job is one thread in the channel of its area: each word once, in order, under the face of who wrote it, and his reply there reaches the worker, or Rika with the job', async t => {
@@ -189,7 +188,7 @@ test('ends that arrive in one message are read one by one', async t => {
   await f.bridge.runEnded(says('Rodando.'));
   f.bundle(shellEnd(TESTS, { label: 'testes' }), shellEnd(BUILD, { label: 'build', failed: true, output: 'sem espaço' }));
   await f.bridge.runEnded(says(''));
-  assert.deepEqual(f.dm().slice(1), [{ text: '✅ *testes* terminou em 2 min 3 s\n❌ *build* falhou em 2 min 3 s: sem espaço (pedido: “roda os testes e o build”)', threadTs: THREAD_TS, broadcast: true }]);
+  assert.deepEqual(f.dm().slice(1), [{ text: '✅ *testes* terminou em 2 min 3 s\n❌ *build* falhou em 2 min 3 s (pedido: “roda os testes e o build”)', threadTs: THREAD_TS, broadcast: true }]);
 });
 
 test('two messages about one job in the same bundle: only its end counts as the end, once', async t => {
@@ -199,7 +198,7 @@ test('two messages about one job in the same bundle: only its end counts as the 
   own.shell(BUILD, { label: 'build' });
   own.bundle(alert, shellEnd(BUILD, { label: 'build' }));
   await own.bridge.runEnded(says('Build pronto.'));
-  assert.deepEqual(own.dm().map(p => p.text), ['✅ *build* terminou em 2 min 3 s', 'Build pronto.']);
+  assert.deepEqual(own.dm().map(p => p.text), ['Build pronto.']);
 
   const f = session(folder(t));
   await f.order('revisa o texto', THREAD_TS);
@@ -213,16 +212,27 @@ test('two messages about one job in the same bundle: only its end counts as the 
   assert.deepEqual(f.dm().slice(1).map(p => p.text), ['🤖 *O agente* terminou (pedido: “revisa o texto”)']);
 });
 
-test('an end that lands in the run of another order is told on its own, in the thread of its order', async t => {
+test('an untitled end that lands in the run of another order is not told: the run that got it goes on with it', async t => {
   const f = session(folder(t));
-  await f.order('roda os testes e me avisa', THREAD_TS);
+  await f.order('estuda esse repositório', THREAD_TS);
   f.shell(TESTS);
-  await f.bridge.runEnded(says('Rodando, aviso quando terminar.'));
+  await f.bridge.runEnded(says('Estou lendo.'));
   await f.order('que horas abre a loja?', null, '1793000000.000200');
   f.end(shellEnd(TESTS));
   await f.bridge.runEnded(says('Às nove.'));
+  assert.deepEqual(f.dm().slice(1), [{ text: 'Às nove.', threadTs: null }]);
+});
+
+test('an end that lands in the run of another order is told on its own, in the thread of its order', async t => {
+  const f = session(folder(t));
+  await f.order('roda os testes e me avisa', THREAD_TS);
+  f.shell(TESTS, { label: 'testes' });
+  await f.bridge.runEnded(says('Rodando, aviso quando terminar.'));
+  await f.order('que horas abre a loja?', null, '1793000000.000200');
+  f.end(shellEnd(TESTS, { label: 'testes' }));
+  await f.bridge.runEnded(says('Às nove.'));
   assert.deepEqual(f.dm().slice(1), [
-    { text: '✅ O que rodava em segundo plano terminou em 2 min 3 s (pedido: “roda os testes e me avisa”)', threadTs: THREAD_TS, broadcast: true },
+    { text: '✅ *testes* terminou em 2 min 3 s (pedido: “roda os testes e me avisa”)', threadTs: THREAD_TS, broadcast: true },
     { text: 'Às nove.', threadTs: null },
   ]);
 });
@@ -248,7 +258,7 @@ test('a failed end nobody comments is told once, and an agent that stopped with 
   await f.bridge.runEnded(says('Rodando.'));
   f.end(shellEnd(BUILD, { label: 'build', failed: true, output: 'sem espaço' }));
   await f.bridge.runEnded(says(''));
-  assert.deepEqual(f.dm().slice(1).map(p => p.text), ['❌ *build* falhou em 2 min 3 s: sem espaço (pedido: “faz o build”)']);
+  assert.deepEqual(f.dm().slice(1).map(p => p.text), ['❌ *build* falhou em 2 min 3 s (pedido: “faz o build”)']);
   await f.order('revisa o texto', THREAD_TS, '1793000000.000200');
   f.agent('3b809131');
   await f.bridge.runEnded(says('Passei para um agente.'));
@@ -790,7 +800,7 @@ test('an end that woke a turn is still told when another order takes that turn o
   f.bridge.sawUserMessage(f.received.at(-1)!);
   await f.bridge.runEnded(says('Às nove.'));
   assert.deepEqual(f.dm().slice(2), [
-    { text: '❌ *testes* falhou em 2 min 3 s: 3 quebrados (pedido: “roda os testes”)', threadTs: THREAD_TS, broadcast: true },
+    { text: '❌ *testes* falhou em 2 min 3 s (pedido: “roda os testes”)', threadTs: THREAD_TS, broadcast: true },
     { text: 'Às nove.', threadTs: null },
   ]);
   assert.equal(f.edits.at(-1)!.text, '❌ *Falhou* depois de 3 s · roda os testes');
@@ -818,7 +828,7 @@ test('a checked answer that already went out is not sent again to the order that
   f.bridge.assistantSaid(says('São 11 caixas.')[0]!);
   f.bridge.sawUserMessage(f.received.at(-1)!);
   await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('São 11 caixas.'), ...says('', 'aborted')]);
-  assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta (aborted): sem detalhes', threadTs: null }]);
+  assert.deepEqual(f.dm(), [{ text: 'São 11 caixas.', threadTs: THREAD_TS, broadcast: true }, { text: '⚠️ A execução parou sem resposta: foi interrompida no meio.', threadTs: null }]);
 });
 
 test('a reply he got before its check is never repeated, and one Slack refused still reaches him once', async t => {
@@ -840,7 +850,7 @@ test('a reply he got before its check is never repeated, and one Slack refused s
   f.bridge.assistantSaid(says('São 12 caixas.')[0]!); await f.bridge.deliverReady('machine'); f.bridge.sawReportNotice(CHECK);
   await f.say('e o frete?', null, '1793000000.000200'); f.bridge.sawUserMessage(f.received.at(-1)!);
   await f.bridge.runEnded([...says('São 12 caixas.'), seen(CHECK), ...says('', 'aborted')]);
-  assert.match(f.dm().map(p => p.text).join('|'), /^São 12 caixas\.\|⚠️ A execução parou sem resposta \(aborted\)[^|]*$/, 'he wrote while it was checked, and that run was stopped');
+  assert.match(f.dm().map(p => p.text).join('|'), /^São 12 caixas\.\|⚠️ A execução parou sem resposta: foi interrompida no meio\.$/, 'he wrote while it was checked, and that run was stopped');
 });
 
 test('a report that reaches the chat twice is told once', async t => {

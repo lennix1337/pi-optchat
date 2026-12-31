@@ -485,7 +485,7 @@ test('an answer the claim check held is not posted while the retry works, and st
   const halted = '⚠️ Parei no meio, sem terminar de conferir esta resposta', note = `A fila tem 14 itens. Corrijo a lentidão?\n\n${halted}`;
   for (const [opening, end, expected] of [
     [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('error', '529')], `${note} (error): 529`],
-    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('aborted')], `${note} (aborted): sem detalhes`],
+    [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('aborted')], `${note}: foi interrompida no meio.`],
     [`${SLACK_PREFIX}mede a fila`, [held, check, stopped('stop')], `${note}.`],
     [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.')], 'Corrigi; a fila tem 2 itens.'],
     [`${SLACK_PREFIX}mede a fila`, [held, check, said('Corrigi; a fila tem 2 itens.'), stopped('error', '529')], `Corrigi; a fila tem 2 itens.\n\n${halted} (error): 529`],
@@ -574,11 +574,11 @@ test('a run cut by a restart it requested itself reports the restart, not an abo
     restarting = true;
     for (const prompt of [`${SLACK_PREFIX}reinicia o pi`, 'reinicia de novo']) {
       const text = await endWith(prompt);
-      assert.doesNotMatch(text, /parou sem resposta|aborted/);
+      assert.doesNotMatch(text, /parou sem resposta|interrompida/);
       assert.match(text, /Reiniciando o Pi/);
     }
     restarting = false;
-    assert.match(await endWith('roda o build'), /parou sem resposta \(aborted\)/, 'an abort while no restart of this Pi is pending is still reported');
+    assert.match(await endWith('roda o build'), /parou sem resposta: foi interrompida/, 'an abort while no restart of this Pi is pending is still reported');
   } finally { f.close(); }
 });
 

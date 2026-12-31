@@ -117,7 +117,7 @@ test('Slack gets one scoped notice when over-budget context cannot refresh witho
   assert.ok(requests.every(request => request.tokens <= inputTokenBudget(window, output)), 'no oversized context reaches the model');
   assert.deepEqual(sends.map(({ channel, threadTs }) => [channel, threadTs]), ['1.1', '2.1', '3.1', '4.1'].map(thread => ['harness', thread]));
   assert.doesNotMatch(JSON.stringify(sends), new RegExp(privateError));
-  assert.match(sends[1]!.text, /parou sem resposta .*This operation was aborted/);
+  assert.match(sends[1]!.text, /parou sem resposta: foi interrompida no meio/);
   assert.match(sends[2]!.text, /Reiniciando o Pi/);
   assert.equal(sends[3]!.text, 'Resposta normal.');
   assert.deepEqual(errors, []);

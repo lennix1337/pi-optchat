@@ -4,7 +4,7 @@ import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { FROM_SLACK, fromMachine, kindOf, type MessageKind } from './message-kind.ts';
 import { freeActionQuestions, NOTHING_NEW, withoutQuestions } from './claim-check.ts';
-import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, threadOf, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
+import { closedCard, endedAs, endLine, endsPost, jobPost, talkPost, KEEP_MS as FOLLOW_UP_MS, linkedPrs, lostLine, mergedPost, openCard, openJobs, orderKey, owed, plainEnd, plainStep, readOrders, readReport, sameOrder, saveOrders, threadOf, untitledEnd, worthTelling, type Order, type OrderJob, type Orders, type Outcome, type LiveCard, type MergedPr, type Reported, type ReportPart, type SavedCard } from './orders.ts';
 import { RELOAD_RESUME } from './self-reload.ts';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { HANDOFF_MAX_BYTES } from './handoff-envelope.ts';
@@ -408,7 +408,6 @@ export class SlackBridge {
     /** On (setting `slackEveryAnswer`, for a Pi nobody watches at a terminal): the final answer of every run, not only of Slack and wakes, goes to the DM. */
     everyAnswer?: () => boolean;
     /** On: a shell that ends while its order's own run works also shows as a line in the thread of that order. */
-    mirrorJobs?: () => boolean;
     /** Hands his reply in a job's thread to the worker of that job; false when it cannot take it now. */
     toWorker?: (id: string, text: string) => Promise<boolean>;
     taskThreadAfterMs?: () => number | undefined;
@@ -1197,15 +1196,6 @@ export class SlackBridge {
     if (this.shown.size > REPORTS_KEPT) this.shown.delete(this.shown.values().next().value!);
     return true;
   }
-  /** The `line` of a titled or failed shell that ends while its order's own run works, in the thread of that order. Any other end is not posted. */
-  private mirrorJob(text: string, job: OrderJob | undefined, line: string | undefined): void {
-    const order = job?.order, thread = order && (order.thread ?? (order.tap ? undefined : order.ts));
-    if (!this.options.mirrorJobs?.() || !order || !thread || !line || plainEnd(line) || kindOf(text) !== 'shell' || !this.first(text)) return;
-    order.threaded = true;
-    void this.machinePost(line, thread, order.channel)
-      .catch(error => this.options.warn(`Shell end not shown on Slack: ${error instanceof Error ? error.message : String(error)}`));
-  }
-
   /** A post that is not an answer of Rika to the operator, so no answer count and no daily summary sees it. */
   private async machinePost(text: string, threadTs: string | null, channel: string | null, persona?: Face, owner = this.owner()): Promise<{ ts: string; channel?: string }> {
     if (!owner) throw new Error('No active profile.');
@@ -1409,9 +1399,9 @@ export class SlackBridge {
     const parts = reported ?? readReport({ text }), slackRun = this.answering ? this.slackStarted : undefined, elsewhere = new Map<string, Order>();
     for (const { id, linked, text: part } of parts) {
       const job = id ? this.job(id) : undefined, line = linked ? endLine(part, job?.label) : undefined, own = job && slackRun && sameOrder(job.order, slackRun);
-      this.mirrorJob(part, job, own ? line : undefined);
       if (!job || !line || job.ended && id!.length > 8 && (!job.end || job.end === line)) continue;
       this.keep(() => { job.end = line; delete job.ended; });
+      if (slackRun && !own && untitledEnd(line)) { this.keep(() => { job.ended = this.options.now(); }); continue; }
       (slackRun && !own ? elsewhere : this.endings).set(orderKey(job.order), job.order);
     }
     for (const order of elsewhere.values()) void this.tell(order);

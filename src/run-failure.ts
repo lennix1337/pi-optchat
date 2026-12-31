@@ -32,7 +32,7 @@ export function formatRunFailure(messages: readonly AgentMessage[], restarting =
   const last = [...messages].reverse().find(m => m.role === 'assistant') as { stopReason?: string; errorMessage?: string } | undefined;
   if (last?.stopReason === 'aborted' && restarting) return RESTARTING;
   const detail = last?.errorMessage ? scrubSecrets(last.errorMessage) : 'sem detalhes';
-  const why = last && (last.stopReason === 'error' || last.stopReason === 'aborted') ? ` (${last.stopReason}): ${detail}` : '';
+  const why = last?.stopReason === 'aborted' ? ': foi interrompida no meio.' : last?.stopReason === 'error' ? ` (error): ${detail}` : '';
   return held ? `⚠️ Parei no meio, sem terminar de conferir esta resposta${why || '.'}` : why && `⚠️ A execução parou sem resposta${why}`;
 }
 
