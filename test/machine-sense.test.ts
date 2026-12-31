@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { commandBelongsTo, commandHead } from '../src/machine/attribution.ts';
 import { MachineSense } from '../src/machine/sense.ts';
 import { MachineLedger, costCentres, machineInsights, type LedgerRow } from '../src/machine/ledger.ts';
 import type { ProcRow, Sample } from '../src/machine/sample.ts';
+import { atomicWriteAsync } from '../src/store.ts';
 import { tempDir } from './support.ts';
 
 const HOST = 100, HELPER = 101, THREADS = 16, T0 = Date.parse('2026-11-10T21:00:00Z');
@@ -567,5 +569,81 @@ test('MachineLedger.read skips day files older than 2h before since and caches u
     const afterFirst = ledger.readBytes;
     assert.equal(ledger.read(day1).length, 2);
     assert.equal(ledger.readBytes - afterFirst, 0, 'unchanged day files must not be re-read');
+  } finally { close(); }
+});
+
+test('atomicWriteAsync writes atomically with 0o600 permissions and cleans up temp files on failure', async () => {
+  const { dir, close } = tempDir('optchat-atomic-async-');
+  try {
+    const target = join(dir, 'owners.json');
+    await atomicWriteAsync(target, '{"ok":1}');
+    assert.equal(readFileSync(target, 'utf8'), '{"ok":1}');
+    if (process.platform !== 'win32') assert.equal(statSync(target).mode & 0o777, 0o600);
+    await atomicWriteAsync(target, '{"ok":2}');
+    assert.equal(readFileSync(target, 'utf8'), '{"ok":2}');
+
+    const occupied = join(dir, 'occupied');
+    mkdirSync(occupied);
+    await assert.rejects(() => atomicWriteAsync(occupied, '{"fail":true}'));
+    assert.deepEqual(readdirSync(dir).filter(f => f.endsWith('.tmp')), []);
+  } finally { close(); }
+});
+
+test('async minute rollover keeps in-flight rows visible in history without duplicates and tolerates disk errors', async () => {
+  const { dir, close } = tempDir('optchat-async-rollover-');
+  try {
+    const { sense } = newSense(dir), sim = new Sim();
+    const pids = stressSetup(sense, sim, 2);
+    saturate(sense, sim, pids, 12, 1, 30);
+    const inFlight = sense.history(0).filter(r => r.owner === 'worker ed055130');
+    assert.ok(inFlight.length >= 2, 'history includes both the rolling minute and the new pending minute');
+    const minutesBefore = inFlight.map(r => r.t);
+    assert.equal(new Set(minutesBefore).size, minutesBefore.length, 'no duplicate minute rows while flush is in flight');
+
+    await sense.whenFlushed();
+    const afterFlush = sense.history(0).filter(r => r.owner === 'worker ed055130');
+    assert.deepEqual(afterFlush.map(r => r.t), minutesBefore);
+    assert.ok(readdirSync(dir).includes('owners.json'));
+    assert.ok(new MachineLedger(dir).read(0).some(r => r.owner === 'worker ed055130'));
+  } finally { close(); }
+
+  const badDir = tempDir('optchat-async-rollover-err-');
+  try {
+    const blocked = join(badDir.dir, 'not-a-dir');
+    await atomicWriteAsync(blocked, 'file');
+    const { sense } = newSense(blocked), sim = new Sim();
+    const pids = stressSetup(sense, sim, 1);
+    saturate(sense, sim, pids, 13, 1, 20);
+    await sense.whenFlushed();
+  } finally { badDir.close(); }
+});
+
+test('MachineSense 60-second rollover flush stays off the main event loop', { skip: process.platform !== 'linux' }, async () => {
+  const { dir, close } = tempDir('optchat-rollover-delay-');
+  try {
+    const { sense } = newSense(dir), sim = new Sim();
+    const pids = stressSetup(sense, sim, 2);
+    saturate(sense, sim, pids, 10, 1, 25);
+    const delays: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      saturate(sense, sim, pids, 10, 1, 25);
+      const histogram = monitorEventLoopDelay({ resolution: 1 });
+      histogram.enable();
+      await new Promise<void>((resolve, reject) => {
+        setTimeout(async () => {
+          try {
+            saturate(sense, sim, pids, 3, 1, 25);
+            await sense.whenFlushed();
+            resolve();
+          } catch (error) { reject(error); }
+        }, 5);
+      });
+      await new Promise(done => setTimeout(done, 5));
+      histogram.disable();
+      delays.push(histogram.max / 1e6);
+    }
+    delays.sort((a, b) => a - b);
+    const medianDelayMs = delays[1]!;
+    assert.ok(medianDelayMs < 5, `expected rollover median event-loop delay < 5ms, got ${medianDelayMs.toFixed(2)}ms (${delays.map(d => d.toFixed(2)).join(', ')})`);
   } finally { close(); }
 });
