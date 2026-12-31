@@ -24,7 +24,7 @@ try {
     cursor = search.pageInfo.hasNextPage ? search.pageInfo.endCursor : '';
     if (search.pageInfo.hasNextPage && !cursor) throw new Error('GitHub não forneceu cursor');
   } while (cursor);
-  const result = tallyScoreboard(readSessions(join(homedir(), '.pi', 'agent', 'sessions')), prs, now, selectedProfile());
+  const result = tallyScoreboard(readSessions(join(homedir(), '.pi', 'agent', 'sessions'), now - 8 * 86_400_000), prs, now, selectedProfile());
   console.log(JSON.stringify(result));
   console.log(scoreboardLine(result));
 } catch (error) {
