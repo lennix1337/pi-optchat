@@ -160,7 +160,7 @@ fn Trip.review(mut t: Trip, o: Opts, c: Change, queued: Option<Pr>) -> Verdict n
             if v.verdict != "approve" { t.cancel(o, queued)? }
             fail internal(why_of(e, "open", t.ledger))
         } }
-            replace_file("${t.ledger}.diff", change.diff) catch { _ => {} }
+            replace_file("${t.ledger}.diff", v.read) catch { _ => {} }
         }
         set_text(mut t.lines, "review_model", v.model)
         set(mut t.lines, "review_round", .Num(v.round.to_f64()))
