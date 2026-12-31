@@ -42,6 +42,36 @@ test('vendas: sem comando de vendas configurado, a mensagem segue para o agente'
   assert.equal(remoteCommand('vendas', state()), undefined);
 });
 
+test('undo and redo: accept integer counts and multi-word Unicode match queries while leaving ordinary sentences to the agent', async () => {
+  const calls: Array<{ action: 'undo' | 'redo'; arg: string }> = [];
+  const s = state({ memoryUndo: (action, arg) => { calls.push({ action, arg }); return `${action}:${arg}`; } });
+  for (const [text, expectedName, expectedArg] of [
+    ['undo', 'undo', ''],
+    ['undo 2', 'undo', '2'],
+    ['undo abc', 'undo', 'abc'],
+    ['undo match', 'undo', 'match'],
+    ['undo match ab', 'undo', 'match ab'],
+    ['undo match ação pedida', 'undo', 'match ação pedida'],
+    ['Undo MATCH café com leite', 'undo', 'MATCH café com leite'],
+    ['Rika, undo match a.b', 'undo', 'match a.b'],
+    ['/undo match foo bar', 'undo', 'match foo bar'],
+    ['redo', 'redo', ''],
+  ] as const) {
+    const parsed = remoteCommand(text, s);
+    assert.equal(parsed?.command.name, expectedName, text);
+    assert.equal(parsed?.arg, expectedArg, text);
+  }
+  for (const text of ['undo?', 'undo that last deploy', 'undo 2 messages', 'undo match?', 'redo?', 'redo that', 'redo 2']) {
+    assert.equal(remoteCommand(text, s), undefined, text);
+  }
+  assert.equal(remoteCommand('undo', state()), undefined);
+  assert.equal(remoteCommand('undo match ação', state()), undefined);
+  assert.equal(remoteCommand('redo', state()), undefined);
+  assert.equal((await run('undo match ação pedida', s)).text, 'undo:match ação pedida');
+  assert.equal((await run('redo', s)).text, 'redo:');
+  assert.deepEqual(calls, [{ action: 'undo', arg: 'match ação pedida' }, { action: 'redo', arg: '' }]);
+});
+
 test('only a whole-word message is a command; a question or a sentence stays with the agent', () => {
   for (const text of ['status', 'Status', ' /cota ', '!modelo', 'Rika status', 'jarvis, comandos', 'ajuda', 'modelo opus', 'modelos']) assert.ok(remoteCommand(text), text);
   for (const text of ['status?', 'qual o status do deploy', 'cota da openai', 'status agora', '', 'statuss']) assert.equal(remoteCommand(text), undefined, text);
@@ -68,7 +98,7 @@ test('status and modelo name the selected model, i.e. the account, and the last 
   assert.match(text, /anthropic-account-2\/claude-sonnet-5-5/);
   assert.match(text, /última troca: anthropic-account-2\/claude-sonnet-5-5/);
   assert.match((await run('modelo', state({ model: () => undefined }))).text, /nenhum selecionado/);
-  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
+  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '', memoryUndo: () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
   assert.match((await run('modelos')).text, /\*openai-codex\*: gpt-6\.1-sol/);
 });
 

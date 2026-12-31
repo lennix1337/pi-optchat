@@ -41,6 +41,8 @@ export interface CommandState {
   sales?(): Promise<string>;
   /** Starts remote OAuth re-authentication for an account (without a model turn). */
   login?(arg: string): CommandResult | Promise<CommandResult>;
+  /** Hides recent or matching entries from memory (`undo`) or restores the last hidden batch (`redo`). */
+  memoryUndo?(action: 'undo' | 'redo', arg: string): string;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -153,15 +155,26 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => state.login ? state.login(arg) : { text: 'Login remoto indisponível nesta sessão. Rode `/login` no terminal.' },
   },
   {
+    name: 'undo', aliases: [], summary: 'oculta a última troca da memória; *undo N* ou *undo match <texto>*',
+    available: state => !!state.memoryUndo,
+    run: (state, arg) => ({ text: state.memoryUndo!('undo', arg) }),
+  },
+  {
+    name: 'redo', aliases: [], summary: 'restaura o último lote ocultado da memória',
+    available: state => !!state.memoryUndo,
+    run: state => ({ text: state.memoryUndo!('redo', '') }),
+  },
+  {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
     run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'undo']);
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
+const UNDO_MATCH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?undo\s+(match(?:\s+[\s\S]+)?)\s*$/i;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
@@ -170,11 +183,13 @@ const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toL
  * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
 export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
-  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
-  const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2] ?? '';
+  const undoMatch = UNDO_MATCH.exec(text.trim());
+  const match = undoMatch ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+\d{1,2})?))?\s*$/i.exec(text);
+  const word = undoMatch ? 'undo' : SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase();
+  const arg = undoMatch ? undoMatch[1]! : match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
-  if (/\s/.test(arg) && command.name !== 'login') return undefined;
+  if (!undoMatch && /\s/.test(arg) && command.name !== 'login') return undefined;
   return { command, arg };
 }
 
