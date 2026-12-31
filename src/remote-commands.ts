@@ -2,6 +2,7 @@ import { brasiliaDayTime } from './quota-hold.ts';
 import { readQuotaState } from './quota-health.ts';
 import { accountLines, authTag, pointLines } from './quota-format.ts';
 import type { Economy } from './quota-economy.ts';
+import type { WakeNowResult } from './heartbeat.ts';
 import { asRecord } from './record.ts';
 import { accountGroup } from './account.ts';
 import { isFamily, modelId } from './model-family.ts';
@@ -16,6 +17,18 @@ export type { RemoteSupervision } from './remote-supervision.ts';
  * pi-multi-account sees an ordinary user switch; one that changes the account waits for the operator's approval.
  */
 export type ModelRef = { provider: string; id: string };
+/** Current heartbeat state and rolling 24-hour wake budget for remote chat commands and Slack App Home. */
+export interface HeartbeatStatus {
+  paused: boolean;
+  minutes: number;
+  cap: number;
+  usedToday: number;
+  used24h: number;
+  remaining24h: number;
+  nextWakeAt?: number;
+  report?: string;
+}
+export type { WakeNowResult };
 export interface CommandState {
   /** The selected model, `provider/id`; with pi-multi-account the provider is the account. */
   model(): string | undefined;
@@ -36,6 +49,12 @@ export interface CommandState {
   /** Sets it through Pi and answers the level now in force. */
   setThinking?(level: string): string;
   proactivityPaused?(): boolean;
+  /** Reads heartbeat pause state, 24-hour wake budget, next wake time, and today's report. */
+  heartbeatStatus?(): HeartbeatStatus | undefined;
+  /** Persists `heartbeatPaused` and updates the heartbeat timer and App Home. */
+  setHeartbeatPaused?(paused: boolean): HeartbeatStatus | undefined;
+  /** Triggers an immediate guarded wake when idle, enabled, and quota allows. */
+  wakeNow?(): Promise<WakeNowResult>;
   wakeRefusals?(ts: string): string;
   /** What happened since the operator's last message, from the profile's records. */
   recap?(): string;
@@ -45,6 +64,8 @@ export interface CommandState {
   login?(arg: string): CommandResult | Promise<CommandResult>;
   /** Zero-cost remote supervision for background subagents and managed shells. */
   supervision?: RemoteSupervision;
+  /** Hides recent or matching entries from memory (`undo`) or restores the last hidden batch (`redo`). */
+  memoryUndo?(action: 'undo' | 'redo', arg: string): string;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -132,6 +153,9 @@ async function runStopCommand(state: CommandState, arg: string): Promise<Command
   }
   if (!state.supervision) return { text: 'Parada direcionada de subagentes ou shells indisponível nesta sessão.' };
   const tokens = arg.trim().split(/\s+/);
+  if (tokens.length === 1 && STOP_KINDS.has(tokens[0]!.toLowerCase())) {
+    return { text: 'Informe o ID. Use *parar agente ID* ou *parar shell ID*.' };
+  }
   if (tokens.length === 2) {
     const [kind, id] = tokens as [string, string];
     const normalized = kind.toLowerCase();
@@ -197,10 +221,69 @@ function runShellsCommand(state: CommandState, arg: string): CommandResult {
   return { text: sup.shellLog(tokens[0]!) };
 }
 
+function heartbeatLine(state: CommandState): string | undefined {
+  const hb = state.heartbeatStatus?.();
+  if (hb) {
+    const mode = hb.paused ? 'pausado' : hb.minutes > 0 ? 'ativo' : 'desligado';
+    const next = !hb.paused && hb.minutes > 0 && hb.nextWakeAt !== undefined ? ` · próximo ${brasiliaDayTime(hb.nextWakeAt)}` : '';
+    return `*Heartbeat:* ${mode} · ${hb.remaining24h}/${hb.cap} wakes restantes em 24h${next}`;
+  }
+  if (state.proactivityPaused !== undefined) return `*Heartbeat:* ${state.proactivityPaused() ? 'pausado' : 'ativo'}`;
+  return undefined;
+}
+
+function formatHeartbeatStatus(hb: HeartbeatStatus): string {
+  const mode = hb.paused ? 'pausado' : hb.minutes > 0 ? `ativo (a cada ${hb.minutes} min)` : 'desligado';
+  const todayLabel = hb.usedToday === 1 ? '1 wake hoje' : `${hb.usedToday} wakes hoje`;
+  const lines = [
+    `*Heartbeat:* ${mode}`,
+    `Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes (${todayLabel}).`,
+  ];
+  if (!hb.paused && hb.minutes > 0 && hb.nextWakeAt !== undefined) {
+    lines.push(`Próximo wake: ${brasiliaDayTime(hb.nextWakeAt)}.`);
+  }
+  const reportLines = hb.report ? hb.report.split('\n').slice(1).filter(line => line.trim()) : [];
+  if (reportLines.length) lines.push(...reportLines);
+  return lines.join('\n');
+}
+
+async function runHeartbeatCommand(state: CommandState, arg: string): Promise<CommandResult> {
+  const sub = arg.trim().toLowerCase();
+  if (!sub || sub === 'status' || sub === 'report') {
+    const hb = state.heartbeatStatus?.();
+    if (hb) return { text: formatHeartbeatStatus(hb) };
+    if (state.proactivityPaused !== undefined) return { text: `*Heartbeat:* ${state.proactivityPaused() ? 'pausado' : 'ativo'}.` };
+    return { text: 'Não consigo ler o heartbeat nesta sessão.' };
+  }
+  if (sub === 'pausar' || sub === 'pause' || sub === 'off' || sub === 'desligar') {
+    if (!state.setHeartbeatPaused) return { text: 'Não consigo pausar o heartbeat nesta sessão.' };
+    const hb = state.setHeartbeatPaused(true);
+    if (!hb) return { text: 'Perfil indisponível para pausar o heartbeat.' };
+    return { text: `⏸️ *Heartbeat pausado.* Wakes autônomos interrompidos até retomar. Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes.` };
+  }
+  if (sub === 'retomar' || sub === 'resume' || sub === 'on' || sub === 'ativar') {
+    if (!state.setHeartbeatPaused) return { text: 'Não consigo retomar o heartbeat nesta sessão.' };
+    const hb = state.setHeartbeatPaused(false);
+    if (!hb) return { text: 'Perfil indisponível para retomar o heartbeat.' };
+    const schedule = hb.nextWakeAt !== undefined
+      ? ` Próximo wake: ${brasiliaDayTime(hb.nextWakeAt)}.`
+      : hb.minutes <= 0 ? ' (intervalo desligado nas configurações).' : '';
+    return { text: `▶️ *Heartbeat retomado.*${schedule} Orçamento 24h: ${hb.remaining24h} de ${hb.cap} wakes restantes.` };
+  }
+  if (sub === 'acordar' || sub === 'wake' || sub === 'now' || sub === 'agora') {
+    if (!state.wakeNow) return { text: 'Não consigo acionar wake manual nesta sessão.' };
+    const res = await state.wakeNow();
+    if (!res.ok) return { text: res.text };
+    return { text: `⚡ *Wake manual iniciado.* Orçamento 24h: ${res.remaining24h} de ${res.cap} wakes restantes.` };
+  }
+  return { text: `Opção "${arg}" não reconhecida. Use *heartbeat* [status|pausar|retomar|acordar].` };
+}
+
 export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   { name: 'recusas', aliases: [], summary: 'lista os assuntos recusados; *recusas ID* libera um', run: (state, arg) => ({ text: state.wakeRefusals?.(arg) ?? 'Não consigo ler as recusas nesta sessão.' }) },
   { name: 'resumo', aliases: ['recap', 'voltei'], summary: 'o que aconteceu desde sua última mensagem e o próximo passo', run: state => ({ text: state.recap?.() ?? 'Não consigo ler os registros nesta sessão.' }) },
-  { name: 'status', aliases: ['estado'], summary: 'o que estou fazendo, modelo e conta atuais', run: state => ({ text: withSwitch(state, [state.activity(), modelLine(state)]) }) },
+  { name: 'status', aliases: ['estado'], summary: 'o que estou fazendo, modelo, conta e heartbeat atuais', run: state => ({ text: withSwitch(state, [state.activity(), modelLine(state), ...(heartbeatLine(state) ? [heartbeatLine(state)!] : [])]) }) },
+  { name: 'heartbeat', aliases: ['proatividade', 'hb'], summary: 'status e orçamento 24h; *heartbeat pausar*, *retomar* ou *acordar*', run: (state, arg) => runHeartbeatCommand(state, arg) },
   {
     name: 'parar', aliases: ['pare', 'stop'], summary: 'interrompe o trabalho atual; *parar ID* para só um subagente ou shell',
     run: (state, arg) => runStopCommand(state, arg),
@@ -244,25 +327,36 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => state.login ? state.login(arg) : { text: 'Login remoto indisponível nesta sessão. Rode `/login` no terminal.' },
   },
   {
+    name: 'undo', aliases: [], summary: 'oculta a última troca da memória; *undo N* ou *undo match <texto>*',
+    available: state => !!state.memoryUndo,
+    run: (state, arg) => ({ text: state.memoryUndo!('undo', arg) }),
+  },
+  {
+    name: 'redo', aliases: [], summary: 'restaura o último lote ocultado da memória',
+    available: state => !!state.memoryUndo,
+    run: state => ({ text: state.memoryUndo!('redo', '') }),
+  },
+  {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
     run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'parar', 'agentes', 'shells']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat', 'undo', 'parar', 'agentes', 'shells']);
 const AGENT_SUBS = new Set(['list', 'listar', 'info', 'ver', 'log', 'logs', 'parar', 'pare', 'stop']);
 const SHELL_SUBS = new Set(['list', 'listar', 'log', 'logs', 'poll', 'info', 'ver', 'parar', 'pare', 'stop']);
 const STOP_KINDS = new Set(['agente', 'agent', 'subagente', 'subagent', 'shell']);
 
-function validMultiTokenArg(name: string, tokens: readonly string[]): boolean {
-  if (tokens.length <= 1) return true;
-  if (name === 'login') return tokens.length === 2 && /^\d{1,2}$/.test(tokens[1]!);
-  if (name === 'parar') return tokens.length === 2 && STOP_KINDS.has(tokens[0]!.toLowerCase());
+const isTargetId = (token: string) => token.length >= 4 && /^[a-f0-9]+(?:-[a-f0-9]+)*-?$/i.test(token);
+
+function validCommandArg(name: string, tokens: readonly string[]): boolean {
+  const subs = name === 'parar' ? STOP_KINDS : name === 'agentes' ? AGENT_SUBS : name === 'shells' ? SHELL_SUBS : undefined;
+  if (!subs) return tokens.length === 1 || (name === 'login' && tokens.length === 2 && /^\d{1,2}$/.test(tokens[1]!));
+  const sub = tokens[0]!.toLowerCase();
+  if (tokens.length === 1) return subs.has(sub) || isTargetId(sub);
+  if (!subs.has(sub) || !isTargetId(tokens[1]!) || sub === 'list' || sub === 'listar') return false;
   if (name === 'agentes') {
-    const sub = tokens[0]!.toLowerCase();
-    if (!AGENT_SUBS.has(sub)) return false;
-    if (sub === 'list' || sub === 'listar') return false;
     if (sub === 'log' || sub === 'logs') {
       if (tokens.length > 4) return false;
       return tokens.slice(2).every(t => /^\d{1,3}$/.test(t) || t.toLowerCase() === 'tools');
@@ -270,19 +364,15 @@ function validMultiTokenArg(name: string, tokens: readonly string[]): boolean {
     return tokens.length === 2;
   }
   if (name === 'shells') {
-    const sub = tokens[0]!.toLowerCase();
-    if (!SHELL_SUBS.has(sub)) return false;
-    if (sub === 'list' || sub === 'listar') return false;
     if (sub === 'log' || sub === 'logs' || sub === 'poll' || sub === 'info' || sub === 'ver') {
-      if (tokens.length > 3) return false;
-      return tokens.length === 2 || /^\d{1,3}$/.test(tokens[2]!);
+      return tokens.length === 2 || (tokens.length === 3 && /^\d{1,3}$/.test(tokens[2]!));
     }
-    return tokens.length === 2;
   }
-  return false;
+  return tokens.length === 2;
 }
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
+const UNDO_MATCH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?undo\s+(match(?:\s+[\s\S]+)?)\s*$/i;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
@@ -292,13 +382,16 @@ const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toL
  * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
 export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
-  const match = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
-  const word = SALES_QUESTION.test(plain(text)) ? 'vendas' : match?.[1]?.toLowerCase(), arg = match?.[2]?.trim() ?? '';
+  const undoMatch = UNDO_MATCH.exec(text.trim());
+  const salesQuestion = !undoMatch && SALES_QUESTION.test(plain(text));
+  const match = undoMatch || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
+  const word = undoMatch ? 'undo' : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
+  const arg = undoMatch ? undoMatch[1]! : match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
-  if (arg) {
+  if (arg && !undoMatch) {
     const tokens = arg.split(/\s+/);
-    if (!validMultiTokenArg(command.name, tokens)) return undefined;
+    if (!validCommandArg(command.name, tokens)) return undefined;
   }
   return { command, arg };
 }

@@ -60,6 +60,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-toolchain-${{ hashFiles('assistant/blood/build.sh') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: assistant/blood/bin
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-bin-${{ hashFiles('assistant/blood/**/*.blood', 'assistant/blood/package.lock', 'assistant/blood/build.sh') }}
       - run: npm ci --ignore-scripts
       - if: matrix.shard == 1
         run: npm run check
@@ -83,7 +91,16 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-toolchain-${{ hashFiles('assistant/blood/build.sh') }}
+      - uses: actions/cache@v4
+        with:
+          path: assistant/blood/bin
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-bin-${{ hashFiles('assistant/blood/**/*.blood', 'assistant/blood/package.lock', 'assistant/blood/build.sh') }}
       - run: npm ci --ignore-scripts
+      - run: bash assistant/blood/build.sh
       - run: node scripts/assistant-checks.mjs
       # `ship` shares the rules for secrets with the assistant, so a change to either builds and proves it.
       - run: bash ship/install.sh --build

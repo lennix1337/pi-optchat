@@ -103,6 +103,10 @@ test('remoteCommand parses multi-token supervision commands and rejects natural 
     ['!stop a1b2c3d4', 'parar', 'a1b2c3d4'],
     ['parar agente a1b2c3d4', 'parar', 'agente a1b2c3d4'],
     ['parar shell 9f8e7d6c', 'parar', 'shell 9f8e7d6c'],
+    ['parar shell', 'parar', 'shell'],
+    ['agentes log', 'agentes', 'log'],
+    ['shells log 9F8E7D6C-1234', 'shells', 'log 9F8E7D6C-1234'],
+    ['parar abcd', 'parar', 'abcd'],
   ];
   for (const [input, name, arg] of accepted) {
     const parsed = remoteCommand(input, makeState());
@@ -111,6 +115,15 @@ test('remoteCommand parses multi-token supervision commands and rejects natural 
     assert.equal(parsed.arg, arg, input);
   }
   const rejected = [
+    'pare agora',
+    'parar tudo',
+    'agente dentai',
+    'shell agora',
+    'parar agente agora',
+    'agentes info dentai',
+    'shells log agora 10',
+    'parar abc',
+    'parar ----',
     'agentes trabalhando no deploy',
     'agentes list agora',
     'shells abertos hoje',
@@ -128,14 +141,14 @@ test('remoteCommand parses multi-token supervision commands and rejects natural 
 
 test('subagent list, info, log, prefix disambiguation, and targeted stop work without touching other runs', async () => {
   const runs = [
-    makeRun({ id: 'abc11111-0000-0000-0000-000000000001', task: 'Corrigir build do servidor', cwd: '/work/pi-optchat' }),
-    makeRun({ id: 'abc22222-0000-0000-0000-000000000002', task: 'Auditar testes de login', cwd: '/work/site' }),
-    makeRun({ id: 'child333-0000-0000-0000-000000000003', parentId: 'abc11111-0000-0000-0000-000000000001', depth: 2, task: 'Rodar vitest' }),
+    makeRun({ id: 'abc01111-0000-0000-0000-000000000001', task: 'Corrigir build do servidor', cwd: '/work/pi-optchat' }),
+    makeRun({ id: 'abc02222-0000-0000-0000-000000000002', task: 'Auditar testes de login', cwd: '/work/site' }),
+    makeRun({ id: 'child333-0000-0000-0000-000000000003', parentId: 'abc01111-0000-0000-0000-000000000001', depth: 2, task: 'Rodar vitest' }),
     makeRun({ id: 'done4444-0000-0000-0000-000000000004', state: 'completed', ended: NOW - 30_000, task: 'Atualizar docs', report: 'Docs atualizados.' }),
   ];
   const stopped: string[] = [];
   const messages: Record<string, AgentMessage[]> = {
-    'abc11111-0000-0000-0000-000000000001': [
+    'abc01111-0000-0000-0000-000000000001': [
       { role: 'user', content: 'Investigue o erro de build', timestamp: NOW - 110_000 },
       {
         role: 'assistant',
@@ -154,7 +167,7 @@ test('subagent list, info, log, prefix disambiguation, and targeted stop work wi
     ],
   };
   const children = fakeChildren(runs, {
-    live: { 'abc11111-0000-0000-0000-000000000001': { lastTool: { name: 'bash', args: { command: 'npm test' } }, toolCalls: 3 } },
+    live: { 'abc01111-0000-0000-0000-000000000001': { lastTool: { name: 'bash', args: { command: 'npm test' } }, toolCalls: 3 } },
     messages,
     onStop: id => stopped.push(id),
   });
@@ -164,39 +177,39 @@ test('subagent list, info, log, prefix disambiguation, and targeted stop work wi
 
   const list = await exec('agentes');
   assert.match(list, /Subagentes ativos \(3\)/);
-  assert.match(list, /`abc11111`/);
-  assert.match(list, /`abc22222`/);
+  assert.match(list, /`abc01111`/);
+  assert.match(list, /`abc02222`/);
   assert.match(list, /Recentes \(1\)/);
   assert.match(list, /`done4444`/);
 
-  const ambiguous = await exec('agentes info abc');
+  const ambiguous = await exec('agentes info abc0');
   assert.match(ambiguous, /corresponde a 2 subagentes/);
-  assert.match(ambiguous, /`abc11111`/);
-  assert.match(ambiguous, /`abc22222`/);
+  assert.match(ambiguous, /`abc01111`/);
+  assert.match(ambiguous, /`abc02222`/);
 
-  const unknown = await exec('agentes info zzzz');
+  const unknown = await exec('agentes info dead');
   assert.match(unknown, /Nenhum subagente encontrado/);
   assert.match(unknown, /\*agentes\*/);
 
-  const info = await exec('agentes info abc1');
-  assert.match(info, /Subagente `abc11111`/);
+  const info = await exec('agentes info abc01');
+  assert.match(info, /Subagente `abc01111`/);
   assert.match(info, /pi-optchat/);
   assert.match(info, /Filhos:\* 1 \(1 ativos\)/);
   assert.match(info, /Chamadas de tool:\* 3/);
 
-  const logNoTools = await exec('agentes log abc1');
+  const logNoTools = await exec('agentes log abc01');
   assert.doesNotMatch(logNoTools, /\u001b\[/);
   assert.doesNotMatch(logNoTools, /ghp_1234567890/);
   assert.match(logNoTools, /Verificando logs/);
   assert.doesNotMatch(logNoTools, /Tool `bash`/);
 
-  const logWithTools = await exec('agentes log abc1 10 tools');
+  const logWithTools = await exec('agentes log abc01 10 tools');
   assert.match(logWithTools, /com tools/);
   assert.match(logWithTools, /\*Tool `bash` \(erro\):\* FAIL test suite/);
 
-  const stopReply = await exec('agentes parar abc1');
-  assert.match(stopReply, /Parei o subagente `abc11111` e 1 filho/);
-  assert.deepEqual(stopped, ['abc11111-0000-0000-0000-000000000001']);
+  const stopReply = await exec('agentes parar abc01');
+  assert.match(stopReply, /Parei o subagente `abc01111` e 1 filho/);
+  assert.deepEqual(stopped, ['abc01111-0000-0000-0000-000000000001']);
   assert.equal(runs[0]!.state, 'stopped');
   assert.equal(runs[2]!.state, 'stopped');
   assert.equal(runs[1]!.state, 'running', 'other subagents remain untouched');
@@ -212,12 +225,12 @@ test('shell list, sanitized bounded log, prefix disambiguation, and targeted sto
     update('\u001b[33mstarting\u001b[0m\n');
   }), { id, label, started: NOW - 45_000 });
 
-  startFake('sh111111-0000-0000-0000-000000000001', 'npm run build', 'build api');
-  startFake('sh222222-0000-0000-0000-000000000002', 'npm run dev', 'dev server');
+  startFake('fe001111-0000-0000-0000-000000000001', 'npm run build', 'build api');
+  startFake('fe002222-0000-0000-0000-000000000002', 'npm run dev', 'dev server');
   await new Promise(resolve => setTimeout(resolve, 10));
 
   const longLines = Array.from({ length: 120 }, (_, i) => `\u001b[36mline ${i + 1}\u001b[0m ${'x'.repeat(60)}`).join('\n');
-  jobs.update('sh111111-0000-0000-0000-000000000001', longLines);
+  jobs.update('fe001111-0000-0000-0000-000000000001', longLines);
 
   const supervision = createRemoteSupervision({ children: () => undefined, shells: () => jobs, now: () => NOW });
   const s = makeState({ supervision });
@@ -226,41 +239,41 @@ test('shell list, sanitized bounded log, prefix disambiguation, and targeted sto
   try {
     const list = await exec('shells');
     assert.match(list, /Shells ativos \(2\)/);
-    assert.match(list, /`sh111111`/);
+    assert.match(list, /`fe001111`/);
     assert.match(list, /build api/);
-    assert.match(list, /`sh222222`/);
+    assert.match(list, /`fe002222`/);
 
-    const ambiguous = await exec('shells log sh');
+    const ambiguous = await exec('shells log fe00');
     assert.match(ambiguous, /corresponde a 2 shells/);
 
-    const log = await exec('shells log sh11 10');
+    const log = await exec('shells log fe001 10');
     assert.doesNotMatch(log, /\u001b\[/);
     assert.match(log, /line 120/);
     assert.doesNotMatch(log, /line 10\b/);
     assert.ok(log.length <= 3_000, `shell log should fit message limits, got ${log.length}`);
 
-    const unknown = await exec('shells parar nope');
+    const unknown = await exec('shells parar beef');
     assert.match(unknown, /Nenhum shell encontrado/);
 
-    const stopped = await exec('shells parar sh11');
-    assert.match(stopped, /Parei o shell `sh111111`/);
-    const sh1State = jobs.find('sh111111-0000-0000-0000-000000000001')?.state;
+    const stopped = await exec('shells parar fe001');
+    assert.match(stopped, /Parei o shell `fe001111`/);
+    const sh1State = jobs.find('fe001111-0000-0000-0000-000000000001')?.state;
     assert.ok(sh1State === 'stopping' || sh1State === 'stopped', `expected stopping/stopped, got ${sh1State}`);
-    assert.equal(jobs.find('sh222222-0000-0000-0000-000000000002')?.state, 'running');
+    assert.equal(jobs.find('fe002222-0000-0000-0000-000000000002')?.state, 'running');
   } finally {
-    resolvers['sh222222-0000-0000-0000-000000000002']?.();
+    resolvers['fe002222-0000-0000-0000-000000000002']?.();
     await jobs.close();
   }
 });
 
 test('parar preserves main-turn abort without arg and disambiguates or stops targeted workers with arg', async () => {
-  const runs = [makeRun({ id: 'aa111111-0000-0000-0000-000000000001', task: 'Worker A' })];
+  const runs = [makeRun({ id: 'aa001111-0000-0000-0000-000000000001', task: 'Worker A' })];
   const jobs = new ShellJobs();
   let resolveShell: (() => void) | undefined;
   jobs.start('sleep 10', '/work/pi-optchat', signal => new Promise(resolve => {
     signal.addEventListener('abort', () => resolve({ output: '', failed: true }), { once: true });
     resolveShell = () => resolve({ output: '', failed: false, exitCode: 0 });
-  }), { id: 'aa222222-0000-0000-0000-000000000002', label: 'Shell A', started: NOW - 10_000 });
+  }), { id: 'aa002222-0000-0000-0000-000000000002', label: 'Shell A', started: NOW - 10_000 });
   await new Promise(resolve => setTimeout(resolve, 10));
 
   let mainAborted = 0;
@@ -274,20 +287,23 @@ test('parar preserves main-turn abort without arg and disambiguates or stops tar
     assert.match(mainStop, /Parei o trabalho em andamento/);
     assert.equal(runs[0]!.state, 'running');
 
-    const amb = await exec('parar aa');
+    assert.match(await exec('parar shell'), /Informe o ID/);
+    assert.equal(jobs.find('aa002222-0000-0000-0000-000000000002')?.state, 'running');
+
+    const amb = await exec('parar aa00');
     assert.match(amb, /corresponde a mais de um item/);
-    assert.match(amb, /\[agente\] `aa111111`/);
-    assert.match(amb, /\[shell\] `aa222222`/);
+    assert.match(amb, /\[agente\] `aa001111`/);
+    assert.match(amb, /\[shell\] `aa002222`/);
     assert.equal(mainAborted, 1);
 
-    const stopOnlyAgent = await exec('parar aa11');
-    assert.match(stopOnlyAgent, /Parei o subagente `aa111111`/);
+    const stopOnlyAgent = await exec('parar aa001');
+    assert.match(stopOnlyAgent, /Parei o subagente `aa001111`/);
     assert.equal(runs[0]!.state, 'stopped');
-    assert.equal(jobs.find('aa222222-0000-0000-0000-000000000002')?.state, 'running');
+    assert.equal(jobs.find('aa002222-0000-0000-0000-000000000002')?.state, 'running');
 
-    const stopOnlyShell = await exec('parar shell aa22');
-    assert.match(stopOnlyShell, /Parei o shell `aa222222`/);
-    const shState = jobs.find('aa222222-0000-0000-0000-000000000002')?.state;
+    const stopOnlyShell = await exec('parar shell aa002');
+    assert.match(stopOnlyShell, /Parei o shell `aa002222`/);
+    const shState = jobs.find('aa002222-0000-0000-0000-000000000002')?.state;
     assert.ok(shState === 'stopping' || shState === 'stopped', `expected stopping/stopped, got ${shState}`);
   } finally {
     resolveShell?.();

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ladderProposalLines } from './autonomy-ladder.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -390,6 +390,54 @@ export async function* lfLines(stream: AsyncIterable<string>): AsyncGenerator<st
   if (rest) yield rest;
 }
 
+const TAIL_PROBE_BYTES = 8192;
+
+async function readTailChunk(path: string, size: number): Promise<{ buf: Buffer; offset: number } | undefined> {
+  const length = Math.min(size, TAIL_PROBE_BYTES);
+  const offset = size - length;
+  const buf = Buffer.allocUnsafe(length);
+  const handle = await open(path, 'r');
+  try {
+    let filled = 0;
+    while (filled < length) {
+      const { bytesRead } = await handle.read(buf, filled, length - filled, offset + filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    if (offset > 0 && filled < length) return undefined;
+    return { buf: buf.subarray(0, filled), offset };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function canSkipSessionFile(path: string, size: number, start: number): Promise<boolean> {
+  if (size === 0) return true;
+  const chunk = await readTailChunk(path, size);
+  if (!chunk) return false;
+  const { buf, offset } = chunk;
+  let end = buf.length;
+  while (end > 0) {
+    const nl = buf.lastIndexOf(0x0a, end - 1);
+    if (nl === -1 && offset > 0) return false;
+    const lineStart = nl === -1 ? 0 : nl + 1;
+    const line = buf.subarray(lineStart, end).toString('utf8').trim();
+    if (line) {
+      try {
+        const parsed = JSON.parse(line) as { timestamp?: unknown };
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.timestamp !== 'string') return false;
+        const ts = Date.parse(parsed.timestamp);
+        return Number.isFinite(ts) && ts < start;
+      } catch {
+        return false;
+      }
+    }
+    if (nl === -1) break;
+    end = nl;
+  }
+  return offset === 0;
+}
+
 /** A failed or incomplete session scan cannot support a trustworthy share. */
 export async function sessionShares(root: string, now: number): Promise<Pick<SummaryInputs, 'opusMachineShare' | 'wakeWithoutDelivery'>> {
   let total = 0, machine = 0, wakes = 0, without = 0;
@@ -420,7 +468,11 @@ export async function sessionShares(root: string, now: number): Promise<Pick<Sum
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await scan(path);
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) await scanFile(path);
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        const info = await stat(path);
+        if (info.mtimeMs < start && await canSkipSessionFile(path, info.size, start)) continue;
+        await scanFile(path);
+      }
     }
   };
   try { await scan(root); } catch { return {}; }

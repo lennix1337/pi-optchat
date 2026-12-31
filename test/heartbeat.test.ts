@@ -1252,3 +1252,84 @@ test('a wake takes over workers parked for quota instead of waiting for them', a
   assert.doesNotMatch(note, /a1/);
   assert.match(note, /Do not wait.*do its task yourself in this wake/s);
 });
+
+test('wakeNow starts a logged manual wake when idle and updates the 24h wake count', async t => {
+  const h = harness({ wakes: 4, minutes: 30 });
+  t.after(() => rmSync(h.dir, { recursive: true, force: true }));
+  h.beat.arm();
+  assert.equal(h.pending(), 30 * MIN);
+  const res = await h.beat.wakeNow();
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.used24h, 1);
+    assert.equal(res.remaining24h, 3);
+    assert.equal(res.cap, 4);
+  }
+  assert.equal(h.pending(), undefined, 'starting a manual wake disarms the idle timer');
+  assert.equal(h.woken.length, 1);
+  assert.equal(h.beat.waking, true);
+  const saved = JSON.parse(readFileSync(join(h.dir, 'heartbeat.json'), 'utf8'));
+  assert.equal(saved.wakes.length, 1);
+  assert.equal(saved.wakeLog.at(-1)?.trigger, 'manual');
+  assert.equal(saved.wakeLog.at(-1)?.outcome, 'running');
+});
+
+test('wakeNow refuses when disabled, busy, or quota-blocked without corrupting scheduled timers', async t => {
+  const disabled = harness({ minutes: 0, wakes: 4 });
+  t.after(() => rmSync(disabled.dir, { recursive: true, force: true }));
+  const rDisabled = await disabled.beat.wakeNow();
+  assert.equal(rDisabled.ok, false);
+  if (!rDisabled.ok) {
+    assert.equal(rDisabled.reason, 'disabled');
+    assert.match(rDisabled.text, /desligado/i);
+  }
+
+  let busyReason: string | undefined = 'working';
+  const busy = harness({ minutes: 30, wakes: 4, busy: () => busyReason });
+  t.after(() => rmSync(busy.dir, { recursive: true, force: true }));
+  busy.beat.arm();
+  const rBusy = await busy.beat.wakeNow();
+  assert.equal(rBusy.ok, false);
+  if (!rBusy.ok) {
+    assert.equal(rBusy.reason, 'busy');
+    assert.match(rBusy.text, /ocupada/);
+  }
+  assert.equal(busy.pending(), 30 * MIN, 'busy refusal must not disarm scheduled timer');
+  assert.equal(busy.woken.length, 0);
+
+  const quota = harness({
+    minutes: 30,
+    wakes: 4,
+    route: at => ({ until: at + 60 * MIN, why: '5h limit' }),
+  });
+  t.after(() => rmSync(quota.dir, { recursive: true, force: true }));
+  quota.beat.arm();
+  const rQuota = await quota.beat.wakeNow();
+  assert.equal(rQuota.ok, false);
+  if (!rQuota.ok) {
+    assert.equal(rQuota.reason, 'quota');
+    assert.match(rQuota.text, /Sem cota/);
+  }
+  assert.equal(quota.pending(), 30 * MIN, 'quota refusal must not disarm scheduled timer');
+  assert.equal(quota.woken.length, 0);
+});
+
+test('wakeNow aborts cleanly if operator speaks during async radar collection', async t => {
+  let release!: (text: string) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const h = harness({
+    minutes: 30,
+    wakes: 4,
+    radar: () => new Promise<string>(resolve => { release = resolve; started(); }),
+  });
+  t.after(() => rmSync(h.dir, { recursive: true, force: true }));
+  const pendingWake = h.beat.wakeNow();
+  await waiting;
+  h.beat.operatorSpoke();
+  release('radar text');
+  const res = await pendingWake;
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.equal(res.reason, 'busy');
+  assert.equal(h.woken.length, 0);
+});

@@ -8,7 +8,8 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, specialistMemoryTool } from '../src/agents.ts';
 import type { ModelChoice } from '../src/compactor.ts';
-import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, missingParts, pauseOnApiKey, routeFor } from '../src/crew.ts';
+import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, missingParts, pauseOnApiKey, choicesFor, routeFor } from '../src/crew.ts';
+import { quotaOrder } from '../src/wake-route.ts';
 import { Memory, type Compressor } from '../src/memory.ts';
 import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -16,6 +17,7 @@ import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
 import { AREAS, charterOf, removeDir, writeAreas } from './support.ts';
 import { faceOf } from '../src/projects.ts';
+import type { WorkerCeiling } from '../src/worker-ceiling.ts';
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), 'optchat-agent-'));
 
@@ -27,7 +29,7 @@ test('routeFor follows the main model\'s provider family and live account, and f
   assert.deepEqual(routeFor('hard', { provider: 'anthropic' }), { provider: 'anthropic', model: 'sonnet', thinking: 'high' });
   assert.equal(routeFor('code', { provider: 'google' }).provider, 'anthropic', 'no route for the family: the first one');
   assert.equal(routeFor('code', undefined).model, 'sonnet');
-  assert.deepEqual(routeFor('code', { provider: 'openai-codex-account-2' }), { provider: 'openai-codex-account-2', model: 'terra', thinking: 'high' }, 'a Codex manager on a numbered account keeps that account');
+  assert.deepEqual(routeFor('code', { provider: 'openai-codex-account-2' }), { provider: 'openai-codex-account-2', model: 'sol', thinking: 'high' }, 'a Codex manager on a numbered account keeps that account');
   assert.deepEqual(routeFor('code', { provider: 'anthropic' }), { provider: 'anthropic', model: 'sonnet', thinking: 'medium' });
   const custom = { code: [{ provider: 'anthropic', model: 'claude-haiku-5-5', thinking: 'low' as const }] };
   assert.equal(routeFor('code', { provider: 'anthropic' }, custom).model, 'claude-haiku-5-5', 'a profile route replaces the default');
@@ -159,14 +161,14 @@ test('manager mode adds no delegation reminder to tool results and has no settin
 });
 
 
-async function crewHarness(options: { providers?: Record<string, string[]>; route?: (kind: WorkerKind) => ModelChoice; compress?: Compressor; appendix?: (cwd: string) => Promise<string> } = {}) {
+async function crewHarness(options: { quota?: unknown; ceiling?: () => WorkerCeiling; reasoning?: boolean; providers?: Record<string, string[]>; route?: (kind: WorkerKind) => ModelChoice; compress?: Compressor; appendix?: (cwd: string) => Promise<string> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-crew-agents-'));
   const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
   memory.append('user', 'CHAT_SENTINEL_42');
   const prompts = new Map<string, string>(), tools = new Map<string, string[]>(), reports: string[] = [], control: { reply: string; hold?: Promise<void> } = { reply: 'done' };
   const compressions = { count: 0 };
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
-  const model = (id: string) => ({ id, name: id, reasoning: false, input: ['text' as const], cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 }, contextWindow: 100000, maxTokens: 1000 });
+  const model = (id: string) => ({ id, name: id, reasoning: !!options.reasoning, input: ['text' as const], cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 }, contextWindow: 100000, maxTokens: 1000 });
   const synthetic = (models: string[]) => ({
     baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'openai-completions' as const, models: models.map(model),
     streamSimple(m: { id: string; api: string; provider: string }, context: { messages: { role: string; content: unknown; toolsAdded?: { name: string }[] }[]; tools?: { name: string }[] }) {
@@ -185,7 +187,7 @@ async function crewHarness(options: { providers?: Record<string, string[]>; rout
   const crew = new Crew(join(dir, 'crew'), { compress: options.compress ?? (async input => { compressions.count++; return input.source.slice(0, 100); }) });
   const children = new Children(memory, new ModelRegistry(runtime), () => ({ provider: 'optchat-test', model: 'child', thinking: 'minimal' }), () => '',
     async text => { reports.push(text); }, () => {}, dir,
-    { route: options.route ?? (() => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' })), crew, appendix: options.appendix, createSession: options => createAgentSession({ ...options, modelRuntime: runtime }) });
+    { route: options.route ?? (() => ({ provider: 'optchat-test', model: 'worker', thinking: 'minimal' })), crew, appendix: options.appendix, ceiling: options.ceiling, quotaState: () => options.quota, ...options.quota ? { kindRoutes: (kind: WorkerKind) => choicesFor(kind) } : {}, createSession: options => createAgentSession({ ...options, modelRuntime: runtime }) });
   const done = async (...ids: string[]) => { for (const id of ids) await (children as any).running.get(id)?.completion; };
   return { dir, memory, prompts, tools, reports, control, crew, compressions, children, done, close: async () => { await children.close(); await crew.closeAll(); await memory.close(); removeDir(dir); } };
 }
@@ -394,8 +396,8 @@ const FAMILIES = { anthropic: ['claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude
   'openai-codex': ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol'], 'openai-codex-account-2': ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol'] };
 
 test('with no model given, a worker runs its kind\'s tier on the manager\'s own provider and account, and the spawn result names it', async () => {
-  for (const [main, kind, expected] of [['anthropic', 'code', 'anthropic/claude-sonnet-5-6'], ['openai-codex', 'code', 'openai-codex/gpt-6.1-terra'],
-    ['openai-codex-account-2', 'code', 'openai-codex-account-2/gpt-6.1-terra'], ['openai-codex-account-2', 'mechanical', 'openai-codex-account-2/gpt-6-luna'],
+  for (const [main, kind, expected] of [['anthropic', 'code', 'anthropic/claude-sonnet-5-6'], ['openai-codex', 'code', 'openai-codex/gpt-6.1-sol'],
+    ['openai-codex-account-2', 'code', 'openai-codex-account-2/gpt-6.1-sol'], ['openai-codex-account-2', 'mechanical', 'openai-codex-account-2/gpt-6-luna'],
     ['anthropic-account-2', 'code', 'anthropic-account-2/claude-sonnet-5-6']] as const) {
     const { dir, children, prompts, done, close } = await crewHarness({ providers: FAMILIES, route: wanted => routeFor(wanted, { provider: main }) });
     try {
@@ -429,7 +431,7 @@ test('an explicit model that does not resolve fails the spawn, and a numbered ac
     for (const model of ['openai-codex-account-2/gpt-6.1-terra', 'openai-codex-account-3/gpt-6.1-terra', 'anthropic/nope', 'no-slash']) {
       await assert.rejects(children.start([{ task: CONTRACT, kind: 'code', model }], dir), /model .*(unavailable|not a model|is not provider\/model).*Nothing was started/s, model);
     }
-    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code' }], dir), /Worker model for "code" is unavailable: openai-codex-account-2\/terra.*Nothing was started/s,
+    await assert.rejects(children.start([{ task: CONTRACT, kind: 'code' }], dir), /Worker model for "code" is unavailable: openai-codex-account-2\/sol.*Nothing was started/s,
       'the default route fails instead of running on openai-codex');
     assert.equal(children.history.records.size, 0, 'nothing started');
     assert.match(await children.start([{ task: CONTRACT, kind: 'mechanical', cwd: dir }], dir), /on openai-codex-account-2\/gpt-6-luna/);
@@ -618,4 +620,52 @@ test('an empty specialist tree is backfilled once from its project\'s finished c
     assert.equal(crew.memory('harness').root.length, 60, 'a tree with leaves is never backfilled again');
     assert.equal(notes.length, 1);
   } finally { await crew.closeAll(); removeDir(dir); }
+});
+
+test('workerCeiling holds a worker to its families and efforts, by numbered account, exact id, explicit effort, resume and retarget', async () => {
+  let ceiling: WorkerCeiling = { sonnet: 'high', opus: 'medium' };
+  const { dir, children, done, close } = await crewHarness({ providers: FAMILIES, reasoning: true, ceiling: () => ceiling, route: kind => routeFor(kind, { provider: 'openai-codex-account-2' }) });
+  try {
+    for (const model of [undefined, 'openai-codex-account-2/gpt-6.1-terra', 'openai-codex/sol', 'anthropic/haiku']) {
+      await assert.rejects(children.start([{ task: CONTRACT, kind: 'code', cwd: dir, model }], dir), /workerCeiling does not allow .*Allowed: sonnet up to high, opus up to medium\. Nothing was started/, String(model));
+    }
+    assert.equal(children.history.records.size, 0);
+    const answer = await children.start([{ task: CONTRACT, kind: 'plan', cwd: dir, model: 'anthropic-account-2/claude-sonnet-5-6', thinking: 'xhigh' },
+      { task: 'plain', model: 'anthropic/claude-opus-5-5', thinking: 'high' }], dir);
+    const ids = [...(children as any).running.keys()] as string[], level = (id: string) => children.history.records.get(id)?.thinking;
+    assert.match(answer, /Effort lowered by workerCeiling: anthropic-account-2\/claude-sonnet-5-6 xhigh to high, anthropic\/claude-opus-5-5 high to medium\./);
+    assert.deepEqual(ids.map(level), ['high', 'medium']);
+    await done(...ids);
+    const [, opus] = ids as [string, string];
+    ceiling = { opus: 'low' };
+    await children.tell(opus, 'once more');
+    assert.equal(level(opus), 'low', 'a resumed run takes the ceiling of now');
+    await done(opus);
+    const retarget = (route: { model?: string; thinking?: 'high' }) => children.tell(opus, 'again', 'manager', undefined, false, route);
+    await assert.rejects(retarget({ model: 'openai-codex/gpt-6-luna' }), /workerCeiling does not allow openai-codex\/gpt-6-luna/);
+    assert.match(await retarget({ thinking: 'high' }), /claude-opus-5-5 \(low\)/);
+    await done(opus);
+    ceiling = { sonnet: 'high' };
+    await assert.rejects(children.tell(opus, 'and again'), /workerCeiling does not allow anthropic\/claude-opus-5-5/);
+  } finally { await close(); }
+});
+
+test('a kind takes the other accounts\' quota that would expire, soonest first, then Claude; hard stays on Claude; a batch does not pile on a nearly spent account', async () => {
+  const now = Date.now(), day = 86_400_000;
+  const meter = (week: number, days: number, short = 0) => ({ fetchedAt: now, primary: { usedPercent: short, resetAt: now + 3_600_000, windowSeconds: 18_000 },
+    secondary: { usedPercent: week, resetAt: now + days * day, windowSeconds: 604_800 } });
+  const usageByProvider = { anthropic: meter(19, 2), 'openai-codex': meter(8, 6), 'openai-codex-account-2': meter(4, 5, 84), 'openai-codex-account-3': meter(95, 1) };
+  const order = (usage: object) => quotaOrder(choicesFor('code'), { usageByProvider: usage }, [], now).map(entry => entry.choice.provider);
+  assert.deepEqual(order(usageByProvider), ['openai-codex-account-2', 'openai-codex', 'anthropic']);
+  assert.deepEqual(order({ ...usageByProvider, 'openai-codex': meter(85, 1), 'openai-codex-account-2': { ...meter(4, 5), fetchedAt: now - day } }),
+    ['anthropic', 'openai-codex'], 'no other account to spare: Claude first; a stale reading is unknown');
+  const { dir, children, done, close } = await crewHarness({ providers: FAMILIES, quota: { usageByProvider } });
+  try {
+    const answer = await children.start([...[1, 2, 3].map(() => ({ task: CONTRACT, kind: 'plan' as const, cwd: dir })), { task: CONTRACT, kind: 'hard' as const, cwd: dir }], dir);
+    const ids = [...(children as any).running.keys()] as string[];
+    assert.deepEqual(ids.map(id => children.history.records.get(id)?.model),
+      ['openai-codex-account-2/gpt-6.1-sol', 'openai-codex-account-2/gpt-6.1-sol', 'openai-codex/gpt-6.1-sol', 'anthropic/claude-sonnet-5-6']);
+    assert.match(answer, /By quota: codex-2: \d+% would expire \d\d\/\d\d; codex: \d+% would expire \d\d\/\d\d\./);
+    await done(...ids);
+  } finally { await close(); }
 });

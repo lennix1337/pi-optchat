@@ -60,6 +60,114 @@ test('every account shows its 5 h and 7 d windows on the open part of the Home, 
   assert.match(line({ agy: usage(2, 49, { fetchedAt: NOW - 9 * HOUR }) }), /🟢 \*agy conta 1\*  `5h ▰▱▱▱▱ 2%`[^\n]*<!date\^\d+\^lida \{ago\}/, 'an old reading foretells nothing');
 });
 
+test('expired windows never show 0% bars or a green badge, and active cooldowns suppress expired meters', () => {
+  const expired = {
+    fetchedAt: NOW - 2 * HOUR,
+    primary: { usedPercent: 84, resetAt: NOW - 60_000, windowSeconds: 18_000 },
+    secondary: { usedPercent: 61, resetAt: NOW - 30_000, ...WEEK },
+  };
+  const staleStatus = home({ quota: { usageByProvider: { 'openai-codex': expired } } }).status;
+  assert.match(staleStatus, /⚪ \*Codex conta 1\*  `5h` 84% \(já renovou\)  `7d` 61% \(já renovou\)/);
+  assert.doesNotMatch(staleStatus, /🟢 \*Codex conta 1\*/);
+  assert.doesNotMatch(staleStatus, /[▰▱]|0%/);
+
+  const blockedStatus = home({
+    quota: {
+      usageByProvider: { 'openai-codex': expired },
+      exhaustedUntilByProvider: { 'openai-codex': NOW + 2 * HOUR },
+    },
+  }).status;
+  assert.match(blockedStatus, /🔴 \*Codex conta 1\*  esgotada até 22:00/);
+  assert.doesNotMatch(blockedStatus, /[▰▱]|0%|já renovou/);
+
+  const mixedStatus = home({
+    quota: {
+      usageByProvider: {
+        anthropic: {
+          fetchedAt: NOW,
+          primary: { usedPercent: 90, resetAt: NOW - 60_000, windowSeconds: 18_000 },
+          secondary: { usedPercent: 40, resetAt: NOW + 24 * HOUR, ...WEEK },
+        },
+      },
+    },
+  }).status;
+  assert.match(mixedStatus, /🟢 \*Claude conta 1\*  `5h` 90% \(já renovou\)  `7d ▰▰▱▱▱ 40%` até 23\/12 20:00/);
+});
+
+test('unserviceable accounts and windowless API-key accounts appear in Home matching /cota', () => {
+  const staleUnserviceable = home({
+    quota: {
+      usageByProvider: {
+        'openai-codex': {
+          fetchedAt: NOW - 20 * 60_000,
+          serviceable: false,
+          primary: { usedPercent: 12, resetAt: NOW + HOUR, windowSeconds: 18_000 },
+          secondary: { usedPercent: 30, resetAt: NOW + 50 * HOUR, ...WEEK },
+        },
+        anthropic: {
+          fetchedAt: NOW - 20 * 60_000,
+          serviceable: false,
+        },
+      },
+    },
+  }).status;
+  assert.match(staleUnserviceable, /🟡 \*Codex conta 1\*[^\n]*sem acesso na última leitura/);
+  assert.match(staleUnserviceable, /🟡 \*Claude conta 1\*  sem acesso na última leitura/);
+  assert.doesNotMatch(staleUnserviceable, /🟢 \*Codex conta 1\*|🟢 \*Claude conta 1\*/);
+
+  const freshUnserviceable = home({
+    quota: {
+      usageByProvider: {
+        anthropic: { fetchedAt: NOW, serviceable: false },
+      },
+    },
+  }).status;
+  assert.match(freshUnserviceable, /🔴 \*Claude conta 1\*  esgotada até 20:10/);
+
+  const apiKeyStatus = home({
+    quota: {
+      usageByProvider: { anthropic: { plan: 'api-key', fetchedAt: NOW } },
+      authTypeByProvider: { 'openai-codex': 'api_key' },
+    },
+  }).status;
+  assert.match(apiKeyStatus, /⚪ \*Claude conta 1\*  API key, sem limite de cota/);
+  assert.match(apiKeyStatus, /⚪ \*Codex conta 1\*  API key, sem limite de cota/);
+});
+
+test('homeBody bounds status to 3,000 characters on whole-line boundaries while prioritizing blocked and warning accounts', () => {
+  const usageByProvider: Record<string, unknown> = {};
+  const exhaustedUntilByProvider: Record<string, number> = {};
+  for (let i = 1; i <= 50; i++) {
+    const id = `acc-${String(i).padStart(2, '0')}`;
+    usageByProvider[id] = {
+      fetchedAt: NOW,
+      primary: { usedPercent: 25, resetAt: NOW + HOUR, windowSeconds: 18_000 },
+      secondary: { usedPercent: 35, resetAt: NOW + 50 * HOUR, ...WEEK },
+    };
+  }
+  usageByProvider['zzz-blocked'] = {
+    fetchedAt: NOW - 2 * HOUR,
+    primary: { usedPercent: 100, resetAt: NOW - 60_000, windowSeconds: 18_000 },
+  };
+  exhaustedUntilByProvider['zzz-blocked'] = NOW + 2 * HOUR;
+  usageByProvider['zzz-warning'] = {
+    fetchedAt: NOW - 20 * 60_000,
+    serviceable: false,
+  };
+
+  const { status } = home({ quota: { usageByProvider, exhaustedUntilByProvider } }, probes([0, 'site', true]));
+  assert.ok(status.length <= 3000, `expected status.length <= 3000, got ${status.length}`);
+  const lines = status.split('\n');
+  assert.equal(lines[0], '🟢 No ar: site');
+  assert.match(lines.at(-1)!, /^<!date\^\d+\^Conferido \{ago\}\|[^>]+>$/);
+  assert.match(lines.at(-2)!, /^e mais \d+ contas?$/);
+  assert.match(status, /🔴 \*zzz-blocked conta 1\*  esgotada até 22:00/);
+  assert.match(status, /🟡 \*zzz-warning conta 1\*  sem acesso na última leitura/);
+  for (const row of lines.slice(1, -2)) {
+    assert.match(row, /^(?:🔐|🔴|🟡|🟢|⚪) \*[^*]+\*/, `line must stay intact: ${row}`);
+  }
+});
+
 test('Rika is free only when nothing of his runs; tests that never ran are not a failure', () => {
   const pr = { repo: 'o/site', number: 7, title: 'Troca o botão', url: 'https://github.com/o/site/pull/7' };
   const { jarvis } = home({ work: { prs: [{ ...pr, checks: 'pendentes' }], commitments: [], workers: [{ id: 'a', started: NOW - HOUR, repo: 'site' }, { id: 'b', started: NOW, shell: true }] } });
@@ -187,13 +295,13 @@ test('homeBody populates structured active workers and shells and caps rendered 
       commitments: [],
       workers: [
         { id: 'abc11111-1234-5678-90ab-cdef12345678', started: NOW - 5 * 60_000, repo: 'pi-optchat', label: 'Corrigir <parser> & testes', step: 'Rodando npm test' },
-        { id: 'sh222222-1234-5678-90ab-cdef12345678', started: NOW - 2 * 60_000, repo: 'site', shell: true, label: '\u001b[32mnpm run build\u001b[0m' },
+        { id: 'bc222222-1234-5678-90ab-cdef12345678', started: NOW - 2 * 60_000, repo: 'site', shell: true, label: '\u001b[32mnpm run build\u001b[0m' },
       ],
     },
   });
   assert.deepEqual(rich.workers, [
     { id: 'abc11111', kind: 'agent', label: 'Corrigir <parser> & testes', started: NOW - 5 * 60_000, repo: 'pi-optchat', step: 'Rodando npm test' },
-    { id: 'sh222222', kind: 'shell', label: 'npm run build', started: NOW - 2 * 60_000, repo: 'site' },
+    { id: 'bc222222', kind: 'shell', label: 'npm run build', started: NOW - 2 * 60_000, repo: 'site' },
   ]);
   assert.equal(rich.workersTotal, undefined);
 
@@ -212,7 +320,27 @@ test('homeBody populates structured active workers and shells and caps rendered 
   assert.equal(many.workersTotal, 12);
 });
 
-test('the service accepts every Home the cases above built, renders per-worker Stop controls, and routes targeted stops', { skip: noService, timeout: 60_000 }, async () => {
+test('homeBody renders live heartbeat wake budget, next wake time, and heartbeat controls state', () => {
+  const active = home({
+    heartbeat: { paused: false, minutes: 30, cap: 6, usedToday: 2, used24h: 2, remaining24h: 4, nextWakeAt: NOW + 30 * 60_000 },
+  });
+  assert.match(active.jarvis, /Heartbeat ativo · 4\/6 wakes em 24h \(2 hoje\) · próximo às 20:30\./);
+  assert.deepEqual(active.heartbeat, { paused: false, canWake: true });
+
+  const paused = home({
+    heartbeat: { paused: true, minutes: 30, cap: 6, usedToday: 2, used24h: 2, remaining24h: 4 },
+  });
+  assert.match(paused.jarvis, /Proatividade pausada · 4\/6 wakes em 24h \(2 hoje\)\./);
+  assert.deepEqual(paused.heartbeat, { paused: true, canWake: true });
+
+  const disabled = home({
+    heartbeat: { paused: false, minutes: 0, cap: 6, usedToday: 0, used24h: 0, remaining24h: 6 },
+  });
+  assert.match(disabled.jarvis, /Heartbeat desligado · 6\/6 wakes em 24h \(0 hoje\)\./);
+  assert.deepEqual(disabled.heartbeat, { paused: false, canWake: false });
+});
+
+test('the service accepts every Home the cases above built, and routes heartbeat and targeted Stop controls', { skip: noService, timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'home-service-')), slack = new FakeSlack(dir);
   await slack.open();
   const service = await startService({ database: join(dir, 'tasks.sqlite'), profileId: 'home', config: { slack: { appToken: 'xapp-1-disposable', team: 'T0TEST', appId: 'A0TEST', operators: ['U0OWNER'], botToken: 'xoxb-disposable' } }, env: { ...slack.env, HOME: dir, OPTCHAT_HOME: join(dir, 'home'), OPTCHAT_DOT_PATH: '/nonexistent' } });
@@ -237,7 +365,21 @@ test('the service accepts every Home the cases above built, renders per-worker S
       assert.ok(sec.accessory.confirm?.title?.text, 'per-row Stop button requires confirmation dialog');
     }
     assert.equal(workerSections[0]!.accessory.value, 'agent:abc11111');
-    assert.equal(workerSections[1]!.accessory.value, 'shell:sh222222');
+    assert.equal(workerSections[1]!.accessory.value, 'shell:bc222222');
+
+    const actionIds = (call: (typeof publishes)[number]) => {
+      const blocks = ((call.sent as { view?: { blocks?: { type?: string; elements?: { action_id?: string }[] }[] } })?.view?.blocks ?? []);
+      return blocks.filter(b => b.type === 'actions').flatMap(b => (b.elements ?? []).map(e => e.action_id ?? ''));
+    };
+    const activeCall = publishes[built.length - 3]!;
+    const pausedCall = publishes[built.length - 2]!;
+    const disabledCall = publishes[built.length - 1]!;
+    assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_pause'));
+    assert.ok(actionIds(activeCall).includes('optchat_home_heartbeat_wake'));
+    assert.ok(actionIds(pausedCall).includes('optchat_home_heartbeat_resume'));
+    assert.ok(actionIds(pausedCall).includes('optchat_home_heartbeat_wake'));
+    assert.ok(actionIds(disabledCall).includes('optchat_home_heartbeat_pause'));
+    assert.ok(!actionIds(disabledCall).includes('optchat_home_heartbeat_wake'));
 
     const invalid = await fetch(`${service.endpoint}/v1/slack/home`, {
       method: 'POST',
@@ -260,7 +402,7 @@ test('the service accepts every Home the cases above built, renders per-worker S
       api_app_id: 'A0TEST',
       user: { id: 'U0OWNER' },
       view: { type: 'home' },
-      actions: [{ action_id: 'optchat_home_stop_worker_1', action_ts: '1700000000.000200', value: 'shell:sh222222' }],
+      actions: [{ action_id: 'optchat_home_stop_worker_1', action_ts: '1700000000.000200', value: 'shell:bc222222' }],
     });
     await slack.event('interactive', {
       type: 'block_actions',
@@ -271,12 +413,36 @@ test('the service accepts every Home the cases above built, renders per-worker S
       actions: [{ action_id: 'optchat_home_stop_worker_2', action_ts: '1700000000.000300', value: 'agent:bad value' }],
     });
 
+    const invalidHeartbeat = await fetch(`${service.endpoint}/v1/slack/home`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${service.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...built[0], heartbeat: { paused: 'yes' } }),
+    });
+    assert.equal(invalidHeartbeat.status, 400);
+
+    for (const [i, actionId] of ['optchat_home_heartbeat_pause', 'optchat_home_heartbeat_resume', 'optchat_home_heartbeat_wake'].entries()) {
+      const ack = await slack.event('interactive', {
+        type: 'block_actions',
+        team: { id: 'T0TEST' },
+        api_app_id: 'A0TEST',
+        user: { id: 'U0OWNER' },
+        view: { type: 'home' },
+        actions: [{ action_id: actionId, action_ts: `176600100${i}.000001`, value: actionId }],
+      });
+      assert.ok(ack !== null, actionId);
+    }
     const inboxRes = await fetch(`${service.endpoint}/v1/slack/inbox?after=0`, { headers: { authorization: `Bearer ${service.token}` } });
     assert.equal(inboxRes.status, 200);
-    const { messages } = await inboxRes.json() as { messages: { channel: string; text: string }[] };
-    assert.deepEqual(messages.map(m => [m.channel, m.text]), [
-      ['home', 'agentes parar abc11111'],
-      ['home', 'shells parar sh222222'],
-    ]);
+    const inbox = await inboxRes.json() as { messages: { channel: string; text: string }[] };
+    assert.deepEqual(
+      inbox.messages.map(m => [m.channel, m.text]),
+      [
+        ['home', 'agentes parar abc11111'],
+        ['home', 'shells parar bc222222'],
+        ['home', 'heartbeat pausar'],
+        ['home', 'heartbeat retomar'],
+        ['home', 'heartbeat acordar'],
+      ],
+    );
   } finally { await service.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
 });

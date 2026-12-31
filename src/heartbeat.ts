@@ -321,9 +321,14 @@ type Check = { at: number; verdict: 'WAKE' | 'SLEEP' | 'FAILED'; text: string };
 
 /** What a woken turn did, read from its messages when the chat settles. */
 export interface WakeSummary { reply: string; tools: number; commits: string[]; stopReason?: string;   model?: string; deliveries?: number }
+/** Result of an operator-requested immediate wake. */
+export type WakeNowResult =
+  | { ok: true; at: number; used24h: number; remaining24h: number; cap: number }
+  | { ok: false; reason: 'disabled' | 'busy' | 'quota' | 'unavailable'; text: string; until?: number };
+
 /** One wake in heartbeat.json: why it fired and how its turn ended. `running` and `unsettled` have no end; `interrupted` is the operator speaking or aborting. */
 export interface WakeRecord {
-  at: number; trigger: 'schedule' | 'check' | 'signal' | 'build' | 'pre-triage'; reason: string; outcome: 'running' | 'done' | 'interrupted' | 'error' | 'unsettled' | 'dropped';
+  at: number; trigger: 'schedule' | 'check' | 'signal' | 'build' | 'pre-triage' | 'manual'; reason: string; outcome: 'running' | 'done' | 'interrupted' | 'error' | 'unsettled' | 'dropped';
   endedAt?: number; reply?: string; tools?: number; commits?: string[];
   /** `provider/model` the wake was routed to, then the one its turn ended on. */
   model?: string;
@@ -569,6 +574,73 @@ export class Heartbeat {
     const saved = this.saved();
     atomicWrite(this.file, JSON.stringify({ ...saved, escalations: [...saved.escalations ?? [], { project, line }] }));
   }
+  /** Starts an immediate guarded wake when idle, enabled, and quota allows, without corrupting scheduled wake timers on refusal. */
+  async wakeNow(reason = 'manual wake'): Promise<WakeNowResult> {
+    if (this.deps.minutes() <= 0) {
+      return { ok: false, reason: 'disabled', text: 'Heartbeat está desligado (intervalo = 0). Ative em `/optchat settings` no terminal.' };
+    }
+    const busy = this.deps.busy();
+    if (this.firing || this.open !== undefined || busy !== undefined) {
+      const detail = busy ? ` (${busy})` : this.open !== undefined ? ' (wake em andamento)' : ' (checagem em andamento)';
+      return { ok: false, reason: 'busy', text: `Não consigo acordar agora: a sessão está ocupada${detail}.` };
+    }
+    const route = this.deps.route?.(this.blocks());
+    if (route && !route.choice && route.until !== undefined) {
+      const why = route.why ? ` (${route.why})` : '';
+      return { ok: false, reason: 'quota', until: route.until, text: `Sem cota disponível agora: todas as rotas bloqueadas até ${brasiliaTime(route.until)} (UTC-3)${why}.` };
+    }
+    this.firing = true;
+    const epoch = this.epoch;
+    try {
+      let radar: string | undefined;
+      if (this.deps.radar) {
+        try { radar = await this.deps.radar(); } catch { radar = undefined; }
+      }
+      const busyAfterRadar = this.deps.busy();
+      if (epoch !== this.epoch || this.open !== undefined || busyAfterRadar !== undefined) {
+        return { ok: false, reason: 'busy', text: `Não consigo acordar agora: a sessão ficou ocupada${busyAfterRadar ? ` (${busyAfterRadar})` : ''}.` };
+      }
+      let sweep: readonly string[] | undefined;
+      if (this.deps.wakeSweep) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const cancel = new AbortController();
+        try {
+          const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { cancel.abort(); reject(new Error('timeout')); }, SWEEP_MS); });
+          sweep = await Promise.race([this.deps.wakeSweep(cancel.signal), timeout]);
+        } catch { this.deps.note('Wake sweep unavailable; the wake goes without it.'); }
+        finally { clearTimeout(timer); }
+        const busyAfterSweep = this.deps.busy();
+        if (epoch !== this.epoch || this.open !== undefined || busyAfterSweep !== undefined) {
+          return { ok: false, reason: 'busy', text: `Não consigo acordar agora: a sessão ficou ocupada${busyAfterSweep ? ` (${busyAfterSweep})` : ''}.` };
+        }
+      }
+      this.disarm();
+      const at = this.deps.now();
+      const recent = this.saved().wakes.filter(wake => at - wake < DAY);
+      const cap = this.deps.maxWakes();
+      const live = this.readObligations(at);
+      const beat: Beat = {
+        wake: true,
+        text: reason.trim() || 'manual wake',
+        urgent: true,
+        ...sweep ? { sweep } : {},
+        ...live.length ? { obligations: live } : {},
+      };
+      this.save(
+        { verdict: 'WAKE', text: beat.text },
+        [...recent, at],
+        { at, trigger: 'manual', reason: beat.text, outcome: 'running', ...route?.choice ? { model: `${route.choice.provider}/${route.choice.model}` } : {} },
+        'wakes',
+      );
+      this.open = at;
+      this.deps.wake(beat, radar, route?.choice);
+      const used24h = recent.length + 1;
+      return { ok: true, at, used24h, remaining24h: Math.max(0, cap - used24h), cap };
+    } finally {
+      this.firing = false;
+    }
+  }
+
   /** Resolves once the current check, if any, has finished. */
   settled() { return this.running; }
 

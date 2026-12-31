@@ -405,6 +405,7 @@ export class SlackBridge {
     memoryUndo?: (command: UndoCommand) => string;
     /** The thinking level as `/thinking` sees it, and setting it: the `thinking` command and the Home's menu. */
     thinking?: CommandState['thinking']; setThinking?: CommandState['setThinking']; proactivityPaused?: CommandState['proactivityPaused'];
+    heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow'];
     /** On (setting `slackEveryAnswer`, for a Pi nobody watches at a terminal): the final answer of every run, not only of Slack and wakes, goes to the DM. */
     everyAnswer?: () => boolean;
     /** On: a shell that ends while its order's own run works also shows as a line in the thread of that order. */
@@ -698,13 +699,14 @@ export class SlackBridge {
           }
           m.text = `Sobre "${clipWords(item.text, 160)}" (${item.id}${changed ? '' : ', já encerrada'}): ${tap.action === 'feito' ? `já fiz. ${tap.text}`.trim() : tap.text}`;
         }
-        const history = !channel || owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
-        if (this.options.memoryUndo && (history || m.undoTs !== undefined)) {
+        const isSlash = m.slash === true;
+        const botHistory = !isSlash && channel && owner.bot === true ? /^(undo|redo)(?:\s+([\s\S]*))?$/i.exec(m.text.trim()) : null;
+        if (this.options.memoryUndo && (botHistory || m.undoTs !== undefined)) {
           if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
           if (this.running || delivered) return delivered;
           const reaction = isSlackTs(m.undoTs) && isSlackChannelId(m.channel);
           const request: UndoCommand | undefined = reaction ? { action: 'undo', arg: '', slack: slackMemoryKey(m.channel!, m.undoTs!), seq: m.seq }
-            : history ? { action: history[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: history[2] ?? '', seq: m.seq } : undefined;
+            : botHistory ? { action: botHistory[1].toLowerCase() === 'undo' ? 'undo' : 'redo', arg: botHistory[2] ?? '', seq: m.seq } : undefined;
           const reply = request && this.options.memoryUndo(request);
           writeSlackCursor(owner.dir, m.seq);
           const inChannel = owner.bot === true;
@@ -714,7 +716,6 @@ export class SlackBridge {
           });
           continue;
         }
-        const isSlash = m.slash === true;
         const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
         if (!channel && !isSlash && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
@@ -736,13 +737,17 @@ export class SlackBridge {
           }
         }
         if (command || isSlash) {
+          if (command && (command.command.name === 'undo' || command.command.name === 'redo')) {
+            if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
+            if (this.running || delivered) return delivered;
+          }
           const ephemeral: EphemeralTarget | undefined = isSlash ? {
             ...(isSlackChannelId(m.channel) ? { channel: m.channel } : {}),
             ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
             ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
           } : undefined;
           if (command) {
-            try { await this.command(command, ephemeral); }
+            try { await this.command(command, ephemeral, m.seq); }
             catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
           } else if (ephemeral) {
             const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
@@ -975,7 +980,7 @@ export class SlackBridge {
     return true;
   }
 
-  private refreshHome(): void {
+  refreshHome(): void {
     const owner = this.owner();
     if (!owner || owner.bot || !this.homeAvailable(owner)) return;
     if (this.homeInflight) { this.homeAgain = true; return; }
@@ -1002,7 +1007,7 @@ export class SlackBridge {
       ...(request.sessionAllow && request.allowSession ? { sessionAllow: request.sessionAllow } : {}),
     }));
     await this.options.request(owner, '/v1/slack/home', homeBody({ dir: owner.dir, now, run: this.work, work: this.readWork(), approvals, waiting, numbers,
-      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), settings: this.settings(owner.dir) }));
+      quota: this.options.failover(), pace: this.options.economy?.()?.accounts.flatMap(account => account.pace ?? []), paused: this.options.proactivityPaused?.(), heartbeat: this.options.heartbeatStatus?.(), settings: this.settings(owner.dir) }));
   }
 
   /** The Home's menus: model (the account is its provider) and thinking level; each pick comes back as the `modelo`/`thinking` command.
@@ -1021,13 +1026,17 @@ export class SlackBridge {
   }
 
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
-  commandState(channel: LoginChannel = 'slack'): CommandState {
-    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, remoteLogin, supervision } = this.options;
+  commandState(channel: LoginChannel = 'slack', undoContext?: { seq?: number; prefix?: string }): CommandState {
+    const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, heartbeatStatus, setHeartbeatPaused, wakeNow, remoteLogin, memoryUndo, supervision } = this.options;
     const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
     return { model, activity: () => this.activity(), failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
+      ...(heartbeatStatus ? { heartbeatStatus } : {}),
+      ...(setHeartbeatPaused ? { setHeartbeatPaused } : {}),
+      ...(wakeNow ? { wakeNow } : {}),
       ...(sales ? { sales } : {}),
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg, channel) } : {}),
       ...(supervision ? { supervision } : {}),
+      ...(channel === 'slack' && memoryUndo ? { memoryUndo: (action, arg) => memoryUndo({ action, arg, seq: undoContext?.seq, prefix: undoContext?.prefix ?? '' }) } : {}),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
       if (!owner) return 'Perfil indisponível.';
@@ -1114,8 +1123,8 @@ export class SlackBridge {
   }
 
   /** Answers a remote command (ephemerally for `/optchat`, else in the DM); an effect it asks to confirm goes out as a DM approval post first. */
-  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget): Promise<void> {
-    const result = await command.run(this.commandState(), arg);
+  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget, seq?: number): Promise<void> {
+    const result = await command.run(this.commandState('slack', { seq, prefix: ephemeral ? '/optchat ' : '' }), arg);
     if (!result.confirm) {
       const dmOnly = Boolean(result.commands || result.dmOnly);
       if (ephemeral && !dmOnly) {
@@ -2229,7 +2238,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
+  options: { request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

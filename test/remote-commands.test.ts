@@ -42,6 +42,36 @@ test('vendas: sem comando de vendas configurado, a mensagem segue para o agente'
   assert.equal(remoteCommand('vendas', state()), undefined);
 });
 
+test('undo and redo: accept integer counts and multi-word Unicode match queries while leaving ordinary sentences to the agent', async () => {
+  const calls: Array<{ action: 'undo' | 'redo'; arg: string }> = [];
+  const s = state({ memoryUndo: (action, arg) => { calls.push({ action, arg }); return `${action}:${arg}`; } });
+  for (const [text, expectedName, expectedArg] of [
+    ['undo', 'undo', ''],
+    ['undo 2', 'undo', '2'],
+    ['undo abc', 'undo', 'abc'],
+    ['undo match', 'undo', 'match'],
+    ['undo match ab', 'undo', 'match ab'],
+    ['undo match ação pedida', 'undo', 'match ação pedida'],
+    ['Undo MATCH café com leite', 'undo', 'MATCH café com leite'],
+    ['Rika, undo match a.b', 'undo', 'match a.b'],
+    ['/undo match foo bar', 'undo', 'match foo bar'],
+    ['redo', 'redo', ''],
+  ] as const) {
+    const parsed = remoteCommand(text, s);
+    assert.equal(parsed?.command.name, expectedName, text);
+    assert.equal(parsed?.arg, expectedArg, text);
+  }
+  for (const text of ['undo?', 'undo that last deploy', 'undo 2 messages', 'undo match?', 'redo?', 'redo that', 'redo 2']) {
+    assert.equal(remoteCommand(text, s), undefined, text);
+  }
+  assert.equal(remoteCommand('undo', state()), undefined);
+  assert.equal(remoteCommand('undo match ação', state()), undefined);
+  assert.equal(remoteCommand('redo', state()), undefined);
+  assert.equal((await run('undo match ação pedida', s)).text, 'undo:match ação pedida');
+  assert.equal((await run('redo', s)).text, 'redo:');
+  assert.deepEqual(calls, [{ action: 'undo', arg: 'match ação pedida' }, { action: 'redo', arg: '' }]);
+});
+
 test('only a whole-word message is a command; a question or a sentence stays with the agent', () => {
   for (const text of ['status', 'Status', ' /cota ', '!modelo', 'Rika status', 'jarvis, comandos', 'ajuda', 'modelo opus', 'modelos']) assert.ok(remoteCommand(text), text);
   for (const text of ['status?', 'qual o status do deploy', 'cota da openai', 'status agora', '', 'statuss']) assert.equal(remoteCommand(text), undefined, text);
@@ -68,7 +98,7 @@ test('status and modelo name the selected model, i.e. the account, and the last 
   assert.match(text, /anthropic-account-2\/claude-sonnet-5-5/);
   assert.match(text, /última troca: anthropic-account-2\/claude-sonnet-5-5/);
   assert.match((await run('modelo', state({ model: () => undefined }))).text, /nenhum selecionado/);
-  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
+  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '', memoryUndo: () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
   assert.match((await run('modelos')).text, /\*openai-codex\*: gpt-6\.1-sol/);
 });
 
@@ -219,4 +249,124 @@ test('confirmation-gated /optchat modelo routes approval buttons to DM and retur
     await f.bridge.poll();
     assert.deepEqual(selected, [{ provider: 'openai-codex', id: 'gpt-6.1-sol' }]);
   } finally { f.close(); }
+});
+
+test('heartbeat remote command parses PT/EN aliases, toggles pause, reports budget, and triggers manual wake', async () => {
+  for (const text of ['heartbeat', '/heartbeat', 'heartbeat status', 'heartbeat pausar', 'heartbeat pause', 'heartbeat retomar', 'heartbeat resume', 'heartbeat acordar', 'heartbeat wake', 'proatividade pausar', 'hb wake', 'Rika heartbeat retomar']) {
+    assert.equal(remoteCommand(text)?.command.name, 'heartbeat', text);
+  }
+  for (const text of ['heartbeat?', 'heartbeat acordar agora', 'qual o heartbeat de hoje']) {
+    assert.equal(remoteCommand(text), undefined, text);
+  }
+
+  let paused = false;
+  let used24h = 2;
+  const cap = 6;
+  const nextWakeAt = NOW + 30 * 60_000;
+  const hbState = () => ({
+    paused,
+    minutes: 30,
+    cap,
+    usedToday: used24h,
+    used24h,
+    remaining24h: Math.max(0, cap - used24h),
+    ...(paused ? {} : { nextWakeAt }),
+    report: 'Heartbeat every 30 min: 2 wakes today · 4 of 6 wakes left in 24 h\n  14:00 signal → done',
+  });
+  let wakeRefusal: string | undefined;
+  const s = state({
+    proactivityPaused: () => paused,
+    heartbeatStatus: hbState,
+    setHeartbeatPaused: next => { paused = next; return hbState(); },
+    wakeNow: async () => {
+      if (wakeRefusal) return { ok: false, reason: 'busy', text: wakeRefusal };
+      used24h++;
+      return { ok: true, at: NOW, used24h, remaining24h: Math.max(0, cap - used24h), cap };
+    },
+  });
+
+  const statusReply = await run('status', s);
+  assert.match(statusReply.text, /\*Heartbeat:\* ativo · 4\/6 wakes restantes em 24h/);
+
+  const hbReply = await run('heartbeat', s);
+  assert.match(hbReply.text, /\*Heartbeat:\* ativo \(a cada 30 min\)/);
+  assert.match(hbReply.text, /4 de 6 wakes restantes \(2 wakes hoje\)/);
+  assert.match(hbReply.text, /14:00 signal → done/);
+
+  const pauseReply = await run('heartbeat pausar', s);
+  assert.equal(paused, true);
+  assert.match(pauseReply.text, /Heartbeat pausado/);
+  assert.match(pauseReply.text, /4 de 6 wakes restantes/);
+  assert.match((await run('status', s)).text, /\*Heartbeat:\* pausado · 4\/6 wakes restantes em 24h/);
+
+  const resumeReply = await run('hb resume', s);
+  assert.equal(paused, false);
+  assert.match(resumeReply.text, /Heartbeat retomado/);
+  assert.match(resumeReply.text, /Próximo wake:/);
+
+  const wakeOk = await run('heartbeat acordar', s);
+  assert.match(wakeOk.text, /Wake manual iniciado/);
+  assert.match(wakeOk.text, /3 de 6 wakes restantes/);
+
+  wakeRefusal = 'Não consigo acordar agora: a sessão está ocupada (working).';
+  const wakeBusy = await run('heartbeat wake', s);
+  assert.equal(wakeBusy.text, wakeRefusal);
+
+  const unknown = await run('heartbeat foo', s);
+  assert.match(unknown.text, /não reconhecida/);
+});
+
+test('SlackBridge executes Home heartbeat button taps without model turns and refreshes Slack App Home', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'home-hb-bridge-'));
+  const agent: string[] = [];
+  const posts: { path: string; body: any }[] = [];
+  let paused = false;
+  let wakes = 1;
+  const hbStatus = () => ({
+    paused,
+    minutes: 30,
+    cap: 5,
+    usedToday: wakes,
+    used24h: wakes,
+    remaining24h: Math.max(0, 5 - wakes),
+    ...(paused ? {} : { nextWakeAt: NOW + 20 * 60_000 }),
+  });
+  const inbox = [
+    { seq: 1, ts: '1.0', thread: null, channel: 'home', text: 'heartbeat pausar' },
+    { seq: 2, ts: '2.0', thread: null, channel: 'home', text: 'heartbeat retomar' },
+    { seq: 3, ts: '3.0', thread: null, channel: 'home', text: 'heartbeat acordar' },
+  ];
+  const bridge = new SlackBridge({ sendUserMessage: ((text: string) => { agent.push(text); }) as never }, () => ({ dir, name: 'p' }), {
+    now: () => NOW,
+    model: () => 'anthropic-account-2/claude-sonnet-5-5',
+    failover: () => FAILOVER,
+    models: () => MODELS,
+    select: async () => true,
+    schedule: () => {},
+    proactivityPaused: () => paused,
+    heartbeatStatus: hbStatus,
+    setHeartbeatPaused: next => { paused = next; return hbStatus(); },
+    wakeNow: async () => { wakes++; return { ok: true, at: NOW, used24h: wakes, remaining24h: Math.max(0, 5 - wakes), cap: 5 }; },
+    request: async (_o, path, body) => {
+      posts.push({ path, body });
+      if (path.startsWith('/v1/slack/inbox')) { const after = Number(new URLSearchParams(path.split('?')[1]).get('after')); return { messages: inbox.filter(m => m.seq > after) }; }
+      if (path === '/v1/slack/home') return { ok: true };
+      return { parts: 1, ts: '9.1', channel: 'D1' };
+    },
+  });
+  try {
+    await bridge.poll();
+    assert.deepEqual(agent, [], 'Home heartbeat taps must never start a model turn directly');
+    const sends = posts.filter(p => p.path === '/v1/slack/send').map(p => p.body.text);
+    assert.equal(sends.length, 3);
+    assert.match(sends[0], /Heartbeat pausado/);
+    assert.match(sends[1], /Heartbeat retomado/);
+    assert.match(sends[2], /Wake manual iniciado/);
+    const homes = posts.filter(p => p.path === '/v1/slack/home').map(p => p.body);
+    assert.ok(homes.length >= 1);
+    assert.equal(homes.at(-1)?.heartbeat?.paused, false);
+    assert.match(homes.at(-1)?.jarvis, /3\/5 wakes em 24h/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
