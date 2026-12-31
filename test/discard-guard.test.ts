@@ -71,11 +71,83 @@ test('bash hook refuses dirty resets even when approvals are disabled', async ()
 test('branch -D refuses a branch whose commits no origin ref contains; pushed, missing or plain -d stay allowed', async () => {
   const f = fixture(); try {
     f.git('checkout', '-b', 'feat/x'); writeFileSync(join(f.dir, 'file'), 'two'); f.git('commit', '-am', 'local only'); f.git('checkout', '-');
-    for (const command of ['git branch -D feat/x', 'git branch -d -f feat/x', 'git branch --delete --force feat/x', 'git branch -fd feat/x'])
+    for (const command of ['git branch -D feat/x', 'git branch -d -f feat/x', 'git branch --delete --force feat/x', 'git branch -fd feat/x', 'git --no-pager branch -D feat/x'])
       assert.match(await discardRefusal(command, f.dir) ?? '', /commits.*não publicados/i, command);
+    assert.match(await discardRefusal(`git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} branch -D feat/x`, tmpdir()) ?? '', /commits.*não publicados/i);
     assert.equal(await discardRefusal('git branch -d feat/x', f.dir), undefined);
     assert.equal(await discardRefusal('git branch -D no-such-branch', f.dir), undefined);
     f.git('update-ref', 'refs/remotes/origin/feat/x', f.git('rev-parse', 'feat/x'));
     assert.equal(await discardRefusal('git branch -D feat/x', f.dir), undefined);
+    assert.equal(await discardRefusal('git --no-pager branch -D feat/x', f.dir), undefined);
+  } finally { f.cleanup(); }
+});
+
+test('git global options cannot bypass discard refusal on dirty repositories', async () => {
+  const f = fixture(); try {
+    f.dirty();
+    for (const command of [
+      'git --no-pager reset --hard',
+      'git -c advice.detachedHead=false reset --hard',
+      'git -cadvice.detachedHead=false reset --hard',
+      'git --config-env=advice.detachedHead=ENV_VAR reset --hard',
+      'git -P checkout -- file',
+      'git -p --no-optional-locks --no-advice checkout .',
+      'git --namespace=ns --super-prefix=sub/ --exec-path=/usr/lib/git-core --list-cmds=main --no-replace-objects --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --paginate reset --hard',
+      'git --unknown-future-flag reset --hard',
+    ]) assert.match(await discardRefusal(command, f.dir) ?? '', /alterações/i, command);
+
+    for (const command of [
+      `git -C${f.dir} restore file`,
+      `git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} clean -fd`,
+      `git --git-dir "${join(f.dir, '.git')}" --work-tree "${f.dir}" reset --hard`,
+      `git -C "${f.dir}" --git-dir=.git --work-tree=. clean -fd`,
+    ]) assert.match(await discardRefusal(command, tmpdir()) ?? '', /alterações/i, command);
+
+    assert.equal(await discardRefusal('git --no-pager restore --staged file', f.dir), undefined);
+    assert.equal(await discardRefusal('git -- reset --hard', f.dir), undefined);
+    assert.equal(await discardRefusal('git -C', f.dir), undefined);
+    assert.equal(await discardRefusal('git --git-dir', f.dir), undefined);
+    assert.equal(await discardRefusal('git --work-tree', f.dir), undefined);
+  } finally { f.cleanup(); }
+});
+
+test('git global options preserve clean-tree allow cases and stash-first repo matching', async () => {
+  const f = fixture();
+  const other = fixture();
+  try {
+    assert.equal(await discardRefusal('git --no-pager reset --hard', f.dir), undefined);
+    assert.equal(await discardRefusal('git -c advice.detachedHead=false reset --hard', f.dir), undefined);
+    assert.equal(await discardRefusal(`git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} clean -fd`, tmpdir()), undefined);
+
+    f.dirty();
+    assert.equal(await discardRefusal('git --no-pager stash && git reset --hard', f.dir), undefined);
+    assert.equal(await discardRefusal(`git -C "${f.dir}" stash && git -C "${f.dir}" reset --hard`, tmpdir()), undefined);
+    assert.equal(await discardRefusal(`git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} stash && git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} reset --hard`, tmpdir()), undefined);
+    assert.match(await discardRefusal(`git -C "${other.dir}" stash && git -C "${f.dir}" reset --hard`, tmpdir()) ?? '', /alterações/i);
+    assert.match(await discardRefusal(`git --git-dir=${join(other.dir, '.git')} --work-tree=${other.dir} stash && git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} reset --hard`, tmpdir()) ?? '', /alterações/i);
+  } finally {
+    f.cleanup();
+    other.cleanup();
+  }
+});
+
+test('bash hook refuses global-option discard variants when approvals are disabled', async () => {
+  const f = fixture(); try {
+    f.dirty();
+    const hooks = new Map<string, (...args: any[]) => any>();
+    registerEffectApprovals({ on(name: string, fn: (...args: any[]) => any) { hooks.set(name, fn); } } as unknown as ExtensionAPI, { enabled: false });
+    const toolCall = hooks.get('tool_call')!;
+    const ctx = { cwd: f.dir, sessionManager: { getSessionId: () => 'test' } };
+    for (const command of [
+      'git reset --hard',
+      'git --no-pager reset --hard',
+      'git -c advice.detachedHead=false reset --hard',
+      'git -P checkout -- file',
+      `git --git-dir=${join(f.dir, '.git')} --work-tree=${f.dir} clean -fd`,
+    ]) {
+      const result = await toolCall({ toolName: 'bash', input: { command } }, ctx);
+      assert.equal(result?.block, true, command);
+      assert.match(result?.reason ?? '', /alterações/i, command);
+    }
   } finally { f.cleanup(); }
 });
