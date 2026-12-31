@@ -65,8 +65,7 @@ export function endLine(text: string, label?: string): string | undefined {
   if (shell.alert !== undefined) return undefined;
   if (shell.state === 'stopped') return `⏹️ ${capital(what)} foi parado${ran}`;
   if (shell.state === 'ok') return `✅ ${capital(what)} terminou${ran}`;
-  const last = shell.output.findLast(line => line.trim());
-  return `❌ ${capital(what)} falhou${ran}${last ? `: ${oneLine(scrubSecrets(last), 160)}` : ''}`;
+  return `❌ ${capital(what)} falhou${ran}`;
 }
 const CUT = 'o Pi reiniciou. Manda de novo se ainda precisar';
 /** The end of a shell the restart killed: nobody else will report it. */
@@ -75,6 +74,7 @@ export const lostLine = (job: OrderJob) => `⏹️ ${capital(titled(job.label))}
 export const owed = ({ jobs }: Orders, order: Order): [string, OrderJob][] => Object.entries(jobs).filter(([, job]) => job.end && !job.ended && sameOrder(job.order, order));
 /** A shell with no title that went well: no news once he has an answer, or a line that says more. */
 export const plainEnd = (end: string) => end.startsWith('✅ O que');
+export const untitledEnd = (end: string) => /^(?:✅|❌|⏹️) O que/.test(end) && !end.endsWith(CUT);
 /** An end worth a post of its own: a failure, a shell with a title, one the restart killed. Any other waits for the order's last job. */
 export const worthTelling = (end: string) => /^(?:❌|✅ \*)/.test(end) || end.endsWith(CUT);
 /** Those ends as one post. `cut`: the restart stopped the order's own run too. */

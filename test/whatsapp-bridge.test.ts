@@ -1002,7 +1002,7 @@ test('runEnded classifies quota cooldown, scrubbed API/abort errors, self-restar
   assert.equal(sentTexts.at(-1)!.includes(leakedToken), false, 'API error reply must scrub secrets');
 
   await runWith({ role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'cancelled by operator' });
-  assert.match(sentTexts.at(-1)!, /A execução parou sem resposta \(aborted\): cancelled by operator/);
+  assert.match(sentTexts.at(-1)!, /A execução parou sem resposta: foi interrompida no meio/);
 
   isRestarting = true;
   await runWith({ role: 'assistant', content: [], stopReason: 'aborted' });
