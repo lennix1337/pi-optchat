@@ -105,7 +105,7 @@ jobs:
       # `ship` shares the rules for secrets with the assistant, so a change to either builds and proves it.
       - run: bash ship/install.sh --build
   assistant-windows:
-    # Runs only the Windows-guarded assistant checks (DPAPI vault, NTFS ACLs, backup/restore, rollback, and autostart).
+    # Runs the Windows-guarded assistant checks (DPAPI vault, NTFS ACLs, backup/restore, rollback, and autostart) and proves `ship` on Windows.
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
@@ -116,6 +116,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: ${{ runner.os }}-${{ runner.arch }}-blood-toolchain-${{ hashFiles('ship/install.sh', 'ship/build.ps1') }}
       - run: npm ci --ignore-scripts
       - name: Verify PowerShell 7 path
         shell: pwsh
@@ -125,6 +129,9 @@ jobs:
             exit 1
           }
       - run: node scripts/assistant-checks.mjs --only assistant-secrets,assistant-privacy,assistant-ops
+      # `ship` shares the rules for secrets with the assistant, so a change to either builds and proves it on Windows too.
+      - shell: bash
+        run: bash ship/install.sh --build
   windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'

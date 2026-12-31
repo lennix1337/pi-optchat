@@ -9,7 +9,7 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) name=linux-arm64 sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
   Linux-x86_64) name=linux-x86_64 sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
   Darwin-arm64) name=macos-arm64 sum=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
-  MINGW*-x86_64) exe=.exe ;;
+  MINGW*-x86_64) exe=.exe sum=096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b ;;
   *) echo "no Blood compiler for $(uname -sm)" >&2; exit 1 ;;
 esac
 
@@ -19,8 +19,13 @@ cp ./*.blood package.lock bin/src/
 for shared in text json rules scrub; do sed 's/^namespace assistant$/namespace ship/' "../assistant/blood/$shared.blood" > "bin/src/shared_$shared.blood"; done
 
 if [ -n "$exe" ]; then
-  recipe="$(cygpath -w "${DOTFILES:-/c/Projetos/dotfiles}/payload/tools/blood/compila.ps1")"
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$recipe" "$(cygpath -w bin/src)" ship.main "$(cygpath -w "$PWD/bin/ship.exe")"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/build.ps1")" \
+    -SourceDir "$(cygpath -w "$PWD/bin/src")" \
+    -Entry ship.main \
+    -Out "$(cygpath -w "$PWD/bin/ship.exe")" \
+    -Version "$version" \
+    -Sum "$sum" \
+    -CacheDir "$(cygpath -w "$HOME/.cache/blood")"
 else
   toolchain="$HOME/.cache/blood/toolchain-$version"
   if [ ! -x "$toolchain/blood" ]; then
