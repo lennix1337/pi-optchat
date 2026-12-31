@@ -33,6 +33,7 @@ import { record } from './record.ts';
 import { registerOperationSafety, type OperationJournal } from './operations.ts';
 import { registerBashHints } from './bash-hints.ts';
 import { registerEffectApprovals } from './authorization-hooks.ts';
+import { registerRepeatBrake } from './repeat-brake.ts';
 import { planModel } from './effect-classifier.ts';
 import { registerConfigProtectGuard } from './config-protect-guard.ts';
 import { OutputStore } from './output-store.ts';
@@ -859,6 +860,7 @@ export class Children {
           return { messages };
         });
         registerEffectApprovals(pi, { grant: false, runContext: () => this.contexts.get(id), unattendedWake: () => this.history.records.get(id)?.unattendedWake ?? !!o.unattendedWake, orderGrant: this.options.orderGrant, productionHosts: this.options.productionHosts });
+        registerRepeatBrake(pi);
         registerConfigProtectGuard(pi);
         if (this.options.shells) registerShellTools(pi, this.options.shells, () => { if (this.closing || !this.running.has(id)) throw new Error('Agent is closing'); }, {}, id);
         if (this.options.operations) {
