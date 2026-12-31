@@ -1,6 +1,9 @@
+import { accountGroup } from './account.ts';
 import type { ModelChoice } from './compactor.ts';
+import { quotaWindows, type QuotaRow } from './quota-history.ts';
 import { brasiliaDayTime } from './quota-hold.ts';
-import { routeBlock } from './quota-health.ts';
+import { QUOTA_NEAR_PERCENT, QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
+import { forecastPace, PACE_TARGET_PCT } from './quota-pace.ts';
 import { record } from './record.ts';
 
 /** What a wake may run on right now. A `choice` is the first route that is not out of quota; with none, `until` is when the
@@ -23,6 +26,30 @@ export function pickWakeRoute(routes: ModelChoice[], state: unknown, blocks: Rea
   if (!blocked.length) return undefined;
   const until = Math.min(...blocked.map(route => route.until));
   return { until, why: blocked.map(route => `${route.choice.provider}/${route.choice.model} até ${brasiliaDayTime(route.until)}`).join('; ') };
+}
+
+const WORKER_SHARE_PCT = 5;
+const accountLabel = (provider: string) => provider.replace(/^openai-codex/, 'codex').replace(/^anthropic/, 'claude').replace('-account-', '-');
+
+/**
+ * A worker kind's routes, best first by the quota cache, each family's on every account of that family with a current weekly
+ * reading, billed by subscription and under 90% in both windows once its `load` of workers is counted. First the other accounts
+ * whose week would expire unused, soonest reset first; then Claude, which the main agent lives on; then the rest.
+ * `why` says in a few words what decided. `pickWakeRoute` takes the first that is not blocked.
+ */
+export function quotaOrder(routes: ModelChoice[], state: unknown, history: readonly QuotaRow[], now: number, load: (provider: string) => number = () => 0) {
+  const usage = (state as { usageByProvider?: Record<string, { fetchedAt?: number; plan?: string } | undefined> } | null | undefined)?.usageByProvider ?? {};
+  const open = routes.flatMap(route => Object.entries(usage).flatMap(([provider, reading]) => {
+    const fetchedAt = reading?.fetchedAt, { w5h, w7d } = quotaWindows(reading), share = load(provider) * WORKER_SHARE_PCT;
+    if (accountGroup(provider) !== accountGroup(route.provider) || fetchedAt === undefined || now - fetchedAt > QUOTA_STALE_MS || /^api[-_ ]key/i.test(reading?.plan ?? '')) return [];
+    if (!w7d || w7d.resetAt <= now || [w7d, w5h].some(window => window && window.resetAt > now && window.used + share >= QUOTA_NEAR_PERCENT)) return [];
+    const rows = [...history.filter(row => row.provider === provider && row.fetchedAt < fetchedAt), { at: now, provider, fetchedAt, w7d }];
+    const projected = forecastPace(rows, now)?.projectedAtReset ?? w7d.used;
+    const claude = accountGroup(provider) === 'anthropic', spare = projected + share < PACE_TARGET_PCT;
+    return [{ choice: { ...route, provider }, tier: claude ? 1 : spare ? 0 : 2, resetAt: w7d.resetAt, used: w7d.used, projected }];
+  })).sort((a, b) => a.tier - b.tier || a.resetAt - b.resetAt);
+  return open.map(({ choice, tier, resetAt, used, projected }) => ({ choice, why: `${accountLabel(choice.provider)}: ${tier === 0 ? `${Math.round(100 - projected)}% would expire ${brasiliaDayTime(resetAt).slice(0, 5)}`
+    : tier === 1 ? 'no other account has quota to spare' : `${used}% of its week used`}` }));
 }
 
 /** Every provider id the cached quota file or the failed-wake blocks mention: the accounts a wake could be routed across. */

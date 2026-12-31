@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { spawn } from 'node:child_process';
-import { LinuxSampler } from '../src/machine/linux-sampler.ts';
+import { LinuxSampler, ProcTable } from '../src/machine/linux-sampler.ts';
 import { parseSampleLine, type Sample } from '../src/machine/sample.ts';
 import { ensureHelper, WindowsSampler } from '../src/machine/windows-sampler.ts';
 import { tempDir } from './support.ts';
@@ -56,6 +57,105 @@ test('on Linux the sampler reads /proc: memory, this process and a child with it
   assert.equal(second!.procs.find(p => p.pid === child.pid)!.cmd, undefined);
   assert.equal(second!.procs.find(p => p.pid === child.pid)!.start, row.start);
   assert.ok(first!.memTotalMb > first!.memUsedMb && first!.memUsedMb > 0 && first!.cpu === null && typeof samples[2]!.cpu === 'number');
+});
+
+function writeSyntheticProc(root: string, count: number, cpuTotal = 1000) {
+  writeFileSync(join(root, 'stat'), `cpu  ${cpuTotal} 0 500 9000 100 0 0 0 0 0\nbtime 1700000000\n`);
+  writeFileSync(join(root, 'meminfo'), 'MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n');
+  for (let i = 1; i <= count; i++) {
+    const pid = 1000 + i;
+    const procDir = join(root, String(pid));
+    mkdirSync(procDir, { recursive: true });
+    writeFileSync(join(procDir, 'stat'), `${pid} (node (worker)) S 1 1 1 0 -1 4194304 0 0 0 0 ${10 + i} 5 0 0 20 0 1 0 ${100 + i} 0 256 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n`);
+    writeFileSync(join(procDir, 'cmdline'), i === 1 ? '' : `/usr/bin/node\0server.js\0${'x'.repeat(250)}`);
+  }
+}
+
+test('ProcTable.create and readAsync match synchronous read across cold and warm scans', async () => {
+  const { dir, close } = tempDir('optchat-proc-parity-');
+  try {
+    writeSyntheticProc(dir, 5, 1000);
+    mkdirSync(join(dir, '9999'));
+    const syncTable = new ProcTable(dir, name => name === 'CLK_TCK' ? 100 : 4096);
+    const asyncTable = await ProcTable.create(dir, async name => name === 'CLK_TCK' ? 100 : 4096);
+    const coldSync = syncTable.read(1700001000000);
+    const coldAsync = await asyncTable.readAsync(1700001000000);
+    assert.deepEqual(coldAsync, coldSync);
+    assert.equal(coldAsync.procs.find(p => p.pid === 1001)?.name, 'kernel');
+    assert.equal(coldAsync.procs.find(p => p.pid === 1001)?.cmd, undefined);
+    assert.equal(coldAsync.procs.find(p => p.pid === 1002)?.cmd?.length, 200);
+
+    writeSyntheticProc(dir, 5, 1500);
+    rmSync(join(dir, '1005'), { recursive: true, force: true });
+    const warmSync = syncTable.read(1700001015000);
+    const warmAsync = await asyncTable.readAsync(1700001015000);
+    assert.deepEqual(warmAsync, warmSync);
+    assert.equal(warmAsync.procs.find(p => p.pid === 1002)?.cmd, undefined);
+    assert.ok(warmAsync.cpu !== null && warmAsync.cpu > 0);
+  } finally { close(); }
+});
+
+test('LinuxSampler.stop during startup or mid-scan cancels ticks and emits no post-stop sample or running status', async () => {
+  let releaseCreate!: () => void;
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const startupSamples: Sample[] = [], startupStatuses: string[] = [];
+  const startupSampler = new LinuxSampler(
+    { dir: '/nonexistent', rootPid: process.pid, intervalMs: 20, onSample: s => startupSamples.push(s), onStatus: s => startupStatuses.push(s.state) },
+    async () => { await createGate; return ProcTable.create(); },
+  );
+  const starting = startupSampler.start();
+  startupSampler.stop();
+  releaseCreate();
+  await starting;
+  await new Promise(done => setTimeout(done, 40));
+  assert.deepEqual(startupSamples, []);
+  assert.deepEqual(startupStatuses, ['stopped']);
+
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  const midSamples: Sample[] = [], midStatuses: string[] = [];
+  const fakeTable = {
+    readAsync: async (): Promise<Sample> => {
+      await readGate;
+      return { t: Date.now(), cpu: null, memUsedMb: 1, memTotalMb: 2, idleS: null, helperPid: 0, procs: [] };
+    },
+  } as unknown as ProcTable;
+  const midSampler = new LinuxSampler(
+    { dir: '/nonexistent', rootPid: process.pid, intervalMs: 20, onSample: s => midSamples.push(s), onStatus: s => midStatuses.push(s.state) },
+    async () => fakeTable,
+  );
+  const midStarting = midSampler.start();
+  await new Promise(done => setTimeout(done, 10));
+  midSampler.stop();
+  releaseRead();
+  await midStarting;
+  await new Promise(done => setTimeout(done, 40));
+  assert.deepEqual(midSamples, []);
+  assert.deepEqual(midStatuses, ['stopped']);
+});
+
+test('ProcTable.readAsync keeps main-thread event-loop delay low on a 1,000-process synthetic /proc tree', { skip: process.platform !== 'linux' }, async () => {
+  const { dir, close } = tempDir('optchat-proc-delay-');
+  try {
+    writeSyntheticProc(dir, 1000, 1000);
+    const table = await ProcTable.create(dir, async name => name === 'CLK_TCK' ? 100 : 4096);
+    await new Promise(done => setTimeout(done, 10));
+    const histogram = monitorEventLoopDelay({ resolution: 1 });
+    histogram.enable();
+    await new Promise<void>((resolve, reject) => {
+      setTimeout(async () => {
+        try {
+          const sample = await table.readAsync(1700001000000);
+          assert.equal(sample.procs.length, 1000);
+          resolve();
+        } catch (error) { reject(error); }
+      }, 5);
+    });
+    await new Promise(done => setTimeout(done, 5));
+    histogram.disable();
+    const p95DelayMs = histogram.percentile(95) / 1e6;
+    assert.ok(p95DelayMs < 10, `expected async 1,000-proc scan p95 event-loop delay < 10ms, got ${p95DelayMs.toFixed(2)}ms (max ${(histogram.max / 1e6).toFixed(2)}ms)`);
+  } finally { close(); }
 });
 
 test('the real helper compiles, samples this process and sees a child of the root with its command line', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {

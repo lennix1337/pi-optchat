@@ -5,14 +5,11 @@ import type { HomeCard } from '../assistant/src/channels/home-card.ts';
 import type { WaitingItem } from './commitments.ts';
 import type { PaceForecast } from './quota-pace.ts';
 import type { RoutineSummary } from './remote-commands.ts';
-import { safeIdentifier } from './diagnostic-metadata.ts';
 import { day, readDay } from './home-day.ts';
 import { clipWords, headline, type HomeWork, type PrItem } from './home-items.ts';
 import { readMission } from './mission.ts';
 import { brasiliaDayTime } from './quota-hold.ts';
-import { authTypeOf, resetText } from './quota-format.ts';
-import { QUOTA_STALE_MS, routeBlock } from './quota-health.ts';
-import { quotaWindows, type QuotaWindowRow } from './quota-history.ts';
+import { classifyAccounts, resetText, type QuotaWindowState } from './quota-format.ts';
 import { asRecord } from './record.ts';
 import { accountLabel } from './remote-login.ts';
 
@@ -89,23 +86,70 @@ function doneToday(dir: string, now: number): string[] {
 }
 
 const METER = 5;
-function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): string[] {
-  const usage = asRecord(asRecord(state).usageByProvider), lost = asRecord(asRecord(state).invalidatedByProvider), cooldowns = asRecord(asRecord(state).exhaustedUntilByProvider);
-  const ids = [...new Set([...Object.keys(usage), ...Object.keys(lost).filter(id => lost[id]), ...Object.keys(cooldowns)])].filter(id => safeIdentifier(id)).sort();
-  const window = (label: '5h' | '7d', w: QuotaWindowRow | undefined) => {
-    if (!w) return `\`${label}\` sem leitura`;
-    const open = w.resetAt > now, used = open ? Math.round(w.used) : 0, full = used ? Math.min(METER, Math.max(1, Math.round(used * METER / 100))) : 0;
-    return `\`${label} ${'▰'.repeat(full)}${'▱'.repeat(METER - full)} ${used}%\`${open ? ` até ${resetText(w.resetAt, now)}` : ''}`;
+const STATUS_LIMIT = 3000;
+type QuotaRow = { line: string; priority: number };
+
+function quotaLines(state: unknown, now: number, pace: HomeState['pace'] = []): QuotaRow[] {
+  const formatWindow = (label: '5h' | '7d', w: QuotaWindowState) => {
+    if (w.status === 'missing') return `\`${label}\` sem leitura`;
+    const used = Math.round(w.used);
+    if (w.status === 'expired') return `\`${label}\` ${used}% (já renovou)`;
+    const full = used ? Math.min(METER, Math.max(1, Math.round(used * METER / 100))) : 0;
+    return `\`${label} ${'▰'.repeat(full)}${'▱'.repeat(METER - full)} ${used}%\` até ${resetText(w.resetAt, now)}`;
   };
-  const lines = ids.flatMap(id => {
-    const name = accountLabel(id), { w5h, w7d } = quotaWindows(usage[id]), until = routeBlock(state, id, '', now), at = asRecord(usage[id]).fetchedAt;
-    if (lost[id]) return [`🔐 *${name}* sem login: ${authTypeOf(id, state) === 'api_key' ? 'troque a chave com `/login` no terminal' : `mande *login ${id}* na DM`}`];
-    if (!w5h && !w7d && !until) return [];
-    const old = typeof at === 'number' && now - at > QUOTA_STALE_MS, early = !until && !old && pace.some(f => f.provider === id && f.verdict === 'over');
-    const high = [w5h, w7d].some(w => w && w.resetAt > now && w.used >= 80);
-    return [[`${until ? '🔴' : early || high ? '🟡' : '🟢'} *${name}*`, ...w5h || w7d ? [window('5h', w5h), window('7d', w7d)] : [], ...until ? [`esgotada até ${resetText(until, now)}`] : early ? ['acaba antes de renovar'] : [], ...old ? [slackAgo(at, 'lida')] : []].join('  ')];
+  const rows = classifyAccounts(state, now).map(account => {
+    const name = accountLabel(account.id);
+    if (account.invalidated) {
+      return {
+        priority: 0,
+        line: `🔐 *${name}* sem login: ${account.authType === 'api_key' ? 'troque a chave com `/login` no terminal' : `mande *login ${account.id}* na DM`}`,
+      };
+    }
+    const early = !account.blockedUntil && !account.stale && !account.unserviceable && account.hasOpenWindow
+      && pace.some(f => f.provider === account.id && f.verdict === 'over');
+    const badge = account.blockedUntil !== undefined ? '🔴'
+      : account.unserviceable || account.highUsage || early ? '🟡'
+      : account.hasOpenWindow ? '🟢' : '⚪';
+    const priority = account.blockedUntil !== undefined ? 0
+      : account.unserviceable || account.highUsage || early ? 1 : 2;
+    const parts: string[] = [`${badge} *${name}*`];
+    if (account.apiKey) {
+      parts.push('API key, sem limite de cota');
+    } else if (account.blockedUntil !== undefined) {
+      if (account.w5h.status === 'open') parts.push(formatWindow('5h', account.w5h));
+      if (account.w7d.status === 'open') parts.push(formatWindow('7d', account.w7d));
+    } else if (account.hasWindow) {
+      parts.push(formatWindow('5h', account.w5h), formatWindow('7d', account.w7d));
+    } else if (!account.unserviceable) {
+      parts.push('sem medição');
+    }
+    if (account.blockedUntil !== undefined) parts.push(`esgotada até ${resetText(account.blockedUntil, now)}`);
+    else if (account.unserviceable) parts.push('sem acesso na última leitura');
+    else if (early) parts.push('acaba antes de renovar');
+    if (account.stale && account.fetchedAt !== undefined) parts.push(slackAgo(account.fetchedAt, 'lida'));
+    return { priority, line: parts.join('  ') };
   });
-  return lines.length ? lines : ['⚪ Cota sem leitura'];
+  return rows.length ? rows : [{ priority: 2, line: '⚪ Cota sem leitura' }];
+}
+
+function boundStatus(head: string[], rows: QuotaRow[], foot: string[], limit = STATUS_LIMIT): string {
+  const full = [...head, ...rows.map(r => r.line), ...foot].join('\n');
+  if (full.length <= limit) return full;
+  const ranked = [...rows].sort((a, b) => a.priority - b.priority);
+  const kept: string[] = [];
+  for (const row of ranked) {
+    const remaining = ranked.length - (kept.length + 1);
+    const overflow = remaining > 0 ? [`e mais ${several(remaining, 'conta')}`] : [];
+    const candidate = [...head, ...kept, row.line, ...overflow, ...foot].join('\n');
+    if (candidate.length <= limit) kept.push(row.line);
+    else break;
+  }
+  const hidden = ranked.length - kept.length;
+  const overflow = hidden > 0 ? [`e mais ${several(hidden, 'conta')}`] : [];
+  const bounded = [...head, ...kept, ...overflow, ...foot].join('\n');
+  if (bounded.length <= limit) return bounded;
+  const minimal = [...overflow, ...foot].join('\n');
+  return minimal.length <= limit ? minimal : foot.join('\n').slice(0, limit);
 }
 
 const URL_IN = /https:\/\/[^\s<>|)]+/;
@@ -162,7 +206,11 @@ export function homeBody({ dir, now, run, work, approvals, waiting, quota, pace,
     items, ...itemsTotal > items.length ? { itemsTotal } : {}, working: !!run,
     jarvis: [jarvisLines({ run, work, lastEnd: readDay(dir, now).at(-1)?.end }, slackAgo), ...paused ? ['⏸️ Proatividade pausada.'] : []].join('\n'),
     ...done.length ? { done: `*Terminou hoje*\n${done.join('\n')}` } : {},
-    status: [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : [], ...quotaLines(quota, now, pace), slackAgo(now, 'Conferido')].join('\n'),
+    status: boundStatus(
+      [...up.length ? [`🟢 No ar: ${listed(up)}`] : [], ...production.unread ? [`⚪ ${production.unread}`] : []],
+      quotaLines(quota, now, pace),
+      [slackAgo(now, 'Conferido')],
+    ),
     ...homeRoutines.length ? { routines: homeRoutines, ...validRoutines.length > homeRoutines.length ? { routinesTotal: validRoutines.length } : {} } : {},
     details: [
       ...work.prsKnown === false ? ['*PRs abertas*\nsem leitura'] : block(`PRs abertas (${work.prs.length})`, work.prs, pr => `${CI[pr.checks]} <${pr.url}|${slackEscape(`${repoName(pr.repo)}#${pr.number}`)}> ${slackEscape(headline(pr.title, 70))}${pr.checks === 'não rodaram' ? ' · os testes não rodaram' : ''}`),

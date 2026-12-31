@@ -180,7 +180,7 @@ pub fn home_blocks(body: J, image: Option<str>, flat: bool, silent: Option<i64>)
     out.push(header("Rika"))
     out.push(section(if offline { "🔴 *Sem sinal*. O resto desta tela é de antes disso." } else { body.text("jarvis") }))
     if body.str_at("done") is .Some(d) { out.push(section(d)) }
-    out.push(context(body.text("status")))
+    out.push(context(cut(body.text("status"), SECTION)))
     let routines = body.list("routines")
     if !routines.is_empty() {
         let routines_total = std.num.max((body.num("routinesTotal") ?? 0.0).to_u64(), routines.len())

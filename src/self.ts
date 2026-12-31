@@ -62,7 +62,7 @@ export function renderSelf({ name, dir, model, wake, maxAgents, routes, secrets 
     `- You are ${name}, running in this process.`,
     `- You run on ${hostname()}: ${system()}. User ${userInfo().username}, home ${homedir()}, time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Shell commands run here.`,
     ...model ? [`- Your model is ${model.provider}/${model.model} (${model.thinking})${wake ? `; automatic turns run on ${shown(wake)}` : ''}.`] : [],
-    `- Your workers: up to ${maxAgents} at once with \`spawn\`. ${WORKER_KINDS.map(kind => `${kind}: ${shown(routeFor(kind, model, routes))}`).join('; ')}.`,
+    `- Your workers: up to ${maxAgents} at once with \`spawn\`. Quota picks the account at spawn; on yours they would be ${WORKER_KINDS.map(kind => `${kind}: ${shown(routeFor(kind, model, routes))}`).join('; ')}.`,
     ...secrets.length ? [`- Secrets you hold, by name (use them with \`vault_run\`, never print a value): ${groupNames(secrets)}.`] : [],
     '',
     notes || `You have no ${SELF_FILE} yet.`,

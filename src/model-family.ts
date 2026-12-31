@@ -13,6 +13,8 @@ function parse(id: string) {
   const found = (CLAUDE.exec(id) ?? GPT.exec(id))?.groups;
   return found && { id, family: found.family!, major: Number(found.major), minor: Number(found.minor ?? 0), dated: !!found.date };
 }
+/** The family of a model id (`claude-opus-5-6` is `opus`); undefined for another product, a suffixed variant included. */
+export const familyOf = (id: string) => parse(id)?.family;
 const newestFirst = (a: { major: number; minor: number }, b: { major: number; minor: number }) => b.major - a.major || b.minor - a.minor;
 
 function versions(models: readonly Offered[], provider: string, family: string) {
