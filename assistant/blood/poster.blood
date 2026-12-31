@@ -666,7 +666,7 @@ fn save(a: App, url: str, part: str) -> Take needs { World } {
     }
 }
 /// Saves a file Slack hosts; it only gets its name when it is whole.
-pub fn download(a: App, url: str, name: str) -> (str, u64) needs { World } fails { Fault } {
+fn download(a: App, url: str, name: str) -> (str, u64) needs { World } fails { Fault } {
     if !url.starts_with("https://files.slack.com/") { fail Fault { code: "invalid_file_url" } }
     let folder = "${a.folder}/slack-files"
     let safe = safe_name(name)

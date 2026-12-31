@@ -922,7 +922,7 @@ export class SlackBridge {
   /** One file he sent, saved locally: its line for the message, with what the agent should do with it. */
   private async attachment(owner: SlackOwner, file: SlackFile, channel?: string, onDownloaded?: () => void): Promise<string> {
     try {
-      const { path } = await this.options.request(owner, '/v1/slack/download', { url: file.url, name: file.name, ...(channel ? { channel } : {}) }) as { path: string };
+      const { path } = await this.options.request(owner, '/v1/slack/download', { fileId: file.id, ...(channel ? { channel } : {}) }) as { path: string };
       onDownloaded?.();
       const line = `- ${file.name} [${file.mimetype}]: ${path}`;
       if (file.mimetype.startsWith('audio/')) {
