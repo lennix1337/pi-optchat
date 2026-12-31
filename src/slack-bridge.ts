@@ -1,4 +1,5 @@
 import { slackMemoryKey, type UndoCommand } from './memory-undo.ts';
+import { mapBounded } from './map-bounded.ts';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -238,15 +239,6 @@ function withoutCompactionBlocks(text: string): string {
   const clean = text.replace(/<compaction-line>[\s\S]*?(?:<\/compaction-line>|$)/g, '')
     .replace(/^(?:compaction line|linha de compactação)\s+(?:for|para|de)\s+\d{3,}(?:[-–]\d+)?\s*[:(][\s\S]*$/imu, '').trim();
   return clean === NOTHING_NEW || memoryShapedReply(clean) ? '' : clean;
-}
-
-async function mapBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) { const index = next++; out[index] = await run(items[index]!); }
-  }));
-  return out;
 }
 
 /**
