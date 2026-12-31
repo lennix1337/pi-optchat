@@ -736,3 +736,80 @@ test('PrWatch revalidates CI_NOT_RUN after TTL, falls back to FAILURE on batch e
     assert.equal(overlapCalls, 4, 'guard resets after poll finishes');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('sessionShares skips full streaming for historical files with old mtime and old tail timestamp while counting restored files', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  const oldTs = (offsetMs: number) => new Date(now - 5 * 86_400_000 + offsetMs).toISOString();
+  const recentTs = (offsetMs: number) => new Date(now - 3_600_000 + offsetMs).toISOString();
+  const oldMtime = new Date(now - 5 * 86_400_000);
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const historicalLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({ type: 'message', timestamp: oldTs(i * 1000), message: { role: 'user', content: `old message ${i} ${'z'.repeat(300)}` } }),
+    );
+    const historical = join(sessionsDir, 'project', 'historical.jsonl');
+    writeFileSync(historical, historicalLines.join('\n') + '\n\n');
+    utimesSync(historical, oldMtime, oldMtime);
+
+    const restoredLines = [
+      JSON.stringify({ type: 'custom_message', customType: 'gitwatch', content: 'update' }),
+      JSON.stringify({ type: 'message', timestamp: recentTs(0), message: { role: 'assistant', model: 'claude-opus-4' } }),
+      JSON.stringify({ type: 'custom_message', timestamp: recentTs(1000), content: '[OptChat heartbeat] check' }),
+    ];
+    const restored = join(sessionsDir, 'project', 'restored.jsonl');
+    writeFileSync(restored, restoredLines.join('\n') + '\n');
+    utimesSync(restored, oldMtime, oldMtime);
+
+    const originalParse = JSON.parse;
+    let parseCalls = 0;
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++;
+      return originalParse(...args);
+    }) as typeof JSON.parse;
+    let result: Awaited<ReturnType<typeof sessionShares>>;
+    try {
+      result = await sessionShares(sessionsDir, now);
+    } finally {
+      JSON.parse = originalParse;
+    }
+
+    assert.equal(parseCalls, 1 + 1 + restoredLines.length, 'historical file must only parse its tail line, restored file probes tail then streams');
+    assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
+    assert.equal(result.wakeWithoutDelivery, 'Wakes sem entrega: 1/1 (100%) — um wake sem PR/commit conta como vazio');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sessionShares handles multi-byte UTF-8 near the 8 KiB tail boundary and falls back on oversized or malformed tail lines', async () => {
+  const dir = temp(), sessionsDir = join(dir, 'sessions');
+  const now = new Date(2026, 9, 29, 7, 1).getTime();
+  const oldMtime = new Date(now - 3 * 86_400_000);
+  const oldIso = new Date(now - 3 * 86_400_000).toISOString();
+  const recentIso = new Date(now - 60_000).toISOString();
+  try {
+    mkdirSync(join(sessionsDir, 'project'), { recursive: true });
+    const utf8Lines = [
+      JSON.stringify({ type: 'message', timestamp: oldIso, message: { role: 'user', content: '🚀'.repeat(2500) } }),
+      JSON.stringify({ type: 'message', timestamp: oldIso, message: { role: 'user', content: 'ação final' } }),
+    ];
+    const utf8File = join(sessionsDir, 'project', 'utf8-old.jsonl');
+    writeFileSync(utf8File, utf8Lines.join('\n') + '\n');
+    utimesSync(utf8File, oldMtime, oldMtime);
+
+    const oversizedLines = [
+      JSON.stringify({ type: 'custom_message', customType: 'gitwatch', content: 'pr' }),
+      JSON.stringify({ type: 'message', timestamp: recentIso, message: { role: 'assistant', model: 'claude-opus-4', content: [{ type: 'text', text: 'é'.repeat(9000) }] } }),
+    ];
+    const oversizedFile = join(sessionsDir, 'project', 'oversized-tail.jsonl');
+    writeFileSync(oversizedFile, oversizedLines.join('\n') + '\n');
+    utimesSync(oversizedFile, oldMtime, oldMtime);
+
+    const result = await sessionShares(sessionsDir, now);
+    assert.equal(result.opusMachineShare, 'Opus em avisos de máquina: 1/1 (100%) — meta: perto de 0 depois do #447');
+
+    const corruptFile = join(sessionsDir, 'project', 'corrupt-old.jsonl');
+    writeFileSync(corruptFile, `${JSON.stringify({ type: 'message', timestamp: oldIso })}\n{broken json\n`);
+    utimesSync(corruptFile, oldMtime, oldMtime);
+    assert.deepEqual(await sessionShares(sessionsDir, now), {}, 'malformed tail in old file must fall back and fail the scan cleanly');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

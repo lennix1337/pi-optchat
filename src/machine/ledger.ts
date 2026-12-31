@@ -1,5 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { appendFile, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { localDay } from '../store.ts';
 
 /** What one owner cost the machine in one minute. Nothing here is a secret: owners are names and command heads, never arguments in full. */
 export interface LedgerRow {
@@ -23,7 +25,7 @@ export interface LedgerRow {
 }
 
 const RETENTION_DAYS = 14;
-const dayOf = (t: number) => new Date(t).toLocaleDateString('sv-SE');
+const dayOf = (t: number) => localDay(new Date(t));
 const FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 export class MachineLedger {
@@ -38,6 +40,18 @@ export class MachineLedger {
     for (const [day, lines] of byDay) {
       const path = join(this.dir, `${day}.jsonl`);
       appendFileSync(path, `${lines.join('\n')}\n`);
+      this.fileCache.delete(path);
+    }
+  }
+  /** Appends ledger rows asynchronously without blocking the event loop. */
+  async appendAsync(rows: LedgerRow[]): Promise<void> {
+    if (!rows.length) return;
+    await mkdir(this.dir, { recursive: true });
+    const byDay = new Map<string, string[]>();
+    for (const row of rows) { const day = dayOf(row.t); byDay.set(day, [...byDay.get(day) ?? [], JSON.stringify(row)]); }
+    for (const [day, lines] of byDay) {
+      const path = join(this.dir, `${day}.jsonl`);
+      await appendFile(path, `${lines.join('\n')}\n`);
       this.fileCache.delete(path);
     }
   }
@@ -82,6 +96,17 @@ export class MachineLedger {
     for (const file of files) {
       const day = FILE.exec(file)?.[1];
       if (day && day < oldest) { try { rmSync(join(this.dir, file)); removed.push(file); } catch {   } }
+    }
+    return removed;
+  }
+  /** Removes day files older than the retention window asynchronously. Returns the names removed. */
+  async pruneAsync(now: number, days = RETENTION_DAYS): Promise<string[]> {
+    const oldest = dayOf(now - days * 24 * 3_600_000), removed: string[] = [];
+    let files: string[];
+    try { files = await readdir(this.dir); } catch { return removed; }
+    for (const file of files) {
+      const day = FILE.exec(file)?.[1];
+      if (day && day < oldest) { try { await rm(join(this.dir, file)); removed.push(file); } catch {   } }
     }
     return removed;
   }

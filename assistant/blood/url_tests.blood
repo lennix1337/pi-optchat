@@ -1,0 +1,144 @@
+namespace assistant
+
+fn dummy_app() -> App fails { regex.Refused } {
+    App {
+        config: Config { profile: "test", database: "", endpoint: "http://127.0.0.1:0", port: 0, token: "t", slack: .None, notices: .None, beyond: .None, idle: false }
+        slack: Slack { app_token: "xapp-test", team: "T1", app: "A1", operators: ["U1"], bot_token: .Some("xoxb-test"), channels: [], gated: [], persona: Persona {} }
+        rules: Rules.new()?
+        tls: 0
+        elsewhere: ""
+        folder: "/nonexistent"
+        home: "/nonexistent"
+        temp: "/nonexistent"
+        dot: ""
+        data: ""
+        node: ""
+        pi: ""
+        repo: ""
+        agent: ""
+        env: []
+        desks: []
+        gates: []
+        bells: []
+        chat: true
+        errands: std.sync.Semaphore.new(0)
+    }
+}
+
+test "split_url accepts valid https and wss urls" {
+    assert split_url("https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1&y=2:3_4-5") == .Some(("files.slack.com", "/files-pri/T1-F1/a%20b.png?x=1&y=2:3_4-5"))
+    assert split_url("https://hooks.slack.com/commands/T1/123/abc-def_456:789") == .Some(("hooks.slack.com", "/commands/T1/123/abc-def_456:789"))
+    assert split_url("wss://wss-primary.slack.com/link/?ticket=abc-123_456") == .Some(("wss-primary.slack.com", "/link/?ticket=abc-123_456"))
+    assert split_url("https://slack.com") == .Some(("slack.com", "/"))
+    assert split_url("https://slack.com?a=1") == .Some(("slack.com", "/?a=1"))
+}
+
+test "split_url rejects control bytes, whitespace, and malformed hosts" {
+    assert split_url("https://files.slack.com/a\r\nX-Test: 1") is .None
+    assert split_url("https://files.slack.com/a\nX-Test: 1") is .None
+    assert split_url("https://files.slack.com/a\rX-Test: 1") is .None
+    assert split_url("https://files.slack.com/a b") is .None
+    assert split_url("https://files.slack.com/a\tb") is .None
+    assert split_url("https://files.slack.com/a\u{00}b") is .None
+    assert split_url("https://files.slack.com/a\u{7f}b") is .None
+    assert split_url("https://files.slack.com/a\u{01}b") is .None
+    assert split_url("https://files.slack.com /a") is .None
+    assert split_url("https://files.slack.com\r\n/a") is .None
+    assert split_url("https://files.slack.com\u{00}/a") is .None
+    assert split_url("ht tps://files.slack.com/a") is .None
+    assert split_url("https\r://files.slack.com/a") is .None
+    assert split_url("://files.slack.com/a") is .None
+    assert split_url("files.slack.com/a") is .None
+    assert split_url("https:///a") is .None
+    assert split_url("https://.slack.com/a") is .None
+    assert split_url("https://slack.com./a") is .None
+    assert split_url("https://files..slack.com/a") is .None
+    assert split_url("https://files.slack.com@evil.com/a") is .None
+}
+
+test "is_answer_link accepts valid hooks urls and rejects whitespace, fragments, and controls" {
+    assert is_answer_link(.Str("https://hooks.slack.com/commands/1/2?a=b%20c&k=v:1_2-3"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2\r\nX-Inject: 1"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2\nX-Inject: 1"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2\rX-Inject: 1"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2 HTTP/1.1"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2\t"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2\u{00}"))
+    assert !is_answer_link(.Str("https://hooks.slack.com/commands/1/2#frag"))
+    assert !is_answer_link(.Str("https://evil.com/commands/1/2"))
+    assert !is_answer_link(.Null)
+}
+
+test "extra_fits download requires fileId and rejects raw url payloads" {
+    assert extra_fits("download", object([("fileId", js("F01234567"))]))
+    assert extra_fits("download", object([("fileId", js("F01234567")), ("channel", js("C01234567"))]))
+    let raw_url = object([("url", js("https://files.slack.com/files-pri/T1-F1/a%20b.png?x=1:2_3-4")), ("name", js("a.png"))])
+    assert !extra_fits("download", raw_url)
+    let other_host = object([("url", js("https://fora.com/a")), ("name", js("a"))])
+    assert !extra_fits("download", other_host)
+    for bad in [
+        "https://files.slack.com/a\r\nX-Inject: 1"
+        "https://files.slack.com/a\nX-Inject: 1"
+        "https://files.slack.com/a\rX-Inject: 1"
+        "https://files.slack.com/a b"
+        "https://files.slack.com/a\tb"
+        "https://files.slack.com/a\u{00}b"
+        "https://files.slack.com/a\u{7f}b"
+        "https://files.slack.com/a#frag"
+        "not-a-url"
+    ] {
+        let body = object([("url", js(bad)), ("name", js("a.png"))])
+        assert !extra_fits("download", body)
+    }
+}
+
+test "download rejects invalid file urls before touching disk or network" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sqlite, Ssl, Folder } {
+        let a = dummy_app()?
+        for bad in [
+            "https://fora.com/a"
+            "https://files.slack.com/a\r\nX-Inject: 1"
+            "https://files.slack.com/a\nX-Inject: 1"
+            "https://files.slack.com/a b"
+            "https://files.slack.com/a\u{00}b"
+            "https://files.slack.com/a#frag"
+        ] {
+            let res = try { download(a, bad, "a.png")? }
+            assert res is .Err(Fault { code: "invalid_file_url", .. })
+        }
+    }
+}
+
+test "valid_outbound_request enforces host, target, and header safety" {
+    assert valid_outbound_request("files.slack.com", "/files-pri/T1-F1/a%20b.png?x=1:2_3-4", [("authorization", "Bearer xoxb-123"), ("content-type", "application/json; charset=utf-8")])
+    assert !valid_outbound_request("files.slack.com\r\n", "/a", [])
+    assert !valid_outbound_request("files.slack.com ", "/a", [])
+    assert !valid_outbound_request("files..slack.com", "/a", [])
+    assert !valid_outbound_request("files.slack.com", "/a\r\nX-Inject: 1", [])
+    assert !valid_outbound_request("files.slack.com", "/a b", [])
+    assert !valid_outbound_request("files.slack.com", "a", [])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-bad\r\n", "ok")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-bad\n", "ok")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-bad\u{00}", "ok")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-bad:name", "ok")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-ok", "val\r\nX-Inject: 1")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-ok", "val\nX-Inject: 1")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-ok", "val\rX-Inject: 1")])
+    assert !valid_outbound_request("files.slack.com", "/a", [("x-ok", "val\u{00}more")])
+}
+
+test "fetch_into fails with reached false before opening TLS on invalid url or headers" {
+    provide { std.sys.Host, std.os.Libc, Ssl } {
+        let a = dummy_app()?
+        let bad_url = try { fetch_into(a, Ask { url: "https://files.slack.com/a\r\nX-Inject: 1" }, { _, _ => true }, { _ => true })? }
+        assert bad_url is .Err(Lost { reached: false })
+        let bad_space = try { fetch_into(a, Ask { url: "https://files.slack.com/a b" }, { _, _ => true }, { _ => true })? }
+        assert bad_space is .Err(Lost { reached: false })
+        let bad_header_val = try { fetch_into(a, Ask { url: "https://files.slack.com/a", headers: [("x-test", "ok\r\nX-Inject: 1")] }, { _, _ => true }, { _ => true })? }
+        assert bad_header_val is .Err(Lost { reached: false })
+        let bad_header_name = try { fetch_into(a, Ask { url: "https://files.slack.com/a", headers: [("x-test\n", "ok")] }, { _, _ => true }, { _ => true })? }
+        assert bad_header_name is .Err(Lost { reached: false })
+        let bad_header_nul = try { fetch_into(a, Ask { url: "https://files.slack.com/a", headers: [("x-test", "a\u{00}b")] }, { _, _ => true }, { _ => true })? }
+        assert bad_header_nul is .Err(Lost { reached: false })
+    }
+}

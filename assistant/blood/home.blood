@@ -34,6 +34,11 @@ fn is_settings(v: J) -> bool {
         Field { name: "levels", rule: { t => list_rule(t, 0, 7, { l => is_level(l) }) } }
     ])
 }
+fn is_heartbeat(v: J) -> bool {
+    fits(v, [Field { name: "paused", rule: { t => is_bool(t) } }], [
+        Field { name: "canWake", rule: { t => is_bool(t) } }
+    ])
+}
 fn is_figure(v: J) -> bool { fits(v, [Field { name: "value", rule: { t => word_rule(t) } }, Field { name: "label", rule: { t => word_rule(t) } }], [Field { name: "tone", rule: { t => is_tone(t) } }]) }
 fn is_card_row(v: J) -> bool {
     fits(v, [Field { name: "name", rule: { t => word_rule(t) } }, Field { name: "detail", rule: { t => word_rule(t) } }, Field { name: "value", rule: { t => word_rule(t) } }, Field { name: "note", rule: { t => word_rule(t) } }], [Field { name: "tone", rule: { t => is_tone(t) } }])
@@ -59,6 +64,7 @@ pub fn is_home(v: J) -> bool {
         Field { name: "caption", rule: { t => line_rule(t) } }
         Field { name: "done", rule: { t => line_rule(t) } }
         Field { name: "settings", rule: { t => is_settings(t) } }
+        Field { name: "heartbeat", rule: { t => is_heartbeat(t) } }
         Field { name: "itemsTotal", rule: { t => is_positive(t) } }
     ])
     fine && (v.num("itemsTotal") ?? 1.0e9) >= v.list("items").len().to_f64()
@@ -72,7 +78,14 @@ pub fn home_word(id: str) -> str {
         "optchat_home_approve" => "aprovar"
         "optchat_home_deny" => "negar"
         "optchat_home_approve_session" => "aprovar sessão"
-        _ => match id { "optchat_home_refresh" => "atualizar", "optchat_home_stop" => "parar", _ => "" }
+        _ => match id {
+            "optchat_home_refresh" => "atualizar"
+            "optchat_home_stop" => "parar"
+            "optchat_home_heartbeat_pause" => "heartbeat pausar"
+            "optchat_home_heartbeat_resume" => "heartbeat retomar"
+            "optchat_home_heartbeat_wake" => "heartbeat acordar"
+            _ => ""
+        }
     }
 }
 
@@ -152,8 +165,22 @@ pub fn home_blocks(body: J, image: Option<str>, flat: bool, silent: Option<i64>)
     if total > items.len() { out.push(context("e mais ${total - items.len()}")) }
     out.push(header("Rika"))
     out.push(section(if offline { "🔴 *Sem sinal*. O resto desta tela é de antes disso." } else { body.text("jarvis") }))
+    if !offline && body.has("heartbeat") {
+        let hb = body.get("heartbeat")
+        let controls: Vec<J> = [
+            if hb.yes("paused") {
+                button("optchat_home_heartbeat_resume", "Retomar proatividade", "optchat_home_heartbeat_resume", [("style", js("primary"))])
+            } else {
+                button("optchat_home_heartbeat_pause", "Pausar proatividade", "optchat_home_heartbeat_pause", [])
+            }
+        ]
+        if hb.yes("canWake") || !hb.has("canWake") {
+            controls.push(button("optchat_home_heartbeat_wake", "Acordar agora", "optchat_home_heartbeat_wake", []))
+        }
+        out.push(actions(controls))
+    }
     if body.str_at("done") is .Some(d) { out.push(section(d)) }
-    out.push(context(body.text("status")))
+    out.push(context(cut(body.text("status"), SECTION)))
     let details: Vec<J> = []
     for d in body.list("details") { details.push(section(d.as_text())) }
     if !offline && body.has("settings") { setting_blocks(body.get("settings"), mut details) }

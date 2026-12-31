@@ -307,7 +307,7 @@ fn send_post(a: App, st: view Shared<Mutex<State>>, at: u64, body: J) -> Reply n
     }
 }
 
-fn is_answer_link(v: J) -> bool { if v is .Str(s) { units(s) <= 2000 && s.starts_with("https://hooks.slack.com/") } else { false } }
+fn is_answer_link(v: J) -> bool { if v is .Str(s) { units(s) <= 2000 && s.starts_with("https://hooks.slack.com/") && is_clean_url(s) } else { false } }
 fn send_whisper(a: App, st: view Shared<Mutex<State>>, at: u64, body: J) -> Reply needs { World } {
     let fine = fits(body, [Field { name: "text", rule: { t => bounded(t, 40_000) } }], [Field { name: "channel", rule: { t => is_channel(t) } }, Field { name: "user", rule: { t => is_user(t) } }, Field { name: "responseUrl", rule: { t => is_answer_link(t) } }, Field { name: "choices", rule: { t => is_choices(t) } }])
     let channel = body.str_at("channel")

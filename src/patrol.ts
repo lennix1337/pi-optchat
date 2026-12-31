@@ -189,6 +189,8 @@ function ghApiRefusal(args: readonly string[]): string | undefined {
 }
 
 
+const PARAM_EXPANSION_START = /[A-Za-z0-9_{[@*#?$!-]/;
+
 function commandsOf(line: string): string[][] | string {
   const commands: string[][] = [[]];
   let word = '', open = false, quote: '' | "'" | '"' = '';
@@ -200,6 +202,7 @@ function commandsOf(line: string): string[][] | string {
     if (ch === '\\' && line[i + 1] === '\n') { i++; continue; }
     if (ch === '$' && line.startsWith('\\\n', i + 1)) return 'a line continuation after $';
     if (ch === '`' || ch === '$' && line[i + 1] === '(') return 'command substitution';
+    if (ch === '$' && PARAM_EXPANSION_START.test(line[i + 1] ?? '')) return 'parameter expansion';
     if (quote === '"') { if (ch === '"') quote = ''; else word += ch === '\\' && i + 1 < line.length ? line[++i] : ch; continue; }
     if (ch === '$' && line[i + 1] === "'") return 'ANSI-C quoting';
     if (ch === '$' && line[i + 1] === '"') return 'locale quoting';

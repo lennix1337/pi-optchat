@@ -4,7 +4,7 @@ import { Attributor, LOWERABLE, commandHead, type McpSignature, type Owner } fro
 import { MachineAlerts, type Frame, type GroupFrame, type Limits } from './alerts.ts';
 import { MachineLedger, type LedgerRow } from './ledger.ts';
 import type { ProcRow, Sample } from './sample.ts';
-import { atomicWrite } from '../store.ts';
+import { atomicWrite, atomicWriteAsync, localDay } from '../store.ts';
 
 // external: Windows priority classes are not numerically ordered by priority.
 const RANK = new Map<number, number>([[0x40, 0], [0x4000, 1], [0x20, 2], [0x8000, 3], [0x80, 4], [0x100, 5]]);
@@ -34,6 +34,7 @@ export interface OwnerNow { group: string; kind: string; detail?: string; cpuPct
 export interface MachineNow { t: number; cpu: number | null; memUsedMb: number; memTotalMb: number; idleS: number | null; threads: number; processes: number; owners: OwnerNow[]; lowered: number }
 interface Acc { owner: string; kind: string; detail?: string; detailCpu: number; cpuS: number; rssMb: number; procs: number; wallS: number }
 interface Pending { minute: number; acc: Map<string, Acc>; cpuS: number; memMb: number; procs: number; wallS: number }
+interface QueuedFlush { minute?: number; rows: LedgerRow[]; ownersJson: string; appended: boolean; savedOwners: boolean }
 
 const minuteOf = (t: number) => Math.floor(t / 60_000) * 60_000;
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -57,6 +58,8 @@ export class MachineSense {
   private loweredCount = 0;
   private lowerNote = '';
   private prunedDay = '';
+  private flushChain: Promise<void> = Promise.resolve();
+  private readonly flushing = new Set<QueuedFlush>();
 
   constructor(private options: MachineSenseOptions) {
     this.alerts = new MachineAlerts(options.limits);
@@ -153,7 +156,7 @@ export class MachineSense {
 
   private record(sample: Sample, dt: number, groups: GroupFrame[], byGroup: Map<string, { cpuS: number }>, cpu: number | null, totalProcs: number) {
     const minute = minuteOf(sample.t);
-    if (this.pending && this.pending.minute !== minute) this.flush();
+    if (this.pending && this.pending.minute !== minute) this.enqueueFlush();
     const pending = this.pending ??= { minute, acc: new Map(), cpuS: 0, memMb: 0, procs: 0, wallS: 0 };
     if (dt > 0) {
       pending.wallS += dt;
@@ -178,14 +181,53 @@ export class MachineSense {
     }
     return rows;
   }
+  private enqueueFlush() {
+    const pending = this.pending; this.pending = undefined;
+    const rows = pending && pending.wallS > 0 ? this.rows(pending) : [];
+    const job: QueuedFlush = { minute: pending?.minute, rows, ownersJson: JSON.stringify(this.attributor.remembered()), appended: false, savedOwners: false };
+    this.flushing.add(job);
+    this.flushChain = this.flushChain.then(() => this.runFlushAsync(job));
+  }
+
+  private async runFlushAsync(job: QueuedFlush): Promise<void> {
+    try {
+      if (!job.savedOwners) {
+        job.savedOwners = true;
+        try { await atomicWriteAsync(join(this.options.dir, OWNERS_FILE), job.ownersJson); } catch {   }
+      }
+      if (!job.rows.length || job.appended || job.minute === undefined) return;
+      const day = localDay(new Date(job.minute));
+      if (day !== this.prunedDay) { this.prunedDay = day; await this.ledger.pruneAsync(job.minute); }
+      if (job.appended) return;
+      job.appended = true;
+      try { await this.ledger.appendAsync(job.rows); } catch {   }
+    } finally {
+      this.flushing.delete(job);
+    }
+  }
+
+  /** Resolves once all queued asynchronous rollover flushes have settled. */
+  whenFlushed(): Promise<void> { return this.flushChain; }
+
   /** Writes the finished minute (or, at shutdown, the one in progress). A disk failure is returned, not thrown: the sampler must outlive it. */
   flush(): Error | undefined {
+    let firstError: Error | undefined;
+    for (const job of this.flushing) {
+      job.savedOwners = true;
+      if (job.rows.length && !job.appended && job.minute !== undefined) {
+        job.appended = true;
+        const day = localDay(new Date(job.minute));
+        if (day !== this.prunedDay) { this.prunedDay = day; this.ledger.prune(job.minute); }
+        try { this.ledger.append(job.rows); } catch (error) { firstError ??= error instanceof Error ? error : new Error(String(error)); }
+      }
+      this.flushing.delete(job);
+    }
     this.saveOwners();
     const pending = this.pending; this.pending = undefined;
-    if (!pending || pending.wallS <= 0) return undefined;
-    const day = new Date(pending.minute).toLocaleDateString('sv-SE');
+    if (!pending || pending.wallS <= 0) return firstError;
+    const day = localDay(new Date(pending.minute));
     if (day !== this.prunedDay) { this.prunedDay = day; this.ledger.prune(pending.minute); }
-    try { this.ledger.append(this.rows(pending)); return undefined; } catch (error) { return error instanceof Error ? error : new Error(String(error)); }
+    try { this.ledger.append(this.rows(pending)); return firstError; } catch (error) { return firstError ?? (error instanceof Error ? error : new Error(String(error))); }
   }
 
   private saveOwners() {
@@ -209,10 +251,15 @@ export class MachineSense {
     const proc = this.procs.get(pid), owner = this.owners.get(pid);
     return proc && [owner?.group, owner?.detail ?? commandHead(proc.cmd ?? '')].filter(Boolean).join(': ');
   }
-  /** Ledger rows from `since` on, plus the minute not yet written. */
+  /** Ledger rows from `since` on, plus any in-flight rollover and the minute not yet written. */
   history(since: number): LedgerRow[] {
     const rows = this.ledger.read(since);
+    for (const job of this.flushing) {
+      if (!job.rows.length || job.minute === undefined || job.minute < since) continue;
+      if (job.appended && rows.some(r => r.t === job.minute && r.host === this.options.hostPid)) continue;
+      rows.push(...job.rows);
+    }
     if (this.pending && this.pending.wallS > 0) rows.push(...this.rows(this.pending).filter(r => r.t >= since));
-    return rows;
+    return rows.sort((a, b) => a.t - b.t);
   }
 }

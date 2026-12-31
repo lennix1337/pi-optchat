@@ -74,7 +74,7 @@ import { registerBashHints } from './bash-hints.ts';
 import { shipCalls } from './ship-call.ts';
 import { DeployWatch, registerDeployGuard, workerHooks } from './deploy.ts';
 import { registerReadChainHint } from './read-chain.ts';
-import { Crew, MANAGER_DOC, crewTool, crewWakeNote, goalOf, modelTable, pauseOnApiKey, routeFor } from './crew.ts';
+import { Crew, MANAGER_DOC, choicesFor, crewTool, crewWakeNote, goalOf, modelTable, pauseOnApiKey, routeFor } from './crew.ts';
 import { lastRunsOf, preTriage, type Signal } from './wake-signals.ts';
 import { areaNamed } from './projects.ts';
 import { collectWakeSweep } from '../scripts/wake-sweep.mjs';
@@ -100,7 +100,7 @@ import { liveObligations } from './obligations.ts';
 import { readUnansweredMessages } from './slack-metrics.ts';
 import { archiveDone, creditResults, hasOpenTask, MISSION_MINUTES, missionFile, missionGrants, missionNote, missionRetry, missionWakeText, readMission, readNumbers } from './mission.ts';
 import { DayFrozenLessons, morningSummary } from './dream-lessons.ts';
-import { afterRetry, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
+import { afterRetry, heartbeatBudget, heartbeatCommand, MAX_EMPTY_RETRIES, MAX_MORE_RETRIES, MEMORY_REPLY_RETRY, MORE_WAKE_RETRY, silentWake, summarizeTurn, wakeRetry, type WakeRetried } from './heartbeat-report.ts';
 import { catchupSource, registerCatchup } from './catchup-integration.ts';
 import { orderGrantFor, readOperationalState, renderOperationalContext } from './operational-state.ts';
 import { withoutBridgeNotes } from './slack-policy.ts';
@@ -859,7 +859,7 @@ export default function optchat(host: ExtensionAPI) {
           unattendedWake: () => isUnattended(runContext, !!heartbeat?.waking), operatorTurn: () => operatorTurn, runContext: () => runContext, orderGrant: effect => grantFor(effect, true), productionHosts: () => config.productionHosts,
           onTiming: event => { if (event.durationMs !== undefined && (event.phase === 'open' || event.phase === 'settle')) metrics.record(event.phase === 'open' ? 'child_open' : 'settle', event.durationMs); }, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, profileInstructions: () => instructions(dir),
           summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => modelFor(config, 'compactor', main), message => usage.compression(message, 'compactor', sessionId)),
-          route: kind => routeFor(kind, main, workerRoutes(config)), ceiling: () => config.workerCeiling, crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
+          route: kind => routeFor(kind, main, workerRoutes(config)), kindRoutes: kind => choicesFor(kind, workerRoutes(config)), ceiling: () => config.workerCeiling, crew, onRunEnd: run => commitments.runEnded(run), said: (run, talk, text) => { if (existsSync(join(dir, 'assistant.json'))) slack.say(run, talk, text); }, ranShell: (id, output) => showReview(output, { agent: id }),
           escalated: (project, id) => { const item = readCommitments(dir).find(found => found.id === id); if (item) heartbeat?.escalate(project, escalationNote(item, project)); },
           quotaBlock: (provider, model) => routeBlock(readQuotaState(), provider, model, Date.now()),
           quotaState: readQuotaState,
@@ -1105,8 +1105,9 @@ export default function optchat(host: ExtensionAPI) {
   const memoryUndo = registerMemoryUndo(pi, () => {
     if (!active || !inPhase('open') || working || !idle() || fault || pendingImport(active.dir)) return undefined;
     flush();
-    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
     return active.memory;
+  }, () => {
+    view = undefined; focusView = undefined; sent = undefined; viewEpoch++;
   });
   let loginAuthStorage: AuthStorageLike | undefined;
   let accountModels: ExtensionContext['modelRegistry'] | undefined;
@@ -1125,9 +1126,41 @@ export default function optchat(host: ExtensionAPI) {
   });
   pi.on('session_shutdown', () => { remoteLogin.stop(); loginAuthStorage = undefined; });
 
+  const readHeartbeatStatus = () => {
+    const a = active;
+    if (!a || !inPhase('open', 'import-paused')) return undefined;
+    const now = Date.now(), cap = a.config.heartbeatWakes, minutes = a.config.heartbeatMinutes;
+    const { usedToday, used24h, remaining24h, report } = heartbeatBudget(a.dir, { now, cap, minutes });
+    const paused = a.config.heartbeatPaused === true;
+    const nextWakeAt = !paused ? heartbeat?.nextWakeAt : undefined;
+    return { paused, minutes, cap, usedToday, used24h, remaining24h, ...(nextWakeAt !== undefined ? { nextWakeAt } : {}), report };
+  };
+  const setHeartbeatPaused = (paused: boolean) => {
+    const a = active;
+    if (!a || !inPhase('open', 'import-paused')) return undefined;
+    const changed = (a.config.heartbeatPaused === true) !== paused;
+    if (changed) {
+      a.config = { ...a.config, heartbeatPaused: paused };
+      saveConfig(a.dir, a.config);
+    }
+    if (paused) heartbeat?.pause();
+    else if (idle() && heartbeat?.nextAt === undefined) heartbeat?.arm();
+    slack.refreshHome();
+    return readHeartbeatStatus();
+  };
+  const wakeHeartbeatNow = async () => {
+    if (!active || !inPhase('open') || !heartbeat) {
+      return { ok: false as const, reason: 'unavailable' as const, text: 'Heartbeat indisponível nesta sessão.' };
+    }
+    const res = await heartbeat.wakeNow();
+    slack.refreshHome();
+    return res;
+  };
+
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, remoteLogin, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true,
+      heartbeatStatus: readHeartbeatStatus, setHeartbeatPaused, wakeNow: wakeHeartbeatNow,
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
       eventsPolicy: () => active?.config.slack?.events,
@@ -1754,7 +1787,7 @@ export default function optchat(host: ExtensionAPI) {
     tell: (id, message) => tellWorker(call, id, message),
     shipped: (id, out, back) => showReview(out, { agent: id, own: false, back }) })), defaultActive: false });
   pi.registerTool({ name: 'spawn', label: 'Spawn background agents',
-    description: 'Start background subagents, returning IDs immediately. Use only when the user asks, or in manager mode for a worker: a task with `kind` must be a contract (lines Goal:, Acceptance:, Evidence:, Authority:) and gets its project\'s charter and memory instead of the chat. The result names the model of each worker (`kind` picks the tier in your own provider family and account; `model`, provider/model, overrides it with any account; `thinking` sets the effort). Give each task the cwd of the project it works on, so the subagent starts there with that project\'s AGENTS.md. Each receives the current memory view and read-only zoom/date. Whether children may delegate further, and how many agents may run at once, is set per profile. Completion reports arrive automatically; never poll or sleep waiting for them.',
+    description: 'Start background subagents, returning IDs immediately. Use only when the user asks, or in manager mode for a worker: a task with `kind` must be a contract (lines Goal:, Acceptance:, Evidence:, Authority:) and gets its project\'s charter and memory instead of the chat. The result names the model of each worker (`kind` picks the route, on the account whose quota should be spent first, `hard` on Claude; `model`, provider/model, overrides it with any account; `thinking` sets the effort). Give each task the cwd of the project it works on, so the subagent starts there with that project\'s AGENTS.md. Each receives the current memory view and read-only zoom/date. Whether children may delegate further, and how many agents may run at once, is set per profile. Completion reports arrive automatically; never poll or sleep waiting for them.',
     parameters: childToolSchemas.spawn,
     async execute(_id, args, signal, _update, ctx) {
       let runIds: string[] = [];
@@ -1786,7 +1819,7 @@ export default function optchat(host: ExtensionAPI) {
   /** The settings page's options: every model Pi is logged in to, with the thinking levels it takes, sorted so each provider's models sit together. */
   const settingsOptions = (ctx: ExtensionContext, a: Active) => ({ profile: a.name, config: a.config, main,
     models: ctx.modelRegistry.getAvailable().map(m => ({ name: `${m.provider}/${m.id}`, thinking: getSupportedThinkingLevels(m) })).sort((x, y) => x.name.localeCompare(y.name)),
-    save: (config: ProfileConfig) => { saveConfig(a.dir, config); syncSearch(config); syncTools(config); if (config.heartbeatPaused && !a.config.heartbeatPaused) heartbeat?.pause(); setImmediate(() => { if (!a.config.heartbeatPaused && idle() && heartbeat?.nextAt === undefined) heartbeat?.arm(); a.sync.schedule(); }); } });
+    save: (config: ProfileConfig) => { saveConfig(a.dir, config); syncSearch(config); syncTools(config); if (config.heartbeatPaused && !a.config.heartbeatPaused) heartbeat?.pause(); setImmediate(() => { if (!a.config.heartbeatPaused && idle() && heartbeat?.nextAt === undefined) heartbeat?.arm(); a.sync.schedule(); slack.refreshHome(); }); } });
   const pickModel = async (ctx: ExtensionContext, role: 'compactor' | 'subagent') => {
     const a = required();
     if (ctx.mode !== 'tui') throw new Error('Choosing a model requires interactive Pi. Edit config.json in the profile directory instead.');

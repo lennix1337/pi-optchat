@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { frictionOf, frictionText, noFriction, type Friction } from './corrections.ts';
 import { typedWords } from './operator-words.ts';
@@ -41,14 +41,62 @@ export function tallyScoreboard(sessions: readonly (readonly Event[])[], prs: re
   return { days, week: { interventions, mergedPRs, perPR: ratio(interventions, mergedPRs), friction }, coverage: { earliestSession: Number.isFinite(earliest) ? date(earliest) : null, note: 'Somente sessões locais disponíveis; histórico pode estar incompleto.' } };
 }
 
+const HEADER_PROBE_BYTES = 8192;
+const isHeaderEvent = (event: Event) => event.type === 'session' || event.type === 'custom' && event.customType === 'optchat.profile';
+const isRelevantEvent = (event: Event) => isHeaderEvent(event) || event.type === 'message' && event.message?.role === 'user';
+
+function readFullSession(path: string): Event[] {
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(line => line.trim())
+    .map(line => JSON.parse(line) as Event)
+    .filter(isRelevantEvent);
+}
+
+function readHeaderSession(path: string, size: number): Event[] {
+  if (size === 0) return [];
+  const length = Math.min(size, HEADER_PROBE_BYTES);
+  const buf = Buffer.allocUnsafe(length);
+  const fd = openSync(path, 'r');
+  let filled = 0;
+  try {
+    while (filled < length) {
+      const bytesRead = readSync(fd, buf, filled, length - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const truncated = filled < size;
+  let sliceEnd = filled;
+  if (truncated) {
+    const lastNl = buf.lastIndexOf(0x0a, filled - 1);
+    if (lastNl === -1) return readFullSession(path);
+    sliceEnd = lastNl;
+  }
+  const lines = buf.subarray(0, sliceEnd).toString('utf8').split('\n').filter(line => line.trim());
+  if (truncated && lines.length === 0) return readFullSession(path);
+  return lines.map(line => JSON.parse(line) as Event).filter(isHeaderEvent);
+}
+
 /** Malformed or unreadable logs fail the scan: partial data must never masquerade as a complete baseline. */
-export function readSessions(root: string): Event[][] {
+export function readSessions(root: string, sinceMs?: number): Event[][] {
   const sessions: Event[][] = [];
   const visit = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, e.name);
       if (e.isDirectory()) visit(path);
-      else if (e.isFile() && e.name.endsWith('.jsonl')) sessions.push(readFileSync(path, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as Event).filter(event => event.type === 'session' || event.type === 'custom' && event.customType === 'optchat.profile' || event.type === 'message' && event.message?.role === 'user'));
+      else if (e.isFile() && e.name.endsWith('.jsonl')) {
+        if (sinceMs !== undefined) {
+          const info = statSync(path);
+          if (info.mtimeMs < sinceMs) {
+            sessions.push(readHeaderSession(path, info.size));
+            continue;
+          }
+        }
+        sessions.push(readFullSession(path));
+      }
     }
   };
   visit(root); return sessions;

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tallyScoreboard, scoreboardLine } from '../src/intervention-scoreboard.ts';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readSessions, tallyScoreboard, scoreboardLine } from '../src/intervention-scoreboard.ts';
 
 const entry = (timestamp: string, text: string) => ({ type: 'message', timestamp, message: { role: 'user', content: [{ type: 'text', text }] } });
 const session = (entries: ReturnType<typeof entry>[], name = 'demo') => [{ type: 'custom', customType: 'optchat.profile', data: { name } }, ...entries];
@@ -33,4 +36,94 @@ test('zero PRs are undefined, not zero', () => {
   const result = tallyScoreboard([session([entry('2026-11-20T12:00:00Z', 'Faça')])], [], Date.parse('2026-11-20T15:00:00Z'), 'demo');
   assert.equal(result.week.perPR, null);
   assert.match(scoreboardLine(result), /sem PR/i);
+});
+
+test('readSessions with sinceMs matches unbounded 7-day scoreboard and preserves earliestSession without parsing old message bodies', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-scoreboard-'));
+  const now = Date.parse('2026-11-20T15:00:00Z');
+  const sinceMs = now - 8 * 86_400_000;
+  try {
+    mkdirSync(join(dir, 'project'), { recursive: true });
+    const oldLines = [
+      JSON.stringify({ type: 'session', id: 'old-1', timestamp: '2026-09-05T12:00:00Z' }),
+      JSON.stringify({ type: 'custom', customType: 'optchat.profile', data: { name: 'demo' }, timestamp: '2026-09-05T12:00:01Z' }),
+      ...Array.from({ length: 60 }, (_, i) => JSON.stringify(entry('2026-09-05T12:01:00Z', `mensagem antiga ${i} ${'a'.repeat(500)}`))),
+    ];
+    const oldFile = join(dir, 'project', 'old-demo.jsonl');
+    writeFileSync(oldFile, oldLines.join('\n') + '\n');
+    const oldMtime = new Date(Date.parse('2026-09-05T13:00:00Z'));
+    utimesSync(oldFile, oldMtime, oldMtime);
+
+    const otherProfileLines = [
+      JSON.stringify({ type: 'session', id: 'old-other', timestamp: '2026-08-01T12:00:00Z' }),
+      JSON.stringify({ type: 'custom', customType: 'optchat.profile', data: { name: 'other' }, timestamp: '2026-08-01T12:00:01Z' }),
+      JSON.stringify(entry('2026-08-01T12:01:00Z', 'outro perfil')),
+    ];
+    const otherFile = join(dir, 'project', 'old-other.jsonl');
+    writeFileSync(otherFile, otherProfileLines.join('\n') + '\n');
+    const otherMtime = new Date(Date.parse('2026-08-01T13:00:00Z'));
+    utimesSync(otherFile, otherMtime, otherMtime);
+
+    const recentLines = [
+      JSON.stringify({ type: 'session', id: 'recent-1', timestamp: '2026-11-19T12:00:00Z' }),
+      JSON.stringify({ type: 'custom', customType: 'optchat.profile', data: { name: 'demo' }, timestamp: '2026-11-19T12:00:01Z' }),
+      JSON.stringify(entry('2026-11-19T12:05:00Z', 'Pode fazer')),
+      JSON.stringify(entry('2026-11-20T13:00:00Z', 'Por que falhou?')),
+    ];
+    const recentFile = join(dir, 'project', 'recent.jsonl');
+    writeFileSync(recentFile, recentLines.join('\n') + '\n');
+    const recentMtime = new Date(Date.parse('2026-11-20T13:05:00Z'));
+    utimesSync(recentFile, recentMtime, recentMtime);
+
+    const prs = [{ mergedAt: '2026-11-20T11:00:00Z' }];
+    const unbounded = tallyScoreboard(readSessions(dir), prs, now, 'demo');
+
+    const originalParse = JSON.parse;
+    let boundedParseCalls = 0;
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      boundedParseCalls++;
+      return originalParse(...args);
+    }) as typeof JSON.parse;
+    let boundedSessions: ReturnType<typeof readSessions>;
+    try {
+      boundedSessions = readSessions(dir, sinceMs);
+    } finally {
+      JSON.parse = originalParse;
+    }
+
+    const bounded = tallyScoreboard(boundedSessions, prs, now, 'demo');
+    assert.deepEqual(bounded, unbounded);
+    assert.equal(bounded.coverage.earliestSession, '2026-09-05');
+    assert.ok(boundedParseCalls < oldLines.length, `expected bounded scan to skip old message bodies, got ${boundedParseCalls} parses vs ${oldLines.length} lines in old file`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readSessions with sinceMs safely handles UTF-8 header boundaries and oversized first lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-scoreboard-edge-'));
+  const now = Date.parse('2026-11-20T15:00:00Z');
+  const sinceMs = now - 8 * 86_400_000;
+  const oldMtime = new Date(Date.parse('2026-10-01T12:00:00Z'));
+  try {
+    const utf8Lines = [
+      JSON.stringify({ type: 'session', id: 'utf8-1', timestamp: '2026-10-01T12:00:00Z' }),
+      JSON.stringify({ type: 'custom', customType: 'optchat.profile', data: { name: 'demo' }, timestamp: '2026-10-01T12:00:01Z' }),
+      JSON.stringify(entry('2026-10-01T12:01:00Z', '🚀'.repeat(2500))),
+    ];
+    const utf8File = join(dir, 'utf8-boundary.jsonl');
+    writeFileSync(utf8File, utf8Lines.join('\n') + '\n');
+    utimesSync(utf8File, oldMtime, oldMtime);
+
+    const oversizedLines = [
+      JSON.stringify({ type: 'session', id: 'huge-1', timestamp: '2026-09-15T12:00:00Z', note: 'é'.repeat(9000) }),
+      JSON.stringify({ type: 'custom', customType: 'optchat.profile', data: { name: 'demo' }, timestamp: '2026-09-15T12:00:01Z' }),
+    ];
+    const oversizedFile = join(dir, 'oversized-first-line.jsonl');
+    writeFileSync(oversizedFile, oversizedLines.join('\n') + '\n');
+    utimesSync(oversizedFile, oldMtime, oldMtime);
+
+    const bounded = tallyScoreboard(readSessions(dir, sinceMs), [], now, 'demo');
+    const unbounded = tallyScoreboard(readSessions(dir), [], now, 'demo');
+    assert.deepEqual(bounded, unbounded);
+    assert.equal(bounded.coverage.earliestSession, '2026-09-15');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
