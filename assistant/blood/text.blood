@@ -186,10 +186,22 @@ fn host_end(text: str, from: u64) -> u64 {
     for i in from..b.len() { if b[i] == '/' || b[i] == '?' || b[i] == '#' { return i } }
     b.len()
 }
-/// Host and target of an `https://` or `wss://` address.
-pub fn split_url(url: str) -> (str, str) {
-    let from = (url.find("://") ?? 0) + 3
+pub fn valid_host(host: str) -> bool {
+    printable(host, 1, host.len()) && !host.starts_with(".") && !host.ends_with(".") && !host.contains("..") && !host.contains("@")
+}
+pub fn valid_target(target: str) -> bool { target.starts_with("/") && printable(target, 1, target.len()) }
+pub fn is_clean_url(url: str) -> bool { !url.contains("#") && split_url(url) is .Some(_) }
+/// Host and target of an `https://` or `wss://` address; nothing when malformed or containing whitespace or control bytes.
+pub fn split_url(url: str) -> Option<(str, str)> {
+    let sep = url.find("://") catch { _ => return .None }
+    let scheme = url[0..sep].clone()
+    if !printable(scheme, 1, scheme.len()) { return .None }
+    let from = sep + 3
     let end = host_end(url, from)
+    let host = url[from..end].clone()
+    if !valid_host(host) { return .None }
     let tail = if end < url.len() { url[end..].clone() } else { "" }
-    (url[from..end].clone(), if tail.starts_with("/") { tail } else { "/$tail" })
+    let target = if tail.starts_with("/") { tail } else { "/$tail" }
+    if !valid_target(target) { return .None }
+    .Some((host, target))
 }
