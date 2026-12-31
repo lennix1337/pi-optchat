@@ -18,7 +18,7 @@ export const KEEP_MS = 48 * 60 * 60_000;
 export interface Order { thread: string | null; channel: string | null; id?: string; ts?: string; threaded?: boolean; about?: string; tap?: true }
 /** A shell or subagent an order started. `end`: it ended, and the line that says so until an answer of his covers it; `ended`: he was told; `quiet`: a shell asked not to report every end. */
 export interface OrderJob { order: Order; at: number; label?: string; quiet?: true; end?: string; ended?: number }
-/** A card on Slack that is not closed for good, by its order's `ts`. `waiting`: the run ended, jobs of the order did not; `end`: its last text, until Slack takes it. */
+/** A card on Slack that is not closed for good, by its order's `ts`. `waiting`: the run ended, jobs of the order did not; `end`: its last text, until Slack takes it; empty removes the card, because the answer already says it. */
 export interface SavedCard { channel: string; ts: string; order: Order; since: number; waiting?: true; end?: string }
 /** The order the chat works on, as one post that changes in place. `live`: its run has begun; `ended`: and is over; `extra`: what he wrote meanwhile; `at`: where the post is, once Slack took it. */
 export interface LiveCard { order: Order; since: number; live: boolean; ended?: true; extra: string[]; shown: string; at?: Pick<SavedCard, 'channel' | 'ts'> }
@@ -52,7 +52,8 @@ const spoken = (ran: string) => ran.replace(/(\d+)m/, '$1 min').replace(/(\d+)(?
 const oneLine = (text: string, max: number) => slackEscape(clipLine(text, max, { trimEnd: true }));
 const titled = (label: string | undefined) => label ? `*${oneLine(scrubSecrets(label), 80)}*` : 'o que rodava em segundo plano';
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const quoted = (order: Order) => order.about ? ` (pedido: “${order.about}”)` : '';
+const shortTitle = (about: string) => clipLine(about, 60, { trimEnd: true }).replace(/&\w*…$/, '…');
+const quoted = (order: Order) => order.about ? ` (pedido: “${shortTitle(order.about)}”)` : '';
 
 const WORKER_FAILED = /^\s*(?:Task error|Launch failed|failed):/;
 /** A background job's end as one line for the phone, never its command; undefined for news that is not an end (an alert, a worker's note). */
@@ -77,6 +78,8 @@ export const plainEnd = (end: string) => end.startsWith('✅ O que');
 export const untitledEnd = (end: string) => /^(?:✅|❌|⏹️) O que/.test(end) && !end.endsWith(CUT);
 /** An end worth a post of its own: a failure, a shell with a title, one the restart killed. Any other waits for the order's last job. */
 export const worthTelling = (end: string) => /^(?:❌|✅ \*)/.test(end) || end.endsWith(CUT);
+/** A stop is Rika's own doing: no news in the middle of another order. */
+export const stoppedByHer = (end: string) => end.startsWith('⏹️') && !end.endsWith(CUT);
 /** Those ends as one post. `cut`: the restart stopped the order's own run too. */
 export function endsPost(order: Order, jobs: readonly OrderJob[], cut = false): string {
   const named = jobs.filter(job => !plainEnd(job.end!)), lines = new Set((named.length ? named : jobs.slice(-1)).map(job => job.end!));
@@ -161,13 +164,15 @@ export const threadOf = ({ thread, threaded, ts }: Order): string | null => thre
 export function openCard({ order, since, now, step, jobs, extra }: { order: Order; since: number; now: number; step?: string; jobs: string; extra: readonly string[] }): string {
   return [step === undefined ? '👀 *Recebi*, já pego nisso' : `🔧 *Trabalhando nisso*${now - since >= 60_000 ? ` há ${took(now - since)}` : ''}`,
     `> ${order.about || 'seu pedido'}`, ...step ? [`Agora: ${step}`] : [], ...jobs ? [`⏳ Em segundo plano: ${jobs}`] : [],
-    ...extra.length ? [`📩 Recebi também: ${extra.slice(-2).join('; ')}`] : []].join('\n');
+    ...extra.length ? [`📩 Recebi também: ${extra.slice(-2).map(shortTitle).join('; ')}`] : []].join('\n');
 }
 /** How a run left its order. `restart`: Pi went away in the middle. */
 export type Outcome = 'done' | 'failed' | 'interrupted' | 'restart';
-/** The closed card, in one line that is true as it stands: answered, failed or interrupted, and what still runs. */
+/** The closed card, in one line that is true as it stands: failed, interrupted or what still runs; empty once the answer alone says it all. */
 export function closedCard(how: Outcome, { order, ms, jobs }: { order: Order; ms: number; jobs: string }): string {
-  if (how === 'done' && jobs) return `⏳ *Falta terminar:* ${jobs} · ${order.about || 'seu pedido'}`;
-  const head = how === 'restart' ? '⏹️ *Interrompido* pelo reinício do Pi' : how === 'failed' ? `❌ *Falhou* depois de ${took(ms)}` : how === 'interrupted' ? `⏹️ *Interrompido* depois de ${took(ms)}` : `✅ *Respondido* em ${took(ms)}`;
-  return `${head}${jobs ? `, falta terminar: ${jobs}` : ''} · ${order.about || 'seu pedido'}`;
+  if (how === 'done' && !jobs) return '';
+  const about = order.about ? shortTitle(order.about) : 'seu pedido';
+  if (how === 'done') return `⏳ *Falta terminar:* ${jobs} · ${about}`;
+  const head = how === 'restart' ? '⏹️ *Interrompido* pelo reinício do Pi' : how === 'failed' ? `❌ *Falhou* depois de ${took(ms)}` : `⏹️ *Interrompido* depois de ${took(ms)}`;
+  return `${head}${jobs ? `, falta terminar: ${jobs}` : ''} · ${about}`;
 }

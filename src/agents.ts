@@ -261,6 +261,8 @@ export function backfillChildUsage(directory: string, runs: Iterable<{ id: strin
   if (changed || Object.keys(counted).length !== Object.keys(next).length) atomicWrite(file, JSON.stringify(next));
 }
 
+const STILL_RUNNING = 'Message from subagent (still running): ';
+
 /** Owns the worker runs for an open profile. The extension holds the profile lock before creating this owner. */
 export class Children {
   private readonly running = new Map<string, LiveRun>();
@@ -985,7 +987,7 @@ export class Children {
       parameters: childToolSchemas.parent, execute: async (_id: string, args: { message: string }) => {
         const message = args.message.trim();
         if (!message) throw new Error('Message is empty.');
-        const text = `[${id}] ${connected ? 'Connected agent message' : 'Message from subagent (still running)'}: ${message}`;
+        const text = `[${id}] ${connected ? 'Connected agent message: ' : STILL_RUNNING}${message}`;
         if (!await this.toParent(parentId, text, !connected && !ASKS.test(message))) throw new Error('Your parent is no longer running.');
         this.said(id, 'note', message);
         return result(parentId ? `Message sent to parent ${parentId}.` : 'Message sent to the main agent.');
@@ -1135,7 +1137,7 @@ export class Children {
 
 
     const text = this.settings.routerMode && !info.parentId ? routerReport(info)
-      : `[${info.id}] ${info.report}${await this.appendixOf(info)}${this.deleting.has(info.id) ? '' : `\n\n${fullChat(info.id)}`}`;
+      : `[${info.id}] ${unfinished ? STILL_RUNNING : ''}${info.report}${await this.appendixOf(info)}${this.deleting.has(info.id) ? '' : `\n\n${fullChat(info.id)}`}`;
     await this.deliver(info, live.batch, text, unfinished);
   }
   /** It ended its turn only to wait for a command of its own, whose end resumes it: what it said is news, and the report comes later. */
