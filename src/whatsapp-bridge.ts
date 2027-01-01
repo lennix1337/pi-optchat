@@ -8,6 +8,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
 import { mapBounded } from './map-bounded.ts';
+import { kindOf } from './message-kind.ts';
 import { DEFAULT_MAX_OUTBOUND_FILE_BYTES, OutboundFileError, readValidatedOutboundFile } from './outbound-file-guard.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
 import { deliveryModeOf, queueSurfaceLabel, type QueueMode } from './queue-mode.ts';
@@ -616,7 +617,7 @@ export class WhatsAppBridge {
       this.activePrompt = text;
       return;
     }
-    if (this.answering && this.lastReply && text.startsWith('[Slack')) {
+    if (this.answering && this.lastReply && kindOf(text) === 'slack') {
       const finished = this.lastReply;
       this.lastReply = '';
       this.answering = false;
