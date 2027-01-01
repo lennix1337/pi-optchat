@@ -974,51 +974,43 @@ test('the view is saved and loaded as it was, and rebuilt only when the saved on
   } finally { await memory.close(); removeDir(dir); }
 });
 
-test('a process killed mid-batch resumes the chat view to the same lines as an uninterrupted run', { timeout: 10000 }, async () => {
+test('a process killed mid-batch resumes the chat view to the same lines as an uninterrupted run', { timeout: 10000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-resume-'));
   const script = `
     import { Memory } from ${JSON.stringify(new URL('../src/memory.ts', import.meta.url).href)};
-    let resume;
-    const paused = new Promise(resolve => { resume = resolve; });
-    process.on('message', () => resume());
+    process.on('message', () => {});
     const memory = new Memory(process.argv[1], async ({ part }) => {
       if (part.l === 1 && part.i === 1) {
         setImmediate(() => process.send({ view: memory.view, size: memory.size }));
-        await paused;
+        await new Promise(() => {});
       }
       return 's'.repeat(300);
     }, () => {}, 1000);
     for (let i = 0; i < 4; i++) memory.append('user', 'x'.repeat(294));
     await memory.settle(undefined, 'tree');
-    process.send(memory.view);
-    await memory.close();
-    process.disconnect();
   `;
-  const launch = (name: string) => {
-    const child = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', script, join(dir, name)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-    return { child, stopped: once(child, 'exit'), paused: once(child, 'message', { signal: AbortSignal.timeout(5000) }) };
-  };
-  const uninterrupted = launch('live'), interrupted = launch('killed');
+  const child = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', script, join(dir, 'killed')], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const stopped = once(child, 'exit');
+  const live = new Memory(join(dir, 'live'), async () => 's'.repeat(300), () => {}, 1000);
   let reopened: Memory | undefined;
   try {
-    for (const [state] of await Promise.all([uninterrupted.paused, interrupted.paused])) {
-      assert.deepEqual(state.view, [{ l: 1, i: 0 }, { l: 0, i: 2 }, { l: 0, i: 3 }]);
-      assert.ok(state.size > 500 && state.size < 1000, 'the batch is below the trigger but above its target');
-    }
-    interrupted.child.kill('SIGKILL'); await interrupted.stopped;
-    const finished = once(uninterrupted.child, 'message', { signal: AbortSignal.timeout(5000) });
-    uninterrupted.child.send('resume');
-    const [expected] = await finished;
-    await uninterrupted.stopped;
+    const [state] = await Promise.race([
+      once(child, 'message', { signal: t.signal }),
+      stopped.then(([code, signal]) => { throw new Error(`Memory fixture exited before pausing: ${code ?? signal}`); }),
+    ]);
+    assert.deepEqual(state.view, [{ l: 1, i: 0 }, { l: 0, i: 2 }, { l: 0, i: 3 }]);
+    assert.ok(state.size > 500 && state.size < 1000, 'the batch is below the trigger but above its target');
+    child.kill('SIGKILL'); await stopped;
+    for (let i = 0; i < 4; i++) live.append('user', 'x'.repeat(294));
     reopened = new Memory(join(dir, 'killed'), async () => 's'.repeat(300), () => {}, 1000);
-    await reopened.settle(AbortSignal.timeout(5000), 'tree');
-    assert.deepEqual(reopened.view, expected);
+    await Promise.all([live.settle(t.signal, 'tree'), reopened.settle(t.signal, 'tree')]);
+    assert.deepEqual(reopened.view, live.view);
     assert.deepEqual(reopened.view, [{ l: 2, i: 0 }]);
     assert.ok(reopened.size <= reopened.budget / 2);
   } finally {
-    for (const { child } of [uninterrupted, interrupted]) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await Promise.all([uninterrupted.stopped, interrupted.stopped]);
-    await reopened?.close(); removeDir(dir);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await stopped;
+    await Promise.all([live.close(), reopened?.close()]); removeDir(dir);
   }
 });
 
