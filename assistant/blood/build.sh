@@ -15,10 +15,10 @@ case "${1:-}" in
   --test) mode=test ;;
   *) echo "usage: build.sh [--test]" >&2; exit 2 ;;
 esac
-version=0.0.28
+version=0.0.30
 case "$(uname -s)-$(uname -m)" in
-  Linux-aarch64) name=linux-arm64 sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
-  Linux-x86_64) name=linux-x86_64 sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+  Linux-aarch64) name=linux-arm64 sum=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
+  Linux-x86_64) name=linux-x86_64 sum=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
   *) echo "the service is built and runs only on Linux (arm64, x86_64)" >&2; exit 1 ;;
 esac
 mkdir -p bin
