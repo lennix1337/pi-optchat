@@ -1139,3 +1139,81 @@ test('WhatsApp executes heartbeat status, pause, resume, and wake commands via s
   assert.match(sentTexts[3]!, /Wake manual iniciado/);
   assert.match(sentTexts[3]!, /2 de 4 wakes restantes/);
 });
+
+test('WhatsAppBridge supports fila/queue mode switching, one-off /followup and /steer overrides, media follow-ups, and multi-turn reply routing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-queue-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const delivered: Array<{ text: string; options: { deliverAs?: string } | undefined }> = [];
+  const sentTexts: string[] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string, options?: { deliverAs?: string }) => { delivered.push({ text, options }); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => STATE,
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('download')) {
+          const outPath = args[args.indexOf('--output') + 1]!;
+          writeFileSync(outPath, 'fake-image');
+          return JSON.stringify({ success: true, data: { path: outPath, mime_type: 'image/jpeg' } });
+        }
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+
+  messages = [
+    { MsgID: 'q1', ChatJID: ME, FromMe: true, Text: 'fila', Timestamp: at(1) },
+    { MsgID: 'q2', ChatJID: ME, FromMe: true, Text: 'fila invalid', Timestamp: at(2) },
+    { MsgID: 'q3', ChatJID: ME, FromMe: true, Text: '/queue followup', Timestamp: at(3) },
+  ];
+  assert.equal(await bridge.poll(), 3);
+  assert.equal(delivered.length, 0, 'queue commands never start a model turn');
+  assert.match(sentTexts[0]!, /WhatsApp.*steer.*followup/i);
+  assert.match(sentTexts[1]!, /inválido/i);
+  assert.match(sentTexts[2]!, /WhatsApp.*\*followup\*/i);
+
+  bridge.runStarted();
+  messages = [
+    { MsgID: 'm1', ChatJID: ME, FromMe: true, Text: 'primeira tarefa', Timestamp: at(4) },
+  ];
+  await bridge.poll();
+  assert.equal(delivered.length, 1);
+  assert.deepEqual(delivered[0]!.options, { deliverAs: 'followUp' });
+  assert.equal(delivered[0]!.text, `${WHATSAPP_PREFIX}primeira tarefa`);
+  assert.match(sentTexts.at(-1)!, /enfileirada/i, 'mid-run follow-up confirms queueing');
+
+  bridge.sawUserMessage(delivered[0]!.text);
+
+  messages = [
+    { MsgID: 'm2', ChatJID: ME, FromMe: true, Text: '/steer corrige isso agora!', Timestamp: at(5) },
+    { MsgID: 'm3', ChatJID: ME, FromMe: true, Text: 'foto do erro', MediaType: 'image', MimeType: 'image/jpeg', Timestamp: at(6) },
+  ];
+  await bridge.poll();
+  assert.equal(delivered.length, 3);
+  assert.deepEqual(delivered[1]!.options, { deliverAs: 'steer' }, '/steer overrides followup default');
+  assert.equal(delivered[1]!.text, `${WHATSAPP_PREFIX}corrige isso agora!`);
+  assert.deepEqual(delivered[2]!.options, { deliverAs: 'followUp' }, 'media message respects active followup mode');
+  assert.match(delivered[2]!.text, /\[WhatsApp\] foto do erro\n\nAnexos:/);
+  assert.match(sentTexts.at(-1)!, /enfileirada/i, 'mid-run media follow-up confirms queueing');
+
+  bridge.assistantSaid({ role: 'assistant', content: [{ type: 'text', text: 'Primeira resposta.' }], stopReason: 'stop' } as unknown as AgentMessage);
+  bridge.sawUserMessage(delivered[2]!.text);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(sentTexts.some(t => t === `${BOT_MARK}Primeira resposta.`), 'prior WhatsApp turn answer is flushed when follow-up turn starts');
+
+  await bridge.runEnded([{ role: 'assistant', content: [{ type: 'text', text: 'Anexo analisado.' }], stopReason: 'stop' } as unknown as AgentMessage]);
+  assert.equal(sentTexts.at(-1), `${BOT_MARK}Anexo analisado.`, 'queued media follow-up answer returns to WhatsApp');
+});
+

@@ -26,6 +26,7 @@ import type { Economy } from './quota-economy.ts';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { missionBrief, missionHome } from './mission-brief.ts';
 import { failoverReader, modelName, remoteCommand, type CommandState, type ModelRef, type RemoteSupervision } from './remote-commands.ts';
+import { QUEUE_COMMANDS, deliveryModeOf, queueSurfaceLabel, resolveQueueMode, type QueueConfig, type QueueMode, type QueueSurface } from './queue-mode.ts';
 import { randomUUID } from 'node:crypto';
 import { QUOTA_FILE } from './quota-health.ts';
 import { quotaResumeArmed } from './quota-hold.ts';
@@ -86,7 +87,7 @@ type SlackFile = { id: string; name: string; mimetype: string; url: string };
 type Inbound = { seq: number; ts: string; thread: string | null; text: string; sender?: string; channel?: string; channelName?: string | null; about?: string; files?: SlackFile[]; operatorText?: { text: string; ts: string }; undoTs?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent };
 type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string };
 
-type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string };
+type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string; followUp?: true };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
 const FOR_RIKA = /^\W*(?:rika|jarvis)\b/i;
 const jobOfThread = (dir: string, thread: string) => Object.entries(readTopics(dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0].slice(JOB_TOPIC.length);
@@ -413,6 +414,10 @@ export class SlackBridge {
     taskThreadAfterMs?: () => number | undefined;
     actionsPolicy?: () => SlackActionsPolicy | undefined;
     eventsPolicy?: () => SlackEventsPolicy | undefined;
+    /** Per-surface default queue modes from profile config (`queue`). */
+    queueConfig?: () => QueueConfig | undefined;
+    /** Persists a runtime queue mode change for `surface` and returns the applied mode. */
+    setQueueMode?: (surface: QueueSurface, mode: QueueMode) => QueueMode;
     /** Stops the run in progress (the Home's Parar, the DM's `parar`); false when idle. */
     abort: () => boolean;
     /** Reports the model has not seen yet: a shell that ended before a restart can wait there for quota. */
@@ -447,6 +452,7 @@ export class SlackBridge {
   private wakeTopic = '';
   private waiting: () => readonly WaitingItem[] = () => [];
   private readonly loginNotices = new Map<string, { at: number; notifiedAt: number }>();
+  private readonly queueOverrides = new Map<QueueSurface, QueueMode>();
 
   constructor(private readonly pi: Pick<ExtensionAPI, 'sendUserMessage'> & Partial<Pick<ExtensionAPI, 'sendMessage'>>, private readonly owner: () => SlackOwner | undefined,
     options: Partial<SlackBridge['options']> = {}) {
@@ -717,7 +723,12 @@ export class SlackBridge {
           });
           continue;
         }
-        const command = isSlash || !channel ? remoteCommand(m.text, this.commandState()) : undefined;
+        const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
+        const state = this.commandState('slack', { surface });
+        const rawCommand = isSlash || !channel
+          ? remoteCommand(m.text, state)
+          : /^\s*[/!]/.test(m.text) ? remoteCommand(m.text, state) : undefined;
+        const command = !channel || isSlash || (rawCommand && QUEUE_COMMANDS.has(rawCommand.command.name)) ? rawCommand : undefined;
         if (!channel && !isSlash && this.options.remoteLogin && !command) {
           const loginStep = await this.options.remoteLogin.tryConsumeInput(m.text);
           if (loginStep) {
@@ -737,18 +748,27 @@ export class SlackBridge {
             continue;
           }
         }
+        const ephemeral: EphemeralTarget | undefined = isSlash ? {
+          ...(isSlackChannelId(m.channel) ? { channel: m.channel } : {}),
+          ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
+          ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
+        } : undefined;
+        if (command && (command.command.name === 'depois' || command.command.name === 'desviar') && command.arg.trim()) {
+          const id = isSlackChannelId(m.channel) ? m.channel : undefined;
+          if (id && !isSlash) void this.react(owner, id, m.ts, SEEN);
+          const deliveryOverride: QueueMode = command.command.name === 'depois' ? 'followup' : 'steer';
+          const body = command.arg.trim();
+          if (!await this.steerInbound(owner, m, channel, id, cancel, { chase: false, body, metricText: body, deliveryOverride, ephemeral })) return delivered;
+          delivered++;
+          continue;
+        }
         if (command || isSlash) {
           if (command && (command.command.name === 'undo' || command.command.name === 'redo')) {
             if (cancel?.aborted || this.owner()?.dir !== owner.dir) return delivered;
             if (this.running || delivered) return delivered;
           }
-          const ephemeral: EphemeralTarget | undefined = isSlash ? {
-            ...(isSlackChannelId(m.channel) ? { channel: m.channel } : {}),
-            ...(typeof m.sender === 'string' ? { user: m.sender } : {}),
-            ...(typeof m.responseUrl === 'string' ? { responseUrl: m.responseUrl } : {}),
-          } : undefined;
           if (command) {
-            try { await this.command(command, ephemeral, m.seq); }
+            try { await this.command(command, ephemeral, m.seq, { channel, thread: typeof m.thread === 'string' ? m.thread : null, surface }); }
             catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
           } else if (ephemeral) {
             const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
@@ -786,28 +806,60 @@ export class SlackBridge {
     } finally { this.polling = false; }
   }
 
+  private queueModeFor(surface: QueueSurface): QueueMode {
+    return resolveQueueMode(surface, this.options.queueConfig?.(), this.queueOverrides);
+  }
+
+  private updateQueueMode(surface: QueueSurface, mode: QueueMode): QueueMode {
+    const applied = this.options.setQueueMode ? this.options.setQueueMode(surface, mode) : mode;
+    this.queueOverrides.set(surface, applied);
+    return applied;
+  }
+
   private async steerInbound(
     owner: SlackOwner,
     m: Inbound,
     channel: string | null,
     id: string | undefined,
     cancel: AbortSignal | undefined,
-    { chase, body, metricText }: { chase: boolean; body: string; metricText: string },
+    { chase, body, metricText, deliveryOverride, ephemeral }: { chase: boolean; body: string; metricText: string; deliveryOverride?: QueueMode; ephemeral?: EphemeralTarget },
   ): Promise<boolean> {
-    const origin: Origin = { ...this.inboundOrigin(m, channel, id), chase };
-    this.follow(origin);
+    const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
+    const mode = deliveryOverride ?? this.queueModeFor(surface);
+    const followUp = mode === 'followup';
+    const queuedMidRun = followUp && this.midTurn;
+    const origin: Origin = { ...this.inboundOrigin(m, channel, id, { body, followUp }), chase };
+    if (!queuedMidRun) this.follow(origin);
     const extras = await this.enrich(owner, m, id);
     if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
-    const asked = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}`, quick = this.midTurn && !owner.bot && this.options.quickReply;
-    let text = `${asked}${quick ? QUICK_RUN : this.midTurn ? MID_RUN : ''}`;
+    const asked = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}`;
+    const quick = !followUp && this.midTurn && !owner.bot && this.options.quickReply;
+    let text = `${asked}${quick ? QUICK_RUN : !followUp && this.midTurn ? MID_RUN : ''}`;
     while (!sameOrder(this.threads.get(text) ?? origin, origin)) text += '\n';
     origin.promptText = text;
     this.threads.set(text, origin);
-    this.pi.sendUserMessage(text, { deliverAs: 'steer' });
+    this.pi.sendUserMessage(text, { deliverAs: deliveryModeOf(mode) });
     writeSlackCursor(owner.dir, m.seq);
     const inboundAt = this.options.now();
     this.measure(dir => recordInbound(dir, channel, metricText, inboundAt));
     this.options.onInbound?.(channel, inboundAt);
+    if (queuedMidRun) {
+      const ack = '⏳ Mensagem enfileirada para o próximo turno.';
+      if (ephemeral) {
+        await this.sendEphemeral(ack, ephemeral).catch(error => {
+          this.options.warn(`Slack queue confirmation not sent: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      } else {
+        await this.machinePost(ack, origin.thread, origin.channel).catch(error => {
+          this.options.warn(`Slack queue confirmation not sent: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    } else if (ephemeral) {
+      const ack = followUp ? '✅ Mensagem enviada.' : '↩️ Direcionamento enviado ao turno atual.';
+      await this.sendEphemeral(ack, ephemeral).catch(error => {
+        this.options.warn(`Slack command confirmation not sent: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
     if (quick) void this.quickAnswer(quick, owner, origin, asked, body);
     return true;
   }
@@ -832,10 +884,12 @@ export class SlackBridge {
     this.pi.sendMessage?.({ customType: SLACK_EVENT_TYPE, content: notice, display: true }, { deliverAs: 'steer', ...failed ? { triggerTurn: true } : {} });
   }
 
-  private inboundOrigin(m: Inbound, channel: string | null, id?: string): Origin {
+  private inboundOrigin(m: Inbound, channel: string | null, id?: string, options?: { body?: string; followUp?: boolean }): Origin {
     const thread = typeof m.thread === 'string' ? m.thread : null;
-    const startsTask = !this.midTurn && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
-    return { thread, channel, about: m.about ?? buttonText(m.text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}) };
+    const followUp = options?.followUp === true;
+    const startsTask = (!this.midTurn || followUp) && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
+    const text = options?.body ?? m.text;
+    return { thread, channel, about: m.about ?? buttonText(text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}), ...(followUp ? { followUp: true as const } : {}) };
   }
 
   /**
@@ -1049,9 +1103,10 @@ export class SlackBridge {
   }
 
   /** What the remote commands read: the live model and activity, and pi-multi-account's cached quota. */
-  commandState(channel: LoginChannel = 'slack', undoContext?: { seq?: number; prefix?: string }): CommandState {
+  commandState(channel: LoginChannel = 'slack', undoContext?: { seq?: number; prefix?: string; surface?: QueueSurface }): CommandState {
     const { model, failover, now, models, select, abort, economy, thinking, setThinking, proactivityPaused, heartbeatStatus, setHeartbeatPaused, wakeNow, remoteLogin, memoryUndo, supervision } = this.options;
     const profile = this.owner(), sales = profile && missionBrief(profile.dir, now());
+    const surface: QueueSurface = channel === 'whatsapp' ? 'whatsapp' : (undoContext?.surface ?? 'slack-dm');
     return { model, activity: () => this.activity(), failover, now, models, select, abort: () => { const stopped = abort(); if (stopped) this.dropWaiting(); return stopped; }, economy, thinking, setThinking, proactivityPaused,
       ...(heartbeatStatus ? { heartbeatStatus } : {}),
       ...(setHeartbeatPaused ? { setHeartbeatPaused } : {}),
@@ -1060,6 +1115,9 @@ export class SlackBridge {
       ...(remoteLogin ? { login: (arg: string) => this.runLoginCommand(arg, channel) } : {}),
       ...(supervision ? { supervision } : {}),
       ...(channel === 'slack' && memoryUndo ? { memoryUndo: (action, arg) => memoryUndo({ action, arg, seq: undoContext?.seq, prefix: undoContext?.prefix ?? '' }) } : {}),
+      queueMode: () => this.queueModeFor(surface),
+      setQueueMode: mode => this.updateQueueMode(surface, mode),
+      queueSurface: () => queueSurfaceLabel(surface),
       recap: () => { const owner = this.owner(); return owner ? awayRecap(owner.dir, now()) : 'Perfil indisponível.'; }, wakeRefusals: ts => {
       const owner = this.owner();
       if (!owner) return 'Perfil indisponível.';
@@ -1145,15 +1203,20 @@ export class SlackBridge {
     });
   }
 
-  /** Answers a remote command (ephemerally for `/optchat`, else in the DM); an effect it asks to confirm goes out as a DM approval post first. */
-  private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget, seq?: number): Promise<void> {
-    const result = await command.run(this.commandState('slack', { seq, prefix: ephemeral ? '/optchat ' : '' }), arg);
+  /** Answers a remote command (ephemerally for `/optchat`, else in the originating DM/channel); an effect it asks to confirm goes out as a DM approval post first. */
+  private async command(
+    { command, arg }: NonNullable<ReturnType<typeof remoteCommand>>,
+    ephemeral?: EphemeralTarget,
+    seq?: number,
+    target: { channel: string | null; thread: string | null; surface: QueueSurface } = { channel: null, thread: null, surface: 'slack-dm' },
+  ): Promise<void> {
+    const result = await command.run(this.commandState('slack', { seq, prefix: ephemeral ? '/optchat ' : '', surface: target.surface }), arg);
     if (!result.confirm) {
       const dmOnly = Boolean(result.commands || result.dmOnly);
       if (ephemeral && !dmOnly) {
         await this.sendEphemeral(result.text, { ...ephemeral, ...(result.choices ? { choices: result.choices } : {}) });
       } else {
-        await this.send(result.text, null, null, {
+        await this.send(result.text, dmOnly ? null : target.thread, dmOnly ? null : target.channel, {
           ...(result.choices ? { choices: result.choices } : {}),
           ...(result.commands ? { commands: result.commands } : {}),
         });
@@ -1166,7 +1229,7 @@ export class SlackBridge {
           });
         }
       }
-      this.answered(null);
+      this.answered(dmOnly ? null : target.channel);
       this.refreshHome();
       return;
     }
@@ -1395,7 +1458,13 @@ export class SlackBridge {
     const kind = kindOf(text);
     this.machineOnly = (this.machineOnly ?? true) && fromMachine(kind);
     if (kind === 'claim-check') { this.replied = ''; return; }
-    if (kind === 'whatsapp') this.whatsapp = true;
+    if (kind === 'whatsapp') {
+      if (this.answering && (this.replied || this.delivered || this.stalled || this.woken)) {
+        this.work!.plain = undefined;
+        void this.finishOrder(!this.replied && this.stalled === this.answering ? EMPTY_RUN : '');
+      }
+      this.whatsapp = true;
+    }
     this.continuationOnly = (this.continuationOnly ?? true) && !match && CONTINUATION.test(text);
     if (!match) {
       void this.deliverReady(kind);
@@ -1407,15 +1476,15 @@ export class SlackBridge {
       this.claimJob(text, kind);
       return;
     }
-    if (this.answering && (this.replied || this.delivered || this.stalled || this.woken)) { this.work!.plain = undefined; void this.finishOrder(!this.replied && this.stalled === this.answering ? EMPTY_RUN : ''); }
     const origin = this.threads.get(text) ?? { thread: null, channel: match[1] ?? null };
     this.threads.delete(text);
+    if (this.answering && (origin.followUp || this.replied || this.delivered || this.stalled || this.woken)) { this.work!.plain = undefined; void this.finishOrder(!this.replied && this.stalled === this.answering ? EMPTY_RUN : ''); }
     if (message && origin.id && origin.ts) this.loggedOrigins.set(message, slackMemoryKey(origin.id, origin.ts));
     if (this.card && this.card.order.ts! < (origin.ts ?? '')) this.dropWaiting();
     this.follow(origin);
     if (this.card?.order === origin) { this.card.live = true; this.showCard(); if (!this.workTimer) this.scheduleWork(); }
     const { answering } = this;
-    if (answering && (answering.opensRun || this.slackStarted && origin.channel)) {
+    if (!origin.followUp && answering && (answering.opensRun || this.slackStarted && origin.channel)) {
       if (origin.channel && (!origin.thread || origin.thread !== answering.thread || origin.channel !== answering.channel)) this.aside = origin;
       return;
     }
@@ -2266,7 +2335,7 @@ export class SlackBridge {
 
 /** Wires the bridge into Pi: polling per session, replies at run end, and the `slack_send` tool. */
 export function registerSlackBridge(pi: ExtensionAPI, owner: () => SlackOwner | undefined, sent: (channel: string | null, text: string) => void = () => {},
-  options: { quickReply?: (registry: ModelRegistry, ...said: Parameters<QuickReply>) => Promise<string>; request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; homeLinks?: () => HomeLink[] | undefined; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
+  options: { quickReply?: (registry: ModelRegistry, ...said: Parameters<QuickReply>) => Promise<string>; request?: Request; transcribe?: (path: string) => Promise<string>; accepting?: () => boolean; items?: () => HomeWork; pending?: () => readonly Reported[]; wordBudgets?: WordBudgets; deferEnd?: boolean; economy?: () => Economy | undefined; everyAnswer?: () => boolean; quotaBack?: () => number | undefined; mirrorJobs?: () => boolean; agents?: SlackBridge['options']['agents']; toWorker?: (id: string, text: string) => Promise<boolean>; proactivityPaused?: () => boolean; homeLinks?: () => HomeLink[] | undefined; heartbeatStatus?: CommandState['heartbeatStatus']; setHeartbeatPaused?: CommandState['setHeartbeatPaused']; wakeNow?: CommandState['wakeNow']; onInbound?: (channel: string | null, at: number) => void; onPassiveEvent?: (text: string, at: number) => void; taskThreadAfterMs?: () => number | undefined; actionsPolicy?: () => SlackActionsPolicy | undefined; eventsPolicy?: () => SlackEventsPolicy | undefined; queueConfig?: () => QueueConfig | undefined; setQueueMode?: (surface: QueueSurface, mode: QueueMode) => QueueMode; memoryUndo?: (command: UndoCommand) => string; remoteLogin?: RemoteLoginManager; supervision?: RemoteSupervision } = {}): SlackBridge {
   let abort: () => boolean = () => false, idle: () => boolean = () => false;
   let warn: (text: string) => void = () => {};
   let model: string | undefined;

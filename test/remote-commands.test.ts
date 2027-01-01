@@ -370,3 +370,83 @@ test('SlackBridge executes Home heartbeat button taps without model turns and re
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('fila and /queue show active surface mode, switch between steer and followup, and reject invalid modes with usage hints', async () => {
+  let mode: 'steer' | 'followup' = 'steer';
+  const s = state({
+    queueMode: () => mode,
+    setQueueMode: next => { mode = next; return mode; },
+    queueSurface: () => 'DM do Slack',
+  });
+
+  const shown = await run('fila', s);
+  assert.match(shown.text, /DM do Slack/);
+  assert.match(shown.text, /\bsteer\b/);
+  assert.match(shown.text, /\bfollowup\b/);
+
+  const shownSlash = await run('/queue', s);
+  assert.match(shownSlash.text, /\bsteer\b/);
+
+  const toFollowup = await run('fila followup', s);
+  assert.equal(mode, 'followup');
+  assert.match(toFollowup.text, /\*followup\*/);
+
+  const toSteer = await run('/queue steer', s);
+  assert.equal(mode, 'steer');
+  assert.match(toSteer.text, /\*steer\*/);
+
+  const hyphenAlias = await run('/queue follow-up', s);
+  assert.equal(mode, 'followup');
+  assert.match(hyphenAlias.text, /\*followup\*/);
+
+  for (const invalid of ['fila collect', '/queue interrupt', '/queue invalid mode', 'queue bogus']) {
+    const parsed = remoteCommand(invalid, s);
+    assert.equal(parsed?.command.name, 'fila', invalid);
+    const res = await parsed!.command.run(s, parsed!.arg);
+    assert.match(res.text, /inválido/i, invalid);
+    assert.match(res.text, /steer.*followup/i, invalid);
+  }
+  assert.equal(mode, 'followup', 'invalid arguments leave the active mode unchanged');
+  assert.equal(remoteCommand('fila do deploy está grande', s), undefined, 'ordinary Portuguese sentence stays a normal message');
+});
+
+test('depois/followup/follow-up and desviar/steer/tell accept free-form multi-word prompts with punctuation and reject empty prompts with usage hints', async () => {
+  const delivered: Array<{ mode: 'steer' | 'followup'; text: string }> = [];
+  const s = state({
+    deliverQueued: (mode, text) => {
+      delivered.push({ mode, text });
+      return { text: `${mode}:${text}` };
+    },
+  });
+
+  const cases: Array<[string, string, string]> = [
+    ['depois revisa o PR #42, por favor!', 'depois', 'revisa o PR #42, por favor!'],
+    ['/followup check CI logs & report back?', 'depois', 'check CI logs & report back?'],
+    ['/follow-up first line\nsecond line with accents: ação!', 'depois', 'first line\nsecond line with accents: ação!'],
+    ['Rika, depois roda os testes de integração (com timeout)', 'depois', 'roda os testes de integração (com timeout)'],
+    ['desviar pare o refactor e foque no bug #99!', 'desviar', 'pare o refactor e foque no bug #99!'],
+    ['/steer switch to src/auth.ts, check line 120.', 'desviar', 'switch to src/auth.ts, check line 120.'],
+    ['/tell use deliverAs: "steer" right now!', 'desviar', 'use deliverAs: "steer" right now!'],
+  ];
+  for (const [input, expectedName, expectedArg] of cases) {
+    const parsed = remoteCommand(input, s);
+    assert.equal(parsed?.command.name, expectedName, input);
+    assert.equal(parsed?.arg, expectedArg, input);
+    await parsed!.command.run(s, parsed!.arg);
+  }
+  assert.equal(delivered.length, cases.length);
+  assert.deepEqual(delivered[0], { mode: 'followup', text: 'revisa o PR #42, por favor!' });
+  assert.deepEqual(delivered[4], { mode: 'steer', text: 'pare o refactor e foque no bug #99!' });
+
+  for (const empty of ['depois', '/followup', '/follow-up', 'desviar', '/steer', '/tell']) {
+    const parsed = remoteCommand(empty, s);
+    assert.ok(parsed, empty);
+    assert.equal(parsed!.arg, '', empty);
+    const res = await parsed!.command.run(s, parsed!.arg);
+    assert.match(res.text, /Informe a mensagem/i, empty);
+  }
+  assert.equal(delivered.length, cases.length, 'empty delivery commands never deliver a prompt');
+  assert.equal(remoteCommand('depois?', s), undefined);
+  assert.equal(remoteCommand('steer?', s), undefined);
+});
+

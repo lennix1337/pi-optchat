@@ -70,6 +70,7 @@ import { selfModelTool } from './self-model-tool.ts';
 import { isActiveRun, type RunInfo } from './runs.ts';
 import { exportBrowser } from './browser.ts';
 import { registerWhatsAppBridge, type WhatsAppBridge } from './whatsapp-bridge.ts';
+import { resolveQueueMode, withQueueSurfaceMode, type QueueMode, type QueueSurface } from './queue-mode.ts';
 import { RemoteLoginManager, type AuthStorageLike } from './remote-login.ts';
 import { Inbox } from './inbox.ts';
 import { activeRefusals } from './wake-refusal.ts';
@@ -1162,6 +1163,15 @@ export default function optchat(host: ExtensionAPI) {
     return res;
   };
 
+  const setQueueMode = (surface: QueueSurface, mode: QueueMode): QueueMode => {
+    const a = active;
+    if (!a || !inPhase('open', 'import-paused')) return mode;
+    const nextQueue = withQueueSurfaceMode(a.config.queue, surface, mode);
+    a.config = { ...a.config, queue: nextQueue };
+    saveConfig(a.dir, a.config);
+    return mode;
+  };
+
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, remoteLogin, supervision, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       quickReply: async (registry, message, working) => {
@@ -1173,6 +1183,8 @@ export default function optchat(host: ExtensionAPI) {
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
       eventsPolicy: () => active?.config.slack?.events,
+      queueConfig: () => active?.config.queue,
+      setQueueMode,
       agents: () => active?.children.ids.flatMap(id => { const run = active?.children.live(id); return run?.info.state === 'running' ? [{ info: run.info, tool: run.lastTool }] : []; }) ?? [],
 
       items: () => {
@@ -1218,6 +1230,8 @@ export default function optchat(host: ExtensionAPI) {
 
   whatsapp = registerWhatsAppBridge(pi, () => active && inPhase('open') ? active.dir : undefined, () => slack.commandState('whatsapp'), () => inPhase('open'), remoteLogin, {
     quotaBack: () => outage?.blockedUntil(),
+    queueMode: () => resolveQueueMode('whatsapp', active?.config.queue),
+    setQueueMode: mode => setQueueMode('whatsapp', mode),
   });
 
   registerSlackReports(pi, slackOwner, (text, channel, topic, choices) => slack.post(text, channel, topic, choices ? { choices } : {}), () => active ? approvals?.pendingFor(active.sessionId).length ?? 0 : 0,

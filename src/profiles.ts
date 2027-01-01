@@ -20,6 +20,7 @@ import type { ProjectPatterns } from './commitment-due.ts';
 import { validProductionHealth, type ProductionHealthConfig } from './prod-health.ts';
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
 import { invalidSlackActionsPolicy, invalidSlackEventsPolicy, type SlackActionsPolicy, type SlackEventsPolicy } from './slack-policy.ts';
+import { invalidQueueConfig, type QueueConfig } from './queue-mode.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -42,6 +43,8 @@ export interface ProfileConfig extends Settings { compactor: ModelChoice; subage
   /** Use the wake model for eligible machine-notice turns (default true). */
   machineTurnsOnWakeModel?: boolean;
   slack?: { taskThreadAfterMs?: number; actions?: SlackActionsPolicy; events?: SlackEventsPolicy };
+  /** Per-surface default mid-run delivery modes (`steer` or `followup`) for Slack DM, Slack channels, and WhatsApp. */
+  queue?: QueueConfig;
   bots?: BotsConfig;
   /** Event-driven wakes (see wake-signals.ts): a heartbeat tick wakes the agent only for a project with news, or once every `buildMinutes` to build something new. Absent: every tick wakes as before. */
   wakeTriage?: { buildMinutes: number };
@@ -191,7 +194,7 @@ export function removeAlternate(list: ModelChoice[] | undefined, choice: ModelCh
   const group = accountGroup(choice.provider);
   return (list ?? []).filter(entry => accountGroup(entry.provider) !== group);
 }
-const OPTIONAL = ['slack', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'workerCeiling', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack', 'homeLinks'] as const;
+const OPTIONAL = ['slack', 'queue', 'bots', 'alternates', 'deepCompactor', 'heartbeat', 'heartbeatRadar', 'teamModel', 'wakeModel', 'workerModels', 'workerCeiling', 'deployCommands', 'forgeToolDir', 'autonomyLadder', 'skillStocktakeDays', 'wakeTriage', 'specialistPatrol', 'lazyTools', 'commitmentProjects', 'issueAliases', 'heartbeatInstructions', 'prodHealth', 'productionHosts', 'businessTrack', 'homeLinks'] as const;
 function validRegex(pattern: unknown): boolean {
   if (typeof pattern !== 'string' || !pattern.trim()) return false;
   try { new RegExp(pattern, 'i'); return true; } catch { return false; }
@@ -233,7 +236,7 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')
     || value.skillStocktakeDays !== undefined && !(Number.isSafeInteger(value.skillStocktakeDays) && Number(value.skillStocktakeDays) >= 1)) throw new Error(`Invalid profile config: ${dir}/config.json`);
   try {
-    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder);
+    const problem = invalidPlan(value.heartbeat) ?? invalidRadar(value.heartbeatRadar) ?? invalidTriage(value.wakeTriage) ?? invalidPatrol(value.specialistPatrol) ?? invalidAutonomyLadder(value.autonomyLadder) ?? invalidQueueConfig(value.queue);
     if (problem) throw new Error(problem);
     if (value.slack !== undefined) {
       if (!record(value.slack) || (value.slack.taskThreadAfterMs !== undefined
