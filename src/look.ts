@@ -84,10 +84,10 @@ async function measure(path: string, bytes: Buffer, run: Run, signal: AbortSigna
   }
   const probe = JSON.parse(String(await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration', '-of', 'json', path], signal))) as { streams: { codec_type?: string; width?: number; height?: number }[]; format?: { duration?: string } };
   const size = probe.streams.find(stream => stream.width), seconds = Number(probe.format?.duration) || 0;
-  // external: skipping B-frames, which no other frame needs, cuts the time of a sheet about in half.
+  // external: noref skips only the frames no other frame needs; bidir also drops B-frames that others are built from, and tears the picture.
   const ffmpeg = (before: string[], ...args: string[]) => run('ffmpeg', ['-nostdin', '-v', 'error', ...before, '-i', path, ...args, '-'], signal);
   const [sheet, sound] = await Promise.all([
-    ffmpeg(['-skip_frame', 'bidir'], '-an', '-vf', `fps=${Math.min(1, 40 / (seconds || 1)).toFixed(4)},scale=180:-2,tile=8x5,format=yuvj420p`, '-frames:v', '1', '-q:v', '4', '-f', 'mjpeg'),
+    ffmpeg(['-skip_frame', 'noref'], '-an', '-vf', `fps=${Math.min(1, 40 / (seconds || 1)).toFixed(4)},scale=180:-2,tile=8x5,format=yuvj420p`, '-frames:v', '1', '-q:v', '4', '-f', 'mjpeg'),
     probe.streams.some(stream => stream.codec_type === 'audio') ? ffmpeg([], '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le').then(soundFact) : 'sem som',
   ]);
   return { fact: `vídeo ${size?.width}x${size?.height}, ${Math.round(seconds)} s; ${sound}`, image: picture(sheet.toString('base64'), 'image/jpeg') };
