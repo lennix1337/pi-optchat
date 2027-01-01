@@ -17,8 +17,10 @@ export const budgetNote = (budget: number): string => `(Responda em até ${budge
 export const BUDGET_NOTE = /\n\n\(Responda em até \d+ palavras(?:, numa mensagem só(?::[^\n]*?)?|; o que passar disso vai para a thread)\.\)/;
 /** The paragraph a Slack message gets when it arrives while a run is working. */
 export const MID_RUN = '\n\n(Arrived while you were working: answer it with slack_send, then continue the current work. Do not end the run just to reply.)';
+/** The paragraph it gets instead while a quick call (src/quick-reply.ts) answers him; a `[OptChat Slack event]` notice with the answer follows. */
+export const QUICK_RUN = '\n\n(Arrived while you were working. A quick call without tools answers him on Slack now, in your name; a notice brings you its words. Do what his message asks for, then continue the current work. Use slack_send only for a result, or for what that answer lacks or got wrong.)';
 /** His message without the notes the bridge appended to it; the messages it quotes and the files it lists stay. */
-export const withoutBridgeNotes = (text: string): string => text.replace(MID_RUN, '').replace(BUDGET_NOTE, '');
+export const withoutBridgeNotes = (text: string): string => text.replace(QUICK_RUN, '').replace(MID_RUN, '').replace(BUDGET_NOTE, '');
 /** Default number of recent thread replies hydrated automatically into an inbound Slack turn. */
 export const THREAD_HISTORY_LIMIT = 20;
 /** Default number of room messages returned by an on-demand channel history read. */
