@@ -12,8 +12,10 @@ import { USAGE_INDEX_SCHEMA as SCHEMA, usageAmounts as amounts } from './usage-i
 
 export type UsageRole = 'main' | 'subagent' | 'compactor' | 'import' | 'advisor' | 'heartbeat' | 'crew';
 export type UsageKind = 'conversation' | 'subagent' | 'compaction' | 'session-overhead' | 'import' | 'approval' | 'heartbeat';
-export type UsageOutcome = 'stop' | 'toolUse' | 'length' | 'error' | 'aborted' | 'text' | 'tool_call' | 'empty' | 'exception';
-export type UsageErrorCategory = 'cancelled' | 'timeout' | 'connection_failure' | 'stream_interrupted' | 'rate_or_usage_limit' | 'authentication' | 'policy_refusal' | 'unavailable' | 'context_limit' | 'other';
+export const usageOutcomes = ['stop', 'toolUse', 'length', 'error', 'aborted', 'text', 'tool_call', 'empty', 'exception'] as const;
+export type UsageOutcome = typeof usageOutcomes[number];
+export const usageErrorCategories = ['cancelled', 'timeout', 'connection_failure', 'stream_interrupted', 'rate_or_usage_limit', 'authentication', 'policy_refusal', 'unavailable', 'context_limit', 'other'] as const;
+export type UsageErrorCategory = typeof usageErrorCategories[number];
 export const ranges = ['This session', 'Last hour', 'Today', 'Last 7 days', 'All time'] as const;
 export type UsageRange = typeof ranges[number];
 export interface UsageEntry {
@@ -28,12 +30,10 @@ export interface Latency { firstMs?: number; responseMs?: number }
 export interface UsageAttribution {
   incidentId?: string; recoveryIncidentId?: string; attempt?: number; outcome?: UsageOutcome; failed?: boolean; errorCategory?: UsageErrorCategory;
 }
-const usageKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const;
-const costKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const;
+export const usageKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const;
+export const costKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const;
 const roles: UsageRole[] = ['main', 'subagent', 'compactor', 'import', 'advisor', 'heartbeat', 'crew'];
 const kinds: UsageKind[] = ['conversation', 'subagent', 'compaction', 'session-overhead', 'import', 'approval', 'heartbeat'];
-const outcomes: UsageOutcome[] = ['stop', 'toolUse', 'length', 'error', 'aborted', 'text', 'tool_call', 'empty', 'exception'];
-const errorCategories = ['cancelled', 'timeout', 'connection_failure', 'stream_interrupted', 'rate_or_usage_limit', 'authentication', 'policy_refusal', 'unavailable', 'context_limit', 'other'];
 function validUsage(value: unknown): value is Usage {
   if (!record(value) || !record(value.cost)) return false;
   const cost = value.cost;
@@ -50,7 +50,7 @@ function measured(value: Latency): Latency | undefined {
   const kept = Object.fromEntries(latencyKeys.filter(k => nonnegative(value[k])).map(k => [k, Math.round(value[k]!)]));
   return Object.keys(kept).length ? kept : undefined;
 }
-const stopOutcome = (value: AssistantMessage['stopReason']): UsageOutcome | undefined => outcomes.includes(value as UsageOutcome) ? value as UsageOutcome : undefined;
+const stopOutcome = (value: AssistantMessage['stopReason']): UsageOutcome | undefined => (usageOutcomes as readonly string[]).includes(value) ? value as UsageOutcome : undefined;
 type MessageEntry = Extract<SessionEntry, { type: 'message' }>;
 function backfilledMessage(entry: MessageEntry, session: string, role: 'main' | 'subagent', runId?: string, latency?: Latency, automatic = false): UsageEntry | undefined {
   const { message } = entry;
@@ -81,9 +81,9 @@ function validEntry(value: unknown): value is UsageEntry {
     && ['id', 'provider', 'session', 'runId', 'incidentId', 'recoveryIncidentId'].every(k => optionalString(value[k]))
     && (value.attempt === undefined || (typeof value.attempt === 'number' && Number.isSafeInteger(value.attempt) && value.attempt > 0))
     && (value.kind === undefined || (typeof value.kind === 'string' && kinds.includes(value.kind as UsageKind)))
-    && (value.outcome === undefined || (typeof value.outcome === 'string' && outcomes.includes(value.outcome as UsageOutcome)))
+    && (value.outcome === undefined || (typeof value.outcome === 'string' && (usageOutcomes as readonly string[]).includes(value.outcome)))
     && (value.failed === undefined || typeof value.failed === 'boolean')
-    && (value.errorCategory === undefined || (typeof value.errorCategory === 'string' && errorCategories.includes(value.errorCategory)))
+    && (value.errorCategory === undefined || (typeof value.errorCategory === 'string' && (usageErrorCategories as readonly string[]).includes(value.errorCategory)))
     && (value.latency === undefined || validLatency(value.latency))
     && validUsage(value.usage);
 }

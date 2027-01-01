@@ -5,8 +5,8 @@ import { record } from './cache.ts';
 import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
 import { bytes, start, type Compression } from './memory.ts';
 import { appendRotatedJsonl } from './store.ts';
-import type { UsageErrorCategory, UsageOutcome } from './usage.ts';
 import { THINKING_SET } from './thinking-levels.ts';
+import { costKeys, usageErrorCategories, usageKeys, usageOutcomes, type UsageErrorCategory, type UsageOutcome } from './usage.ts';
 
 export interface CompactorDiagnostic {
   date: string; node: string; attempt: number; provider: string; model: string; api: string;
@@ -37,8 +37,8 @@ const recoveryCategories = new Set<RecoveryCategory>(['policy_refusal', 'quota',
 const isIdentifier = (value: unknown): value is string => safeIdentifier(value) && !value.includes('/');
 const identifier = (value: unknown) => isIdentifier(value) ? value : undefined;
 const boundedNumber = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number => nonnegative(value) && value <= max;
-const outcomes = new Set(['stop', 'toolUse', 'error', 'aborted', 'length', 'text', 'tool_call', 'empty', 'exception']);
-const categories = new Set(['cancelled', 'timeout', 'connection_failure', 'stream_interrupted', 'rate_or_usage_limit', 'authentication', 'policy_refusal', 'unavailable', 'context_limit', 'other']);
+const outcomes = new Set<string>(usageOutcomes);
+const categories = new Set<string>(usageErrorCategories);
 const choices = new Set(['none', 'auto', 'required', 'any']);
 const abortSources = new Set(['reload', 'shutdown', 'import', 'memory_close', 'unknown']);
 export const createCompactorIncidentId = () => randomUUID();
@@ -74,8 +74,6 @@ export function errorCategory(error: unknown): UsageErrorCategory {
 function safeUsage(value: unknown): AssistantMessage['usage'] | undefined {
   if (!record(value) || !record(value.cost)) return undefined;
   const cost = value.cost;
-  const usageKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const;
-  const costKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const;
   if (!usageKeys.every(key => boundedNumber(value[key])) || !costKeys.every(key => boundedNumber(cost[key]))) return undefined;
   return { input: value.input as number, output: value.output as number, cacheRead: value.cacheRead as number,
     cacheWrite: value.cacheWrite as number, totalTokens: value.totalTokens as number,
