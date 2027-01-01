@@ -75,6 +75,8 @@ export interface CommandState {
   queueSurface?(): string;
   /** Delivers a one-off message with an explicit delivery mode (`followup` or `steer`). */
   deliverQueued?(mode: QueueMode, text: string): CommandResult | Promise<CommandResult>;
+  /** Answers an ephemeral read-only side question (`/btw` or `/side`) without altering session history or steering active runs. */
+  sideQuestion?(question: string): Promise<string>;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -393,13 +395,22 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => runDeliveryOverrideCommand(state, 'steer', arg),
   },
   {
+    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*btw <pergunta>*)',
+    run: async (state, arg) => {
+      const question = arg.trim();
+      if (!question) return { text: 'Uso: */btw <pergunta>* ou */side <pergunta>* (somente leitura, sem interromper o trabalho atual nem entrar no histórico).' };
+      if (!state.sideQuestion) return { text: 'Perguntas paralelas (/btw) indisponíveis nesta sessão.' };
+      return { text: await state.sideQuestion(question) };
+    },
+  },
+  {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
     run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat', 'undo', 'parar', 'agentes', 'shells', 'fila', 'depois', 'desviar']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat', 'undo', 'parar', 'agentes', 'shells', 'fila', 'depois', 'desviar', 'btw']);
 const AGENT_SUBS = new Set(['list', 'listar', 'info', 'ver', 'log', 'logs', 'parar', 'pare', 'stop']);
 const SHELL_SUBS = new Set(['list', 'listar', 'log', 'logs', 'poll', 'info', 'ver', 'parar', 'pare', 'stop']);
 const STOP_KINDS = new Set(['agente', 'agent', 'subagente', 'subagent', 'shell']);
@@ -431,11 +442,12 @@ const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]
 const UNDO_MATCH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?undo\s+(match(?:\s+[\s\S]+)?)\s*$/i;
 const FREEFORM_DELIVERY = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(depois|followup|follow-up|desviar|steer|tell)(?:\s+([\s\S]*))?$/i;
 const SLASH_QUEUE = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!](fila|queue)(?:\s+([\s\S]*))?$/i;
+const SIDE_QUESTION = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(?:btw|side)(?:\s+([\s\S]+?))?\s*$/i;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`,
- * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`, `fila followup`, `depois <msg>`, `desviar <msg>`),
+ * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`, `fila followup`, `depois <msg>`, `desviar <msg>`, `/btw <question>`),
  * or undefined for anything else. A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
  * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
  */
@@ -444,13 +456,14 @@ export function remoteCommand(text: string, state?: CommandState): { command: Re
   const undoMatch = UNDO_MATCH.exec(trimmed);
   const freeform = undoMatch ? null : FREEFORM_DELIVERY.exec(trimmed);
   const slashQueue = undoMatch || freeform ? null : SLASH_QUEUE.exec(trimmed);
-  const salesQuestion = !undoMatch && !freeform && !slashQueue && SALES_QUESTION.test(plain(text));
-  const match = undoMatch || freeform || slashQueue || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú-]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
-  const word = undoMatch ? 'undo' : freeform ? freeform[1]!.toLowerCase() : slashQueue ? slashQueue[1]!.toLowerCase() : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
-  const arg = undoMatch ? undoMatch[1]! : freeform ? (freeform[2] ?? '').trim() : slashQueue ? (slashQueue[2] ?? '').trim() : match?.[2] ?? '';
+  const sideMatch = undoMatch || freeform || slashQueue ? null : SIDE_QUESTION.exec(trimmed);
+  const salesQuestion = !sideMatch && !undoMatch && !freeform && !slashQueue && SALES_QUESTION.test(plain(text));
+  const match = undoMatch || freeform || slashQueue || sideMatch || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú-]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
+  const word = undoMatch ? 'undo' : freeform ? freeform[1]!.toLowerCase() : slashQueue ? slashQueue[1]!.toLowerCase() : sideMatch ? 'btw' : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
+  const arg = undoMatch ? undoMatch[1]! : freeform ? (freeform[2] ?? '').trim() : slashQueue ? (slashQueue[2] ?? '').trim() : sideMatch ? (sideMatch[1] ?? '').trim() : match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
-  if (arg && !undoMatch && !freeform && !slashQueue) {
+  if (arg && !undoMatch && !freeform && !slashQueue && !sideMatch) {
     const tokens = arg.split(/\s+/);
     if (!validCommandArg(command.name, tokens)) return undefined;
   }

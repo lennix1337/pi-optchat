@@ -314,6 +314,7 @@ export class WhatsAppBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
   private running = false;
+  private generation = 0;
   private answering = false;
   private activePrompt: string | undefined;
   private lastReply = '';
@@ -357,7 +358,7 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { clearInterval(this.timer); this.running = false; this.answering = false; this.activePrompt = undefined; this.lastReply = ''; }
+  stop(): void { this.generation++; clearInterval(this.timer); this.running = false; this.answering = false; this.activePrompt = undefined; this.lastReply = ''; }
 
   /** Marks that a Pi agent run has started so mid-run follow-up queueing can confirm to the operator. */
   runStarted(): void { this.running = true; }
@@ -534,6 +535,13 @@ export class WhatsAppBridge {
       const state = this.commandState();
       try {
         const command = remoteCommand(text, state);
+        if (command?.command.name === 'btw') {
+          const generation = this.generation;
+          void Promise.resolve(command.command.run(state, command.arg)).then(async result => {
+            if (this.generation === generation && this.dir() === dir) await this.send(result.text);
+          }).catch(error => this.options.warn(`WhatsApp side reply not sent: ${scrubSecrets(error instanceof Error ? error.message : String(error))}`));
+          return;
+        }
         if (!command) {
           const login = this.options.remoteLogin;
           if (login) {

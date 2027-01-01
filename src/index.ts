@@ -20,6 +20,7 @@ import { registerInOrder } from './in-order.ts';
 import { logSent, readDay, registerSlackReports } from './slack-reports.ts';
 import { briefNote, briefWriter } from './morning-brief.ts';
 import { quickReply, QUICK_REPLY_TIMEOUT_MS } from './quick-reply.ts';
+import { recordSideQuestionUsage, runSideQuestion, SideQuestionLimiter } from './side-question.ts';
 import { registerProdHealth } from './prod-health.ts';
 import { newModelsNotice } from './new-models.ts';
 import { cachedEconomy, sampleQuotaRound } from './quota-load.ts';
@@ -1172,6 +1173,7 @@ export default function optchat(host: ExtensionAPI) {
     return mode;
   };
 
+  const sideQuestionLimiter = new SideQuestionLimiter();
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, remoteLogin, supervision, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
       quickReply: async (registry, message, working, signal) => {
@@ -1180,6 +1182,28 @@ export default function optchat(host: ExtensionAPI) {
         const timeout = AbortSignal.timeout(QUICK_REPLY_TIMEOUT_MS);
         const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
         return quickReply(registry, modelFor(a.config, 'compactor', main), { instructions: `${instructions(a.dir)}\n\n${briefNote(a.dir)}`, view: viewUpTo(a.memory, a.memory.root.length), working, message }, reply => a.usage.compression(reply, 'heartbeat', a.sessionId), cancel);
+      },
+      sideQuestion: async (registry, question, working, selectedModel, cwd) => {
+        const a = active;
+        if (!a || !inPhase('open')) return 'Nenhum perfil aberto para responder ao /btw.';
+        const model = selectedModel ?? (registry ? resolveModel(registry, modelFor(a.config, 'compactor', main))?.model : undefined);
+        if (!model) return 'Nenhum modelo disponível para responder ao /btw.';
+        const runId = `btw-${Date.now().toString(36)}`;
+        return runSideQuestion({
+          profileKey: a.dir,
+          cwd,
+          question,
+          instructions: `${instructions(a.dir)}\n\n${briefNote(a.dir)}`,
+          view: viewUpTo(a.memory, a.memory.root.length),
+          working,
+          model,
+          registry,
+          memory: () => a.memory,
+          outputs: () => a.outputs,
+          transcript: id => a.children.transcript(id),
+          limiter: sideQuestionLimiter,
+          onUsage: message => recordSideQuestionUsage(a.usage, a.sessionId, runId, message),
+        });
       },
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true, homeLinks: () => active?.config.homeLinks,
       heartbeatStatus: readHeartbeatStatus, setHeartbeatPaused, wakeNow: wakeHeartbeatNow,
