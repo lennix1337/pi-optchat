@@ -6,6 +6,7 @@ import { nonnegative, safeIdentifier } from './diagnostic-metadata.ts';
 import { bytes, start, type Compression } from './memory.ts';
 import { appendRotatedJsonl } from './store.ts';
 import type { UsageErrorCategory, UsageOutcome } from './usage.ts';
+import { THINKING_SET } from './thinking-levels.ts';
 
 export interface CompactorDiagnostic {
   date: string; node: string; attempt: number; provider: string; model: string; api: string;
@@ -36,7 +37,6 @@ const recoveryCategories = new Set<RecoveryCategory>(['policy_refusal', 'quota',
 const isIdentifier = (value: unknown): value is string => safeIdentifier(value) && !value.includes('/');
 const identifier = (value: unknown) => isIdentifier(value) ? value : undefined;
 const boundedNumber = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number => nonnegative(value) && value <= max;
-const thinkings = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const outcomes = new Set(['stop', 'toolUse', 'error', 'aborted', 'length', 'text', 'tool_call', 'empty', 'exception']);
 const categories = new Set(['cancelled', 'timeout', 'connection_failure', 'stream_interrupted', 'rate_or_usage_limit', 'authentication', 'policy_refusal', 'unavailable', 'context_limit', 'other']);
 const choices = new Set(['none', 'auto', 'required', 'any']);
@@ -98,14 +98,14 @@ export function sanitizeCompactorDiagnostic(value: CompactorDiagnostic): Compact
     date: new Date(Date.parse(value.date)).toISOString(), node: value.node, attempt: value.attempt,
     provider: safeIdentifier(value.provider) ? value.provider : 'unknown', model: safeIdentifier(value.model) ? value.model : 'unknown',
     api: safeIdentifier(value.api) ? value.api : 'unknown',
-    requestedThinking: typeof value.requestedThinking === 'string' && thinkings.has(value.requestedThinking) ? value.requestedThinking : 'unknown',
+    requestedThinking: typeof value.requestedThinking === 'string' && THINKING_SET.has(value.requestedThinking) ? value.requestedThinking : 'unknown',
     elapsedMs: value.elapsedMs, sourceBytes: value.sourceBytes, viewBytes: value.viewBytes, tools: value.tools,
     events: Object.fromEntries(eventEntries.map(([name, count]) => [name, count as number])), kind: 'compaction',
   };
   if (safeIdentifier(value.incidentId)) diagnostic.incidentId = value.incidentId;
   if (safeIdentifier(value.recoveryIncidentId)) diagnostic.recoveryIncidentId = value.recoveryIncidentId;
   if (identifier(value.sessionId)) diagnostic.sessionId = value.sessionId;
-  if (typeof value.thinking === 'string' && thinkings.has(value.thinking)) diagnostic.thinking = value.thinking;
+  if (typeof value.thinking === 'string' && THINKING_SET.has(value.thinking)) diagnostic.thinking = value.thinking;
   if (typeof value.verdict === 'string' && verdicts.has(value.verdict)) diagnostic.verdict = value.verdict;
   for (const key of ['requestBytes', 'nativeTextBytes', 'lastEventElapsedMs', 'summaryBytes', 'limitBytes'] as const) if (boundedNumber(value[key])) diagnostic[key] = value[key];
   if (Number.isInteger(value.httpStatus) && value.httpStatus! >= 100 && value.httpStatus! <= 599) diagnostic.httpStatus = value.httpStatus;
