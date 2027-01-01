@@ -218,8 +218,19 @@ fn State.silence(mut s: State) -> Option<(J, i64)> needs { std.sys.Clock } {
     if s.screen.body is .Some(body) { .Some((body.clone(), s.screen.seen)) } else { .None }
 }
 
+fn wake_pipe(fd: i32) needs { std.os.Libc } {
+    let signal: [u8; 1] = [1]
+    while true {
+        let wrote = try { std.os.Libc.write(fd, signal)? }
+        match wrote {
+            .Ok(_) => break
+            .Err(e) => if e.code == std.os.EINTR { continue } else { break }
+        }
+    }
+}
+
 /// Watches the bots and the two ways to ask for the end: a signal or the stop file.
-fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) needs { World } {
+fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str, wake_write: i32, calls: std.sync.Channel<i32>) needs { World } {
     while true {
         if ready(signals, std.os.POLLIN, within(200)) || (!stop.is_empty() && (std.sys.Fs.exists(stop) ?? false)) { break }
         locked(st) { mut s => watch_kids(a, mut s) }
@@ -228,6 +239,11 @@ fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) n
         s.closing = true
         for i in 0..a.desks.len() { s.wake(a, i) }
     }
+    std.sync.Channel.close(calls)
+    wake_pipe(wake_write)
+    let queued: Vec<i32> = []
+    let _ = std.sync.Channel.drain(calls, mut queued)
+    for raw in queued { std.sys.close_raw(raw) }
     let until = within(2000)
     while std.sys.Clock.now() < until && busy(st) { nap(10) }
     drain_wire_pool(a)
@@ -244,12 +260,62 @@ fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) n
 fn busy(st: view Shared<Mutex<State>>) -> bool { locked(st) { mut s => s.open > 0 } }
 fn closing(st: view Shared<Mutex<State>>) -> bool { locked(st) { mut s => s.closing } }
 
-fn take_calls(a: App, st: view Shared<Mutex<State>>, door: std.os.Fd, slot: u64) needs { World } {
+fn accept_calls(st: view Shared<Mutex<State>>, door: std.os.Fd, wake_read: i32, calls: std.sync.Channel<i32>) needs { World } {
+    let door_fd = door.borrow().raw_fd()
     while true {
-        let fd = std.sys.Net.accept_nonblocking(door) catch { _ => {
-            nap(50)
+        if closing(st) { break }
+        let ends = std.os.poll_batch(door_fd, std.os.POLLIN)
+        ends.items[1] = std.os.PollFd { fd: wake_read, events: std.os.POLLIN, revents: 0 }
+        let n = std.os.Libc.poll(mut ends, std.ffi.CNfds.from_u64(2), -1) catch { e =>
+            if e.code == std.os.EINTR { continue } else { break }
+        }
+        if n <= 0 || ends.items[1].revents != 0 || closing(st) { break }
+        if (ends.items[0].revents & std.os.POLLIN) == 0 {
+            if (ends.items[0].revents & (std.os.POLLERR | std.os.POLLHUP)) != 0 { break }
             continue
-        } }
+        }
+        while true {
+            let accepted = try { std.sys.Net.accept_nonblocking(door)? }
+            match move accepted {
+                .Ok(fd) => {
+                    let raw = std.os.into_raw(move fd)
+                    if closing(st) {
+                        std.sys.close_raw(raw)
+                        break
+                    }
+                    match std.sync.Channel.send(calls, raw) {
+                        .Ok(_) => ()
+                        .Err(.Closed { item }) => {
+                            std.sys.close_raw(item)
+                            break
+                        }
+                        .Err(.Full { item }) => {
+                            std.sys.close_raw(item)
+                            break
+                        }
+                    }
+                }
+                .Err(e) => match e.kind {
+                    .WouldBlock => break
+                    .Other { code } => if code == std.os.EAGAIN { break } else if code == std.os.EINTR { continue } else {
+                        nap(10)
+                        break
+                    }
+                    _ => {
+                        nap(10)
+                        break
+                    }
+                }
+            }
+        }
+        if closing(st) { break }
+    }
+}
+
+fn take_calls(a: App, st: view Shared<Mutex<State>>, calls: std.sync.Channel<i32>, slot: u64) needs { World } {
+    while true {
+        let raw = std.sync.Channel.recv(calls) catch { _ => break }
+        let fd = std.os.from_raw(raw)
         if closing(st) { std.sys.Net.close_quiet(move fd) } else { serve(a, st, fd, slot) }
     }
 }
@@ -276,6 +342,12 @@ fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => return "Signals could not be watched." }
     defer std.sys.Signals.close(move signals) ?? ()
     let told: i32 = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { return "Signals could not be watched." }
+    let wake = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe2(mut wake, std.os.O_CLOEXEC) catch { _ => return "Wake pipe could not be opened." }
+    defer std.sys.close_raw(wake.read)
+    defer std.sys.close_raw(wake.write)
+    let calls = std.sync.Channel.new<i32>(HTTP_WORKERS)
+    defer std.sync.Channel.release(move calls)
     let prepared = prepare(config)
     let ready = match move prepared { .Ok(r) => move r, .Err(why) => return why }
     let Ready { app, state } = move ready
@@ -288,14 +360,15 @@ fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std
     say("Assistant listening: profile ${text_of(name.view_of())} at ${config.endpoint}; database opened.".replace(config.token, "[redacted]"))
     let stop = env("OPTCHAT_ASSISTANT_STOP_FILE")
     let desks = if app.chat { app.desks.len() } else { 0 }
-    let _ = std.tasks.run_workers<u64>(HTTP_WORKERS + 5 + desks) { i =>
-        if i < HTTP_WORKERS { take_calls(app, st, door, i) } else {
+    let _ = std.tasks.run_workers<u64>(HTTP_WORKERS + 6 + desks) { i =>
+        if i < HTTP_WORKERS { take_calls(app, st, calls, i) } else {
             match i - HTTP_WORKERS {
-                0 => stand_guard(app, st, told, stop)
+                0 => stand_guard(app, st, told, stop, wake.write, calls)
                 1 => keep_watch(app, st)
                 2 => if config.slack is .Some(_) { keep_socket(app, st) }
                 3 | 4 => run_errands(app, st)
-                n => dispatch(app, st, n - 5)
+                5 => accept_calls(st, door, wake.read, calls)
+                n => dispatch(app, st, n - 6)
             }
         }
         i

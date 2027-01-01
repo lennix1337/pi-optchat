@@ -49,7 +49,7 @@ export async function startService({ database, profileId, token = 'test-secret',
     void exited.then(() => { clearTimeout(timer); reject(new Error(`The service ended: ${output}`)); });
   });
   const end = async (signal: NodeJS.Signals) => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); return exited; };
-  return { endpoint: address, token, output: () => output, stop: () => end('SIGTERM'), kill: () => end('SIGKILL') };
+  return { pid: child.pid!, endpoint: address, token, output: () => output, stop: () => end('SIGTERM'), kill: () => end('SIGKILL') };
 }
 
 export type SlackCall = { call: string; method: string; sent?: unknown };
