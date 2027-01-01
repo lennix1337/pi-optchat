@@ -97,7 +97,7 @@ async function checkControllerOccupied() {
   }
 }
 
-function enterContentionState() {
+function enterContentionState(restoreActionFocus = false) {
   detachCurrentRfb();
   connecting = false;
   disconnected = true;
@@ -113,6 +113,9 @@ function enterContentionState() {
     message: 'Another browser tab currently holds control of this isolated computer. Close the other tab, then check again to take control here.',
     actionLabel: 'Check again',
   });
+  if (restoreActionFocus && overlayAction && document.activeElement === document.body) {
+    overlayAction.focus();
+  }
 }
 
 function releaseRemoteFocus() {
@@ -144,6 +147,7 @@ function detachCurrentRfb() {
 
 async function connect(isReconnect = false) {
   if (connecting) return;
+  const startedFromOverlayAction = Boolean(overlayAction && document.activeElement === overlayAction);
   const attempt = ++connectAttempt;
   detachCurrentRfb();
   connecting = true;
@@ -175,7 +179,7 @@ async function connect(isReconnect = false) {
   const occupied = await checkControllerOccupied();
   if (attempt !== connectAttempt) return;
   if (occupied === true) {
-    enterContentionState();
+    enterContentionState(startedFromOverlayAction);
     return;
   }
 
@@ -198,6 +202,9 @@ async function connect(isReconnect = false) {
       message,
       actionLabel: 'Reconnect',
     });
+    if (startedFromOverlayAction && overlayAction && document.activeElement === document.body) {
+      overlayAction.focus();
+    }
     return;
   }
 
@@ -205,8 +212,10 @@ async function connect(isReconnect = false) {
   instance.scaleViewport = true;
   instance.resizeSession = false;
 
+  let connectedThisAttempt = false;
   const onConnect = () => {
     if (rfb !== instance) return;
+    connectedThisAttempt = true;
     connecting = false;
     disconnected = false;
     contended = false;
@@ -218,7 +227,9 @@ async function connect(isReconnect = false) {
     if (status) status.textContent = 'Isolated computer — human control';
     if (isReconnect) {
       announceStatus('Reconnected to isolated computer');
-      if (typeof instance.focus === 'function') instance.focus();
+    }
+    if (typeof instance.focus === 'function' && (isReconnect || (startedFromOverlayAction && document.activeElement === document.body))) {
+      instance.focus();
     }
   };
 
@@ -235,7 +246,7 @@ async function connect(isReconnect = false) {
       const occupiedAfterDisconnect = await checkControllerOccupied();
       if (disconnectAttempt !== connectAttempt || rfb !== instance) return;
       if (occupiedAfterDisconnect === true) {
-        enterContentionState();
+        enterContentionState(!connectedThisAttempt && startedFromOverlayAction);
         return;
       }
     }
@@ -256,6 +267,9 @@ async function connect(isReconnect = false) {
         : 'The connection to the isolated computer was lost. Click Reconnect to resume control.',
       actionLabel: 'Reconnect',
     });
+    if (!connectedThisAttempt && startedFromOverlayAction && overlayAction && document.activeElement === document.body) {
+      overlayAction.focus();
+    }
   };
 
   instance.addEventListener('connect', onConnect);

@@ -13,6 +13,7 @@ import { SELF_RESTART_DIR, SLACK_PREFIX, SlackBridge, selfRestartPending, finalT
 import { QuotaOutage } from '../src/quota-hold.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
+import { readUnansweredMessages, SLACK_METRICS } from '../src/slack-metrics.ts';
 import { readDay } from '../src/home-day.ts';
 import { clipWords } from '../src/home-items.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE } from '../src/transcript.ts';
@@ -3457,5 +3458,170 @@ test('SlackBridge respects profile queueConfig per-surface defaults independentl
   assert.deepEqual(f.sent[0]!.options, { deliverAs: 'followUp' }, 'DM uses slackDm=followup');
   assert.deepEqual(f.sent[1]!.options, { deliverAs: 'steer' }, 'channel uses slackChannel=steer');
   assert.deepEqual(f.sent[2]!.options, { deliverAs: 'followUp' }, 'channel switches to followup after /queue followup');
+});
+
+test('quickAnswer resolving after runEnded posts nothing to Slack and sends no steer message', async t => {
+  let resolveFirst!: (reply: string) => void;
+  let resolveSecond!: (reply: string) => void;
+  let calls = 0;
+  const f = fixture(
+    [{ seq: 1, ts: '1700000000.000100', thread: null, channel: 'D0OWNER', text: 'como está o build?' }],
+    {
+      quickReply: () => new Promise<string>(resolve => {
+        calls++;
+        if (calls === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      }),
+    },
+  );
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(calls, 1);
+
+  await f.bridge.runEnded([]);
+  resolveFirst('Resposta atrasada.');
+  await settle();
+
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/send'), []);
+  assert.deepEqual(f.customMessages, []);
+  assert.equal(f.requests.some(r => r.path === '/v1/slack/react' && (r.body as { name?: string }).name === 'white_check_mark'), false);
+
+  f.inbox.push({ seq: 2, ts: '1700000000.000200', thread: null, channel: 'D0OWNER', text: 'e o lint?' });
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(calls, 2);
+
+  await f.bridge.runEnded([]);
+  f.bridge.runStarted();
+  resolveSecond('Resposta da geração antiga.');
+  await settle();
+
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/send'), []);
+  assert.deepEqual(f.customMessages, []);
+});
+
+test('quickAnswer rejecting or timing out after runEnded emits no warning and sends no triggerTurn steer message', async t => {
+  let rejectQuick!: (error: unknown) => void;
+  const warnings: string[] = [];
+  const f = fixture(
+    [{ seq: 1, ts: '1700000000.000100', thread: null, channel: 'D0OWNER', text: 'rodou o teste?' }],
+    {
+      warn: (text: string) => warnings.push(text),
+      quickReply: () => new Promise<string>((_resolve, reject) => { rejectQuick = reject; }),
+    },
+  );
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+
+  await f.bridge.runEnded([]);
+  rejectQuick(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  await settle();
+
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(f.customMessages, []);
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/slack/send'), []);
+});
+
+test('runEnded and stop abort the AbortSignal passed to options.quickReply', async t => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const f = fixture(
+    [{ seq: 1, ts: '1700000000.000100', thread: null, channel: 'D0OWNER', text: 'primeira pergunta' }],
+    {
+      quickReply: (_message: string, _working: string, signal?: AbortSignal) => {
+        signals.push(signal);
+        return new Promise<string>(() => {});
+      },
+    },
+  );
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(signals.length, 1);
+  assert.ok(signals[0] instanceof AbortSignal);
+  assert.equal(signals[0]!.aborted, false);
+
+  await f.bridge.runEnded([]);
+  assert.equal(signals[0]!.aborted, true);
+
+  f.inbox.push({ seq: 2, ts: '1700000000.000200', thread: null, channel: 'D0OWNER', text: 'segunda pergunta' });
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(signals.length, 2);
+  assert.ok(signals[1] instanceof AbortSignal);
+  assert.equal(signals[1]!.aborted, false);
+
+  f.bridge.stop();
+  assert.equal(signals[1]!.aborted, true);
+});
+
+test('quickAnswer for a DM thread posts with broadcast true, records answer metrics, and transitions eyes to checkmark', async t => {
+  const f = fixture(
+    [{ seq: 1, ts: '1700000000.000200', thread: '1700000000.000100', channel: 'D0OWNER', channelName: null, text: 'qual o status?' }],
+    {
+      quickReply: async () => 'Estou rodando os testes agora.',
+    },
+  );
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 1);
+  await settle();
+
+  const sends = f.requests.filter(r => r.path === '/v1/slack/send');
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0]!.body, {
+    text: 'Estou rodando os testes agora.',
+    threadTs: '1700000000.000100',
+    broadcast: true,
+  });
+
+  const reacts = f.requests.filter(r => r.path === '/v1/slack/react').map(r => r.body);
+  assert.deepEqual(reacts, [
+    { channel: 'D0OWNER', ts: '1700000000.000200', name: 'eyes', remove: false },
+    { channel: 'D0OWNER', ts: '1700000000.000200', name: 'eyes', remove: true },
+    { channel: 'D0OWNER', ts: '1700000000.000200', name: 'white_check_mark', remove: false },
+  ]);
+
+  const metrics = readFileSync(join(f.dir, SLACK_METRICS), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(metrics.some(entry => entry.kind === 'out' && entry.channel === null), true);
+  assert.deepEqual(readUnansweredMessages(f.dir), []);
+
+  assert.equal(f.customMessages.length, 1);
+  assert.equal(f.customMessages[0]!.message.customType, SLACK_EVENT_TYPE);
+  assert.equal(f.customMessages[0]!.options.deliverAs, 'steer');
+  assert.equal(f.customMessages[0]!.options.triggerTurn, undefined);
+});
+
+test('quickAnswer failure on a project-channel or DM message injects a fallback notice naming the exact channel for slack_send', async t => {
+  const warnings: string[] = [];
+  const f = fixture(
+    [
+      { seq: 1, ts: '1700000000.000300', thread: '1700000000.000250', channel: 'C0PROJ', channelName: 'dentai', text: 'consegue checar o PR?' },
+      { seq: 2, ts: '1700000000.000400', thread: null, channel: 'D0OWNER', channelName: null, text: 'e no DM?' },
+    ],
+    {
+      warn: (text: string) => warnings.push(text),
+      quickReply: async () => { throw new Error('provider timeout'); },
+    },
+  );
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  assert.equal(await f.bridge.poll(), 2);
+  await settle();
+
+  assert.equal(warnings.length, 2);
+  assert.equal(f.customMessages.length, 2);
+  assert.equal(f.customMessages[0]!.options.deliverAs, 'steer');
+  assert.equal(f.customMessages[0]!.options.triggerTurn, true);
+  assert.match(f.customMessages[0]!.message.content, /slack_send \(channel: "dentai"\) in thread 1700000000\.000250\./);
+  assert.equal(f.customMessages[1]!.options.deliverAs, 'steer');
+  assert.equal(f.customMessages[1]!.options.triggerTurn, true);
+  assert.match(f.customMessages[1]!.message.content, /slack_send \(channel: "dm"\)\./);
 });
 

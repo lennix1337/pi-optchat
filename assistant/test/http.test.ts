@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -159,3 +160,72 @@ test('Slack download and ephemeral routes reject URLs with CRLF, whitespace, con
     assert.equal(slack.calls.filter(c => c.call.startsWith('files.slack.com/') || c.call.startsWith('hooks.slack.com/')).length, 2);
   } finally { await service?.kill(); await slack.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('idle daemon avoids busy-polling, handles bursts without fd leaks, and accepts promptly after keep-alive timeout', { skip: noService, timeout: 60_000 }, () => running(async ({ service }) => {
+  const port = Number(new URL(service.endpoint).port);
+  const closeRequest = () => new Promise<{ status: number; ms: number }>((resolve, reject) => {
+    const start = performance.now();
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: '/v1/tasks?limit=1',
+      method: 'GET',
+      headers: { authorization: `Bearer ${service.token}`, connection: 'close' },
+      agent: false,
+    }, response => {
+      response.resume();
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, ms: performance.now() - start }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const voluntarySwitches = (pid: number): number => {
+    let total = 0;
+    for (const tid of readdirSync(`/proc/${pid}/task`)) {
+      try {
+        const match = readFileSync(`/proc/${pid}/task/${tid}/status`, 'utf8').match(/voluntary_ctxt_switches:\s*(\d+)/);
+        if (match) total += Number(match[1]);
+      } catch {}
+    }
+    return total;
+  };
+  const openFds = (pid: number): number => readdirSync(`/proc/${pid}/fd`).length;
+
+  assert.equal((await closeRequest()).status, 200);
+  await pause(150);
+  const baselineFds = openFds(service.pid);
+
+  const beforeSwitches = voluntarySwitches(service.pid);
+  const idleStart = performance.now();
+  await pause(2000);
+  const idleSeconds = (performance.now() - idleStart) / 1000;
+  const switchesPerSecond = (voluntarySwitches(service.pid) - beforeSwitches) / idleSeconds;
+  assert.ok(switchesPerSecond < 150, `expected idle daemon to avoid 640/s busy-polling, got ${switchesPerSecond.toFixed(1)} voluntary context switches/s`);
+
+  const burst = await Promise.all(Array.from({ length: 64 }, () => closeRequest()));
+  assert.ok(burst.every(item => item.status === 200), 'all 64 concurrent requests should succeed');
+  await until(() => openFds(service.pid) <= baselineFds, 'file descriptors to return to baseline after burst', 3000);
+
+  const keepAliveSocket = connect({ host: '127.0.0.1', port });
+  let keepAliveReply = '';
+  keepAliveSocket.on('data', chunk => { keepAliveReply += chunk.toString(); });
+  const keepAliveClosed = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { keepAliveSocket.destroy(); reject(new Error('keep-alive socket did not expire')); }, 15_000);
+    keepAliveSocket.once('error', () => {});
+    keepAliveSocket.once('close', () => { clearTimeout(timer); resolve(); });
+  });
+  await once(keepAliveSocket, 'connect');
+  keepAliveSocket.write(`GET /v1/tasks?limit=1 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${service.token}\r\nConnection: keep-alive\r\n\r\n`);
+  await until(() => keepAliveReply.includes('keep-alive: timeout=10'), 'keep-alive response');
+  await keepAliveClosed;
+
+  const reconnectLatencies: number[] = [];
+  for (let i = 0; i < 10; i++) {
+    const reply = await closeRequest();
+    assert.equal(reply.status, 200);
+    reconnectLatencies.push(reply.ms);
+  }
+  reconnectLatencies.sort((a, b) => a - b);
+  const medianMs = reconnectLatencies[Math.floor(reconnectLatencies.length / 2)]!;
+  assert.ok(medianMs < 20, `expected prompt loopback reconnect after keep-alive timeout, got median ${medianMs.toFixed(2)} ms`);
+}));
