@@ -332,7 +332,7 @@ fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, 
     if ask.post { head.push_str("content-length: ${ask.body.len()}\r\n") }
     head.push_str("\r\n")
     if ask.body.len() < 16_384 { head.push_bytes(ask.body) }
-    w.write(head.view_of(), until) catch { l => fail ExchangeFail { lost: l, wrote: false, got_bytes: false } }
+    w.write(head.view_of(), until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: false } }
     if ask.body.len() >= 16_384 { w.write(ask.body, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: false } } }
     let gone = ExchangeFail { lost: Lost { reached: true }, wrote: true, got_bytes: true }
     let rx = std.bytes.Bytes.new()
