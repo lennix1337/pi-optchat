@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { slackAgo, type HomeBody } from '../assistant/src/channels/home-view.ts';
 import { FakeSlack, noService, startService } from '../assistant/test/service-host.ts';
 import { homeBody, type HomeState } from '../src/home-dashboard.ts';
+import { homeWorkers } from '../src/home-workers.ts';
 import { missionHome } from '../src/mission-brief.ts';
+import type { RunInfo } from '../src/runs.ts';
+import { ShellJobs } from '../src/shells.ts';
 
 const NOW = Date.parse('2026-12-22T23:00:00Z'), HOUR = 3_600_000, WEEK = { windowSeconds: 604_800 };
 const CARD = { title: 'Hoje, 22/12', figures: [{ value: '2', label: 'vendas' }], rows: [] };
@@ -318,6 +321,41 @@ test('homeBody populates structured active workers and shells and caps rendered 
   });
   assert.equal(many.workers?.length, 8);
   assert.equal(many.workersTotal, 12);
+});
+
+test('homeBody accepts waiting, paused, stopping, quota-parked subagents and stopping shells without schema changes', () => {
+  const mkRun = (id: string, state: RunInfo['state'], over: Partial<RunInfo> = {}): RunInfo => ({
+    id, task: `Tarefa ${id}`, cwd: '/home/u/projetos/pi-optchat', model: 'openai-codex/gpt-5', thinking: 'medium',
+    parentSession: 'sess-1', started: NOW - 60_000, depth: 1, state, guidance: [], ...over,
+  });
+  const waiting = mkRun('wait1111-aaaa', 'waiting');
+  const paused = mkRun('paus2222-bbbb', 'paused');
+  const stopping = mkRun('stop3333-cccc', 'stopping');
+  const parked = mkRun('park4444-dddd', 'interrupted', { parked: { until: NOW + 600_000, reason: 'quota', provider: 'anthropic', attempts: 1 } });
+  const shells = new ShellJobs();
+  shells.start('sleep 30', '/home/u/projetos/site', async signal => {
+    await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+    return { output: '', failed: false };
+  }, { id: 'sh555555-eeee', label: 'build', started: NOW - 15_000 });
+  shells.stop('sh555555-eeee');
+
+  const body = home({
+    work: {
+      prs: [],
+      commitments: [],
+      workers: homeWorkers({
+        runs: () => [waiting, paused, stopping, parked],
+        live: id => id === waiting.id ? { info: waiting, lastTool: { name: 'read', args: { path: 'src/index.ts' } } } : undefined,
+      }, shells),
+    },
+  });
+  assert.deepEqual(body.workers?.map(w => [w.id, w.kind, w.step]), [
+    ['wait1111', 'agent', 'Aguardando · lendo arquivos'],
+    ['paus2222', 'agent', 'Pausado'],
+    ['stop3333', 'agent', 'Parando'],
+    ['park4444', 'agent', 'Aguardando cota'],
+    ['sh555555', 'shell', 'Parando'],
+  ]);
 });
 
 test('homeBody renders live heartbeat wake budget, next wake time, and heartbeat controls state', () => {
