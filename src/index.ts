@@ -1166,9 +1166,9 @@ export default function optchat(host: ExtensionAPI) {
   const setQueueMode = (surface: QueueSurface, mode: QueueMode): QueueMode => {
     const a = active;
     if (!a || !inPhase('open', 'import-paused')) return mode;
-    const nextQueue = withQueueSurfaceMode(a.config.queue, surface, mode);
-    a.config = { ...a.config, queue: nextQueue };
-    saveConfig(a.dir, a.config);
+    const config = { ...a.config, queue: withQueueSurfaceMode(a.config.queue, surface, mode) };
+    saveConfig(a.dir, config);
+    a.config = config;
     return mode;
   };
 

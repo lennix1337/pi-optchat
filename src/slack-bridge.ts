@@ -811,9 +811,9 @@ export class SlackBridge {
   }
 
   private updateQueueMode(surface: QueueSurface, mode: QueueMode): QueueMode {
-    const applied = this.options.setQueueMode ? this.options.setQueueMode(surface, mode) : mode;
-    this.queueOverrides.set(surface, applied);
-    return applied;
+    if (this.options.setQueueMode) return this.options.setQueueMode(surface, mode);
+    this.queueOverrides.set(surface, mode);
+    return mode;
   }
 
   private async steerInbound(
@@ -827,11 +827,11 @@ export class SlackBridge {
     const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
     const mode = deliveryOverride ?? this.queueModeFor(surface);
     const followUp = mode === 'followup';
+    const extras = await this.enrich(owner, m, id);
+    if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
     const queuedMidRun = followUp && this.midTurn;
     const origin: Origin = { ...this.inboundOrigin(m, channel, id, { body, followUp }), chase };
     if (!queuedMidRun) this.follow(origin);
-    const extras = await this.enrich(owner, m, id);
-    if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
     const asked = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}`;
     const quick = !followUp && this.midTurn && !owner.bot && this.options.quickReply;
     let text = `${asked}${quick ? QUICK_RUN : !followUp && this.midTurn ? MID_RUN : ''}`;
