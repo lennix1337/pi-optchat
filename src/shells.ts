@@ -380,7 +380,8 @@ const OPERATOR_WAIT_MS = 2_000;
  * as the same "[shell ID]" message shell_start gives. A call inside a codemode script (`<call>/<n>`) does not leave when he
  * writes: the script needs its output. While `canMove` is false, with no profile to own a shell (a subagent's plain Pi run)
  * or one that is closing, every call runs in place. A timeout no longer than `graceMs` would kill, before the move, work the
- * move keeps (its later steps too), so it is dropped; a command that never ends still needs it.
+ * move keeps (its later steps too), so it is dropped; a command that never ends still needs it and, once its timeout has
+ * elapsed, finishes reaping its process tree in place instead of moving.
  */
 export function longCommandMover(pi: Pick<ExtensionAPI, 'on'>, jobs: ShellJobs, settings: ShellSettings, canMove: () => boolean = () => true,
   graceMs = LONG_COMMAND_GRACE_SECONDS * 1000, operatorMs = OPERATOR_WAIT_MS): BashMover {
@@ -401,8 +402,8 @@ export function longCommandMover(pi: Pick<ExtensionAPI, 'on'>, jobs: ShellJobs, 
     try {
       const ended = await Promise.race([running, left]);
       if (ended) return ended;
-      // A timed command can still be reaping its tree after the timeout fires.
-      if (!canMove() || (beforeMove && !untimed && Date.now() - started >= timeout)) return await running;
+      const reapingTimedOut = beforeMove && !untimed && Date.now() - started >= timeout;
+      if (!canMove() || reapingTimedOut) return await running;
     } finally { for (const timer of timers) clearTimeout(timer); waiting.delete(leaveIn); signal?.removeEventListener('abort', stop); }
     const id = jobs.start(jobs.find(call.id)?.command ?? call.command, call.cwd, (stopped, update) => {
       stopped.addEventListener('abort', stop, { once: true });
