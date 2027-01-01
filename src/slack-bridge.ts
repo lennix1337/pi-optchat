@@ -752,8 +752,10 @@ export class SlackBridge {
           } : undefined;
           if (command) {
             const replyTo = { thread: typeof m.thread === 'string' ? m.thread : null, channel };
-            try { await this.command(command, ephemeral, m.seq, replyTo); }
-            catch (error) { this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`); }
+            const response = this.command(command, ephemeral, m.seq, replyTo).catch(error => {
+              this.options.warn(`Slack command "${command.command.name}" not answered: ${error instanceof Error ? error.message : String(error)}`);
+            });
+            if (command.command.name !== 'btw') await response;
           } else if (ephemeral) {
             const unknown = `Comando não reconhecido: "${m.text.trim()}". Use \`/optchat comandos\` para ver a lista.`;
             await this.sendEphemeral(unknown, ephemeral).catch(error => {
@@ -1159,9 +1161,11 @@ export class SlackBridge {
 
   /** Answers a remote command (ephemerally for `/optchat`, in-place for `/btw`, else in the DM); an effect it asks to confirm goes out as a DM approval post first. */
   private async command({ command, arg }: NonNullable<ReturnType<typeof remoteCommand>>, ephemeral?: EphemeralTarget, seq?: number, replyTo?: { thread: string | null; channel: string | null }): Promise<void> {
+    const owner = this.owner()?.dir, generation = this.generation, side = command.name === 'btw';
     const result = await command.run(this.commandState('slack', { seq, prefix: ephemeral ? '/optchat ' : '' }), arg);
-    const targetThread = command.name === 'btw' ? (replyTo?.thread ?? null) : null;
-    const targetChannel = command.name === 'btw' ? (replyTo?.channel ?? null) : null;
+    if (side && (this.owner()?.dir !== owner || this.generation !== generation)) return;
+    const targetThread = side ? (replyTo?.thread ?? null) : null;
+    const targetChannel = side ? (replyTo?.channel ?? null) : null;
     if (!result.confirm) {
       const dmOnly = Boolean(result.commands || result.dmOnly);
       if (ephemeral && !dmOnly) {

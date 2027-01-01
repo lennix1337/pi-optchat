@@ -311,6 +311,7 @@ export function readWhatsAppConfig(file = WHATSAPP_CONFIG): WhatsAppConfig | und
 export class WhatsAppBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
+  private generation = 0;
   private answering = false;
   private activePrompt: string | undefined;
   private readonly pending = new Set<string>();
@@ -347,7 +348,7 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { clearInterval(this.timer); this.answering = false; this.activePrompt = undefined; }
+  stop(): void { this.generation++; clearInterval(this.timer); this.answering = false; this.activePrompt = undefined; }
 
   /** Marks the current WhatsApp turn as already answered by `whatsapp_send`, suppressing a duplicate final reply. */
   answered(): void { this.answering = false; this.activePrompt = undefined; }
@@ -456,6 +457,13 @@ export class WhatsAppBridge {
       try {
         const state = this.state();
         const command = remoteCommand(text, state);
+        if (command?.command.name === 'btw') {
+          const generation = this.generation;
+          void Promise.resolve(command.command.run(state, command.arg)).then(async result => {
+            if (this.generation === generation && this.dir() === dir) await this.send(result.text);
+          }).catch(error => this.options.warn(`WhatsApp side reply not sent: ${scrubSecrets(error instanceof Error ? error.message : String(error))}`));
+          return;
+        }
         if (!command) {
           const login = this.options.remoteLogin;
           if (login) {

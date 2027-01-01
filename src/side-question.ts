@@ -15,7 +15,6 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { Memory } from './memory.ts';
 import { outputReadTool, type OutputContext } from './output-context.ts';
-import { patrolBashRefusal } from './patrol.ts';
 import { exposedTools, toolVerdict, type RunContext, type Verdict } from './run-policy.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { memoryTools, searchTool } from './tools.ts';
@@ -28,8 +27,8 @@ export const SIDE_QUESTION_MAX_TOOL_STEPS = 8;
 /** Maximum concurrent ephemeral side questions per profile. */
 export const SIDE_QUESTION_MAX_CONCURRENT = 2;
 
-const PASS_TOOLS = new Set(['tell_parent', 'bot_handoff', 'hand_off', 'pass', 'self_reload']);
-const BUILTIN_READ_TOOLS = ['read', 'grep', 'find', 'ls', 'bash'] as const;
+const BUILTIN_READ_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
+const SIDE_QUESTION_TOOLS = new Set<string>([...BUILTIN_READ_TOOLS, 'output_read', 'zoom', 'date', 'search']);
 const EXCLUDED_MUTATING_TOOLS = ['write', 'edit', 'spawn', 'tell', 'crew', 'retarget', 'slack_send', 'slack_action', 'whatsapp_send', 'shell_start', 'shell_stop', 'commitments', 'operational_state', 'operation_state', 'memory_write_page', 'self_reload'];
 
 /** Read-only run context used for ephemeral `/btw` and `/side` side questions. */
@@ -47,7 +46,7 @@ export const SIDE_QUESTION_RUN_CONTEXT: RunContext = {
 const SIDE_QUESTION_PROMPT = `You are answering an ephemeral, read-only side question (/btw or /side) from the operator.
 
 - This side question is isolated: it is never saved to session history and never interrupts or steers the active main run.
-- You only have read-only tools (files, saved outputs, memory zoom/date/search, and read-only bash such as git/gh reads).
+- You only have read-only tools for files, saved outputs, and memory zoom/date/search.
 - You must never write files, edit code, delegate subagents, run mutating commands, or perform external side effects.
 - If the operator asks you to make a change, run a mutating action, or steer the active run, state clearly that /btw is read-only and they can resend the request as a normal message to steer the main run.
 - Ground your answer in the snapshot (<chat> and <working>) and what your read-only tools actually observe. Be concise and direct.
@@ -55,27 +54,15 @@ const SIDE_QUESTION_PROMPT = `You are answering an ephemeral, read-only side que
 
 /** Evaluates whether a tool call is allowed in an ephemeral read-only side-question session. */
 export function sideQuestionToolVerdict(tool: string, input?: unknown): Verdict {
-  if (PASS_TOOLS.has(tool)) {
+  if (!SIDE_QUESTION_TOOLS.has(tool)) {
     return { allow: false, reason: `Side question (/btw) is read-only and may not call ${tool}.` };
-  }
-  if (tool === 'bash' && input !== undefined) {
-    const command = input && typeof input === 'object' && 'command' in input && typeof input.command === 'string'
-      ? input.command
-      : undefined;
-    if (command === undefined || !command.trim()) {
-      return { allow: false, reason: 'Side question (/btw) bash requires a non-empty read-only command string.' };
-    }
-    const refusal = patrolBashRefusal(command);
-    if (refusal) {
-      return { allow: false, reason: `Side question (/btw) is read-only. ${refusal}` };
-    }
   }
   return toolVerdict(SIDE_QUESTION_RUN_CONTEXT, tool, input);
 }
 
 /** Filters candidate tool names to the read-only tools exposed to an ephemeral side question. */
 export function sideQuestionExposedTools(names: readonly string[]): string[] {
-  return exposedTools(SIDE_QUESTION_RUN_CONTEXT, names).filter(name => !PASS_TOOLS.has(name));
+  return exposedTools(SIDE_QUESTION_RUN_CONTEXT, names).filter(name => SIDE_QUESTION_TOOLS.has(name));
 }
 
 /** Tracks per-profile in-flight side questions to prevent quota spikes while the main run is active. */

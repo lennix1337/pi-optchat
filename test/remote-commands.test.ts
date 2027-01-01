@@ -404,12 +404,14 @@ test('btw and side: parse single-line, multi-line, punctuation, and empty usage 
   assert.deepEqual(asked, ['First line\nSecond line?']);
 });
 
-test('SlackBridge handles /btw and /side in DM, DM thread, project channel thread, and /optchat ephemerally while active without steering or Slack events', async () => {
+test('SlackBridge handles /btw and /side in DM, DM thread, project channel thread, and /optchat ephemerally while active without steering or blocking the inbox', { timeout: 5000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'btw-slack-bridge-'));
   const agent: string[] = [];
   const customMessages: unknown[] = [];
   const posts: { path: string; body: any }[] = [];
   const sideCalls: { question: string; working: string }[] = [];
+  const first = Promise.withResolvers<void>(), replies = Promise.withResolvers<void>();
+  let responses = 0;
   const inbox = [
     { seq: 1, ts: '1.0', thread: null, text: '/btw which branch is checked out?' },
     { seq: 2, ts: '2.0', thread: '1.5', text: '/side\nCheck decision\nfrom memory?' },
@@ -432,10 +434,12 @@ test('SlackBridge handles /btw and /side in DM, DM thread, project channel threa
       schedule: () => {},
       sideQuestion: async (question, working) => {
         sideCalls.push({ question, working });
+        if (question.startsWith('which branch')) await first.promise;
         return `side-reply:${question}`;
       },
       request: async (_o, path, body) => {
         posts.push({ path, body });
+        if ((path === '/v1/slack/send' || path === '/v1/slack/ephemeral') && ++responses === 5) replies.resolve();
         if (path.startsWith('/v1/slack/inbox')) {
           const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
           return { messages: inbox.filter(m => m.seq > after) };
@@ -449,6 +453,9 @@ test('SlackBridge handles /btw and /side in DM, DM thread, project channel threa
     bridge.runStarted();
     bridge.toolStarted('read', { path: 'src/index.ts' }, 'call-1');
     await bridge.poll();
+    assert.equal(posts.some(post => post.body?.text === 'side-reply:which branch is checked out?'), false);
+    first.resolve();
+    await replies.promise;
 
     assert.deepEqual(agent, [], '/btw and /side must never call sendUserMessage');
     assert.deepEqual(customMessages, [], '/btw and /side must never emit [OptChat Slack event] steer notices');
@@ -456,20 +463,18 @@ test('SlackBridge handles /btw and /side in DM, DM thread, project channel threa
     assert.match(sideCalls[0]!.working, /lendo arquivos/, 'active working trail is passed to sideQuestion');
 
     const sends = posts.filter(p => p.path === '/v1/slack/send').map(p => p.body);
+    const reply = (text: string) => sends.find(message => message.text === text);
+    const dm = reply('side-reply:which branch is checked out?');
+    const thread = reply('side-reply:Check decision\nfrom memory?');
+    const project = reply('side-reply:what failed in CI?');
     assert.equal(sends.length, 4);
-    assert.equal(sends[0].text, 'side-reply:which branch is checked out?');
-    assert.equal(sends[0].threadTs, null);
-    assert.equal(sends[0].channel, undefined);
-
-    assert.equal(sends[1].text, 'side-reply:Check decision\nfrom memory?');
-    assert.equal(sends[1].threadTs, '1.5', 'DM thread reply stays in originating thread');
-    assert.equal(sends[1].channel, undefined);
-
-    assert.equal(sends[2].text, 'side-reply:what failed in CI?');
-    assert.equal(sends[2].threadTs, '7.1', 'project channel thread reply stays in originating thread');
-    assert.equal(sends[2].channel, 'harness', 'project channel reply stays in originating channel');
-
-    assert.match(sends[3].text, /Uso:.*\/btw.*\/side/);
+    assert.equal(dm?.threadTs, null);
+    assert.equal(dm?.channel, undefined);
+    assert.equal(thread?.threadTs, '1.5', 'DM thread reply stays in originating thread');
+    assert.equal(thread?.channel, undefined);
+    assert.equal(project?.threadTs, '7.1', 'project channel thread reply stays in originating thread');
+    assert.equal(project?.channel, 'harness', 'project channel reply stays in originating channel');
+    assert.ok(sends.some(message => /Uso:.*\/btw.*\/side/.test(message.text)));
 
     const ephemerals = posts.filter(p => p.path === '/v1/slack/ephemeral').map(p => p.body);
     assert.equal(ephemerals.length, 1);

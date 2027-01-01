@@ -107,22 +107,16 @@ function createFakeHarness(handlers: {
 }
 
 test('sideQuestionToolVerdict and sideQuestionExposedTools allow read-only tools and block mutating tools and bash commands', () => {
-  for (const tool of ['read', 'grep', 'find', 'ls', 'read_many', 'output_read', 'zoom', 'date', 'search', 'shell_status']) {
+  for (const tool of ['read', 'grep', 'find', 'ls', 'output_read', 'zoom', 'date', 'search']) {
     assert.equal(sideQuestionToolVerdict(tool).allow, true, `${tool} should be allowed`);
   }
   for (const tool of ['write', 'edit', 'spawn', 'tell', 'crew', 'retarget', 'slack_send', 'slack_action', 'whatsapp_send', 'shell_start', 'shell_stop', 'commitments', 'operational_state', 'memory_write_page', 'self_reload', 'tell_parent', 'bot_handoff', 'hand_off', 'pass', 'unknown_tool']) {
     assert.equal(sideQuestionToolVerdict(tool).allow, false, `${tool} should be blocked`);
   }
-  for (const cmd of ['git status', 'git branch --show-current', 'git log -n 5', 'git diff HEAD~1', 'gh pr view 42', 'ls -la']) {
-    assert.equal(sideQuestionToolVerdict('bash', { command: cmd }).allow, true, `read-only bash "${cmd}" should be allowed`);
-  }
-  for (const cmd of ['git push origin main', 'git commit -m test', 'rm -rf /tmp/foo', 'echo secret > file.txt', 'npm install', '']) {
-    assert.equal(sideQuestionToolVerdict('bash', { command: cmd }).allow, false, `mutating bash "${cmd}" should be blocked`);
-  }
-  assert.equal(sideQuestionToolVerdict('bash', {}).allow, false, 'bash without command string should be blocked');
+  assert.equal(sideQuestionToolVerdict('bash', { command: 'git status' }).allow, false, 'side sessions never execute shell commands');
 
   const exposed = sideQuestionExposedTools(['read', 'write', 'edit', 'bash', 'spawn', 'slack_send', 'output_read', 'zoom', 'date', 'search', 'self_reload', 'tell_parent']);
-  assert.deepEqual(exposed, ['read', 'bash', 'output_read', 'zoom', 'date', 'search']);
+  assert.deepEqual(exposed, ['read', 'output_read', 'zoom', 'date', 'search']);
 });
 
 test('runSideQuestion runs in memory, seeds snapshot, enforces read-only tool calls and step cap, scrubs secrets, and records usage without mutating Memory', async t => {
@@ -148,11 +142,11 @@ test('runSideQuestion runs in memory, seeds snapshot, enforces read-only tool ca
       systemPrompt = { sections: {} };
       fire.beforeStart(systemPrompt);
       toolChecks.readOk = fire.toolCall('read', { path: 'package.json' });
-      toolChecks.gitReadOk = fire.toolCall('bash', { command: 'git branch --show-current' });
       toolChecks.writeBlocked = fire.toolCall('write', { path: 'a.txt', content: 'x' });
       toolChecks.editBlocked = fire.toolCall('edit', { path: 'a.txt' });
       toolChecks.spawnBlocked = fire.toolCall('spawn', { tasks: [] });
       toolChecks.pushBlocked = fire.toolCall('bash', { command: 'git push origin main' });
+      toolChecks.grepOk = fire.toolCall('grep', { pattern: 'example' });
       toolChecks.stepCapBlocked = fire.toolCall('read', { path: 'README.md' });
       fire.messageEnd(fakeAssistant('Checked out branch `main`. Token ghp_1234567890abcdefghijklmnop1234567890 must stay hidden.'));
     },
@@ -173,7 +167,7 @@ test('runSideQuestion runs in memory, seeds snapshot, enforces read-only tool ca
   });
 
   assert.equal(harness.options?.sessionManager?.getSessionFile(), undefined, 'ephemeral session must be in-memory only');
-  assert.deepEqual(harness.activeTools, ['read', 'grep', 'find', 'ls', 'bash', 'output_read', 'zoom', 'date', 'search']);
+  assert.deepEqual(harness.activeTools, ['read', 'grep', 'find', 'ls', 'output_read', 'zoom', 'date', 'search']);
   assert.ok(harness.options?.customTools?.some(tool => tool.name === 'output_read'));
   assert.ok(harness.options?.customTools?.some(tool => tool.name === 'zoom'));
   assert.ok(harness.options?.customTools?.some(tool => tool.name === 'date'));
@@ -186,7 +180,7 @@ test('runSideQuestion runs in memory, seeds snapshot, enforces read-only tool ca
   assert.match(promptReceived, /Which branch is checked out right now\?/);
 
   assert.equal(toolChecks.readOk, undefined);
-  assert.equal(toolChecks.gitReadOk, undefined);
+  assert.equal(toolChecks.grepOk, undefined);
   assert.equal(toolChecks.writeBlocked?.block, true);
   assert.match(toolChecks.writeBlocked?.reason ?? '', /read-only/i);
   assert.equal(toolChecks.editBlocked?.block, true);
