@@ -6,7 +6,6 @@ import { askText } from './one-line.ts';
 /** How long he waits for the quick answer before the working run is told to answer. */
 export const QUICK_REPLY_TIMEOUT_MS = 12_000;
 
-/** What the quick answer knows: the profile's instructions, the chat, and what the run does now. */
 interface QuickFacts { instructions: string; view: string; working: string; message: string }
 export type QuickReply = (message: string, working: string) => Promise<string>;
 
