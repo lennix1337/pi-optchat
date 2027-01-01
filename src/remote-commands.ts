@@ -66,6 +66,8 @@ export interface CommandState {
   supervision?: RemoteSupervision;
   /** Hides recent or matching entries from memory (`undo`) or restores the last hidden batch (`redo`). */
   memoryUndo?(action: 'undo' | 'redo', arg: string): string;
+  /** Answers an ephemeral read-only side question (`/btw` or `/side`) without altering session history or steering active runs. */
+  sideQuestion?(question: string): Promise<string>;
 }
 
 /** A command's answer; `confirm` is an effect that runs only after the operator approves it. */
@@ -337,13 +339,22 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: state => ({ text: state.memoryUndo!('redo', '') }),
   },
   {
+    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*btw <pergunta>*)',
+    run: async (state, arg) => {
+      const question = arg.trim();
+      if (!question) return { text: 'Uso: */btw <pergunta>* ou */side <pergunta>* (somente leitura, sem interromper o trabalho atual nem entrar no histórico).' };
+      if (!state.sideQuestion) return { text: 'Perguntas paralelas (/btw) indisponíveis nesta sessão.' };
+      return { text: await state.sideQuestion(question) };
+    },
+  },
+  {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
     run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
 
-const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat', 'undo', 'parar', 'agentes', 'shells']);
+const TAKES_ARG = new Set(['modelo', 'thinking', 'recusas', 'login', 'heartbeat', 'undo', 'parar', 'agentes', 'shells', 'btw']);
 const AGENT_SUBS = new Set(['list', 'listar', 'info', 'ver', 'log', 'logs', 'parar', 'pare', 'stop']);
 const SHELL_SUBS = new Set(['list', 'listar', 'log', 'logs', 'poll', 'info', 'ver', 'parar', 'pare', 'stop']);
 const STOP_KINDS = new Set(['agente', 'agent', 'subagente', 'subagent', 'shell']);
@@ -373,23 +384,26 @@ function validCommandArg(name: string, tokens: readonly string[]): boolean {
 
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
 const UNDO_MATCH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?undo\s+(match(?:\s+[\s\S]+)?)\s*$/i;
+const SIDE_QUESTION = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(?:btw|side)(?:\s+([\s\S]+?))?\s*$/i;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`,
- * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`), or undefined for anything else.
- * A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
- * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
+ * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`, `/btw <question>`, `/side <question>`),
+ * or undefined for anything else. A question (`status?`) or a sentence stays a message to the agent, except a
+ * short one about sales (`como estamos de vendas?`) or an explicit `/btw`/`/side` side question. `state` leaves
+ * out the commands this session cannot answer.
  */
 export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
   const undoMatch = UNDO_MATCH.exec(text.trim());
-  const salesQuestion = !undoMatch && SALES_QUESTION.test(plain(text));
-  const match = undoMatch || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
-  const word = undoMatch ? 'undo' : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
-  const arg = undoMatch ? undoMatch[1]! : match?.[2] ?? '';
+  const sideMatch = undoMatch ? null : SIDE_QUESTION.exec(text);
+  const salesQuestion = !undoMatch && !sideMatch && SALES_QUESTION.test(plain(text));
+  const match = undoMatch || sideMatch || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
+  const word = undoMatch ? 'undo' : sideMatch ? 'btw' : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
+  const arg = undoMatch ? undoMatch[1]! : sideMatch ? (sideMatch[1] ?? '').trim() : match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
-  if (arg && !undoMatch) {
+  if (arg && !undoMatch && !sideMatch) {
     const tokens = arg.split(/\s+/);
     if (!validCommandArg(command.name, tokens)) return undefined;
   }
