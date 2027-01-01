@@ -137,7 +137,7 @@ export function realSources(deps: SourceDeps): Sources {
   const windows = platform === 'win32';
   const drive = windows ? `${process.env.SystemDrive ?? 'C:'}\\` : '/';
   const sources: Sources = {
-    disk: { ttlMs: MIN, timeoutMs: 2_000, read: () => { const s = (deps.disk ?? ((d: string) => { const f = statfsSync(d); return { free: f.bavail * f.bsize, total: f.blocks * f.bsize }; }))(drive); return { free: s.free, total: s.total }; } },
+    disk: { ttlMs: MIN, timeoutMs: 2_000, read: () => { const s = (deps.disk ?? ((d: string) => { const f = statfsSync(d); return { free: f.bavail * f.bsize, total: f.blocks * f.bsize }; }))(drive); return { free: s.free, total: s.total, drive: windows ? drive.slice(0, -1) : drive }; } },
     memory: { ttlMs: MIN, timeoutMs: 1_000, read: () => ({ free: freemem(), total: totalmem() }) },
     quota: { ttlMs: MIN, timeoutMs: 2_000, read: () => parseQuota(JSON.parse(read(join(deps.agentDir, 'provider-failover-state.json'))), now()) },
     github: { ttlMs: 30_000, timeoutMs: 2_000, read: () => parseGitwatch(JSON.parse(read(join(deps.agentDir, 'gitwatch', 'state.json')))) },

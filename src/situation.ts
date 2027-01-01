@@ -24,7 +24,7 @@ export interface Facts {
   bootAt?: number;
   rebootPending?: boolean;
   docker?: 'up' | 'down' | 'absent';
-  disk?: Capacity;
+  disk?: Capacity & { drive?: string };
   memory?: Capacity;
   load?: Load;
   quota?: QuotaAccount[];
@@ -182,7 +182,7 @@ export function situationItems(facts: Facts, now: number): Item[] {
   if (facts.rebootPending) items.push({ key: 'reboot-pending', token: 'pending', sev: 1, kind: 'state', text: 'reinício do Windows pendente' });
   if (facts.docker === 'down') items.push({ key: 'docker', token: 'down', sev: 1, kind: 'state', text: 'Docker parado', recover: 'Docker voltou' });
   if (facts.disk && facts.disk.free < DISK_MIN_GB * GB)
-    items.push({ key: 'disk', token: 'low', sev: 1, kind: 'state', text: `disco C: só ${(facts.disk.free / GB).toFixed(0)} GB livres`, recover: 'disco C: voltou ao normal' });
+    items.push({ key: 'disk', token: 'low', sev: 1, kind: 'state', text: `disco ${facts.disk.drive ?? 'C:'} só ${(facts.disk.free / GB).toFixed(0)} GB livres`, recover: `disco ${facts.disk.drive ?? 'C:'} voltou ao normal` });
   const owners = facts.load?.owners.slice(0, 2).map(o => `${o.name} ${o.cpuPct.toFixed(0)}%`).join(', ');
   if (facts.memory && facts.memory.free < facts.memory.total * MEMORY_MIN_FRACTION)
     items.push({ key: 'memory', token: 'low', sev: 1, kind: 'pressure', text: `memória ${Math.round(facts.memory.free / facts.memory.total * 100)}% livre${owners ? ` (${owners})` : ''}` });
@@ -338,7 +338,7 @@ export function renderSnapshot(facts: Facts, now: number, health: { key: FactKey
   const reboots = facts.reboots;
   row('reinícios 24 h', reboots === undefined ? undefined : reboots.length ? reboots.map(r => `${when(r.down ?? r.up, now)}${r.unexpected ? ' sem aviso' : r.cause ? ` (${r.cause})` : ''}`).join(', ') : 'nenhum');
   row('docker', facts.docker === undefined ? undefined : facts.docker === 'up' ? 'ativo' : facts.docker === 'down' ? 'parado' : 'não instalado');
-  row('disco C:', facts.disk && `${gb(facts.disk.free)} livres de ${gb(facts.disk.total)}`);
+  row(`disco ${facts.disk?.drive ?? 'C:'}`, facts.disk && `${gb(facts.disk.free)} livres de ${gb(facts.disk.total)}`);
   row('memória', facts.memory && `${gb(facts.memory.free)} livres de ${gb(facts.memory.total)}`);
   const load = facts.load;
   row('carga', load && `CPU ${load.cpu === null ? '?' : `${Math.round(load.cpu)}%`}, memória ${Math.round(load.memUsedPct)}% usada${load.owners.length ? `; ${load.owners.slice(0, 2).map(o => `${o.name} ${o.cpuPct.toFixed(0)}% ${Math.round(o.rssMb)} MB`).join(', ')}` : ''}`);
