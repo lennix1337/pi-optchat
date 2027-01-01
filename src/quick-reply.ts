@@ -7,7 +7,7 @@ import { askText } from './one-line.ts';
 export const QUICK_REPLY_TIMEOUT_MS = 12_000;
 
 interface QuickFacts { instructions: string; view: string; working: string; message: string }
-export type QuickReply = (message: string, working: string) => Promise<string>;
+export type QuickReply = (message: string, working: string, signal?: AbortSignal) => Promise<string>;
 
 const PROMPT = `You are the agent described in <instructions>, talking with your operator on Slack. Your hands are busy with the work in <working>; this call is you answering him at once while that work goes on. Same person, same memory (<chat>), same tone.
 
