@@ -6,6 +6,7 @@ import { isActiveRun, isTerminalState, type RunInfo, type RunState } from './run
 import { nonnegative } from './diagnostic-metadata.ts';
 import { atomicWrite } from './store.ts';
 import { record } from './record.ts';
+import { THINKING_SET } from './thinking-levels.ts';
 
 /** The subset of Pi's event bus OptChat needs; keeps this module testable without a Pi runtime. */
 export interface SubagentEvents {
@@ -90,7 +91,6 @@ const asyncStates: Record<string, RunState> = {
   stopped: 'stopped', paused: 'paused', pending: 'waiting',
 };
 const foregroundStates: Record<string, RunState> = { completed: 'completed', failed: 'failed', paused: 'paused', stopped: 'stopped' };
-const thinkingLevels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const safeId = fileSafe;
 
 /** pi-subagents writes the thinking level as a model suffix; a model id may also contain a colon, so only a known level is split off. */
@@ -98,7 +98,7 @@ export function splitModelSuffix(model: string): { model: string; thinking?: str
   const colon = model.lastIndexOf(':');
   if (colon <= 0) return { model };
   const head = model.slice(0, colon), tail = model.slice(colon + 1).toLowerCase();
-  if (!head.includes('/') || !thinkingLevels.has(tail)) return { model };
+  if (!head.includes('/') || !THINKING_SET.has(tail)) return { model };
   return { model: head, thinking: tail };
 }
 

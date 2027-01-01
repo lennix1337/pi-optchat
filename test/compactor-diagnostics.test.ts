@@ -7,8 +7,8 @@ import { createAssistantMessageEventStream, type Api, type AssistantMessage, typ
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { createCompressor } from '../src/compactor.ts';
-import { CompactorTrace, sanitizeRecoveryDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, type CompactorDiagnostic } from '../src/compactor-diagnostics.ts';
-import { emptyUsage } from '../src/usage.ts';
+import { CompactorTrace, sanitizeCompactorDiagnostic, sanitizeRecoveryDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, type CompactorDiagnostic } from '../src/compactor-diagnostics.ts';
+import { emptyUsage, usageErrorCategories, usageOutcomes } from '../src/usage.ts';
 
 async function run(content: AssistantMessage['content'] | (() => AssistantMessage['content']), stopReason: Exclude<AssistantMessage['stopReason'], 'pending'> = 'stop', failure?: { message: string; thrown?: boolean; cause?: unknown; abort?: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), 'oc-diag-'));
@@ -299,4 +299,40 @@ test('a refused reply records the size of its text too', async () => {
     assert.equal(diagnostic.summaryBytes, 9);
     assert.ok(diagnostic.limitBytes! > 0);
   }
+});
+
+test('sanitizeCompactorDiagnostic accepts every shared usage outcome and error category and drops unknown values', () => {
+  const base: CompactorDiagnostic = {
+    date: '2026-01-02T03:04:05.000Z',
+    node: '1+2',
+    attempt: 1,
+    provider: 'fixture',
+    model: 'fixture',
+    api: 'openai-codex-responses',
+    requestedThinking: 'high',
+    elapsedMs: 10,
+    sourceBytes: 100,
+    viewBytes: 200,
+    tools: 1,
+    events: { start: 1 },
+  };
+  for (const outcome of usageOutcomes) {
+    const sanitized = sanitizeCompactorDiagnostic({ ...base, outcome, stopReason: outcome });
+    assert.equal(sanitized?.outcome, outcome);
+    assert.equal(sanitized?.stopReason, outcome);
+  }
+  for (const errorCategory of usageErrorCategories) {
+    const sanitized = sanitizeCompactorDiagnostic({ ...base, errorCategory });
+    assert.equal(sanitized?.errorCategory, errorCategory);
+  }
+  const unknown = sanitizeCompactorDiagnostic({
+    ...base,
+    outcome: 'unknown_outcome' as never,
+    stopReason: 'unknown_stop_reason',
+    errorCategory: 'unknown_category' as never,
+  });
+  assert.ok(unknown);
+  assert.equal(unknown.outcome, undefined);
+  assert.equal(unknown.stopReason, undefined);
+  assert.equal(unknown.errorCategory, undefined);
 });

@@ -21,6 +21,7 @@ import { validProductionHealth, type ProductionHealthConfig } from './prod-healt
 import { invalidAutonomyLadder, type AutonomyLadderConfig } from './autonomy-ladder.ts';
 import { invalidSlackActionsPolicy, invalidSlackEventsPolicy, type SlackActionsPolicy, type SlackEventsPolicy } from './slack-policy.ts';
 import { invalidQueueConfig, type QueueConfig } from './queue-mode.ts';
+import { THINKING } from './thinking-levels.ts';
 
 export const isWindows = process.platform === 'win32';
 const PIPE_PREFIX = '\\\\.\\pipe\\';
@@ -77,7 +78,7 @@ export const defaults: ProfileConfig = {
   subagent: { provider: 'anthropic', model: 'sonnet', thinking: 'medium' },
   ...DEFAULT_SETTINGS,
 };
-export const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export { THINKING };
 export function listProfiles() {
   const root = join(dataHome(), 'profiles');
   return existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter(f => f.isDirectory() && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.name)).map(f => f.name).sort() : [];
