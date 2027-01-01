@@ -6,10 +6,9 @@ import { registerAssistantMemory } from './assistant-memory.ts';
 import { botAllowsTool, runtimeBot } from './bot-config.ts';
 import { finalText, memoryShapedFinal, registerBotHandoff, registerSlackBridge, type RunAbortCause } from './slack-bridge.ts';
 import { CLAIM_CHECK_PREFIX, branchEvidenceMessages, claimRetryText, evidenceText, abandonedCauses, questionHold, uncheckedAdmissions, utcTimes, unbackedClaims, unbackedNote, unbackedPromises } from './claim-check.ts';
-import { clipWords, NO_WORK, readHomeWork, readWatch, repoOf, stillWaiting } from './home-items.ts';
-import { plainStep } from './orders.ts';
+import { NO_WORK, readHomeWork, readWatch, stillWaiting } from './home-items.ts';
+import { activeHomeAgents, homeWorkers, watchHomeWorkers } from './home-workers.ts';
 import { createRemoteSupervision } from './remote-supervision.ts';
-import { scrubSecrets } from './secret-scrub.ts';
 import { classify, registerWorkTracker } from './work-tracker.ts';
 import { registerLiveResources } from './live-resources.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -124,7 +123,7 @@ import { oneLine, showInspector, type InspectorPage } from './inspector.ts';
 import { showAgentView } from './agent-view.ts';
 import { SESSION_ROTATE_DELAY_MS, parentCommand, rotationDue, rotationLimitMb } from './session-rotation.ts';
 import { runsForever } from './long-commands.ts';
-import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, shellTitle, workingShells } from './shells.ts';
+import { ShellJobs, adoptShells, handOffShells, longCommandMover, registerShells, resumeDurableShells, runningShells, shellReporter, workingShells } from './shells.ts';
 import { deriveRunContext, isUnattended, policyToolSet, RUN_CONTEXT, savedRunContext, type Identity, type Observed, type RunContext } from './run-policy.ts';
 import { ROUTER_DOC, syncBotTools, syncRouterTools } from './router-mode.ts';
 import { recordShellOutcome } from './journal-spool.ts';
@@ -910,7 +909,7 @@ export default function optchat(host: ExtensionAPI) {
       for (const unwatch of unwatchWork.splice(0)) unwatch();
       const shellSource = { subscribe: (l: () => void) => shells.subscribe(l), snapshot: () => shells.list() };
       const agentSource = { subscribe: (l: () => void) => children.subscribe(l), snapshot: () => children.working };
-      unwatchWork.push(work.watchShells(shellSource), work.watchAgents(agentSource));
+      unwatchWork.push(work.watchShells(shellSource), work.watchAgents(agentSource), watchHomeWorkers({ children, shells, refreshHome: () => slack.refreshHome() }));
       if (bot) syncTools(config);
       void sync.now();
       board?.close();
@@ -962,6 +961,7 @@ export default function optchat(host: ExtensionAPI) {
       await closeWindows?.(); closeWindows = undefined;
       untitle?.(); untitle = undefined; title.clear();
       if (active && active.memory === openingMemory) {
+        for (const unwatch of unwatchWork.splice(0)) unwatch();
         unmountNavigation?.(); unmountNavigation = undefined;
         await active.sync.close(); await active.children.close(); active = undefined;
       }
@@ -1173,33 +1173,12 @@ export default function optchat(host: ExtensionAPI) {
       taskThreadAfterMs: () => active?.config.slack?.taskThreadAfterMs,
       actionsPolicy: () => active?.config.slack?.actions,
       eventsPolicy: () => active?.config.slack?.events,
-      agents: () => active?.children.ids.flatMap(id => { const run = active?.children.live(id); return run?.info.state === 'running' ? [{ info: run.info, tool: run.lastTool }] : []; }) ?? [],
+      agents: () => active ? activeHomeAgents(active.children) : [],
 
       items: () => {
         const a = active;
         if (!a || !inPhase('open', 'import-paused')) return NO_WORK;
-        const runs = a.children.ids
-          .flatMap(id => {
-            const live = a.children.live(id);
-            return live && live.info.state === 'running' ? [live] : [];
-          })
-          .map(live => ({
-            id: live.info.id,
-            started: live.info.started,
-            repo: repoOf(live.info.cwd),
-            label: clipWords(scrubSecrets(live.info.task).replace(/\s+/g, ' ').trim(), 120),
-            ...(live.lastTool ? { step: plainStep(live.lastTool.name, live.lastTool.args) } : {}),
-          }));
-        const activeShells = runningShells(shells)
-          .filter(job => job.state === 'running')
-          .map(job => ({
-            id: job.id,
-            started: job.started,
-            repo: repoOf(job.cwd),
-            shell: true as const,
-            label: clipWords(scrubSecrets(shellTitle(job)).replace(/\s+/g, ' ').trim(), 120),
-          }));
-        return readHomeWork(a.dir, [...runs, ...activeShells], Date.now());
+        return readHomeWork(a.dir, homeWorkers(a.children, shells), Date.now());
       } });
 
   /** Shows on Slack what the Revisor said in a command's output: in the job of the worker that ran it (`agent`), else of the one whose worktree it ran in. */
