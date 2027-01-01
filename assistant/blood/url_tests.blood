@@ -22,6 +22,7 @@ fn dummy_app() -> App fails { regex.Refused } {
         bells: []
         chat: true
         errands: std.sync.Semaphore.new(0)
+        wires: std.sync.Shared.new_mutex(WirePool.new())
     }
 }
 
@@ -93,8 +94,9 @@ test "extra_fits download requires fileId and rejects raw url payloads" {
 }
 
 test "download rejects invalid file urls before touching disk or network" {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sqlite, Ssl, Folder } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Sqlite, Ssl, Folder } {
         let a = dummy_app()?
+        defer a.release()
         for bad in [
             "https://fora.com/a"
             "https://files.slack.com/a\r\nX-Inject: 1"
@@ -130,6 +132,7 @@ test "valid_outbound_request enforces host, target, and header safety" {
 test "fetch_into fails with reached false before opening TLS on invalid url or headers" {
     provide { std.sys.Host, std.os.Libc, Ssl } {
         let a = dummy_app()?
+        defer a.release()
         let bad_url = try { fetch_into(a, Ask { url: "https://files.slack.com/a\r\nX-Inject: 1" }, { _, _ => true }, { _ => true })? }
         assert bad_url is .Err(Lost { reached: false })
         let bad_space = try { fetch_into(a, Ask { url: "https://files.slack.com/a b" }, { _, _ => true }, { _ => true })? }
@@ -141,4 +144,21 @@ test "fetch_into fails with reached false before opening TLS on invalid url or h
         let bad_header_nul = try { fetch_into(a, Ask { url: "https://files.slack.com/a", headers: [("x-test", "a\u{00}b")] }, { _, _ => true }, { _ => true })? }
         assert bad_header_nul is .Err(Lost { reached: false })
     }
+}
+
+test "can_reuse_wire enforces keep-alive framing, status, completion, and connection header rules" {
+    assert can_reuse_wire(200, "content-type: application/json\r\n", .Sized { len: 12 }, true)
+    assert can_reuse_wire(200, "transfer-encoding: chunked\r\n", .Chunked, true)
+    assert can_reuse_wire(204, "connection: keep-alive\r\n", .Empty, true)
+    assert !can_reuse_wire(200, "connection: close\r\n", .Sized { len: 12 }, true)
+    assert !can_reuse_wire(200, "Connection: Keep-Alive, Close\r\n", .Sized { len: 12 }, true)
+    assert !can_reuse_wire(200, "connection: keep-alive\r\nconnection: close\r\n", .Chunked, true)
+    assert !can_reuse_wire(200, "connection: keep-alive\r\n", .UntilClose, true)
+    assert !can_reuse_wire(301, "location: https://slack.com/\r\n", .Empty, true)
+    assert !can_reuse_wire(302, "location: https://evil.test/\r\n", .Sized { len: 0 }, true)
+    assert !can_reuse_wire(307, "connection: keep-alive\r\n", .Chunked, true)
+    assert !can_reuse_wire(200, "connection: keep-alive\r\n", .Sized { len: 12 }, false)
+    assert !can_reuse_wire(200, "connection: keep-alive\r\n", .Chunked, false)
+    assert !connection_requests_close("x-connection: close\r\nconnection: keep-alive\r\n")
+    assert connection_requests_close("Connection: upgrade, close\r\n")
 }

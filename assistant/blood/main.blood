@@ -33,7 +33,7 @@ fn seat_of(channels: Vec<Channel>, extra: Vec<str>) -> Seat needs { std.sys.Cloc
     seat
 }
 
-struct Ready { app: App, state: State }
+linear struct Ready { app: App, state: State }
 
 fn new_app(config: Config, slack: Slack) -> Option<App> needs { World, std.sys.Env } {
     let home = env("HOME")
@@ -42,7 +42,7 @@ fn new_app(config: Config, slack: Slack) -> Option<App> needs { World, std.sys.E
         config: config.clone(), slack: slack.clone(), rules, tls: tls_roots() ?? 0, elsewhere: env("OPTCHAT_ASSISTANT_SLACK_AT"), folder: folder_of(config.database), home: home.clone(), temp: or_else(env("TMPDIR"), "/tmp"), dot: or_else(env("OPTCHAT_DOT_PATH"), "dot")
         data: in_home(home, or_else(env("OPTCHAT_HOME"), "$home/.optchat")), node: env("OPTCHAT_ASSISTANT_NODE"), pi: env("OPTCHAT_ASSISTANT_PI"), repo: env("OPTCHAT_ASSISTANT_REPO"), agent: in_home(home, or_else(env("PI_CODING_AGENT_DIR"), "$home/.pi/agent")), env: all_env()
         desks: [Desk { profile: config.profile.clone(), token: config.token.clone(), persona: slack.persona.clone(), receipts: true, owned: [], bot: .Null }]
-        gates: [], bells: [], chat: slack.bot_token is .Some(_), errands: std.sync.Semaphore.new(0)
+        gates: [], bells: [], chat: slack.bot_token is .Some(_), errands: std.sync.Semaphore.new(0), wires: std.sync.Shared.new_mutex(WirePool.new())
     })
 }
 fn no_slack() -> Slack { Slack { app_token: "", team: "", app: "", operators: [], bot_token: .None, channels: [], gated: [], persona: Persona {} } }
@@ -59,7 +59,10 @@ fn prepare(config: Config) -> Result<Ready, str> needs { World, Owner, std.sys.E
     }
     if config.slack is .Some(_) {
         let done = try { open_slack(mut app, mut state, "$folder/channels.sqlite", "$folder/slack-relay.sqlite")? }
-        if done is .Err(_) || app.tls == 0 { return .Err("Slack channel could not be initialized.") }
+        if done is .Err(_) || app.tls == 0 {
+            app.release()
+            return .Err("Slack channel could not be initialized.")
+        }
     } else { state.seats.push(seat_of([], [])) }
     for i in 0..app.desks.len() {
         app.bells.push(std.sync.Semaphore.new(1))
@@ -71,11 +74,14 @@ fn prepare(config: Config) -> Result<Ready, str> needs { World, Owner, std.sys.E
         let opened = if made is .Ok(_) { try { open_notices(path, allowed)? } } else { Result<Db, SqlError>.Err(SqlError { code: 14 }) }
         match opened {
             .Ok(db) => state.notices = .Some(db)
-            .Err(_) => return .Err("Notifications could not be initialized.")
+            .Err(_) => {
+                app.release()
+                return .Err("Notifications could not be initialized.")
+            }
         }
         warn("Local notifications need Windows; notices stay listed but are not shown.")
     }
-    .Ok(Ready { app, state })
+    .Ok(Ready { app: move app, state })
 }
 
 fn open_slack(mut a: App, mut s: State, ledger: str, relay: str) needs { World, Owner } fails { SqlError } {
@@ -224,6 +230,7 @@ fn stand_guard(a: App, st: view Shared<Mutex<State>>, signals: i32, stop: str) n
     }
     let until = within(2000)
     while std.sys.Clock.now() < until && busy(st) { nap(10) }
+    drain_wire_pool(a)
     // Nobody else runs from here on: the lock is never given back.
     locked(st) { mut s =>
         for kid in s.kids { if kid.pid > 0 { std.sys.close_raw(kid.input) } }
@@ -269,9 +276,11 @@ fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => return "Signals could not be watched." }
     defer std.sys.Signals.close(move signals) ?? ()
     let told: i32 = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { return "Signals could not be watched." }
-    let made = match prepare(config) { .Ok(r) => r, .Err(why) => return why }
-    let app = made.app
-    let st = std.sync.Shared.new_mutex(made.state)
+    let prepared = prepare(config)
+    let ready = match move prepared { .Ok(r) => move r, .Err(why) => return why }
+    let Ready { app, state } = move ready
+    defer app.release()
+    let st = std.sync.Shared.new_mutex(state)
     defer std.sync.Shared.release_mutex(move st)
     if app.chat { locked(st) { mut s => for i in 1..app.desks.len() { if has_unread(app, s, i) ?? false { launch(app, mut s, i) } } } }
     let name = std.bytes.Bytes.new()
@@ -298,6 +307,7 @@ fn run(path: str) -> str needs { World, Owner, std.sys.Env, std.sys.Signals, std
 fn show_launch(main: str, id: str) -> u8 needs { World, std.sys.Env } {
     let config = Config { profile: main.clone(), database: "/", endpoint: "http://127.0.0.1:1", port: 1, token: "smoke", slack: .None, notices: .None, beyond: .None, idle: false }
     let .Some(app) = new_app(config, no_slack()) else { return 1 }
+    defer app.release()
     let bots = (parsed(std.sys.Fs.read("${profile_folder(app.data, main)}/config.json") ?? []) ?? .Null).get("bots")
     let why = bots_fault(bots, main)
     if !why.is_empty() || !bots.has(id) {

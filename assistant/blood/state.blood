@@ -1,9 +1,9 @@
 /// Everything the service holds. `App` never changes after the start; `State` changes only with its lock taken, and nobody waits on the network while holding it.
 namespace assistant
 
-pub bundle World = { Sqlite, Ssl, Folder, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc }
+pub bundle World = { Sqlite, Ssl, Folder, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc, std.sys.Poll, std.tasks.Tasks }
 
-pub struct App {
+pub linear struct App {
     config: Config
     slack: Slack
     rules: Rules
@@ -28,6 +28,8 @@ pub struct App {
     /// False when no bot token is configured: messages then only suggest tasks.
     chat: bool
     errands: std.sync.Semaphore
+    /// Bounded per-host idle TLS connection pool for outbound HTTPS requests.
+    wires: std.sync.Shared<Mutex<WirePool>>
 }
 
 /// One reader of messages: the main session or a bot, with the channels only it answers.
