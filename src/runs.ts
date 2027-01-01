@@ -166,15 +166,7 @@ export class RunHistory {
     this.records.delete(id);
   }
   descendants(id: string) {
-    const result: RunInfo[] = [], visited = new Set([id]);
-    const visit = (parent: string) => {
-      for (const run of this.records.values()) {
-        if (run.parentId !== parent || visited.has(run.id)) continue;
-        visited.add(run.id); result.push(run); visit(run.id);
-      }
-    };
-    visit(id);
-    return result;
+    return descendantRuns(this.records.values(), id);
   }
   list() {
     return orderRuns(this.records.values());
@@ -202,5 +194,19 @@ export function orderRuns(records: Iterable<RunInfo>): RunInfo[] {
   };
   for (const run of sorted) if (!run.parentId || !unique.has(run.parentId)) visit(run);
   for (const run of sorted) visit(run);
+  return result;
+}
+
+/** Descendants of `id` in depth-first order, excluding `id` and skipping cycles. */
+export function descendantRuns(records: Iterable<RunInfo>, id: string): RunInfo[] {
+  const all: readonly RunInfo[] = Array.isArray(records) ? records : [...records];
+  const result: RunInfo[] = [], visited = new Set([id]);
+  const visit = (parent: string) => {
+    for (const run of all) {
+      if (run.parentId !== parent || visited.has(run.id)) continue;
+      visited.add(run.id); result.push(run); visit(run.id);
+    }
+  };
+  visit(id);
   return result;
 }

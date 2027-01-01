@@ -21,7 +21,7 @@ import { readQuotaHistory } from './quota-history.ts';
 import { accountGroup } from './account.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
 import { markBriefPrefix, relativeContext } from './worker-prefix.ts';
-import { CUT_OFF, LAST_WORDS, NO_REPORT, NOT_BACK, WORKTREES_KEPT, RunHistory, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
+import { CUT_OFF, LAST_WORDS, NO_REPORT, NOT_BACK, WORKTREES_KEPT, RunHistory, descendantRuns, isRunning, orderRuns, transition, sessionMessages, type JobTalk, type RunInfo, type RunState, type FinishReason } from './runs.ts';
 import { ExternalRuns, SubagentRpc, type SubagentEvents } from './external-runs.ts';
 import { requestInterrupt, requestSteer, requestStop } from './external-control.ts';
 import { UsageLedger } from './usage.ts';
@@ -377,15 +377,7 @@ export class Children {
   }
   /** Native and external descendants, for generic inspector actions. */
   descendants(id: string) {
-    const all = this.runs(), result: RunInfo[] = [], visited = new Set([id]);
-    const visit = (parent: string) => {
-      for (const run of all) {
-        if (run.parentId !== parent || visited.has(run.id)) continue;
-        visited.add(run.id); result.push(run); visit(run.id);
-      }
-    };
-    visit(id);
-    return result;
+    return descendantRuns(this.runs(), id);
   }
   collectUsage() {
     for (const live of this.running.values()) this.options.usage?.backfill(live.session.sessionManager.getEntries(), live.info.parentSession, 'subagent', live.info.id);
