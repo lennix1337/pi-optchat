@@ -764,6 +764,353 @@ class RFB {
   }
 });
 
+test('takeover overlay reflows below header at 320x256 and preserves focus across Check again and Reconnect', async t => {
+  const chromeBinary = findChromeBinary();
+  if (!chromeBinary) {
+    t.skip('No headless Chromium binary available');
+    return;
+  }
+  const html = readFileSync(takeoverAssetPath('takeover.html'), 'utf8');
+  const clientSource = readFileSync(takeoverAssetPath('takeover-client.js'), 'utf8');
+  const mockRfbPrefix = `window.__mockRfbs = [];
+window.__throwNextRfb = false;
+class RFB {
+  constructor(target, url) {
+    if (window.__throwNextRfb) {
+      window.__throwNextRfb = false;
+      throw new Error('simulated rfb failure');
+    }
+    this.target = target;
+    this.url = url;
+    this.scaleViewport = false;
+    this.resizeSession = true;
+    this.focusCalls = 0;
+    this.listeners = new Map();
+    this.canvas = document.createElement('canvas');
+    this.canvas.tabIndex = -1;
+    target.appendChild(this.canvas);
+    window.__mockRfb = this;
+    window.__mockRfbs.push(this);
+  }
+  focus() {
+    this.focusCalls += 1;
+    this.canvas.focus();
+  }
+  blur() { this.canvas.blur(); }
+  addEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? [];
+    this.listeners.set(type, list.filter(item => item !== fn));
+  }
+  emit(type, event) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+  }
+}
+`;
+  const servedClient = clientSource.replace(/^import RFB from '@novnc\/novnc\/lib\/rfb\.js';\r?\n/, mockRfbPrefix);
+  let holdFirstStatus = true;
+  let releaseFirstStatus: (() => void) | undefined;
+  const statusQueue: boolean[] = [true, true, false, false, false];
+  let statusCalls = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/' || req.url === '/index.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+    if (req.url === '/takeover-client.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(servedClient);
+      return;
+    }
+    if (req.url === '/takeover-status') {
+      statusCalls += 1;
+      const respond = () => {
+        const activeController = statusQueue.length > 1 ? statusQueue.shift()! : statusQueue[0]!;
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ activeController }));
+      };
+      if (holdFirstStatus) {
+        holdFirstStatus = false;
+        releaseFirstStatus = respond;
+        return;
+      }
+      respond();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}/`;
+  const userDataDir = mkdtempSync(join(tmpdir(), 'takeover-reflow-chrome-'));
+  const chrome = spawn(chromeBinary, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let cdp: Awaited<ReturnType<typeof createCdpClient>> | undefined;
+  try {
+    const debugPort = await new Promise<number>((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools port: ${stderr}`)), 15_000);
+      chrome.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match) {
+          clearTimeout(timer);
+          resolve(Number(match[1]));
+        }
+      });
+      chrome.once('exit', code => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early with code ${code}: ${stderr}`));
+      });
+    });
+    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json()) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+    const pageTarget = targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    assert.ok(pageTarget?.webSocketDebuggerUrl);
+    cdp = await createCdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 256, deviceScaleFactor: 1, mobile: true });
+    await cdp.send('Page.navigate', { url: baseUrl });
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (releaseFirstStatus) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(releaseFirstStatus, 'Expected initial /takeover-status request while in connecting state');
+
+    const measureExpression = `(() => {
+      const header = document.querySelector('header');
+      const main = document.querySelector('main');
+      const releaseButton = document.getElementById('release-focus');
+      const overlay = document.getElementById('screen-overlay');
+      const card = document.querySelector('.overlay-card');
+      releaseButton.scrollIntoView({ block: 'center' });
+      const headerRect = header.getBoundingClientRect();
+      const mainRect = main.getBoundingClientRect();
+      const releaseRect = releaseButton.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const hitX = releaseRect.left + releaseRect.width / 2;
+      const hitY = releaseRect.top + releaseRect.height / 2;
+      const hitEl = document.elementFromPoint(hitX, hitY);
+      return {
+        headingText: document.getElementById('overlay-heading')?.textContent ?? '',
+        overlayHidden: overlay.hidden,
+        headerBottom: headerRect.bottom,
+        cardTop: cardRect.top,
+        cardBottom: cardRect.bottom,
+        cardLeft: cardRect.left,
+        cardRight: cardRect.right,
+        mainTop: mainRect.top,
+        mainBottom: mainRect.bottom,
+        mainLeft: mainRect.left,
+        mainRight: mainRect.right,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        releaseHitInHeader: Boolean(hitEl && header.contains(hitEl)),
+        releaseHitInOverlay: Boolean(hitEl && overlay.contains(hitEl)),
+        activeId: document.activeElement?.id ?? null,
+        activeTag: document.activeElement?.tagName ?? null,
+      };
+    })()`;
+
+    type LayoutSnapshot = {
+      headingText: string;
+      overlayHidden: boolean;
+      headerBottom: number;
+      cardTop: number;
+      cardBottom: number;
+      cardLeft: number;
+      cardRight: number;
+      mainTop: number;
+      mainBottom: number;
+      mainLeft: number;
+      mainRight: number;
+      scrollWidth: number;
+      innerWidth: number;
+      releaseHitInHeader: boolean;
+      releaseHitInOverlay: boolean;
+      activeId: string | null;
+      activeTag: string | null;
+    };
+
+    const measure = async (): Promise<LayoutSnapshot> => {
+      const res = await cdp!.send('Runtime.evaluate', { expression: measureExpression, returnByValue: true }) as { result: { value: LayoutSnapshot }; exceptionDetails?: { text?: string } };
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails));
+      return res.result.value;
+    };
+
+    const assertReflowClean = (snap: LayoutSnapshot, label: string) => {
+      assert.equal(snap.overlayHidden, false, `${label}: expected overlay visible`);
+      assert.ok(snap.cardTop >= snap.headerBottom - 0.5, `${label}: expected .overlay-card (${snap.cardTop}) below <header> (${snap.headerBottom})`);
+      assert.ok(snap.scrollWidth <= snap.innerWidth, `${label}: expected no horizontal overflow (scrollWidth=${snap.scrollWidth}, innerWidth=${snap.innerWidth})`);
+      assert.equal(snap.releaseHitInHeader, true, `${label}: expected #release-focus hit-test to land in <header>`);
+      assert.equal(snap.releaseHitInOverlay, false, `${label}: expected #release-focus hit-test not to be blocked by #screen-overlay`);
+    };
+
+    const connectingSnap = await measure();
+    assert.match(connectingSnap.headingText, /Connecting/i);
+    assertReflowClean(connectingSnap, '320x256 connecting');
+
+    releaseFirstStatus();
+    const contentionEval = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `(async () => {
+        const waitFor = async (predicate, timeoutMs = 2000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          }
+          throw new Error('Timed out waiting for contention state');
+        };
+        await waitFor(() => !document.getElementById('overlay-action').hidden && document.getElementById('overlay-heading').textContent === 'Controlled in another browser tab');
+        return true;
+      })()`,
+    }) as { exceptionDetails?: { text?: string } };
+    assert.equal(contentionEval.exceptionDetails, undefined, JSON.stringify(contentionEval.exceptionDetails));
+
+    const contentionSnap = await measure();
+    assertReflowClean(contentionSnap, '320x256 contention');
+
+    const persistentContentionEval = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `(async () => {
+        const overlayAction = document.getElementById('overlay-action');
+        overlayAction.focus();
+        const focusedBefore = document.activeElement === overlayAction;
+        overlayAction.click();
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          if (!overlayAction.hidden && !overlayAction.disabled) break;
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        return {
+          focusedBefore,
+          activeId: document.activeElement?.id ?? null,
+          activeTag: document.activeElement?.tagName ?? null,
+        };
+      })()`,
+    }) as { result: { value: { focusedBefore: boolean; activeId: string | null; activeTag: string | null } }; exceptionDetails?: { text?: string } };
+    assert.equal(persistentContentionEval.exceptionDetails, undefined, JSON.stringify(persistentContentionEval.exceptionDetails));
+    assert.equal(persistentContentionEval.result.value.focusedBefore, true);
+    assert.equal(persistentContentionEval.result.value.activeId, 'overlay-action');
+
+    await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const style = document.createElement('style');
+        style.id = 'wcag-text-spacing';
+        style.textContent = '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }';
+        document.head.appendChild(style);
+      })()`,
+    });
+    const contentionSpacingSnap = await measure();
+    assertReflowClean(contentionSpacingSnap, '320x256 contention with WCAG 1.4.12 text spacing');
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 225, deviceScaleFactor: 1, mobile: true });
+    const contention225Snap = await measure();
+    assertReflowClean(contention225Snap, '320x225 contention with WCAG 1.4.12 text spacing');
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 256, deviceScaleFactor: 1, mobile: true });
+    const recoveryAndDisconnectEval = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `(async () => {
+        const waitFor = async (predicate, timeoutMs = 2000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          }
+          throw new Error('Timed out waiting for recovery/disconnect condition');
+        };
+        const overlayAction = document.getElementById('overlay-action');
+        overlayAction.focus();
+        overlayAction.click();
+        await waitFor(() => window.__mockRfbs.length === 1);
+        window.__mockRfb.emit('connect');
+        const afterRecoveryFocus = {
+          activeIsCanvas: document.activeElement === window.__mockRfb.canvas,
+          focusCalls: window.__mockRfb.focusCalls,
+        };
+        window.__mockRfb.emit('disconnect', { detail: { clean: false } });
+        await waitFor(() => !overlayAction.hidden && !overlayAction.disabled && document.getElementById('overlay-heading').textContent === 'Connection lost');
+        return afterRecoveryFocus;
+      })()`,
+    }) as { result: { value: { activeIsCanvas: boolean; focusCalls: number } }; exceptionDetails?: { text?: string } };
+    assert.equal(recoveryAndDisconnectEval.exceptionDetails, undefined, JSON.stringify(recoveryAndDisconnectEval.exceptionDetails));
+    assert.equal(recoveryAndDisconnectEval.result.value.activeIsCanvas, true);
+    assert.equal(recoveryAndDisconnectEval.result.value.focusCalls, 1);
+
+    const disconnectedSpacingSnap = await measure();
+    assertReflowClean(disconnectedSpacingSnap, '320x256 disconnected with WCAG 1.4.12 text spacing');
+
+    await cdp.send('Runtime.evaluate', { expression: `document.getElementById('wcag-text-spacing')?.remove();` });
+    const disconnectedSnap = await measure();
+    assertReflowClean(disconnectedSnap, '320x256 disconnected');
+
+    const rfbErrorFocusEval = await cdp.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `(async () => {
+        const overlayAction = document.getElementById('overlay-action');
+        window.__throwNextRfb = true;
+        overlayAction.focus();
+        overlayAction.click();
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          if (!overlayAction.hidden && !overlayAction.disabled && document.getElementById('overlay-heading').textContent === 'Could not start remote session') break;
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        return {
+          headingText: document.getElementById('overlay-heading').textContent,
+          activeId: document.activeElement?.id ?? null,
+        };
+      })()`,
+    }) as { result: { value: { headingText: string; activeId: string | null } }; exceptionDetails?: { text?: string } };
+    assert.equal(rfbErrorFocusEval.exceptionDetails, undefined, JSON.stringify(rfbErrorFocusEval.exceptionDetails));
+    assert.equal(rfbErrorFocusEval.result.value.headingText, 'Could not start remote session');
+    assert.equal(rfbErrorFocusEval.result.value.activeId, 'overlay-action');
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    const desktopSnap = await measure();
+    assertReflowClean(desktopSnap, '1280x800 desktop overlay');
+    const mainCenterY = (desktopSnap.mainTop + desktopSnap.mainBottom) / 2;
+    const cardCenterY = (desktopSnap.cardTop + desktopSnap.cardBottom) / 2;
+    const mainCenterX = (desktopSnap.mainLeft + desktopSnap.mainRight) / 2;
+    const cardCenterX = (desktopSnap.cardLeft + desktopSnap.cardRight) / 2;
+    assert.ok(Math.abs(cardCenterY - mainCenterY) <= 2, `Expected desktop vertical centering: cardCenterY=${cardCenterY}, mainCenterY=${mainCenterY}`);
+    assert.ok(Math.abs(cardCenterX - mainCenterX) <= 2, `Expected desktop horizontal centering: cardCenterX=${cardCenterX}, mainCenterX=${mainCenterX}`);
+    assert.ok(statusCalls >= 4);
+  } finally {
+    cdp?.close();
+    const exited = chrome.exitCode !== null
+      ? Promise.resolve()
+      : new Promise<void>(resolve => {
+          chrome.once('close', () => resolve());
+          setTimeout(resolve, 2000);
+        });
+    chrome.kill('SIGKILL');
+    await exited;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('beginGraphicalTakeover exposes /takeover-status and returns HTTP 409 Conflict on a second authorized upgrade', async () => {
   const authority = {};
   const fakeManager = {
