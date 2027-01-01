@@ -394,12 +394,15 @@ export function longCommandMover(pi: Pick<ExtensionAPI, 'on'>, jobs: ShellJobs, 
     leaveIn(graceMs);
     if (!call.id.includes('/')) waiting.add(leaveIn);
     if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
-    const untimed = call.timeout !== undefined && call.timeout > 0 && call.timeout * 1000 <= graceMs && !runsForever(call.command);
+    const timeout = (call.timeout ?? 0) * 1000;
+    const beforeMove = timeout > 0 && timeout <= graceMs;
+    const untimed = beforeMove && !runsForever(call.command);
     const running = run(abort.signal, partial => { last = partial; report?.(partial); }, untimed);
     try {
       const ended = await Promise.race([running, left]);
       if (ended) return ended;
-      if (!canMove()) return await running;
+      // A timed command can still be reaping its tree after the timeout fires.
+      if (!canMove() || (beforeMove && !untimed && Date.now() - started >= timeout)) return await running;
     } finally { for (const timer of timers) clearTimeout(timer); waiting.delete(leaveIn); signal?.removeEventListener('abort', stop); }
     const id = jobs.start(jobs.find(call.id)?.command ?? call.command, call.cwd, (stopped, update) => {
       stopped.addEventListener('abort', stop, { once: true });
