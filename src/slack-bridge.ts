@@ -286,6 +286,9 @@ export class SlackBridge {
   private generation = 0;
   /** The inbox read in flight, cancelled by stop(). */
   private cancelRead: AbortController | undefined;
+  private runGeneration = 0;
+  /** Cancels in-flight mid-turn quick replies when the active run ends or the bridge stops. */
+  private runAbort: AbortController | undefined;
   private polling = false;
   private pollFailure: string | undefined;
   private itemsFailure: string | undefined;
@@ -496,6 +499,7 @@ export class SlackBridge {
   }
   stop(): void {
     this.generation++; this.cancelRead?.abort(); this.cancelRead = undefined;
+    this.runGeneration++; this.runAbort?.abort(); this.runAbort = undefined;
     this.takeOrder(); this.owed = undefined; this.handed = ''; this.aside = undefined; this.orders = { jobs: {}, cards: {}, prs: {} }; this.ordersDir = undefined; this.starting.clear(); this.reported.clear(); this.handoff = undefined; this.waking = false; this.running = false;
     this.dropCard();
     clearTimeout(this.workTimer); this.workTimer = undefined; this.work = undefined;
@@ -529,7 +533,19 @@ export class SlackBridge {
     return channel === null && this.machineOnly !== true && !this.continuationOnly && !this.waking && !this.whatsapp && !this.handoff && !this.owner()?.bot && !!this.options.everyAnswer?.();
   }
   private get midTurn(): boolean { return this.running && !this.options.idle(); }
-  runStarted(continuing = false): void { if (!continuing || !this.running) { clearTimeout(this.workTimer); this.workTimer = undefined; if (this.running) this.work = undefined; this.touched = []; } this.running = true; }
+  runStarted(continuing = false): void {
+    if (!continuing || !this.running) {
+      clearTimeout(this.workTimer); this.workTimer = undefined;
+      if (this.running) this.work = undefined;
+      this.touched = [];
+      this.runAbort?.abort();
+      this.runGeneration++;
+      this.runAbort = new AbortController();
+    } else {
+      this.runAbort ??= new AbortController();
+    }
+    this.running = true;
+  }
   /** What waits for the operator besides approvals; shown on the App Home, working or free. */
   setWaiting(read: () => readonly WaitingItem[]): void { this.waiting = read; }
 
@@ -860,27 +876,34 @@ export class SlackBridge {
         this.options.warn(`Slack command confirmation not sent: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
-    if (quick) void this.quickAnswer(quick, owner, origin, asked, body);
+    if (quick) void this.quickAnswer(quick, owner, origin, asked, body, this.runGeneration, this.runAbort?.signal);
     return true;
   }
 
-  /** Answers him while the run works on, and tells the run what was said. The reply goes out even if the run ended meanwhile; a failed one always reaches a run. */
-  private async quickAnswer(ask: QuickReply, owner: SlackOwner, { thread, channel }: Origin, asked: string, message: string): Promise<void> {
-    const { about = '', trail = [] } = this.work ?? {}, here = () => this.owner()?.dir === owner.dir;
+  /** Answers him while the run works on, and tells the run what was said. Aborts and stays silent if the run ends or the profile changes before delivery. */
+  private async quickAnswer(ask: QuickReply, owner: SlackOwner, origin: Origin, asked: string, message: string, runGeneration: number, signal?: AbortSignal): Promise<void> {
+    const { about = '', trail = [] } = this.work ?? {};
+    const stillActive = () => this.owner()?.dir === owner.dir && this.running && this.runGeneration === runGeneration;
     const which = `his Slack message "${clipWords(scrubSecrets(message), 30)}"`;
     let notice: string, failed = false;
     try {
-      const reply = scrubSecrets(await ask(asked, [`Order: ${about || 'automatic work, no order of his'}`, ...trail.slice(-8).map(step => `- ${step.text}`)].join('\n')));
-      if (!here()) return;
+      const reply = scrubSecrets(await ask(asked, [`Order: ${about || 'automatic work, no order of his'}`, ...trail.slice(-8).map(step => `- ${step.text}`)].join('\n'), signal));
+      if (!stillActive()) return;
       if (!reply) throw new Error('empty answer');
-      await this.publish(reply, thread, channel);
+      await this.publishTo(origin, reply);
+      if (this.owner()?.dir === owner.dir) {
+        this.answered(origin.channel);
+        this.markDone(origin);
+      }
       notice = `[OptChat Slack event] Your quick call answered ${which}: "${reply}"`;
     } catch (error) {
+      if (!stillActive()) return;
       this.options.warn(`Quick Slack answer not sent: ${error instanceof Error ? error.message : String(error)}`);
-      notice = `[OptChat Slack event] The quick call did not answer ${which}: answer it yourself with slack_send${thread ? ` in thread ${thread}` : ''}.`;
+      const target = `channel: "${origin.channel ?? 'dm'}"`;
+      notice = `[OptChat Slack event] The quick call did not answer ${which}: answer it yourself with slack_send (${target})${origin.thread ? ` in thread ${origin.thread}` : ''}.`;
       failed = true;
     }
-    if (!here()) return;
+    if (!stillActive()) return;
     this.pi.sendMessage?.({ customType: SLACK_EVENT_TYPE, content: notice, display: true }, { deliverAs: 'steer', ...failed ? { triggerTurn: true } : {} });
   }
 
@@ -1776,6 +1799,7 @@ export class SlackBridge {
    * `wake`: the host's heartbeat says this run is a wake, also when its opener is not the wake prompt (the continuation after a self-reload).
    */
   async runEnded(messages: readonly AgentMessage[], unverified?: string, quiet = false, settledCleanly = true, wake = false, abortCause?: RunAbortCause): Promise<void> {
+    this.runGeneration++; this.runAbort?.abort(); this.runAbort = undefined;
     const posted = this.card?.live ? this.cardPost : undefined, card = this.takeCard(), stop = messages.findLast(message => message.role === 'assistant')?.stopReason;
     this.ending++;
     try {

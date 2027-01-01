@@ -1174,9 +1174,12 @@ export default function optchat(host: ExtensionAPI) {
 
   const slack = registerSlackBridge(pi, slackOwner, (channel, text) => { try { if (active) logSent(active.dir, channel, text); } catch {   } },
     { accepting: () => inPhase('open'), memoryUndo, remoteLogin, supervision, onInbound: () => heartbeat?.notifyObligations(), onPassiveEvent: (text, at) => { if (active) logMessage(active.memory, { role: 'user', content: text, timestamp: at }, reportReceipt(text)); }, deferEnd: true, economy: cachedEconomy(() => slackOwner()?.dir),
-      quickReply: async (registry, message, working) => {
+      quickReply: async (registry, message, working, signal) => {
         const a = active;
-        return a ? quickReply(registry, modelFor(a.config, 'compactor', main), { instructions: `${instructions(a.dir)}\n\n${briefNote(a.dir)}`, view: viewUpTo(a.memory, a.memory.root.length), working, message }, reply => a.usage.compression(reply, 'heartbeat', a.sessionId), AbortSignal.timeout(QUICK_REPLY_TIMEOUT_MS)) : '';
+        if (!a) return '';
+        const timeout = AbortSignal.timeout(QUICK_REPLY_TIMEOUT_MS);
+        const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        return quickReply(registry, modelFor(a.config, 'compactor', main), { instructions: `${instructions(a.dir)}\n\n${briefNote(a.dir)}`, view: viewUpTo(a.memory, a.memory.root.length), working, message }, reply => a.usage.compression(reply, 'heartbeat', a.sessionId), cancel);
       },
       everyAnswer: () => active?.config.slackEveryAnswer === true, quotaBack: () => outage?.blockedUntil(), toWorker: async (id, text) => await active?.children.fromOperator(id, text) ?? false, pending: () => reports, proactivityPaused: () => active?.config.heartbeatPaused === true, homeLinks: () => active?.config.homeLinks,
       heartbeatStatus: readHeartbeatStatus, setHeartbeatPaused, wakeNow: wakeHeartbeatNow,
