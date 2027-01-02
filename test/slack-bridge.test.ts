@@ -14,6 +14,7 @@ import { QuotaOutage } from '../src/quota-hold.ts';
 import { budgetNote, words } from '../src/slack-policy.ts';
 import { readSlackCursor } from '../src/slack-cursor.ts';
 import { readUnansweredMessages, SLACK_METRICS } from '../src/slack-metrics.ts';
+import { readOrders } from '../src/orders.ts';
 import { readDay } from '../src/home-day.ts';
 import { clipWords } from '../src/home-items.ts';
 import { REPORT_TYPE, SLACK_EVENT_TYPE } from '../src/transcript.ts';
@@ -3671,5 +3672,227 @@ test('quickAnswer failure on a project-channel or DM message injects a fallback 
   assert.equal(f.customMessages[1]!.options.deliverAs, 'steer');
   assert.equal(f.customMessages[1]!.options.triggerTurn, true);
   assert.match(f.customMessages[1]!.message.content, /slack_send \(channel: "dm"\)\./);
+});
+
+test('slash delivery commands (/optchat depois and /optchat desviar) in DM act as tap origins with top-level posts, no broadcast, no reactions, and no loggedOrigins', async t => {
+  const inbox: Parameters<typeof fixture>[0] = [];
+  const f = fixture(inbox, {
+    taskThreadAfterMs: () => 0,
+    quickReply: async () => 'Ajustando o foco agora.',
+  });
+  t.after(() => f.close());
+
+  const bodyOf = (r: { body?: unknown }) => (r.body ?? {}) as Record<string, unknown>;
+  inbox.push({
+    seq: 1,
+    ts: '1700000000.000000',
+    thread: null,
+    channel: 'D0OWNER',
+    channelName: null,
+    slash: true,
+    sender: 'U0OWNER',
+    responseUrl: 'https://hooks.slack.com/commands/dm-1',
+    text: 'depois verificar o PR #42',
+  });
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.sent[0]!.options, { deliverAs: 'followUp' });
+
+  const ephemerals = f.requests.filter(r => r.path === '/v1/slack/ephemeral');
+  assert.equal(ephemerals.length, 1);
+  assert.equal(bodyOf(ephemerals[0]!).responseUrl, 'https://hooks.slack.com/commands/dm-1');
+
+  const userMsg: AgentMessage = { role: 'user', content: f.sent[0]!.text, timestamp: Date.now() };
+  f.bridge.runStarted();
+  f.bridge.sawUserMessage(f.sent[0]!.text, userMsg);
+  await settle();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(f.bridge.memoryKey(userMsg), undefined, 'slash origins never record a fake slack memory key');
+
+  await f.bridge.report('Etapa 1 pronta.', 'dm');
+
+  inbox.push({
+    seq: 2,
+    ts: '1700000000.000000',
+    thread: null,
+    channel: 'D0OWNER',
+    channelName: null,
+    slash: true,
+    sender: 'U0OWNER',
+    responseUrl: 'https://hooks.slack.com/commands/dm-2',
+    text: 'desviar foca nos testes primeiro',
+  });
+  assert.equal(await f.bridge.poll(), 1);
+  await settle();
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.sent[1]!.options, { deliverAs: 'steer' });
+  const steerMsg: AgentMessage = { role: 'user', content: f.sent[1]!.text, timestamp: Date.now() };
+  f.bridge.sawUserMessage(f.sent[1]!.text, steerMsg);
+  assert.equal(f.bridge.memoryKey(steerMsg), undefined);
+
+  await f.bridge.runEnded(replies('PR aberto: https://github.com/lennix1337/pi-optchat/pull/42'));
+  f.advance(5_000);
+  await f.bridge.merged([{ key: 'lennix1337/pi-optchat#42', url: 'https://github.com/lennix1337/pi-optchat/pull/42', title: 'Fix slash tap origins', at: 1_006_000 }]);
+
+  const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(bodyOf);
+  assert.ok(sends.some(s => /Trabalhando nisso|Recebi/.test(String(s.text ?? ''))), 'live order card is posted');
+  assert.ok(sends.some(s => s.text === 'Etapa 1 pronta.'), 'progress update is posted');
+  assert.ok(sends.some(s => s.text === 'Ajustando o foco agora.'), 'quickAnswer for /optchat desviar is posted');
+  assert.ok(sends.some(s => String(s.text ?? '').includes('pull/42')), 'final answer is posted');
+  assert.ok(sends.some(s => String(s.text ?? '').includes('Entrou na versão principal')), 'PR merge notice is posted');
+  for (const s of sends) {
+    assert.equal(s.threadTs ?? null, null, `DM slash post must not target a fake thread_ts: ${JSON.stringify(s)}`);
+    assert.equal(s.broadcast, undefined, `DM slash post must omit reply_broadcast: ${JSON.stringify(s)}`);
+    assert.equal(s.channel, undefined, `DM slash post must stay in DM: ${JSON.stringify(s)}`);
+  }
+  assert.equal(f.requests.filter(r => r.path === '/v1/slack/react').length, 0, 'zero reaction calls for slash origins');
+  assert.equal(f.requests.filter(r => r.path === '/v1/slack/ephemeral').length, 2, 'ephemeral confirmation preserved for both slash commands');
+});
+
+test('slash delivery commands (/optchat depois and /optchat desviar) in a project channel post cards, progress, replies, and merge notices at top level with no reactions', async t => {
+  const inbox: Parameters<typeof fixture>[0] = [];
+  const f = fixture(inbox, { taskThreadAfterMs: () => 0 });
+  t.after(() => f.close());
+
+  const bodyOf = (r: { body?: unknown }) => (r.body ?? {}) as Record<string, unknown>;
+  inbox.push({
+    seq: 1,
+    ts: '1700000000.000000',
+    thread: null,
+    channel: 'C0PROJ',
+    channelName: 'dentai',
+    slash: true,
+    sender: 'U0OWNER',
+    responseUrl: 'https://hooks.slack.com/commands/ch-1',
+    text: 'desviar rodar verificacao do PR #88',
+  });
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.sent[0]!.options, { deliverAs: 'steer' });
+
+  const userMsg: AgentMessage = { role: 'user', content: f.sent[0]!.text, timestamp: Date.now() };
+  f.bridge.runStarted();
+  f.bridge.sawUserMessage(f.sent[0]!.text, userMsg);
+  await settle();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(f.bridge.memoryKey(userMsg), undefined);
+
+  await f.bridge.report('Checks em andamento.', 'dentai');
+  await f.bridge.runEnded(replies('PR #88 pronto: https://github.com/lennix1337/pi-optchat/pull/88'));
+  f.advance(5_000);
+  await f.bridge.merged([{ key: 'lennix1337/pi-optchat#88', url: 'https://github.com/lennix1337/pi-optchat/pull/88', title: 'Channel slash fix', at: 1_006_000 }]);
+
+  inbox.push({
+    seq: 2,
+    ts: '1700000001.000000',
+    thread: null,
+    channel: 'C0PROJ',
+    channelName: 'dentai',
+    slash: true,
+    sender: 'U0OWNER',
+    responseUrl: 'https://hooks.slack.com/commands/ch-2',
+    text: 'depois checar deploy do dentai',
+  });
+  assert.equal(await f.bridge.poll(), 1);
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.sent[1]!.options, { deliverAs: 'followUp' });
+  const followMsg: AgentMessage = { role: 'user', content: f.sent[1]!.text, timestamp: Date.now() };
+  f.bridge.runStarted();
+  f.bridge.sawUserMessage(f.sent[1]!.text, followMsg);
+  await f.bridge.runEnded(replies('Deploy verificado.'));
+  assert.equal(f.bridge.memoryKey(followMsg), undefined);
+
+  const sends = f.requests.filter(r => r.path === '/v1/slack/send').map(bodyOf);
+  assert.ok(sends.some(s => /Trabalhando nisso|Recebi/.test(String(s.text ?? '')) && s.channel === 'dentai'), 'channel order card is posted');
+  assert.ok(sends.some(s => s.text === 'Checks em andamento.' && s.channel === 'dentai'), 'channel progress update is posted');
+  assert.ok(sends.some(s => String(s.text ?? '').includes('pull/88') && s.channel === 'dentai'), 'channel final answer is posted');
+  assert.ok(sends.some(s => String(s.text ?? '').includes('Entrou na versão principal') && s.channel === 'dentai'), 'channel merge notice is posted');
+  assert.ok(sends.some(s => s.text === 'Deploy verificado.' && s.channel === 'dentai'), 'channel /optchat depois reply is posted');
+  for (const s of sends) {
+    assert.equal(s.channel, 'dentai', `channel slash post must target project channel: ${JSON.stringify(s)}`);
+    assert.equal(s.threadTs ?? null, null, `channel slash post must not target a fake thread_ts: ${JSON.stringify(s)}`);
+    assert.equal(s.broadcast, undefined, `channel slash post must omit reply_broadcast: ${JSON.stringify(s)}`);
+  }
+  assert.equal(f.requests.filter(r => r.path === '/v1/slack/react').length, 0, 'zero reaction calls for channel slash origins');
+  assert.equal(f.requests.filter(r => r.path === '/v1/slack/ephemeral').length, 2, 'ephemeral confirmation preserved for channel slash commands');
+});
+
+test('two slash delivery commands sharing the same whole-second made_up_ts keep distinct cards in orders.cards', async t => {
+  const inbox: Parameters<typeof fixture>[0] = [];
+  let postCount = 0;
+  const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-slash-cards-'));
+  writeAreas(dir);
+  const owner = { dir, name: 'p', bot: false };
+  const sent: { text: string; options: unknown }[] = [];
+  const requests: { path: string; body?: unknown }[] = [];
+  let now = 1_700_000_000_000;
+  const bridge = new SlackBridge({
+    sendUserMessage: ((text: string, options: unknown) => { sent.push({ text, options }); }) as never,
+  }, () => owner, {
+    now: () => now,
+    taskThreadAfterMs: () => 0,
+    request: async (_owner, path, body) => {
+      if (path === '/v1/slack/home') return { ok: true };
+      requests.push({ path, body });
+      if (path.startsWith('/v1/slack/inbox')) {
+        const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
+        return { messages: inbox.filter(m => m.seq > after) };
+      }
+      if (path === '/v1/slack/send') {
+        postCount++;
+        return { parts: 1, ts: `1700000000.00000${postCount}`, channel: 'D0OWNER' };
+      }
+      return { ok: true };
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  inbox.push({
+    seq: 1,
+    ts: '1700000000.000000',
+    thread: null,
+    channel: 'D0OWNER',
+    channelName: null,
+    slash: true,
+    sender: 'U0OWNER',
+    text: 'depois primeira ordem',
+  });
+  assert.equal(await bridge.poll(), 1);
+  bridge.runStarted();
+  bridge.sawUserMessage(sent[0]!.text);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  bridge.toolStarted('shell_start', { label: 'build um' }, 'c1');
+  bridge.toolEnded('shell_start', '', { id: '111111111111' }, 'c1');
+  await bridge.runEnded(replies('Primeira em andamento.'));
+
+  inbox.push({
+    seq: 2,
+    ts: '1700000000.000000',
+    thread: null,
+    channel: 'D0OWNER',
+    channelName: null,
+    slash: true,
+    sender: 'U0OWNER',
+    text: 'depois segunda ordem',
+  });
+  assert.equal(await bridge.poll(), 1);
+  bridge.runStarted();
+  bridge.sawUserMessage(sent[1]!.text);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  bridge.toolStarted('shell_start', { label: 'build dois' }, 'c2');
+  bridge.toolEnded('shell_start', '', { id: '222222222222' }, 'c2');
+  await bridge.runEnded(replies('Segunda em andamento.'));
+
+  const savedCards = readOrders(dir).cards;
+  const keys = Object.keys(savedCards);
+  assert.equal(keys.length, 2, `expected 2 distinct cards in orders.cards, got: ${JSON.stringify(keys)}`);
+  const abouts = Object.values(savedCards).map(c => c.order.about).sort();
+  assert.deepEqual(abouts, ['primeira ordem', 'segunda ordem']);
+  for (const card of Object.values(savedCards)) {
+    assert.equal(card.order.tap, true);
+    assert.equal(card.order.id, undefined);
+    assert.equal(card.order.threaded, undefined);
+  }
+  assert.equal(requests.filter(r => r.path === '/v1/slack/react').length, 0);
 });
 

@@ -316,8 +316,8 @@ function runDeliveryOverrideCommand(state: CommandState, mode: QueueMode, arg: s
   const text = arg.trim();
   if (!text) {
     return mode === 'followup'
-      ? { text: 'Informe a mensagem para enfileirar. Ex: */depois <mensagem>* ou */followup <mensagem>*.' }
-      : { text: 'Informe a mensagem para direcionar o turno atual. Ex: */desviar <mensagem>* ou */steer <mensagem>*.' };
+      ? { text: 'Informe a mensagem para enfileirar. Ex: *!depois <mensagem>* ou *!followup <mensagem>*.' }
+      : { text: 'Informe a mensagem para direcionar o turno atual. Ex: *!desviar <mensagem>* ou *!steer <mensagem>*.' };
   }
   if (!state.deliverQueued) {
     return { text: mode === 'followup' ? 'Não consigo enfileirar mensagens nesta sessão.' : 'Não consigo direcionar mensagens nesta sessão.' };
@@ -387,25 +387,25 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => runQueueCommand(state, arg),
   },
   {
-    name: 'depois', aliases: ['followup', 'follow-up'], summary: 'enfileira uma mensagem para o próximo turno; */depois <mensagem>*',
+    name: 'depois', aliases: ['followup', 'follow-up'], summary: 'enfileira uma mensagem para o próximo turno; *!depois <mensagem>*',
     run: (state, arg) => runDeliveryOverrideCommand(state, 'followup', arg),
   },
   {
-    name: 'desviar', aliases: ['steer', 'tell'], summary: 'direciona o turno atual com uma mensagem; */desviar <mensagem>*',
+    name: 'desviar', aliases: ['steer', 'tell'], summary: 'direciona o turno atual com uma mensagem; *!desviar <mensagem>*',
     run: (state, arg) => runDeliveryOverrideCommand(state, 'steer', arg),
   },
   {
-    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*/btw <pergunta>* ou */side <pergunta>*)',
+    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*!btw <pergunta>* ou *!side <pergunta>*)',
     run: async (state, arg) => {
       const question = arg.trim();
-      if (!question) return { text: 'Uso: */btw <pergunta>* ou */side <pergunta>* (somente leitura, sem interromper o trabalho atual nem entrar no histórico).' };
+      if (!question) return { text: 'Uso: *!btw <pergunta>* ou *!side <pergunta>* (somente leitura, sem interromper o trabalho atual nem entrar no histórico).' };
       if (!state.sideQuestion) return { text: 'Perguntas paralelas (/btw) indisponíveis nesta sessão.' };
       return { text: await state.sideQuestion(question) };
     },
   },
   {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
-    run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${PREFIX_REQUIRED_COMMANDS.has(c.name) ? `/${c.name}` : c.name}*: ${c.summary}`)].join('\n') }),
+    run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${PREFIX_REQUIRED_COMMANDS.has(c.name) ? `!${c.name}` : c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
