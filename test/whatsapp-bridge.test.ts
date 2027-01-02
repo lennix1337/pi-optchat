@@ -1275,7 +1275,7 @@ test('WhatsApp handles /btw and /side (single-line, multi-line, and empty hint) 
   assert.equal(sentTexts.length, 3);
   assert.match(sentTexts[0]!, /wa-side:which branch is checked out\?/);
   assert.match(sentTexts[1]!, /wa-side:First line\nSecond line\?/);
-  assert.match(sentTexts[2]!, /Uso:.*\/btw.*\/side/);
+  assert.match(sentTexts[2]!, /Uso:.*!btw.*!side/);
 });
 
 test('WhatsAppBridge delivers unprefixed text and media captions starting with delivery or side keywords verbatim while routing prefixed commands', async t => {

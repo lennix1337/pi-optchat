@@ -101,9 +101,9 @@ test('status and modelo name the selected model, i.e. the account, and the last 
   const allState = state({ sales: async () => '', memoryUndo: () => '' });
   assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(`/${c.name}`, allState)?.command === c).length, REMOTE_COMMANDS.length);
   const help = (await run('comandos', allState)).text;
-  assert.match(help, /\*\/depois\*:.*\*\/depois <mensagem>\*/);
-  assert.match(help, /\*\/desviar\*:.*\*\/desviar <mensagem>\*/);
-  assert.match(help, /\*\/btw\*:.*\*\/btw <pergunta>\*.*\*\/side <pergunta>\*/);
+  assert.match(help, /\*!depois\*:.*\*!depois <mensagem>\*/);
+  assert.match(help, /\*!desviar\*:.*\*!desviar <mensagem>\*/);
+  assert.match(help, /\*!btw\*:.*\*!btw <pergunta>\*.*\*!side <pergunta>\*/);
   assert.match((await run('modelos')).text, /\*openai-codex\*: gpt-6\.1-sol/);
 });
 
@@ -479,13 +479,13 @@ test('depois/followup/follow-up and desviar/steer/tell require a / or ! prefix i
   }
 
   for (const [empty, expectedHint] of [
-    ['/depois', /\*\/depois <mensagem>\*.*\*\/followup <mensagem>\*/],
-    ['!depois', /\*\/depois <mensagem>\*.*\*\/followup <mensagem>\*/],
-    ['/followup', /\*\/depois <mensagem>\*.*\*\/followup <mensagem>\*/],
-    ['/follow-up', /\*\/depois <mensagem>\*.*\*\/followup <mensagem>\*/],
-    ['/desviar', /\*\/desviar <mensagem>\*.*\*\/steer <mensagem>\*/],
-    ['!steer', /\*\/desviar <mensagem>\*.*\*\/steer <mensagem>\*/],
-    ['/tell', /\*\/desviar <mensagem>\*.*\*\/steer <mensagem>\*/],
+    ['/depois', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['!depois', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/followup', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/follow-up', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/desviar', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
+    ['!steer', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
+    ['/tell', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
   ] as const) {
     const parsed = remoteCommand(empty, s);
     assert.ok(parsed, empty);
@@ -534,7 +534,7 @@ test('btw and side: require a / or ! prefix in normal chat, allow prefixless /op
   }
 
   const emptyHint = await run('/btw', s);
-  assert.match(emptyHint.text, /Uso:.*\/btw.*\/side/);
+  assert.match(emptyHint.text, /Uso:.*!btw.*!side/);
   assert.deepEqual(asked, [], 'empty /btw must not invoke sideQuestion');
 
   const multi = await run('/side\nFirst line\nSecond line?', s);
@@ -612,7 +612,7 @@ test('SlackBridge handles /btw and /side in DM, DM thread, project channel threa
     assert.equal(thread?.channel, undefined);
     assert.equal(project?.threadTs, '7.1', 'project channel thread reply stays in originating thread');
     assert.equal(project?.channel, 'harness', 'project channel reply stays in originating channel');
-    assert.ok(sends.some(message => /Uso:.*\/btw.*\/side/.test(message.text)));
+    assert.ok(sends.some(message => /Uso:.*!btw.*!side/.test(message.text)));
 
     const ephemerals = posts.filter(p => p.path === '/v1/slack/ephemeral').map(p => p.body);
     assert.equal(ephemerals.length, 1);
