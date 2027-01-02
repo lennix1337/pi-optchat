@@ -323,7 +323,7 @@ export default function optchat(host: ExtensionAPI) {
   /** The last request's messages after its head, and how many of the run's they told: the next turn may go on from them. */
   let sent: { messages: AgentMessage[]; told: number; model: string; chars: number; at: number } | undefined;
   /** The earlier turns this one goes on from, exactly as sent; the first holds the view. `state` is this turn's own, once built. */
-  let carried: { turns: AgentMessage[]; from: number; outside: string; state?: { operations: string; text: string } } | undefined;
+  let carried: { turns: AgentMessage[]; from: number; outside: string; state?: string } | undefined;
   /** Memory lines the runs did not write (a worker's quiet message, a Slack event) and no view or turn has told yet. */
   let outside: number[] = [], noticed = 0;
   const noticeOutside = (memory: Memory) => { for (; noticed < memory.root.length; noticed++) outside.push(noticed); };
@@ -357,8 +357,8 @@ export default function optchat(host: ExtensionAPI) {
   let savedHead: SavedHead | undefined;
   /** Counts view captures (turn starts and refreshes): after one, the request is new from the view on. */
   let viewEpoch = 0;
-  /** The operational records as rendered at the view's capture. They sit in the message that holds the view, so re-rendering
-   * them mid-turn rewrote the turn's whole run; a record made since then is in its operational_state result. */
+  /** The operational records as rendered at the view's capture, the count of uncertain outcomes among them. They sit in the message
+   * that holds the view, so re-rendering them mid-turn rewrites the turn's whole run; what happens since then is in the tool results. */
   let records: { epoch: number; text: string } | undefined;
   /** The situation digest (src/situation.ts) and the run it was last asked for: a run says it once, however often the view is rebuilt. */
   let situation: Situation | undefined;
@@ -1501,19 +1501,17 @@ export default function optchat(host: ExtensionAPI) {
       if (current.startsWith(PROMPT.slice(0, 40))) prompt = current;
       const system = stateless(promptFor(prompt, a.config));
       const place = system.state, stateNow = () => {
-        const operations = a.operations.context();
-        if (carried?.state?.operations === operations) return carried.state.text;
+        if (carried?.state) return carried.state;
         if (records?.epoch !== viewEpoch || carried) {
           const operationalStarted = performance.now();
           const operational = readOperationalState(join(a.dir, 'operational-state.json'));
           const digest = a.config.situationDigest ? situation?.forRun(runSeq) : undefined;
-          records = { epoch: viewEpoch, text: [digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
+          records = { epoch: viewEpoch, text: [a.operations.context(), digest ?? '', operational.entries.length ? renderOperationalContext(operational) : '', commitments.context(a.dir), catchup.context()].filter(Boolean).join('\n\n') };
           a.metrics.record('operational', performance.now() - operationalStarted);
         }
-        const text = [place, operations, records.text].filter(Boolean).join('\n\n');
+        const text = [place, records.text].filter(Boolean).join('\n\n');
         if (!carried) return text;
-        carried.state = { operations, text: [carried.outside, `Now, in place of the state above:\n\n${text}`].filter(Boolean).join('\n\n') };
-        return carried.state.text;
+        return carried.state = [carried.outside, `Now, in place of the state above:\n\n${text}`].filter(Boolean).join('\n\n');
       };
       system.state = stateNow();
       const window = ctx.model?.contextWindow, chars = charsPerToken(ctx.model?.id);
