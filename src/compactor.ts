@@ -10,7 +10,7 @@ import { bytes, NODE, start, type Compression, type Compressor, type Part } from
 import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { CompactorTrace, createCompactorIncidentId, errorCategory, type CompactorDiagnostic, type SummaryVerdict } from './compactor-diagnostics.ts';
-import type { UsageAttribution } from './usage.ts';
+import { parseUsageOutcome, type UsageAttribution } from './usage.ts';
 import { assertContextFits, charsPerToken, reservedOutput } from './run-context.ts';
 import { carriedFeedback, dropCarried, foreignIds } from './carried-ids.ts';
 import { cited, closedFeedback, dropClosed, type ClosedConflict } from './closed-conflicts.ts';
@@ -118,13 +118,6 @@ function summaryText(reply: AssistantMessage, detail: string) {
   if (!line) throw new Error(`Compactor returned no text (${detail}; blocks=${reply.content.map(block => block.type).join(',') || 'none'}). See compactor-diagnostics.jsonl.`);
   return line;
 }
-function usageOutcome(outcome: string | undefined): UsageAttribution['outcome'] {
-  switch (outcome) {
-    case 'stop': case 'toolUse': case 'length': case 'error': case 'aborted':
-    case 'text': case 'tool_call': case 'empty': case 'exception': return outcome;
-    default: return undefined;
-  }
-}
 const policyRefusalPattern = /\b(?:content|safety|usage)\s+policy\b|\bpolicy\s+(?:violation|refusal|rejection)\b|\b(?:blocked|rejected|refused)\s+by\s+(?:the\s+)?(?:provider\s+)?(?:content\s+|safety\s+|usage\s+)?policy\b|\bcontent[- ]filter\b/i;
 function isPolicyRefusal(error: unknown) {
   const messages: string[] = [];
@@ -221,7 +214,7 @@ export function createCompressor(registry: ModelRegistry, choice: (level?: numbe
           trace.result(reply);
           if (reply.stopReason === 'error') markPolicyRefusal(trace, reply);
           const diagnostic = trace.diagnostic;
-          onUsage(reply, { incidentId: diagnostic.incidentId, attempt: diagnostic.attempt, outcome: usageOutcome(diagnostic.outcome),
+          onUsage(reply, { incidentId: diagnostic.incidentId, attempt: diagnostic.attempt, outcome: parseUsageOutcome(diagnostic.outcome),
             failed: diagnostic.failed, errorCategory: diagnostic.errorCategory,
             recoveryIncidentId: diagnostic.recoveryIncidentId });
         } catch (error) {
