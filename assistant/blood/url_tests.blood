@@ -162,3 +162,32 @@ test "can_reuse_wire enforces keep-alive framing, status, completion, and connec
     assert !connection_requests_close("x-connection: close\r\nconnection: keep-alive\r\n")
     assert connection_requests_close("Connection: upgrade, close\r\n")
 }
+
+test "cache_put refreshes recency and evicts oldest entry past capacity" {
+    let m = Map.new<str, Kept<u64>>()
+    for i in 0..500u64 {
+        cache_put(mut m, "k$i", i, 1000)
+    }
+    assert m.len() == 500
+    cache_put(mut m, "k0", 999, 2000)
+    assert m.len() == 500
+    cache_put(mut m, "k500", 500, 2000)
+    assert m.len() == 500
+    assert cached(m, "k0", 500) == .Some(999)
+    assert cached(m, "k1", 500) is .None
+    assert cached(m, "k500", 500) == .Some(500)
+}
+
+test "cache_partition splits fresh hits from expired and deduplicated missing ids" {
+    let m = Map.new<str, Kept<bool>>()
+    cache_put(mut m, "fresh_yes", true, 2000)
+    cache_put(mut m, "fresh_no", false, 2000)
+    cache_put(mut m, "stale", true, 1000)
+    let (hits, missing) = cache_partition(m, ["fresh_yes", "stale", "absent", "fresh_no", "absent", "stale"], 1000)
+    assert hits.len() == 2
+    assert hits.lookup("fresh_yes") == .Some(true)
+    assert hits.lookup("fresh_no") == .Some(false)
+    assert missing.len() == 2
+    assert missing[0] == "stale"
+    assert missing[1] == "absent"
+}

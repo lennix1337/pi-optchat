@@ -18,7 +18,7 @@ import { outputReadTool, type OutputContext } from './output-context.ts';
 import { exposedTools, toolVerdict, type RunContext, type Verdict } from './run-policy.ts';
 import { scrubSecrets } from './secret-scrub.ts';
 import { memoryTools, searchTool } from './tools.ts';
-import type { UsageLedger, UsageOutcome } from './usage.ts';
+import { parseUsageOutcome, type UsageLedger } from './usage.ts';
 
 /** Maximum wall-clock duration for a single ephemeral side question. */
 export const SIDE_QUESTION_TIMEOUT_MS = 30_000;
@@ -88,12 +88,10 @@ export class SideQuestionLimiter {
   }
 }
 
-const VALID_OUTCOMES = new Set<UsageOutcome>(['stop', 'toolUse', 'length', 'error', 'aborted', 'text', 'tool_call', 'empty', 'exception']);
-
 /** Records one ephemeral side-question model call into the profile usage ledger without modifying session history. */
 export function recordSideQuestionUsage(usage: UsageLedger, sessionId: string, runId: string, message: AssistantMessage): void {
   if (!message.usage) return;
-  const outcome = VALID_OUTCOMES.has(message.stopReason as UsageOutcome) ? message.stopReason as UsageOutcome : undefined;
+  const outcome = parseUsageOutcome(message.stopReason);
   const failed = message.stopReason === 'error' || message.stopReason === 'aborted';
   usage.add({
     id: randomUUID(),

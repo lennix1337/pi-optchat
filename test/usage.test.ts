@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { emptyUsage, ranges, UsageLedger, summarizeUsage, type UsageEntry } from '../src/usage.ts';
+import { emptyUsage, parseUsageOutcome, ranges, UsageLedger, summarizeUsage, usageOutcomes, type UsageEntry } from '../src/usage.ts';
 import { removeDir } from './support.ts';
 
 test('measured response latency persists with the provider-reported call and summarizes as a median', () => {
@@ -383,4 +383,13 @@ test('repeated summary calls on an unchanged ledger read 0 bytes and invalidate 
     const nextDay = ledger.summary('Today', 's1', tomorrow.getTime());
     assert.equal(nextDay.calls, 0);
   } finally { removeDir(dir); }
+});
+
+test('parseUsageOutcome returns every known usage outcome and undefined for invalid inputs', () => {
+  for (const outcome of usageOutcomes) {
+    assert.equal(parseUsageOutcome(outcome), outcome);
+  }
+  for (const invalid of ['unknown', '', 'STOP', 'tool_use', undefined, null, 0, 42, true, false, {}, []]) {
+    assert.equal(parseUsageOutcome(invalid), undefined);
+  }
 });
