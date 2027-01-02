@@ -26,7 +26,7 @@ export const SAME_PERIOD_MS = 5 * 60_000;
 export type RoleKey = 'main' | 'subagent' | 'compactor' | 'other' | 'auto';
 export const ROLE_KEYS: readonly RoleKey[] = ['main', 'subagent', 'compactor', 'other', 'auto'];
 export interface Call {
-  at: number; provider: string;   role: RoleKey; tokens: number;
+  at: number; provider: string; model?: string; runId?: string; role: RoleKey; tokens: number;
   /** Tokens as the subscription quota counts them; `tokens` when absent. */ weighted?: number;
   /** API-equivalent US$; undefined when no price is known. */ usd?: number;
   /** A bucket of the usage aggregate stands for several calls, some of them maybe unpriced. */ calls?: number; unpricedTokens?: number;
@@ -92,7 +92,7 @@ export function toCall(entry: unknown, rates: RateTable): Call | undefined {
   if (nonnegative(recorded) && recorded > 0) usd = recorded;
   else if (!parts) usd = 0;
   else { const r = rates.get(`${baseProvider(provider)}/${String(e.model)}`); if (r) usd = priced(usage, r); }
-  return { at, provider, role: e.role === 'main' && e.kind === 'heartbeat' ? 'auto' : roleKey(e.role), tokens, weighted: String(e.model).includes('haiku') ? Math.round(tokens * HAIKU_WEIGHT) : tokens, usd };
+  return { at, provider, ...typeof e.model === 'string' ? { model: e.model } : {}, ...typeof e.runId === 'string' ? { runId: e.runId } : {}, role: e.role === 'main' && e.kind === 'heartbeat' ? 'auto' : roleKey(e.role), tokens, weighted: String(e.model).includes('haiku') ? Math.round(tokens * HAIKU_WEIGHT) : tokens, usd };
 }
 
 export interface WindowEconomy {

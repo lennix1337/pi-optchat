@@ -231,7 +231,7 @@ export function loadConfig(dir: string): ProfileConfig {
     || value.machineTurnsOnWakeModel !== undefined && typeof value.machineTurnsOnWakeModel !== 'boolean'
     || !validPersonalSettings(value)
     || value.workerModels !== undefined && !validRoutes(value.workerModels, modelChoice)
-    || value.workerCeiling !== undefined && !(record(value.workerCeiling) && Object.entries(value.workerCeiling).every(([family, limit]) => isFamily(family) && THINKING.some(level => level === limit)))
+    || value.workerCeiling !== undefined && !(record(value.workerCeiling) && Object.entries(value.workerCeiling).every(([family, limit]) => (isFamily(family) || /^[a-z][a-z0-9-]*$/.test(family)) && THINKING.some(level => level === limit)))
     || value.lazyTools !== undefined && !(Array.isArray(value.lazyTools) && value.lazyTools.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.deployCommands !== undefined && !(Array.isArray(value.deployCommands) && value.deployCommands.every(entry => typeof entry === 'string' && entry.trim() !== ''))
     || value.forgeToolDir !== undefined && !(typeof value.forgeToolDir === 'string' && value.forgeToolDir.trim() !== '')
