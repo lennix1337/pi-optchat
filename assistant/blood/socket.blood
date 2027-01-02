@@ -52,7 +52,7 @@ fn mask() -> [u8; 4] needs { std.sys.Random } {
     let r = std.sys.Random.bytes(4) ?? [1, 2, 3, 4]
     [r[0], r[1], r[2], r[3]]
 }
-fn flush(w: Wire, mut c: http.WsClient) -> bool needs { Ssl, std.os.Libc, std.sys.Clock, std.sys.Random } {
+fn flush(w: Wire, mut c: http.WsClient) -> bool needs { Ssl, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     while c.encode_next_reply(mask()) {}
     let tx = c.tx_view().to_vec()
     c.consume_tx(tx.len())

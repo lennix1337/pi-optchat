@@ -432,11 +432,11 @@ fn run_extra(a: App, st: view Shared<Mutex<State>>, at: u64, name: str, b: J, ch
 // --- the connection
 
 /// Some bytes more into `rx`; false when the other side ended or the time passed.
-fn more(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+fn more(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> bool needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
     if !ready(fd.borrow().raw_fd(), std.os.POLLIN, until) { return false }
     (std.sys.Net.recv_upto(fd, mut rx, 65_536) ?? 0) > 0
 }
-fn put_all(fd: std.os.Fd, bytes: [u8], until: u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+fn put_all(fd: std.os.Fd, bytes: [u8], until: u64) -> bool needs { std.os.Libc, std.sys.Poll, std.sys.Clock } {
     let raw = fd.borrow().raw_fd()
     let at: u64 = 0
     while at < bytes.len() {
@@ -449,7 +449,7 @@ fn put_all(fd: std.os.Fd, bytes: [u8], until: u64) -> bool needs { std.os.Libc, 
     }
     true
 }
-fn send_reply(fd: std.os.Fd, r: Reply, keep: bool) -> bool needs { std.os.Libc, std.sys.Clock } {
+fn send_reply(fd: std.os.Fd, r: Reply, keep: bool) -> bool needs { std.os.Libc, std.sys.Poll, std.sys.Clock } {
     let why = match r.status { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 413 => "Payload Too Large", 500 => "Internal Server Error", 502 => "Bad Gateway", _ => "Status" }
     let whole = "HTTP/1.1 ${r.status} $why\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: ${r.body.len()}\r\n${if keep { "connection: keep-alive\r\nkeep-alive: timeout=10\r\n" } else { "connection: close\r\n" }}\r\n${r.body}"
     put_all(fd, whole, within(30_000)) && keep
@@ -470,7 +470,7 @@ fn query_of(text: str) -> Vec<(str, str)> {
 }
 
 /// The body of a request; nothing when it stalls or is too big, and then the connection just ends.
-fn body_of(fd: std.os.Fd, mut rx: std.bytes.Bytes, length: u64, chunked: bool) -> Option<Vec<u8>> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+fn body_of(fd: std.os.Fd, mut rx: std.bytes.Bytes, length: u64, chunked: bool) -> Option<Vec<u8>> needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let end = within(5000)
     if !chunked {
         while rx.len() < length { if length > MAX_BODY || !more(fd, mut rx, std.num.min(end, within(2000))) { return .None } }

@@ -42,13 +42,114 @@ pub struct Lost { reached: bool }
 
 pub linear struct Wire { fd: std.os.Fd, ssl: u64 }
 
+priv const POOL_PER_HOST: u64 = 8
+priv const POOL_IDLE_NS: u64 = 30_000_000_000
+
+@derive(Copy)
+struct IdleWire { raw_fd: i32, ssl: u64, expires: u64 }
+
+pub struct WirePool { hosts: Map<str, Vec<IdleWire>> }
+pub fn WirePool.new() -> WirePool { WirePool { hosts: Map.new() } }
+
+fn close_idle(idle: IdleWire) needs { Ssl, std.sys.Net, std.os.Libc } {
+    let w = Wire { fd: std.os.from_raw(idle.raw_fd), ssl: idle.ssl }
+    w.close()
+}
+
+/// Closes every idle TLS connection currently held in the pool.
+pub fn drain_wire_pool(a: App) needs { Ssl, std.sys.Net, std.os.Libc } {
+    let drained = std.sync.Shared.with_mutex(a.wires) { mut pool =>
+        let out: Vec<IdleWire> = []
+        let keys = pool.hosts.keys_view().to_vec()
+        for k in keys {
+            if pool.hosts.shift_remove(k) is .Some(list) {
+                for item in list { out.push(item) }
+            }
+        }
+        out
+    }
+    for item in drained { close_idle(item) }
+}
+
+/// Drains pooled idle connections and releases the pool mutex handle on `App`.
+pub fn App.release(move a: App) needs { Ssl, std.sys.Net, std.os.Libc } {
+    drain_wire_pool(a)
+    let App { wires, .. } = move a
+    std.sync.Shared.release_mutex(move wires)
+}
+
+/// True when an idle HTTP/1.1 TLS socket has no pending EOF, hangup, error, or unexpected bytes.
+fn wire_alive(raw: i32) -> bool needs { std.os.Libc } {
+    while true {
+        let ends = std.os.poll_batch(raw, std.os.POLLIN)
+        let n = std.os.Libc.poll(mut ends, std.ffi.CNfds.from_u64(1), 0) catch { e => if e.code == std.os.EINTR { continue } else { return false } }
+        return n == 0
+    }
+    false
+}
+
+fn checkout_wire(a: App, host: str) -> Option<Wire> needs { Ssl, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    while true {
+        let now = std.sys.Clock.now()
+        let (candidate, expired) = std.sync.Shared.with_mutex(a.wires) { mut pool =>
+            let dead: Vec<IdleWire> = []
+            let picked: Option<IdleWire> = .None
+            if pool.hosts.shift_remove(host) is .Some(list) {
+                let live: Vec<IdleWire> = []
+                for item in list {
+                    if now < item.expires { live.push(item) } else { dead.push(item) }
+                }
+                if !live.is_empty() {
+                    if (try { live.pop()? }) is .Ok(top) { picked = .Some(top) }
+                }
+                if !live.is_empty() { pool.hosts.insert(host.clone(), live) }
+            }
+            (picked, dead)
+        }
+        for item in expired { close_idle(item) }
+        let .Some(idle) = candidate else { return .None }
+        if wire_alive(idle.raw_fd) {
+            return .Some(Wire { fd: std.os.from_raw(idle.raw_fd), ssl: idle.ssl })
+        }
+        close_idle(idle)
+    }
+    .None
+}
+
+fn checkin_wire(a: App, host: str, move w: Wire) needs { Ssl, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let now = std.sys.Clock.now()
+    let Wire { fd, ssl } = move w
+    let fresh = IdleWire { raw_fd: std.os.into_raw(move fd), ssl, expires: now + POOL_IDLE_NS }
+    let discard = std.sync.Shared.with_mutex(a.wires) { mut pool =>
+        let dead: Vec<IdleWire> = []
+        let live: Vec<IdleWire> = []
+        if pool.hosts.shift_remove(host) is .Some(list) {
+            for item in list {
+                if now < item.expires { live.push(item) } else { dead.push(item) }
+            }
+        }
+        while live.len() >= POOL_PER_HOST {
+            if (try { live.remove(0)? }) is .Ok(old) { dead.push(old) } else { break }
+        }
+        live.push(fresh)
+        pool.hosts.insert(host.clone(), live)
+        dead
+    }
+    for item in discard { close_idle(item) }
+}
+
 /// Waits until the socket can be read or written; false when the time is over.
-pub fn ready(fd: i32, events: i16, until: u64) -> bool needs { std.os.Libc, std.sys.Clock } {
+pub fn ready(fd: i32, events: i16, until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let interest = if events == std.os.POLLOUT { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    let p = std.sys.Poll.open() catch { _ => return false }
+    defer std.sys.Poll.close(mut p) ?? ()
+    std.sys.Poll.register(mut p, fd, std.sys.Token { raw: 1 }, interest) catch { _ => return false }
+    let out: Vec<std.sys.PollEvent> = []
     while true {
         let now = std.sys.Clock.now()
         if now >= until { return false }
-        let ends = std.os.poll_batch(fd, events)
-        let n = std.os.Libc.poll(mut ends, std.ffi.CNfds.from_u64(1), std.num.min((until - now) / 1_000_000 + 1, 600_000).to_i32()) catch { e => if e.code == std.os.EINTR { continue } else { return false } }
+        let wait_ns = std.num.min(until - now, 600_000_000_000)
+        let n = std.sys.Poll.wait(mut p, mut out, .Some(wait_ns)) catch { _ => return false }
         if n > 0 { return true }
     }
     false
@@ -74,7 +175,7 @@ fn dial(elsewhere: str, host: str, until: u64) -> std.os.Fd needs { std.sys.Net,
     fail Lost { reached: false }
 }
 
-pub fn Wire.open(a: App, host: str, until: u64) -> Wire needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+pub fn Wire.open(a: App, host: str, until: u64) -> Wire needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Poll } fails { Lost } {
     let fd = dial(a.elsewhere, host, until)?
     let raw = fd.borrow().raw_fd()
     std.sys.Net.set_nonblocking(fd, true) ?? ()
@@ -86,7 +187,7 @@ pub fn Wire.open(a: App, host: str, until: u64) -> Wire needs { Ssl, std.sys.Net
     }
     w
 }
-fn greet(ssl: u64, raw: i32, host: str, until: u64) -> bool needs { Ssl, std.os.Libc, std.sys.Clock } {
+fn greet(ssl: u64, raw: i32, host: str, until: u64) -> bool needs { Ssl, std.sys.Poll, std.sys.Clock } {
     let named = provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(host) catch { _ => return false }
         Ssl.host(ssl, name) == 1 && Ssl.ctrl(ssl, SET_NAME, 0, name) == 1
@@ -100,12 +201,12 @@ fn greet(ssl: u64, raw: i32, host: str, until: u64) -> bool needs { Ssl, std.os.
     false
 }
 /// Whether OpenSSL only needs the socket again, and it came in time.
-fn again(ssl: u64, done: i32, raw: i32, until: u64) -> bool needs { Ssl, std.os.Libc, std.sys.Clock } {
+fn again(ssl: u64, done: i32, raw: i32, until: u64) -> bool needs { Ssl, std.sys.Poll, std.sys.Clock } {
     match Ssl.error(ssl, done) { WANT_READ => ready(raw, std.os.POLLIN, until), WANT_WRITE => ready(raw, std.os.POLLOUT, until), _ => false }
 }
 
 /// Some bytes into `room`; zero when the other side ended the conversation.
-pub fn Wire.read(w: Wire, mut room: [u8], until: u64) -> u64 needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+pub fn Wire.read(w: Wire, mut room: [u8], until: u64) -> u64 needs { Ssl, std.sys.Poll, std.sys.Clock } fails { Lost } {
     while true {
         let n = Ssl.read(w.ssl, mut room, room.len().to_i32())
         if n > 0 { return n.to_u64() }
@@ -114,7 +215,7 @@ pub fn Wire.read(w: Wire, mut room: [u8], until: u64) -> u64 needs { Ssl, std.os
     }
     0
 }
-pub fn Wire.write(w: Wire, data: [u8], until: u64) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
+pub fn Wire.write(w: Wire, data: [u8], until: u64) needs { Ssl, std.sys.Poll, std.sys.Clock } fails { Lost } {
     let at: u64 = 0
     while at < data.len() {
         let top = std.num.min(at + 16_384, data.len())
@@ -134,7 +235,7 @@ pub fn Wire.close(move w: Wire) needs { Ssl, std.sys.Net } {
 
 // --- one HTTPS request
 
-pub struct Ask { url: str, headers: Vec<(str, str)> = [], body: Vec<u8> = [], post: bool = true, seconds: i64 = 15 }
+pub struct Ask { url: str, headers: Vec<(str, str)> = [], body: Vec<u8> = [], post: bool = true, seconds: i64 = 15, idempotent: bool = false }
 pub struct Got { status: u16, headers: str, body: Vec<u8> }
 pub fn Got.ok(g: Got) -> bool { g.status >= 200 && g.status < 300 }
 
@@ -147,7 +248,7 @@ pub fn header_in(headers: str, name: str) -> str {
 }
 
 /// Asks and keeps the whole answer. A redirect counts as a failure: a token must not follow one.
-pub fn fetch(a: App, ask: Ask) -> Got needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+pub fn fetch(a: App, ask: Ask) -> Got needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc, std.sys.Poll } fails { Lost } {
     let body: Vec<u8> = []
     let (status, headers) = fetch_into(a, ask, { _, _ => true }, { bytes => {
         body.push_bytes(bytes)
@@ -166,40 +267,84 @@ pub fn valid_outbound_request(host: str, target: str, headers: Vec<(str, str)>) 
     true
 }
 
+/// True when any `connection` response header contains the `close` token.
+pub fn connection_requests_close(headers: str) -> bool {
+    for line in std.text.split(headers, "\r\n") {
+        let at = line.find(":") catch { _ => continue }
+        if !line[0..at].trim().eq_ignore_ascii_case("connection") { continue }
+        for token in std.text.split(line[at + 1..].clone(), ",") {
+            if token.trim().eq_ignore_ascii_case("close") { return true }
+        }
+    }
+    false
+}
+
+/// True when an HTTP/1.1 connection can be returned to the idle pool after this response.
+pub fn can_reuse_wire(status: u16, headers: str, framing: http.BodyFraming, completed: bool) -> bool {
+    if !completed { return false }
+    if status >= 300 && status < 400 { return false }
+    if framing is .UntilClose { return false }
+    !connection_requests_close(headers)
+}
+
+@derive(Copy)
+struct ExchangeFail { lost: Lost, wrote: bool, got_bytes: bool }
+
 /// Asks and hands the body over in pieces. `begin` sees the head and `take` each piece; either can stop it.
-pub fn fetch_into(a: App, ask: Ask, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc } fails { Lost } {
+pub fn fetch_into(a: App, ask: Ask, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc, std.sys.Poll } fails { Lost } {
     let until = within(ask.seconds * 1000)
     let .Some((host, target)) = split_url(ask.url) else { fail Lost { reached: false } }
     if !valid_outbound_request(host, target, ask.headers) { fail Lost { reached: false } }
+    if checkout_wire(a, host) is .Some(w) {
+        let done = try { exchange(w, ask, host, target, until, begin, take)? }
+        match move done {
+            .Ok((status, headers, reusable)) => {
+                if reusable { checkin_wire(a, host, move w) } else { w.close() }
+                if status >= 300 && status < 400 { fail Lost { reached: true } }
+                return (status, headers)
+            }
+            .Err(ef) => {
+                w.close()
+                let can_retry = !ef.wrote || (!ef.got_bytes && (!ask.post || ask.idempotent))
+                if !can_retry { fail ef.lost }
+            }
+        }
+    }
     let w = Wire.open(a, host, until)?
     let done = try { exchange(w, ask, host, target, until, begin, take)? }
-    w.close()
     match move done {
-        .Ok(r) => if r.0 >= 300 && r.0 < 400 { fail Lost { reached: true } } else { r }
-        .Err(e) => fail e
+        .Ok((status, headers, reusable)) => {
+            if reusable { checkin_wire(a, host, move w) } else { w.close() }
+            if status >= 300 && status < 400 { fail Lost { reached: true } }
+            (status, headers)
+        }
+        .Err(ef) => {
+            w.close()
+            fail ef.lost
+        }
     }
 }
-fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Lost } {
-    if !valid_outbound_request(host, target, ask.headers) { fail Lost { reached: false } }
+fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, str) -> bool, take: ([u8]) -> bool) -> (u16, str, bool) needs { Ssl, std.sys.Poll, std.sys.Clock } fails { ExchangeFail } {
+    if !valid_outbound_request(host, target, ask.headers) { fail ExchangeFail { lost: Lost { reached: false }, wrote: false, got_bytes: false } }
     let head = std.bytes.Bytes.new()
-    head.push_str("${if ask.post { "POST" } else { "GET" }} $target HTTP/1.1\r\nhost: $host\r\nconnection: close\r\nuser-agent: optchat-assistant\r\naccept: */*\r\n")
+    head.push_str("${if ask.post { "POST" } else { "GET" }} $target HTTP/1.1\r\nhost: $host\r\nconnection: keep-alive\r\nuser-agent: optchat-assistant\r\naccept: */*\r\n")
     for h in ask.headers { head.push_str("${h.0}: ${h.1}\r\n") }
     if ask.post { head.push_str("content-length: ${ask.body.len()}\r\n") }
     head.push_str("\r\n")
     if ask.body.len() < 16_384 { head.push_bytes(ask.body) }
-    w.write(head.view_of(), until)?
-    if ask.body.len() >= 16_384 { w.write(ask.body, until)? }
-    let gone = Lost { reached: true }
+    w.write(head.view_of(), until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: false } }
+    if ask.body.len() >= 16_384 { w.write(ask.body, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: false } } }
+    let gone = ExchangeFail { lost: Lost { reached: true }, wrote: true, got_bytes: true }
     let rx = std.bytes.Bytes.new()
     let room: [u8; 16_384] = [0; 16_384]
     while head_end(rx.view_of()) == 0 {
-        let n = w.read(mut room, until)?
-        if n == 0 || rx.len() > 65_536 { fail gone }
+        let n = w.read(mut room, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: !rx.is_empty() } }
+        if n == 0 || rx.len() > 65_536 { fail ExchangeFail { lost: Lost { reached: true }, wrote: true, got_bytes: !rx.is_empty() } }
         rx.push_bytes(room[0..n])
     }
     let reply = http.parse_reply_head(rx.view_of(), false) catch { _ => fail gone }
     let seen = (reply.status, reply.headers.clone())
-    if !begin(reply.status, reply.headers) { return seen }
+    if !begin(reply.status, reply.headers) { return (seen.0, seen.1, false) }
     rx.consume(reply.body_start)
     match reply.framing {
         .Empty => ()
@@ -207,12 +352,12 @@ fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, 
             let left = len
             while left > 0 {
                 if rx.is_empty() {
-                    let n = w.read(mut room, until)?
+                    let n = w.read(mut room, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: true } }
                     if n == 0 { fail gone }
                     rx.push_bytes(room[0..n])
                 }
                 let piece = std.num.min(left, rx.len())
-                if !take(rx.view_of()[0..piece]) { return seen }
+                if !take(rx.view_of()[0..piece]) { return (seen.0, seen.1, false) }
                 rx.consume(piece)
                 left -= piece
             }
@@ -221,27 +366,28 @@ fn exchange(w: Wire, ask: Ask, host: str, target: str, until: u64, begin: (u16, 
             let decoder = http.ChunkedDecoder.new()
             while !decoder.is_done() {
                 if rx.is_empty() {
-                    let n = w.read(mut room, until)?
+                    let n = w.read(mut room, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: true } }
                     if n == 0 { fail gone }
                     rx.push_bytes(room[0..n])
                 }
                 let plain = std.bytes.Bytes.new()
                 let used = decoder.feed(rx.view_of(), mut plain) catch { _ => fail gone }
                 rx.consume(used)
-                if !plain.is_empty() && !take(plain.view_of()) { return seen }
+                if !plain.is_empty() && !take(plain.view_of()) { return (seen.0, seen.1, false) }
             }
         }
         .UntilClose => {
             while true {
-                if !rx.is_empty() && !take(rx.view_of()) { return seen }
+                if !rx.is_empty() && !take(rx.view_of()) { return (seen.0, seen.1, false) }
                 rx.clear()
-                let n = w.read(mut room, until)?
+                let n = w.read(mut room, until) catch { l => fail ExchangeFail { lost: l, wrote: true, got_bytes: true } }
                 if n == 0 { break }
                 rx.push_bytes(room[0..n])
             }
         }
     }
-    seen
+    let reusable = can_reuse_wire(reply.status, reply.headers, reply.framing, true) && reply.minor >= 1 && rx.is_empty()
+    (seen.0, seen.1, reusable)
 }
 /// Where the blank line of a head ends; zero while it has not come.
 pub fn head_end(rx: [u8]) -> u64 {
