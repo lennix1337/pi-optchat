@@ -55,8 +55,10 @@ function capacityProbe(name: string, read: () => { free: number; total: number }
   };
 }
 
-export const diskProbe = (drive: string, disk = realDisk) =>
-  capacityProbe(`PC: disco ${drive.replace(/[\\/]+$/, '') || '/'}`, () => disk(drive), 'livres', () => DISK_MIN_GB * GB, () => `mínimo ${DISK_MIN_GB} GB`);
+export const diskProbe = (drive: string, disk = realDisk) => {
+  const machine = process.platform === 'win32' || /^[a-z]:[\\/]?$/i.test(drive) ? 'PC' : 'Servidor';
+  return capacityProbe(`${machine}: disco ${drive.replace(/[\\/]+$/, '') || '/'}`, () => disk(drive), 'livres', () => DISK_MIN_GB * GB, () => `mínimo ${DISK_MIN_GB} GB`);
+};
 
 export const MEMORY_PROBE = 'PC: memória';
 export const memoryProbe = (memory = () => ({ free: freemem(), total: totalmem() })) =>

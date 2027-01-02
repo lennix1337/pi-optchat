@@ -23,7 +23,7 @@ test('disk, memory and the maintenance report are judged against their limits', 
   assert.match((await maintenanceProbe('d', () => T0, () => []).check()).problem!, /nenhum relatório em d/);
   const { runProbe } = await import('../src/prod-health.ts');
   assert.deepEqual(await runProbe({ name: 'x', check: () => { throw new Error('EACCES'); } }, async () => ({ status: 0, body: '' })), { ok: false, ms: 0, problem: 'falha na checagem: EACCES' }, 'a throwing check is a failed probe, not a failed round');
-  assert.deepEqual(pcProbes({ drive: '/', reportDir: undefined }).map(p => p.name).slice(0, 2), ['PC: disco /', 'PC: memória']);
+  assert.deepEqual(pcProbes({ drive: '/', reportDir: undefined }).map(p => p.name).slice(0, 2), [`${process.platform === 'win32' ? 'PC' : 'Servidor'}: disco /`, 'PC: memória']);
 });
 
 test('a low disk alerts the DM once after two rounds, never wakes, and reaches the summary and the forecast', async () => {
