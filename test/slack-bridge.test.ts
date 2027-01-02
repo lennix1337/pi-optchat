@@ -28,7 +28,7 @@ import { ACCEPT_CALL, acceptResult, FAILED, SHIPPED, UNCERTAIN } from './accept-
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
+function fixture(inbox: { seq: number; ts: string; thread: string | null; text: string; channelName?: string | null; channel?: string; sender?: string; slash?: boolean; responseUrl?: string; approvalAction?: 'aprovar' | 'negar' | 'aprovar sessão'; lifecycleEvent?: SlackLifecycleEvent }[] = [], extra: Record<string, unknown> = {}, channels: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'slack-bridge-'));
   writeAreas(dir);
   const owner = { dir, name: 'p', bot: false };
@@ -3458,6 +3458,54 @@ test('SlackBridge respects profile queueConfig per-surface defaults independentl
   assert.deepEqual(f.sent[0]!.options, { deliverAs: 'followUp' }, 'DM uses slackDm=followup');
   assert.deepEqual(f.sent[1]!.options, { deliverAs: 'steer' }, 'channel uses slackChannel=steer');
   assert.deepEqual(f.sent[2]!.options, { deliverAs: 'followUp' }, 'channel switches to followup after /queue followup');
+});
+
+test('SlackBridge delivers unprefixed DM messages starting with delivery or side keywords verbatim while routing prefixed commands and /optchat slash invocations', async t => {
+  const sideCalls: string[] = [];
+  const inbox: Parameters<typeof fixture>[0] = [];
+  const f = fixture(inbox, {
+    idle: () => false,
+    sideQuestion: async (question: string) => {
+      sideCalls.push(question);
+      return `side:${question}`;
+    },
+  });
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  inbox.push(
+    { seq: 1, ts: '1.0', thread: null, channel: 'D0OWNER', text: 'Depois' },
+    { seq: 2, ts: '2.0', thread: null, channel: 'D0OWNER', text: 'Depois revisa esse contrato' },
+    { seq: 3, ts: '3.0', thread: null, channel: 'D0OWNER', text: 'Tell me if the build passed' },
+    { seq: 4, ts: '4.0', thread: null, channel: 'D0OWNER', text: 'Btw update the README too' },
+    { seq: 5, ts: '5.0', thread: null, channel: 'D0OWNER', text: 'Side note: check the logs' },
+    { seq: 6, ts: '6.0', thread: null, channel: 'D0OWNER', text: '/depois roda os testes' },
+    { seq: 7, ts: '7.0', thread: null, channel: 'D0OWNER', text: '!steer foca no bug #99' },
+    { seq: 8, ts: '8.0', thread: null, channel: 'C999', sender: 'U123', slash: true, responseUrl: 'https://hooks.slack.com/resp/depois', text: 'depois enfileira via optchat' },
+    { seq: 9, ts: '9.0', thread: null, channel: 'D0OWNER', text: '/btw which branch?' },
+    { seq: 10, ts: '10.0', thread: null, channel: 'C999', sender: 'U123', slash: true, responseUrl: 'https://hooks.slack.com/resp/btw', text: 'btw status of main?' },
+  );
+  await f.bridge.poll();
+  await settle();
+
+  assert.equal(f.sent.length, 8);
+  assert.match(f.sent[0]!.text, /\[Slack\] Depois\b/);
+  assert.match(f.sent[1]!.text, /\[Slack\] Depois revisa esse contrato/);
+  assert.match(f.sent[2]!.text, /\[Slack\] Tell me if the build passed/);
+  assert.match(f.sent[3]!.text, /\[Slack\] Btw update the README too/);
+  assert.match(f.sent[4]!.text, /\[Slack\] Side note: check the logs/);
+
+  assert.deepEqual(f.sent[5]!.options, { deliverAs: 'followUp' });
+  assert.match(f.sent[5]!.text, /\[Slack\] roda os testes/);
+  assert.deepEqual(f.sent[6]!.options, { deliverAs: 'steer' });
+  assert.match(f.sent[6]!.text, /\[Slack\] foca no bug #99/);
+  assert.deepEqual(f.sent[7]!.options, { deliverAs: 'followUp' });
+  assert.match(f.sent[7]!.text, /\[Slack\] enfileira via optchat/);
+
+  assert.deepEqual(sideCalls, ['which branch?', 'status of main?']);
+  const bodyOf = (r: { body?: unknown }) => (r.body ?? {}) as Record<string, unknown>;
+  const dmReplies = f.requests.filter(r => r.path === '/v1/slack/send').map(r => String(bodyOf(r).text ?? ''));
+  assert.equal(dmReplies.some(text => /Informe a mensagem/i.test(text)), false, 'standalone unprefixed Depois must not return a usage error');
 });
 
 test('quickAnswer resolving after runEnded posts nothing to Slack and sends no steer message', async t => {
