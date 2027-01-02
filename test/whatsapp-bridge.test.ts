@@ -1139,3 +1139,65 @@ test('WhatsApp executes heartbeat status, pause, resume, and wake commands via s
   assert.match(sentTexts[3]!, /Wake manual iniciado/);
   assert.match(sentTexts[3]!, /2 de 4 wakes restantes/);
 });
+
+test('WhatsApp handles /btw and /side (single-line, multi-line, and empty hint) via shared CommandState without calling sendUserMessage', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-btw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent: string[] = [];
+  const sentTexts: string[] = [];
+  const sideCalls: { question: string; working: string }[] = [];
+  let messages: object[] = [];
+
+  const slack = new SlackBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    () => ({ dir, name: 'p' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => ({}),
+      models: () => [],
+      sideQuestion: async (question, working) => {
+        sideCalls.push({ question, working });
+        return `wa-side:${question}`;
+      },
+      schedule: () => {},
+      request: async () => ({ parts: 1, ts: '1.1', channel: 'D1' }),
+    },
+  );
+  slack.runStarted();
+  slack.toolStarted('read', { path: 'src/whatsapp-bridge.ts' }, 'wa-call-1');
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string) => { agent.push(text); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => slack.commandState('whatsapp'),
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  messages = [
+    { MsgID: 'b1', ChatJID: ME, FromMe: true, Text: '/btw which branch is checked out?', Timestamp: at(1) },
+    { MsgID: 'b2', ChatJID: ME, FromMe: true, Text: '/side\nFirst line\nSecond line?', Timestamp: at(2) },
+    { MsgID: 'b3', ChatJID: ME, FromMe: true, Text: '/btw', Timestamp: at(3) },
+  ];
+  assert.equal(await bridge.poll(), 3);
+  assert.deepEqual(agent, [], '/btw and /side must never forward to sendUserMessage on WhatsApp');
+  assert.equal(sideCalls.length, 2, 'empty /btw must not call sideQuestion');
+  assert.match(sideCalls[0]!.working, /lendo arquivos/);
+  assert.equal(sentTexts.length, 3);
+  assert.match(sentTexts[0]!, /wa-side:which branch is checked out\?/);
+  assert.match(sentTexts[1]!, /wa-side:First line\nSecond line\?/);
+  assert.match(sentTexts[2]!, /Uso:.*\/btw.*\/side/);
+});
+

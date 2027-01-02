@@ -370,3 +370,118 @@ test('SlackBridge executes Home heartbeat button taps without model turns and re
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('btw and side: parse single-line, multi-line, punctuation, and empty usage hints without calling sideQuestion on empty input', async () => {
+  const asked: string[] = [];
+  const s = state({ sideQuestion: async q => { asked.push(q); return `answer:${q}`; } });
+
+  for (const [text, expectedArg] of [
+    ['/btw which branch is checked out right now?', 'which branch is checked out right now?'],
+    ['btw status of src/index.ts?', 'status of src/index.ts?'],
+    ['/side\nLine one: check decision.\nLine two: why?', 'Line one: check decision.\nLine two: why?'],
+    ['side   check memory, please!  ', 'check memory, please!'],
+    ['Rika, /btw what is the current PR?', 'what is the current PR?'],
+    ['/btw', ''],
+    ['/side   ', ''],
+    ['btw', ''],
+    ['side', ''],
+  ] as const) {
+    const parsed = remoteCommand(text, s);
+    assert.equal(parsed?.command.name, 'btw', text);
+    assert.equal(parsed?.arg, expectedArg, text);
+  }
+
+  for (const text of ['btw?', 'sidebar', 'sidewalk is clear']) {
+    assert.equal(remoteCommand(text, s), undefined, text);
+  }
+
+  const emptyHint = await run('/btw', s);
+  assert.match(emptyHint.text, /Uso:.*\/btw.*\/side/);
+  assert.deepEqual(asked, [], 'empty /btw must not invoke sideQuestion');
+
+  const multi = await run('/side\nFirst line\nSecond line?', s);
+  assert.equal(multi.text, 'answer:First line\nSecond line?');
+  assert.deepEqual(asked, ['First line\nSecond line?']);
+});
+
+test('SlackBridge handles /btw and /side in DM, DM thread, project channel thread, and /optchat ephemerally while active without steering or blocking the inbox', { timeout: 5000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'btw-slack-bridge-'));
+  const agent: string[] = [];
+  const customMessages: unknown[] = [];
+  const posts: { path: string; body: any }[] = [];
+  const sideCalls: { question: string; working: string }[] = [];
+  const first = Promise.withResolvers<void>(), replies = Promise.withResolvers<void>();
+  let responses = 0;
+  const inbox = [
+    { seq: 1, ts: '1.0', thread: null, text: '/btw which branch is checked out?' },
+    { seq: 2, ts: '2.0', thread: '1.5', text: '/side\nCheck decision\nfrom memory?' },
+    { seq: 3, ts: '3.0', thread: '7.1', text: '/btw what failed in CI?', channelName: 'harness' },
+    { seq: 4, ts: '4.0', thread: null, text: 'btw is main clean?', channel: 'C999', sender: 'U123', slash: true, responseUrl: 'https://hooks.slack.com/resp/btw' },
+    { seq: 5, ts: '5.0', thread: null, text: '/btw' },
+  ];
+  const bridge = new SlackBridge(
+    {
+      sendUserMessage: ((text: string) => { agent.push(text); }) as never,
+      sendMessage: ((msg: unknown) => { customMessages.push(msg); }) as never,
+    },
+    () => ({ dir, name: 'p' }),
+    {
+      now: () => NOW,
+      model: () => 'anthropic-account-2/claude-sonnet-5-5',
+      failover: () => FAILOVER,
+      models: () => MODELS,
+      select: async () => true,
+      schedule: () => {},
+      sideQuestion: async (question, working) => {
+        sideCalls.push({ question, working });
+        if (question.startsWith('which branch')) await first.promise;
+        return `side-reply:${question}`;
+      },
+      request: async (_o, path, body) => {
+        posts.push({ path, body });
+        if ((path === '/v1/slack/send' || path === '/v1/slack/ephemeral') && ++responses === 5) replies.resolve();
+        if (path.startsWith('/v1/slack/inbox')) {
+          const after = Number(new URLSearchParams(path.split('?')[1]).get('after'));
+          return { messages: inbox.filter(m => m.seq > after) };
+        }
+        if (path === '/v1/slack/home') return { ok: true };
+        return { parts: 1, ts: '9.1', channel: 'D1' };
+      },
+    },
+  );
+  try {
+    bridge.runStarted();
+    bridge.toolStarted('read', { path: 'src/index.ts' }, 'call-1');
+    await bridge.poll();
+    assert.equal(posts.some(post => post.body?.text === 'side-reply:which branch is checked out?'), false);
+    first.resolve();
+    await replies.promise;
+
+    assert.deepEqual(agent, [], '/btw and /side must never call sendUserMessage');
+    assert.deepEqual(customMessages, [], '/btw and /side must never emit [OptChat Slack event] steer notices');
+    assert.equal(sideCalls.length, 4, 'empty /btw must not invoke sideQuestion');
+    assert.match(sideCalls[0]!.working, /lendo arquivos/, 'active working trail is passed to sideQuestion');
+
+    const sends = posts.filter(p => p.path === '/v1/slack/send').map(p => p.body);
+    const reply = (text: string) => sends.find(message => message.text === text);
+    const dm = reply('side-reply:which branch is checked out?');
+    const thread = reply('side-reply:Check decision\nfrom memory?');
+    const project = reply('side-reply:what failed in CI?');
+    assert.equal(sends.length, 4);
+    assert.equal(dm?.threadTs, null);
+    assert.equal(dm?.channel, undefined);
+    assert.equal(thread?.threadTs, '1.5', 'DM thread reply stays in originating thread');
+    assert.equal(thread?.channel, undefined);
+    assert.equal(project?.threadTs, '7.1', 'project channel thread reply stays in originating thread');
+    assert.equal(project?.channel, 'harness', 'project channel reply stays in originating channel');
+    assert.ok(sends.some(message => /Uso:.*\/btw.*\/side/.test(message.text)));
+
+    const ephemerals = posts.filter(p => p.path === '/v1/slack/ephemeral').map(p => p.body);
+    assert.equal(ephemerals.length, 1);
+    assert.equal(ephemerals[0].text, 'side-reply:is main clean?');
+    assert.equal(ephemerals[0].responseUrl, 'https://hooks.slack.com/resp/btw');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
