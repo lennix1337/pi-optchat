@@ -1278,3 +1278,72 @@ test('WhatsApp handles /btw and /side (single-line, multi-line, and empty hint) 
   assert.match(sentTexts[2]!, /Uso:.*\/btw.*\/side/);
 });
 
+test('WhatsAppBridge delivers unprefixed text and media captions starting with delivery or side keywords verbatim while routing prefixed commands', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wa-prefix-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const delivered: Array<{ text: string; options: { deliverAs?: string } | undefined }> = [];
+  const sentTexts: string[] = [];
+  const sideCalls: string[] = [];
+  let messages: object[] = [];
+
+  const bridge = new WhatsAppBridge(
+    { sendUserMessage: ((text: string, options?: { deliverAs?: string }) => { delivered.push({ text, options }); }) as never },
+    { wacli: 'wacli.exe', chat: ME, operator: 'self' },
+    () => dir,
+    () => ({
+      ...STATE,
+      sideQuestion: async question => {
+        sideCalls.push(question);
+        return `wa-side:${question}`;
+      },
+    }),
+    {
+      now: () => NOW,
+      run: async (_file, args) => {
+        if (args.includes('list')) {
+          const after = args[args.indexOf('--after') + 1]!;
+          return JSON.stringify({ success: true, data: { messages: messages.filter((m: any) => m.Timestamp > after) } });
+        }
+        if (args.includes('download')) {
+          const outPath = args[args.indexOf('--output') + 1]!;
+          writeFileSync(outPath, 'fake-image');
+          return JSON.stringify({ success: true, data: { path: outPath, mime_type: 'image/jpeg' } });
+        }
+        sentTexts.push(args[args.indexOf('--message') + 1]!);
+        return JSON.stringify({ success: true, data: { sent: true, id: 'X' } });
+      },
+    },
+  );
+
+  await bridge.poll();
+  bridge.runStarted();
+
+  messages = [
+    { MsgID: 'n1', ChatJID: ME, FromMe: true, Text: 'Depois', Timestamp: at(1) },
+    { MsgID: 'n2', ChatJID: ME, FromMe: true, Text: 'Depois revisa esse contrato', Timestamp: at(2) },
+    { MsgID: 'n3', ChatJID: ME, FromMe: true, Text: 'Tell me if the build passed', Timestamp: at(3) },
+    { MsgID: 'n4', ChatJID: ME, FromMe: true, Text: 'Btw update the README too', Timestamp: at(4) },
+    { MsgID: 'n5', ChatJID: ME, FromMe: true, Text: 'Depois', MediaType: 'image', MimeType: 'image/jpeg', Timestamp: at(5) },
+    { MsgID: 'n6', ChatJID: ME, FromMe: true, Text: 'Depois confere esses valores', MediaType: 'image', MimeType: 'image/jpeg', Timestamp: at(6) },
+    { MsgID: 'n7', ChatJID: ME, FromMe: true, Text: '/depois confere esses valores', MediaType: 'image', MimeType: 'image/jpeg', Timestamp: at(7) },
+    { MsgID: 'n8', ChatJID: ME, FromMe: true, Text: '!steer olha esse erro', MediaType: 'image', MimeType: 'image/jpeg', Timestamp: at(8) },
+  ];
+  assert.equal(await bridge.poll(), 8);
+
+  assert.deepEqual(sideCalls, [], 'unprefixed Btw must not route to sideQuestion');
+  assert.equal(delivered.length, 8);
+  assert.equal(delivered[0]!.text, `${WHATSAPP_PREFIX}Depois`);
+  assert.equal(delivered[1]!.text, `${WHATSAPP_PREFIX}Depois revisa esse contrato`);
+  assert.equal(delivered[2]!.text, `${WHATSAPP_PREFIX}Tell me if the build passed`);
+  assert.equal(delivered[3]!.text, `${WHATSAPP_PREFIX}Btw update the README too`);
+  assert.match(delivered[4]!.text, /^\[WhatsApp\] Depois\n\nAnexos:/);
+  assert.doesNotMatch(delivered[4]!.text, /sem texto: só anexo/);
+  assert.match(delivered[5]!.text, /^\[WhatsApp\] Depois confere esses valores\n\nAnexos:/);
+  assert.deepEqual(delivered[6]!.options, { deliverAs: 'followUp' });
+  assert.match(delivered[6]!.text, /^\[WhatsApp\] confere esses valores\n\nAnexos:/);
+  assert.deepEqual(delivered[7]!.options, { deliverAs: 'steer' });
+  assert.match(delivered[7]!.text, /^\[WhatsApp\] olha esse erro\n\nAnexos:/);
+  assert.equal(sentTexts.some(text => /Informe a mensagem/i.test(text)), false, 'unprefixed Depois must not send a usage error');
+});
+

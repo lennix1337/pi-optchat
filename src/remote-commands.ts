@@ -316,8 +316,8 @@ function runDeliveryOverrideCommand(state: CommandState, mode: QueueMode, arg: s
   const text = arg.trim();
   if (!text) {
     return mode === 'followup'
-      ? { text: 'Informe a mensagem para enfileirar. Ex: *depois <mensagem>* ou */followup <mensagem>*.' }
-      : { text: 'Informe a mensagem para direcionar o turno atual. Ex: *desviar <mensagem>* ou */steer <mensagem>*.' };
+      ? { text: 'Informe a mensagem para enfileirar. Ex: */depois <mensagem>* ou */followup <mensagem>*.' }
+      : { text: 'Informe a mensagem para direcionar o turno atual. Ex: */desviar <mensagem>* ou */steer <mensagem>*.' };
   }
   if (!state.deliverQueued) {
     return { text: mode === 'followup' ? 'Não consigo enfileirar mensagens nesta sessão.' : 'Não consigo direcionar mensagens nesta sessão.' };
@@ -387,15 +387,15 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
     run: (state, arg) => runQueueCommand(state, arg),
   },
   {
-    name: 'depois', aliases: ['followup', 'follow-up'], summary: 'enfileira uma mensagem para o próximo turno; *depois <mensagem>*',
+    name: 'depois', aliases: ['followup', 'follow-up'], summary: 'enfileira uma mensagem para o próximo turno; */depois <mensagem>*',
     run: (state, arg) => runDeliveryOverrideCommand(state, 'followup', arg),
   },
   {
-    name: 'desviar', aliases: ['steer', 'tell'], summary: 'direciona o turno atual com uma mensagem; *desviar <mensagem>*',
+    name: 'desviar', aliases: ['steer', 'tell'], summary: 'direciona o turno atual com uma mensagem; */desviar <mensagem>*',
     run: (state, arg) => runDeliveryOverrideCommand(state, 'steer', arg),
   },
   {
-    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*btw <pergunta>*)',
+    name: 'btw', aliases: ['side'], summary: 'pergunta paralela somente leitura sem entrar no histórico (*/btw <pergunta>* ou */side <pergunta>*)',
     run: async (state, arg) => {
       const question = arg.trim();
       if (!question) return { text: 'Uso: */btw <pergunta>* ou */side <pergunta>* (somente leitura, sem interromper o trabalho atual nem entrar no histórico).' };
@@ -405,7 +405,7 @@ export const REMOTE_COMMANDS: readonly RemoteCommand[] = [
   },
   {
     name: 'comandos', aliases: ['ajuda', 'help'], summary: 'esta lista',
-    run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${c.name}*: ${c.summary}`)].join('\n') }),
+    run: state => ({ text: ['*Comandos* (mande só a palavra):', ...REMOTE_COMMANDS.filter(c => c.available?.(state) ?? true).map(c => `• *${PREFIX_REQUIRED_COMMANDS.has(c.name) ? `/${c.name}` : c.name}*: ${c.summary}`)].join('\n') }),
   },
 ];
 
@@ -438,31 +438,37 @@ function validCommandArg(name: string, tokens: readonly string[]): boolean {
   return tokens.length === 2;
 }
 
+const PREFIX_REQUIRED_COMMANDS = new Set(['depois', 'desviar', 'btw']);
 const SALES_QUESTION = /^(?:(?:rika|jarvis)[\s,:]+)?(?:como (?:que )?(?:esta[om]?|ta[om]?|estamos|andam?|foram) (?:de |a |o |as |os )?|(?:ja )?(?:(?:teve|saiu|rolou|caiu) )?(?:mais )?(?:alguma?|nova) |(?:ja )?(?:teve|saiu|rolou|caiu) |e (?:as|os) )(?:vendas?|compras?|anuncios?)(?: (?:hoje|agora|ate agora))?$/;
 const UNDO_MATCH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?undo\s+(match(?:\s+[\s\S]+)?)\s*$/i;
-const FREEFORM_DELIVERY = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(depois|followup|follow-up|desviar|steer|tell)(?:\s+([\s\S]*))?$/i;
+const FREEFORM_DELIVERY = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!](depois|followup|follow-up|desviar|steer|tell)(?:\s+([\s\S]*))?$/i;
+const FREEFORM_DELIVERY_SLASH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(depois|followup|follow-up|desviar|steer|tell)(?:\s+([\s\S]*))?$/i;
 const SLASH_QUEUE = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!](fila|queue)(?:\s+([\s\S]*))?$/i;
-const SIDE_QUESTION = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(?:btw|side)(?:\s+([\s\S]+?))?\s*$/i;
+const SIDE_QUESTION = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!](?:btw|side)(?:\s+([\s\S]+?))?\s*$/i;
+const SIDE_QUESTION_SLASH = /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?(?:btw|side)(?:\s+([\s\S]+?))?\s*$/i;
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[?!.\s]+$/, '').replace(/\s+/g, ' ').trim();
 
 /**
  * The command a whole message names (`status`, `/cota`, `Rika modelo`, `modelo sonnet`, `login claude 2`,
- * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`, `fila followup`, `depois <msg>`, `desviar <msg>`, `/btw <question>`),
+ * `agentes log abc123 15 tools`, `shells parar 9f8e7d`, `parar abc123`, `fila followup`, `/depois <msg>`, `/desviar <msg>`, `/btw <question>`),
  * or undefined for anything else. A question (`status?`) or a sentence stays a message to the agent, except a short one about sales
- * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer.
+ * (`como estamos de vendas?`). `state` leaves out the commands this session cannot answer. Pass `{ slash: true }` for explicit `/optchat`
+ * slash invocations so prefixless delivery and side commands keep working.
  */
-export function remoteCommand(text: string, state?: CommandState): { command: RemoteCommand; arg: string } | undefined {
+export function remoteCommand(text: string, state?: CommandState, options?: { slash?: boolean }): { command: RemoteCommand; arg: string } | undefined {
   const trimmed = text.trim();
+  const slash = options?.slash === true;
   const undoMatch = UNDO_MATCH.exec(trimmed);
-  const freeform = undoMatch ? null : FREEFORM_DELIVERY.exec(trimmed);
+  const freeform = undoMatch ? null : (slash ? FREEFORM_DELIVERY_SLASH : FREEFORM_DELIVERY).exec(trimmed);
   const slashQueue = undoMatch || freeform ? null : SLASH_QUEUE.exec(trimmed);
-  const sideMatch = undoMatch || freeform || slashQueue ? null : SIDE_QUESTION.exec(trimmed);
+  const sideMatch = undoMatch || freeform || slashQueue ? null : (slash ? SIDE_QUESTION_SLASH : SIDE_QUESTION).exec(trimmed);
   const salesQuestion = !sideMatch && !undoMatch && !freeform && !slashQueue && SALES_QUESTION.test(plain(text));
   const match = undoMatch || freeform || slashQueue || sideMatch || salesQuestion ? null : /^\s*(?:(?:rika|jarvis)[\s,:]+)?[/!]?([a-zçãú-]+)(?:\s+([\w./:-]{1,80}(?:\s+[\w./:-]{1,80}){0,3}))?\s*$/i.exec(text);
   const word = undoMatch ? 'undo' : freeform ? freeform[1]!.toLowerCase() : slashQueue ? slashQueue[1]!.toLowerCase() : sideMatch ? 'btw' : salesQuestion ? 'vendas' : match?.[1]?.toLowerCase();
   const arg = undoMatch ? undoMatch[1]! : freeform ? (freeform[2] ?? '').trim() : slashQueue ? (slashQueue[2] ?? '').trim() : sideMatch ? (sideMatch[1] ?? '').trim() : match?.[2] ?? '';
   const command = word ? REMOTE_COMMANDS.find(c => c.name === word || c.aliases.includes(word)) : undefined;
   if (!command || command.available && !(state && command.available(state)) || (arg && !TAKES_ARG.has(command.name))) return undefined;
+  if (match && PREFIX_REQUIRED_COMMANDS.has(command.name)) return undefined;
   if (arg && !undoMatch && !freeform && !slashQueue && !sideMatch) {
     const tokens = arg.split(/\s+/);
     if (!validCommandArg(command.name, tokens)) return undefined;

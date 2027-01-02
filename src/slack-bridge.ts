@@ -745,7 +745,7 @@ export class SlackBridge {
         const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
         const state = this.commandState('slack', { surface });
         const rawCommand = isSlash || !channel || explicitSide
-          ? remoteCommand(m.text, state)
+          ? remoteCommand(m.text, state, isSlash ? { slash: true } : undefined)
           : /^\s*[/!]/.test(m.text) ? remoteCommand(m.text, state) : undefined;
         const command = !channel || isSlash || explicitSide || (rawCommand && QUEUE_COMMANDS.has(rawCommand.command.name)) ? rawCommand : undefined;
         if (!channel && !isSlash && this.options.remoteLogin && !command) {
