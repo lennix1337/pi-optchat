@@ -849,11 +849,15 @@ export class SlackBridge {
     const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
     const mode = deliveryOverride ?? this.queueModeFor(surface);
     const followUp = mode === 'followup';
+    const origin: Origin = { ...this.inboundOrigin(m, channel, id, { body, followUp }), chase };
+    let queuedMidRun = followUp && this.midTurn;
+    if (!queuedMidRun) this.follow(origin);
     const extras = await this.enrich(owner, m, id);
     if (cancel?.aborted || this.owner()?.dir !== owner.dir) return false;
-    const queuedMidRun = followUp && this.midTurn;
-    const origin: Origin = { ...this.inboundOrigin(m, channel, id, { body, followUp }), chase };
-    if (!queuedMidRun) this.follow(origin);
+    if (queuedMidRun && !this.midTurn) {
+      queuedMidRun = false;
+      this.follow(origin);
+    }
     const asked = `${slackPrefix(channel)}${body}${extras}\n\n${budgetNote(wordBudget(channel, this.options.wordBudgets))}`;
     const quick = !followUp && this.midTurn && !owner.bot && this.options.quickReply;
     let text = `${asked}${quick ? QUICK_RUN : !followUp && this.midTurn ? MID_RUN : ''}`;
