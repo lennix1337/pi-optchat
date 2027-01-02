@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { ModelRegistry, ModelRuntime, SessionManager, initTheme } from '@earendil-works/pi-coding-agent';
 import { TuiMainScreen, type Terminal } from '@earendil-works/pi-tui';
 import { ExternalRuns, SubagentRpc, asyncStatusToRuns, foregroundHistoryToRuns, liveForegroundToRun, parseSessionHeader, piSubagentsPaths, resolveTempScopeId, type SubagentEvents } from '../src/external-runs.ts';
-import { orderRuns } from '../src/runs.ts';
+import { descendantRuns, orderRuns } from '../src/runs.ts';
 import { requestInterrupt, requestSteer, requestStop, steerRequestsDir, stopRequestsDir } from '../src/external-control.ts';
 import { Children } from '../src/agents.ts';
 import { Memory } from '../src/memory.ts';
@@ -280,6 +280,39 @@ test('the merged list puts live runs first and keeps a parent next to its childr
   const clash = orderRuns([native('pi-same', 10), { ...native('pi-same', 5, undefined, 'running'), source: 'pi-subagents' as const }]);
   assert.equal(clash.length, 1);
   assert.equal(clash[0].source, undefined);
+});
+
+test('descendantRuns walks multi-level chains, handles single-use iterables, and avoids cycles', () => {
+  const make = (id: string, parentId?: string) =>
+    ({ id, task: id, cwd: '.', model: 'test/model', thinking: 'off', parentSession: '', started: 1, depth: parentId ? 2 : 1, ...(parentId ? { parentId } : {}), state: 'completed' as const, guidance: [] });
+
+  const tree = [
+    make('root'),
+    make('child-a', 'root'),
+    make('grandchild-a1', 'child-a'),
+    make('great-grandchild', 'grandchild-a1'),
+    make('child-b', 'root'),
+    make('grandchild-b1', 'child-b'),
+    make('unrelated', 'other'),
+  ];
+  assert.deepEqual(descendantRuns(tree, 'root').map(run => run.id), [
+    'child-a', 'grandchild-a1', 'great-grandchild', 'child-b', 'grandchild-b1',
+  ]);
+  assert.deepEqual(descendantRuns(tree, 'missing'), []);
+
+  const singleUse = (function* () { for (const run of tree) yield run; })();
+  assert.deepEqual(descendantRuns(singleUse, 'root').map(run => run.id), [
+    'child-a', 'grandchild-a1', 'great-grandchild', 'child-b', 'grandchild-b1',
+  ]);
+
+  const selfLoop = [make('root', 'root'), make('child', 'root'), make('child', 'child')];
+  assert.deepEqual(descendantRuns(selfLoop, 'root').map(run => run.id), ['child']);
+
+  const cyclic = [make('root', 'b'), make('a', 'root'), make('b', 'a')];
+  assert.deepEqual(descendantRuns(cyclic, 'root').map(run => run.id), ['a', 'b']);
+
+  const childCycle = [make('a', 'root'), make('b', 'a'), make('a', 'b')];
+  assert.deepEqual(descendantRuns(childCycle, 'root').map(run => run.id), ['a', 'b']);
 });
 
 test('the pi-subagents RPC answers are correlated per request, and a missing peer is reported', async () => {
