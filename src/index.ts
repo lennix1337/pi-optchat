@@ -44,7 +44,7 @@ import { quotaPlan, readQuotaState, routeBlock } from './quota-health.ts';
 import { QuotaOutage } from './quota-hold.ts';
 import { REPORT_GATHER_MS, ReportDispatcher } from './report-dispatch.ts';
 import { packReports } from './report-bundle.ts';
-import { knownProviders, pickWakeRoute } from './wake-route.ts';
+import { knownProviders, pickWakeRoute, wakeOrder } from './wake-route.ts';
 import { createCompressor, resolveModel, type ModelChoice } from './compactor.ts';
 import { realChoice } from './model-family.ts';
 import { writeCacheDiagnostic, writeCompactorDiagnostic, writeRecoveryDiagnostic, sanitizeRecoveryDiagnostic } from './compactor-diagnostics.ts';
@@ -671,8 +671,8 @@ export default function optchat(host: ExtensionAPI) {
         const model = main ?? (ctx.model && { provider: ctx.model.provider, model: ctx.model.id });
         const config = own()?.config;
         if (!config) return undefined;
-        const state = readQuotaState();
-        return pickWakeRoute(wakeRoutes(config, model, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)), state, blocks, Date.now(),
+        const state = readQuotaState(), now = Date.now();
+        return pickWakeRoute(wakeOrder(wakeRoutes(config, model, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)), readQuotaHistory(profile.dir), now), state, blocks, now,
           choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
       },
 
@@ -1344,10 +1344,10 @@ export default function optchat(host: ExtensionAPI) {
     runContext = next;
     syncPolicyTools();
     await machineWakeOn(active.dir, active.config, event, wakeHost(ctx), current => {
-      const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {};
+      const state = readQuotaState(), blocks = heartbeat?.blocks() ?? {}, now = Date.now();
       const picked = pickWakeRoute(
-        wakeRoutes(active!.config, current && { provider: current.provider, model: current.id }, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)),
-        state, blocks, Date.now(), choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
+        wakeOrder(wakeRoutes(active!.config, current && { provider: current.provider, model: current.id }, knownProviders(state, blocks), pi.getThinkingLevel()).map(realOn(ctx)), readQuotaHistory(active!.dir), now),
+        state, blocks, now, choice => !!ctx.modelRegistry.find(choice.provider, choice.model));
       if (picked?.choice) return picked.choice;
       return picked ? undefined : wakeModelFor(active!.config, current && { provider: current.provider, model: current.id }, realOn(ctx));
     }).catch(error => ctx.ui.notify(`Wake model switch failed: ${errorText(error)}`, 'warning'));
