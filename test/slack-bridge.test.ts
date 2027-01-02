@@ -3366,6 +3366,100 @@ test('bridge tool schemas and runtime paths share canonical slack-ids validators
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('SlackBridge queue mode switches per surface, isolates mid-run follow-ups from steering notes/quickReply/active card, and binds queued follow-up turns to their original channel and thread', async t => {
+  let quickCalls = 0;
+  const inbox: Parameters<typeof fixture>[0] = [];
+  const f = fixture(inbox, {
+    idle: () => false,
+    quickReply: async () => { quickCalls++; return 'quick reply'; },
+    taskThreadAfterMs: () => 0,
+  });
+  t.after(() => f.close());
+
+  inbox.push({ seq: 1, ts: '1.0', thread: null, text: 'fila' });
+  inbox.push({ seq: 2, ts: '2.0', thread: null, text: 'fila followup' });
+  inbox.push({ seq: 3, ts: '3.0', thread: null, text: '/queue invalid' });
+  await f.bridge.poll();
+  assert.equal(f.sent.length, 0, 'queue commands never start a model turn');
+  const bodyOf = (r: { body?: unknown }) => (r.body ?? {}) as Record<string, unknown>;
+  const dmCmdReplies = f.requests.filter(r => r.path === '/v1/slack/send').map(r => String(bodyOf(r).text ?? ''));
+  assert.match(dmCmdReplies[0]!, /DM do Slack.*steer/i);
+  assert.match(dmCmdReplies[1]!, /DM do Slack.*\*followup\*/i);
+  assert.match(dmCmdReplies[2]!, /inválido/i);
+
+  inbox.push({ seq: 4, ts: '4.0', thread: null, channel: 'D0OWNER', text: 'primeira tarefa longa' });
+  await f.bridge.poll();
+  assert.equal(f.sent.length, 1);
+  const turn1Prompt = f.sent[0]!.text;
+  f.bridge.runStarted();
+  f.bridge.sawUserMessage(turn1Prompt);
+  await settle();
+  const cardPostsBefore = f.requests.filter(r => r.path === '/v1/slack/update').length;
+
+  inbox.push({ seq: 5, ts: '5.0', thread: null, channel: 'D0OWNER', text: 'segunda tarefa na fila' });
+  await f.bridge.poll();
+  assert.equal(f.sent.length, 2);
+  const turn2 = f.sent[1]!;
+  assert.deepEqual(turn2.options, { deliverAs: 'followUp' }, 'DM follow-up mode persists across turns');
+  assert.doesNotMatch(turn2.text, /Arrived while you were working/, 'follow-up omits MID_RUN and QUICK_RUN');
+  assert.equal(quickCalls, 0, 'follow-up skips quickAnswer');
+  const cardUpdatesAfterQueue = f.requests.filter(r => r.path === '/v1/slack/update').slice(cardPostsBefore);
+  assert.equal(cardUpdatesAfterQueue.some(u => String(bodyOf(u).text ?? '').includes('segunda tarefa na fila')), false, 'active card stays isolated from queued follow-up');
+  const acks = f.requests.filter(r => r.path === '/v1/slack/send' && /enfileirada/i.test(String(bodyOf(r).text ?? '')));
+  assert.equal(acks.length, 1, 'mid-run follow-up posts a brief confirmation');
+
+  inbox.push({ seq: 6, ts: '6.0', thread: null, channel: 'D0OWNER', text: '/steer muda o foco agora!' });
+  await f.bridge.poll();
+  assert.equal(f.sent.length, 3);
+  const steerOverride = f.sent[2]!;
+  assert.deepEqual(steerOverride.options, { deliverAs: 'steer' }, '/steer overrides followup surface default');
+  assert.match(steerOverride.text, /\[Slack\] muda o foco agora!/);
+  assert.match(steerOverride.text, /Arrived while you were working/, 'steered mid-run message still gets steering instructions');
+  assert.equal(quickCalls, 1, 'steered mid-run message still triggers quickAnswer');
+
+  inbox.push({ seq: 7, ts: '7.0', thread: '7.001', channel: 'C0PROJ', channelName: 'dentai', text: '/followup verifica o PR #88 no canal!' });
+  await f.bridge.poll();
+  assert.equal(f.sent.length, 4);
+  const channelFollowUp = f.sent[3]!;
+  assert.deepEqual(channelFollowUp.options, { deliverAs: 'followUp' });
+  assert.match(channelFollowUp.text, /\[Slack #dentai\] verifica o PR #88 no canal!/);
+  assert.doesNotMatch(channelFollowUp.text, /Arrived while you were working/);
+  assert.equal(quickCalls, 1, 'project-channel /followup skips quickAnswer');
+
+  f.bridge.assistantSaid({ role: 'assistant', content: [{ type: 'text', text: 'Resposta da primeira tarefa.' }], stopReason: 'stop' } as unknown as AgentMessage);
+  f.bridge.sawUserMessage(channelFollowUp.text);
+  await settle();
+  const sendsAfterTurn1 = f.requests.filter(r => r.path === '/v1/slack/send');
+  assert.ok(sendsAfterTurn1.some(r => bodyOf(r).text === 'Resposta da primeira tarefa.' && !bodyOf(r).channel), 'first turn reply goes to DM');
+
+  await f.bridge.runEnded([{ role: 'assistant', content: [{ type: 'text', text: 'PR #88 verificado.' }], stopReason: 'stop' } as unknown as AgentMessage]);
+  const channelReply = f.requests.filter(r => r.path === '/v1/slack/send').find(r => bodyOf(r).text === 'PR #88 verificado.');
+  assert.ok(channelReply, 'queued follow-up turn reply is posted');
+  assert.equal(bodyOf(channelReply!).channel, 'dentai', 'follow-up answer routes back to originating project channel');
+  assert.equal(bodyOf(channelReply!).threadTs, '7.001', 'follow-up answer routes back to originating thread');
+});
+
+test('SlackBridge respects profile queueConfig per-surface defaults independently for DM and project channels', async t => {
+  const inbox: Parameters<typeof fixture>[0] = [];
+  const f = fixture(inbox, {
+    idle: () => false,
+    queueConfig: () => ({ slackDm: 'followup', slackChannel: 'steer' }),
+  });
+  t.after(() => f.close());
+
+  f.bridge.runStarted();
+  inbox.push({ seq: 1, ts: '1.0', thread: null, channel: 'D0OWNER', text: 'dm mid-run' });
+  inbox.push({ seq: 2, ts: '2.0', thread: null, channel: 'C0PROJ', channelName: 'dentai', text: 'channel mid-run' });
+  inbox.push({ seq: 3, ts: '3.0', thread: null, channel: 'C0PROJ', channelName: 'dentai', text: '/queue followup' });
+  inbox.push({ seq: 4, ts: '4.0', thread: null, channel: 'C0PROJ', channelName: 'dentai', text: 'channel after switch' });
+  await f.bridge.poll();
+
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.sent[0]!.options, { deliverAs: 'followUp' }, 'DM uses slackDm=followup');
+  assert.deepEqual(f.sent[1]!.options, { deliverAs: 'steer' }, 'channel uses slackChannel=steer');
+  assert.deepEqual(f.sent[2]!.options, { deliverAs: 'followUp' }, 'channel switches to followup after /queue followup');
+});
+
 test('quickAnswer resolving after runEnded posts nothing to Slack and sends no steer message', async t => {
   let resolveFirst!: (reply: string) => void;
   let resolveSecond!: (reply: string) => void;

@@ -8,8 +8,10 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { promptText } from './heartbeat.ts';
 import { mapBounded } from './map-bounded.ts';
+import { kindOf } from './message-kind.ts';
 import { DEFAULT_MAX_OUTBOUND_FILE_BYTES, OutboundFileError, readValidatedOutboundFile } from './outbound-file-guard.ts';
 import { remoteCommand, type CommandState } from './remote-commands.ts';
+import { deliveryModeOf, queueSurfaceLabel, type QueueMode } from './queue-mode.ts';
 import {
   accountLabel,
   activateLoggedInProvider,
@@ -311,16 +313,23 @@ export function readWhatsAppConfig(file = WHATSAPP_CONFIG): WhatsAppConfig | und
 export class WhatsAppBridge {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
+  private running = false;
   private generation = 0;
   private answering = false;
   private activePrompt: string | undefined;
+  private lastReply = '';
+  private queueModeOverride: QueueMode | undefined;
   private readonly pending = new Set<string>();
+  private readonly pendingCounts = new Map<string, number>();
   private readonly options: {
     intervalMs: number;
     run: Runner;
     now: () => number;
     warn: (text: string) => void;
     accepting: () => boolean;
+    idle: () => boolean;
+    queueMode?: () => QueueMode;
+    setQueueMode?: (mode: QueueMode) => QueueMode;
     remoteLogin?: RemoteLoginManager;
     quotaBack?: () => number | undefined;
     restarting?: () => boolean;
@@ -337,6 +346,7 @@ export class WhatsAppBridge {
       now: Date.now,
       warn: () => {},
       accepting: () => true,
+      idle: () => false,
       transcribe: transcribeAudio,
       maxMediaBytes: DEFAULT_MAX_OUTBOUND_FILE_BYTES,
       ...options,
@@ -348,10 +358,66 @@ export class WhatsAppBridge {
     this.timer = setInterval(() => void this.poll().catch(error => this.options.warn(`WhatsApp pass failed; it retries: ${error instanceof Error ? error.message : String(error)}`)), this.options.intervalMs);
     this.timer.unref?.();
   }
-  stop(): void { this.generation++; clearInterval(this.timer); this.answering = false; this.activePrompt = undefined; }
+  stop(): void { this.generation++; clearInterval(this.timer); this.running = false; this.answering = false; this.activePrompt = undefined; this.lastReply = ''; }
+
+  /** Marks that a Pi agent run has started so mid-run follow-up queueing can confirm to the operator. */
+  runStarted(): void { this.running = true; }
+
+  /** Records the latest completed assistant text while answering WhatsApp so a queued follow-up turn flushes it first. */
+  assistantSaid(message: AgentMessage): void {
+    if (!this.answering || message.role !== 'assistant') return;
+    const content = (message as { content?: unknown }).content;
+    if (Array.isArray(content) && content.some(part => (part as { type?: string })?.type === 'toolCall')) return;
+    const text = finalText([message]);
+    if (text) this.lastReply = text;
+  }
 
   /** Marks the current WhatsApp turn as already answered by `whatsapp_send`, suppressing a duplicate final reply. */
-  answered(): void { this.answering = false; this.activePrompt = undefined; }
+  answered(): void { this.answering = false; this.activePrompt = undefined; this.lastReply = ''; }
+
+  private get isBusy(): boolean { return (this.running || this.answering) && !this.options.idle(); }
+
+  private activeQueueMode(state?: CommandState): QueueMode {
+    return this.options.queueMode?.() ?? state?.queueMode?.() ?? this.queueModeOverride ?? 'steer';
+  }
+
+  private updateQueueMode(mode: QueueMode, state?: CommandState): QueueMode {
+    const applied = this.options.setQueueMode
+      ? this.options.setQueueMode(mode)
+      : state?.setQueueMode
+        ? state.setQueueMode(mode)
+        : mode;
+    this.queueModeOverride = applied;
+    return applied;
+  }
+
+  private commandState(): CommandState {
+    const base = this.state();
+    if (base.queueMode && base.setQueueMode) return base;
+    return {
+      ...base,
+      queueMode: () => this.activeQueueMode(base),
+      setQueueMode: mode => this.updateQueueMode(mode, base),
+      queueSurface: () => queueSurfaceLabel('whatsapp'),
+    };
+  }
+
+  private enqueuePending(text: string): void {
+    this.pending.add(text);
+    this.pendingCounts.set(text, (this.pendingCounts.get(text) ?? 0) + 1);
+  }
+
+  private consumePending(text: string): boolean {
+    if (!this.pending.has(text)) return false;
+    const count = this.pendingCounts.get(text) ?? 1;
+    if (count <= 1) {
+      this.pending.delete(text);
+      this.pendingCounts.delete(text);
+    } else {
+      this.pendingCounts.set(text, count - 1);
+    }
+    return true;
+  }
 
   private args(...rest: string[]): string[] { return [...(this.config.account ? ['--account', this.config.account] : []), '--json', ...rest]; }
 
@@ -443,8 +509,19 @@ export class WhatsAppBridge {
   }
 
   private resumeAfterLogin(prompt: ResumePrompt): void {
-    this.pending.add(prompt.text);
+    this.enqueuePending(prompt.text);
     this.pi.sendUserMessage(prompt.text, { deliverAs: 'steer' });
+  }
+
+  private async deliverToAgent(message: string, mode: QueueMode): Promise<void> {
+    const queuedMidRun = mode === 'followup' && this.isBusy;
+    this.enqueuePending(message);
+    this.pi.sendUserMessage(message, { deliverAs: deliveryModeOf(mode) });
+    if (queuedMidRun) {
+      await this.send('⏳ Mensagem enfileirada para o próximo turno.').catch(error => {
+        this.options.warn(`WhatsApp queue confirmation not sent: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
   }
 
   private async handle(dir: string, m: Message): Promise<void> {
@@ -453,9 +530,10 @@ export class WhatsAppBridge {
     if (!mediaList.length) {
       let reply: string | undefined;
       let resumePrompt: ResumePrompt | undefined;
+      let deliveryOverride: { mode: QueueMode; body: string } | undefined;
       let action = 'o comando';
+      const state = this.commandState();
       try {
-        const state = this.state();
         const command = remoteCommand(text, state);
         if (command?.command.name === 'btw') {
           const generation = this.generation;
@@ -478,6 +556,11 @@ export class WhatsAppBridge {
               reply = `🔐 O login de *${accountLabel(login.activeProvider)}* (\`${login.activeProvider}\`) aguarda autorização no navegador (ou mande *cancelar*).`;
             }
           }
+        } else if ((command.command.name === 'depois' || command.command.name === 'desviar') && command.arg.trim()) {
+          deliveryOverride = {
+            mode: command.command.name === 'depois' ? 'followup' : 'steer',
+            body: command.arg.trim(),
+          };
         } else {
           action = `o comando *${command.command.name}*`;
           const result = await command.command.run(state, command.arg);
@@ -497,18 +580,24 @@ export class WhatsAppBridge {
         }
         return;
       }
-      const message = `${WHATSAPP_PREFIX}${text}`;
-      this.pending.add(message);
-      this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+      const mode = deliveryOverride?.mode ?? this.activeQueueMode(state);
+      const body = deliveryOverride?.body ?? text;
+      const message = `${WHATSAPP_PREFIX}${body}`;
+      await this.deliverToAgent(message, mode);
       return;
     }
 
+    const state = this.commandState();
+    const captionCommand = text ? remoteCommand(text, state) : undefined;
+    const captionOverride = captionCommand && (captionCommand.command.name === 'depois' || captionCommand.command.name === 'desviar')
+      ? { mode: (captionCommand.command.name === 'depois' ? 'followup' : 'steer') as QueueMode, body: captionCommand.arg.trim() }
+      : undefined;
+    const mode = captionOverride?.mode ?? this.activeQueueMode(state);
     const indexed = mediaList.map((media, index) => ({ media, index }));
     const lines = await mapBounded(indexed, FILE_READS, ({ media, index }) => this.downloadAttachment(dir, m.MsgID, media, index));
-    const body = text || '(sem texto: só anexo)';
+    const body = (captionOverride ? captionOverride.body : text) || '(sem texto: só anexo)';
     const message = `${WHATSAPP_PREFIX}${body}\n\nAnexos:\n${lines.join('\n')}`;
-    this.pending.add(message);
-    this.pi.sendUserMessage(message, { deliverAs: 'steer' });
+    await this.deliverToAgent(message, mode);
   }
 
   /** Sends a background device-code login completion or failure notice back to WhatsApp. */
@@ -524,13 +613,32 @@ export class WhatsAppBridge {
 
   /** Called for every user message of a run; a `[WhatsApp]` one makes this run answer in the chat. */
   sawUserMessage(text: string): void {
-    if (this.pending.delete(text)) {
+    if (this.consumePending(text)) {
+      if (this.answering && this.lastReply) {
+        const finished = this.lastReply;
+        this.lastReply = '';
+        void this.send(finished).catch(error => {
+          this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
       this.answering = true;
       this.activePrompt = text;
+      return;
+    }
+    if (this.answering && this.lastReply && kindOf(text) === 'slack') {
+      const finished = this.lastReply;
+      this.lastReply = '';
+      this.answering = false;
+      this.activePrompt = undefined;
+      void this.send(finished).catch(error => {
+        this.options.warn(`WhatsApp reply not sent: ${error instanceof Error ? error.message : String(error)}`);
+      });
     }
   }
 
   async runEnded(messages: readonly AgentMessage[]): Promise<void> {
+    this.running = false;
+    this.lastReply = '';
     if (!this.answering) return;
     const prompt = this.activePrompt;
     this.answering = false;
@@ -632,16 +740,23 @@ export function registerWhatsAppBridge(
   const config = explicitConfig ?? readWhatsAppConfig();
   if (!config) return undefined;
   let warn: (text: string) => void = () => {};
+  let idle: () => boolean = () => false;
   const bridge = new WhatsAppBridge(pi, config, dir, state, {
     warn: text => warn(text),
     accepting,
+    idle: () => idle(),
     restarting: () => selfRestartPending(getAgentDir(), process.pid, Date.now()),
     ...(remoteLogin ? { remoteLogin } : {}),
     ...bridgeOptions,
   });
-  pi.on('session_start', (_event, ctx) => { warn = text => ctx.ui.notify(text, 'warning'); bridge.start(); });
+  pi.on('session_start', (_event, ctx) => { warn = text => ctx.ui.notify(text, 'warning'); idle = () => ctx.isIdle(); bridge.start(); });
   pi.on('session_shutdown', () => bridge.stop());
-  pi.on('message_end', ({ message }) => { const text = promptText(message); if (text !== undefined) bridge.sawUserMessage(text); });
+  pi.on('agent_start', () => bridge.runStarted());
+  pi.on('message_end', ({ message }) => {
+    const text = promptText(message);
+    if (text !== undefined) bridge.sawUserMessage(text);
+    else bridge.assistantSaid(message);
+  });
   pi.on('agent_end', event => bridge.runEnded(event.messages));
   pi.registerTool({
     name: 'whatsapp_send',
