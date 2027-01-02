@@ -51,10 +51,15 @@ import { HANDOFF_MAX_BYTES, checkHandoffSummary } from './handoff-envelope.ts';
 import { linkedWorktree, reportAppendix, runGit, sameRoot, workCheckout, worktreeOf } from './crew-accept.ts';
 import { routerReport } from './router-mode.ts';
 import { PARK_MARGIN_MS, PARK_MAX, parkUntil, quotaError, untilText } from './quota-hold.ts';
-import { quotaAlternates } from './quota-health.ts';
+import { quotaAlternates, routeBlock } from './quota-health.ts';
 import { areaNamed, areaOfPath } from './projects.ts';
 import { MEMORY_BYTES, WORKER_KINDS, WRITER_KINDS, checkContract, goalOf, orderOf, readTree, repoRoot, type Crew, type Specialist, type TextEdit, type WorkerKind } from './crew.ts';
 export { CWD_DOC } from './child-resources.ts';
+
+function mayHavePictures(file: string | undefined) {
+  if (!file) return false;
+  try { return /"type"\s*:\s*"image"/.test(readFileSync(file, 'utf8')); } catch { return true; }
+}
 
 export type RouteOverride = { model?: string; thinking?: ModelChoice['thinking'] };
 
@@ -672,11 +677,10 @@ export class Children {
       if (!enabled) return undefined;
       const reset = this.options.quotaBlock?.(selected.provider, selected.model);
       if (reset === undefined) return undefined;
-      const model = this.quotaRoutes({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking })
-        .map(route => route.split('/')).filter(parts => parts.length >= 2)
-        .map(([provider, ...id]) => this.registry.find(provider, id.join('/'))).find(found => found !== undefined);
+      const [move] = this.quotaMoves({ model: `${selected.provider}/${selected.model}`, thinking: selected.thinking, kind: tasks[i].kind });
+      const slash = move?.model?.indexOf('/') ?? -1, model = slash > 0 ? this.registry.find(move.model!.slice(0, slash), move.model!.slice(slash + 1)) : undefined;
       if (!model) return reset;
-      models[i] = { ...models[i], selected: { ...selected, provider: model.provider }, model };
+      models[i] = { ...models[i], selected: { provider: model.provider, model: model.id, thinking: move.thinking ?? selected.thinking }, model };
       return undefined;
     });
   }
@@ -1163,6 +1167,23 @@ export class Children {
         && this.registry.hasConfiguredAuth(model) && (getSupportedThinkingLevels(model) as readonly string[]).includes(run.thinking) ? [route] : [];
     });
   }
+  /** Where a run whose account is out of quota can go on now: the same model on another account of its family, then its kind's routes on any other account,
+   * in spending order. One with pictures in its conversation, or a conversation that cannot be read, only moves to a model that sees them. */
+  private quotaMoves(run: Pick<RunInfo, 'model' | 'thinking' | 'kind' | 'sessionFile'>): RouteOverride[] {
+    const same = this.quotaRoutes(run).map(model => ({ model })), kind = WORKER_KINDS.find(name => name === run.kind);
+    if (!kind || !this.options.kindRoutes) return same;
+    const now = this.now(), state = this.options.quotaState?.(), load = this.accountLoad(), spent = run.model.slice(0, run.model.indexOf('/'));
+    const ordered = quotaOrder(this.options.kindRoutes(kind), state, readQuotaHistory(this.profileDirectory), now, provider => load.get(provider) ?? 0)
+      .filter(({ choice }) => choice.provider !== spent);
+    const pictures = ordered.length > 0 && mayHavePictures(run.sessionFile);
+    return [...same, ...ordered.flatMap(({ choice }) => {
+      const real = realChoice(this.registry, choice), model = this.registry.find(real.provider, real.model);
+      if (!model || !this.registry.hasConfiguredAuth(model) || routeBlock(state, real.provider, real.model, now) !== undefined || pictures && !model.input.includes('image')) return [];
+      const route = `${real.provider}/${real.model}`;
+      if (same.some(move => move.model === route)) return [];
+      try { return [{ model: route, thinking: underCeiling(this.options.ceiling?.(), model, real.thinking).thinking }]; } catch { return []; }
+    })];
+  }
   /** A parked worker resumes in its own worktree, so Git refuses to remove it, even with --force, until the worker is back or ends. True when this call took the lock: one someone else holds stays theirs. */
   // external: Windows refuses to remove a folder that is some process's working directory, so git runs from its parent.
   private async lockCheckout(run: RunInfo) {
@@ -1182,24 +1203,25 @@ export class Children {
       : `Waiting for the quota of ${parked.provider} (${parked.reason}). It resumes by itself at ${at}, with its conversation.`;
     try { this.save(run); } catch (error) { this.warn(`Could not save run metadata: ${String(error)}`); }
   }
-  /** Resume on an equivalent account if possible; otherwise hold the original route until its reset. */
+  /** Resume on another account if one has quota; otherwise hold the original route until its reset. */
   private async park(live: LiveRun, hit: QuotaHit) {
     const { info } = live, now = this.now(), attempts = (info.parks ?? 0) + 1, provider = info.model.slice(0, Math.max(0, info.model.indexOf('/')));
     const until = parkUntil(now, attempts - 1, this.resetOf(info), hit.retryAt);
-    const [model] = this.quotaRoutes(info);
+    const moves = this.quotaMoves(info);
     info.parks = attempts;
     info.parked = { until, reason: hit.message, provider, attempts };
     transition(info, 'interrupted');
     this.savePark(info);
     let mayPark = true;
-    if (model) {
-      this.cancelPark(info.id);
-      const generation = this.parkGeneration.get(info.id)!;
+    if (moves.length) this.cancelPark(info.id);
+    const generation = this.parkGeneration.get(info.id)!;
+    for (const move of moves) {
       const message = 'Your previous model account ran out of quota. Continue your task from where you stopped; do not start over.';
-      try { await this.track(this.resume(info.id, message, undefined, { model }, generation, false, live.batch)); return; }
+      try { await this.track(this.resume(info.id, message, undefined, move, generation, false, live.batch)); return; }
       catch (error) {
         mayPark = this.parkGeneration.get(info.id) === generation && !this.closing && !this.uncertainRuns.has(info.id);
-        if (mayPark) this.warn(`Could not move ${info.id} to ${model} after it ran out of quota: ${String(error)}`);
+        if (!mayPark) break;
+        this.warn(`Could not move ${info.id} to ${move.model} after it ran out of quota: ${String(error)}`);
       }
     }
 
@@ -1542,7 +1564,7 @@ export class Children {
     return !this.closing && (automaticGeneration === undefined || this.parkGeneration.get(id) === automaticGeneration)
       && (!route || this.retargetUnchanged(id, run, snapshot) && session.model?.provider === snapshot.provider && session.model?.id === snapshot.model && session.thinkingLevel === snapshot.thinking)
       && (!run.parentId || !!parent && ['running', 'waiting', 'paused'].includes(parent.info.state))
-      && (automaticGeneration === undefined || !route?.model || this.quotaRoutes(run).includes(route.model));
+      && (automaticGeneration === undefined || !route?.model || this.quotaMoves(run).some(move => move.model === route.model));
   }
   private resumedRoute(run: RunInfo, provider: string, route?: RouteOverride, automaticGeneration?: number): Partial<RunInfo> {
     if (!route) return {};
