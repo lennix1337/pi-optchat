@@ -303,6 +303,44 @@ pub fn retire_on_home(a: App, st: view Shared<Mutex<State>>, post: str) needs { 
 // --- reading
 
 fn cached<T: std.Clone>(m: Map<str, Kept<T>>, key: str, now: i64) -> Option<T> { if m.lookup(key) is .Some(k) { if k.until > now { .Some(k.value.clone()) } else { .None } } else { .None } }
+fn cache_put<T: std.Clone>(mut m: Map<str, Kept<T>>, key: str, value: T, until: i64) {
+    let _ = m.shift_remove(key)
+    m.insert(key.clone(), Kept { value: value.clone(), until })
+    keep_first(mut m, PLACES)
+}
+fn cache_partition<T: std.Clone>(m: Map<str, Kept<T>>, ids: Vec<str>, now: i64) -> (Map<str, T>, Vec<str>) {
+    let hits = Map.new<str, T>()
+    let missing: Vec<str> = []
+    for id in ids {
+        if cached(m, id, now) is .Some(v) { hits.insert(id.clone(), v) } else if !missing.contains(id) { missing.push(id.clone()) }
+    }
+    (hits, missing)
+}
+enum LookupKind { User, Member }
+enum LookupValue { User(Option<str>), Member(Result<bool, Fault>) }
+fn parallel_lookup(a: App, ids: Vec<str>, kind: LookupKind) -> Vec<(str, LookupValue)> needs { World } {
+    if ids.is_empty() { return [] }
+    let workers = std.num.min(ids.len(), LOOKUP_WORKERS)
+    let batches = std.tasks.run_workers<Vec<(str, LookupValue)>>(workers) { w =>
+        let found: Vec<(str, LookupValue)> = []
+        let i = w
+        while i < ids.len() {
+            let id = ids[i].clone()
+            let res = match kind {
+                .User => LookupValue.User(fetch_user_name(a, id))
+                .Member => LookupValue.Member(try { operator_in(a, id)? })
+            }
+            found.push((id, res))
+            i += workers
+        }
+        found
+    }
+    let out: Vec<(str, LookupValue)> = []
+    for batch in move batches {
+        for item in move batch { out.push(item) }
+    }
+    out
+}
 
 fn operator_in(a: App, channel: str) -> bool needs { World } fails { Fault } {
     let cursor = ""
@@ -321,11 +359,7 @@ fn must_see(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str) needs 
     let seen = if known is .Some(v) { v } else {
         let info = call(a, "conversations.info", object([("channel", js(channel))]), true)?.get("channel")
         let v = if info.yes("is_im") { info.text("user") == a.slack.operators[0] } else if info.yes("is_channel") && info.at("is_private") is .Some(p) && p is .Bool(false) { true } else { operator_in(a, channel)? }
-        locked(st) { mut s =>
-            let _ = s.seats[at].visible.shift_remove(channel)
-            s.seats[at].visible.insert(channel.clone(), Kept { value: v, until: now + MINUTE })
-            keep_first(mut s.seats[at].visible, PLACES)
-        }
+        locked(st) { mut s => cache_put(mut s.seats[at].visible, channel, v, now + MINUTE) }
         v
     }
     if !seen { fail Fault { code: "channel_not_visible" } }
@@ -361,43 +395,23 @@ fn readable(a: App, st: view Shared<Mutex<State>>, at: u64, raw: Vec<J>) -> J ne
             asked.push(id.clone())
         }
     }
-    let names = Map.new<str, str>()
-    let missing: Vec<str> = []
-    if !asked.is_empty() {
+    let (names, missing): (Map<str, str>, Vec<str>) = if asked.is_empty() { (Map.new<str, str>(), []) } else {
         let now = now_ms()
-        locked(st) { mut s =>
-            for id in asked {
-                if cached(s.seats[at].users, id, now) is .Some(n) { names.insert(id.clone(), n) } else { missing.push(id.clone()) }
-            }
-        }
+        locked(st) { mut s => cache_partition(s.seats[at].users, asked, now) }
     }
     if !missing.is_empty() {
-        let workers = std.num.min(missing.len(), LOOKUP_WORKERS)
-        let batches = std.tasks.run_workers<Vec<(str, str)>>(workers) { w =>
-            let found: Vec<(str, str)> = []
-            let i = w
-            while i < missing.len() {
-                let id = missing[i].clone()
-                if fetch_user_name(a, id) is .Some(n) { found.push((id, n)) }
-                i += workers
-            }
-            found
-        }
+        let results = parallel_lookup(a, missing, .User)
         let resolved: Vec<(str, str)> = []
-        for batch in batches {
-            for pair in batch {
-                names.insert(pair.0.clone(), pair.1.clone())
-                resolved.push(pair.clone())
+        for pair in move results {
+            if pair.1 is .User(.Some(n)) {
+                names.insert(pair.0.clone(), n.clone())
+                resolved.push((pair.0, n))
             }
         }
         if !resolved.is_empty() {
             let until = now_ms() + 15 * MINUTE
             locked(st) { mut s =>
-                for pair in resolved {
-                    let _ = s.seats[at].users.shift_remove(pair.0)
-                    s.seats[at].users.insert(pair.0.clone(), Kept { value: pair.1.clone(), until })
-                    keep_first(mut s.seats[at].users, PLACES)
-                }
+                for pair in resolved { cache_put(mut s.seats[at].users, pair.0, pair.1, until) }
             }
         }
     }
@@ -638,51 +652,27 @@ pub fn channels(a: App, st: view Shared<Mutex<State>>, at: u64, types: Option<st
         for k in kinds { if k == "private_channel" || k == "mpim" { private.push(k.clone()) } }
         let mine = operator_channels(a, if private.is_empty() { "private_channel" } else { std.text.join(private, ",") })?
         if mine is .Some(m) { open = m } else {
-            let uncached: Vec<str> = []
             let now = now_ms()
-            locked(st) { mut s =>
-                for id in closed {
-                    match cached(s.seats[at].members, id, now) {
-                        .Some(true) => open.push(id.clone())
-                        .Some(false) => ()
-                        .None => if !uncached.contains(id) { uncached.push(id.clone()) }
-                    }
-                }
-            }
+            let (hits, uncached) = locked(st) { mut s => cache_partition(s.seats[at].members, closed, now) }
+            for id in hits.keys_view() { if hits.lookup(id) is .Some(true) { open.push(id.clone()) } }
             if !uncached.is_empty() {
-                let workers = std.num.min(uncached.len(), LOOKUP_WORKERS)
-                let batches = std.tasks.run_workers<Vec<(str, Result<bool, Fault>)>>(workers) { w =>
-                    let checked: Vec<(str, Result<bool, Fault>)> = []
-                    let i = w
-                    while i < uncached.len() {
-                        let id = uncached[i].clone()
-                        let res = try { operator_in(a, id)? }
-                        checked.push((id, res))
-                        i += workers
-                    }
-                    checked
-                }
+                let results = parallel_lookup(a, uncached, .Member)
                 let ok_entries: Vec<(str, bool)> = []
                 let err: Option<Fault> = .None
-                for batch in batches {
-                    for item in batch {
-                        match item.1 {
-                            .Ok(v) => {
-                                ok_entries.push((item.0.clone(), v))
-                                if v { open.push(item.0.clone()) }
-                            }
-                            .Err(f) => if err is .None { err = .Some(f.clone()) }
+                for item in move results {
+                    match item.1 {
+                        .Member(.Ok(v)) => {
+                            ok_entries.push((item.0.clone(), v))
+                            if v { open.push(item.0) }
                         }
+                        .Member(.Err(f)) => if err is .None { err = .Some(f.clone()) }
+                        _ => ()
                     }
                 }
                 if !ok_entries.is_empty() {
                     let until = now_ms() + MINUTE
                     locked(st) { mut s =>
-                        for entry in ok_entries {
-                            let _ = s.seats[at].members.shift_remove(entry.0)
-                            s.seats[at].members.insert(entry.0.clone(), Kept { value: entry.1, until })
-                            keep_first(mut s.seats[at].members, PLACES)
-                        }
+                        for entry in ok_entries { cache_put(mut s.seats[at].members, entry.0, entry.1, until) }
                     }
                 }
                 if err is .Some(f) { fail f }
