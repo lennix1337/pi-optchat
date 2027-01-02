@@ -289,3 +289,20 @@ test('SideQuestionLimiter caps concurrent side questions per profile without blo
   assert.equal(await firstPromise, 'first answer');
   assert.equal(limiter.inFlight('profile-a'), 0);
 });
+
+test('recordSideQuestionUsage omits outcome when stopReason is outside usageOutcomes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'side-question-usage-'));
+  const usage = new UsageLedger(dir, { sqlite: false });
+  t.after(() => {
+    usage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const message = fakeAssistant('answer', { stopReason: 'unexpected_reason' as AssistantMessage['stopReason'] });
+  recordSideQuestionUsage(usage, 'main-session', 'btw-unknown', message);
+
+  assert.equal(usage.entries.length, 1);
+  assert.equal(usage.entries[0]?.outcome, undefined);
+  assert.equal('outcome' in usage.entries[0]!, false);
+  assert.equal(usage.entries[0]?.failed, undefined);
+});
