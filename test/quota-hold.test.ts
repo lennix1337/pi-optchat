@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import './support.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,7 +172,8 @@ test('a quota-parked writer can resume itself but excludes another writer', asyn
   limited = false;
   await h.children.tell(id, 'continue');
   await until(() => h.children.history.records.get(id)?.state === 'completed', 'same writer completed');
-  await until(() => !/^locked/m.test(git('worktree', 'list', '--porcelain')), 'worktree unlocked');
+  // external: `git worktree list` dies when the lock file is removed between its existence check and its read.
+  await until(() => !existsSync(join(main, '.git', 'worktrees', 'repo', 'locked')), 'worktree unlocked');
 });
 
 test('a parked writer whose worktree was removed does not hold the parent repo', async t => {

@@ -89,6 +89,11 @@ type EphemeralTarget = { channel?: string; user?: string; responseUrl?: string }
 
 type Origin = Order & { opensRun?: true; chase?: boolean; promptText?: string; followUp?: true };
 const orderOf = ({ thread, channel, id, ts, threaded, about, tap }: Origin): Order => ({ thread, channel, id, ts, threaded, about, ...tap ? { tap } : {} });
+const slashOriginTs = (ts: string, seq: number): string => {
+  if (!isSlackTs(ts)) return ts;
+  const [sec] = ts.split('.');
+  return `${sec}.${String(Math.abs(Math.trunc(seq)) % 1_000_000_000).padStart(9, '0')}`;
+};
 const FOR_RIKA = /^\W*(?:rika|jarvis)\b/i;
 const jobOfThread = (dir: string, thread: string) => Object.entries(readTopics(dir)).find(([key, { ts }]) => key.startsWith(JOB_TOPIC) && ts === thread)?.[0].slice(JOB_TOPIC.length);
 
@@ -745,7 +750,7 @@ export class SlackBridge {
         const surface: QueueSurface = channel ? 'slack-channel' : 'slack-dm';
         const state = this.commandState('slack', { surface });
         const rawCommand = isSlash || !channel || explicitSide
-          ? remoteCommand(m.text, state)
+          ? remoteCommand(m.text, state, isSlash ? { slash: true } : undefined)
           : /^\s*[/!]/.test(m.text) ? remoteCommand(m.text, state) : undefined;
         const command = !channel || isSlash || explicitSide || (rawCommand && QUEUE_COMMANDS.has(rawCommand.command.name)) ? rawCommand : undefined;
         if (!channel && !isSlash && this.options.remoteLogin && !command) {
@@ -918,11 +923,19 @@ export class SlackBridge {
   }
 
   private inboundOrigin(m: Inbound, channel: string | null, id?: string, options?: { body?: string; followUp?: boolean }): Origin {
-    const thread = typeof m.thread === 'string' ? m.thread : null;
+    const isSlash = m.slash === true;
+    const thread = isSlash ? null : typeof m.thread === 'string' ? m.thread : null;
     const followUp = options?.followUp === true;
-    const startsTask = (!this.midTurn || followUp) && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
+    const startsTask = !isSlash && (!this.midTurn || followUp) && !channel && !thread && id?.startsWith('D') && isSlackTs(m.ts);
     const text = options?.body ?? m.text;
-    return { thread, channel, about: m.about ?? buttonText(text), ...(id ? { id, ts: m.ts } : m.channel === 'home' ? { tap: true as const, ts: m.ts } : {}), ...(startsTask ? { opensRun: true } : {}), ...(followUp ? { followUp: true as const } : {}) };
+    const target = isSlash
+      ? { tap: true as const, ts: slashOriginTs(m.ts, m.seq) }
+      : id
+        ? { id, ts: m.ts }
+        : m.channel === 'home'
+          ? { tap: true as const, ts: m.ts }
+          : {};
+    return { thread, channel, about: m.about ?? buttonText(text), ...target, ...(startsTask ? { opensRun: true } : {}), ...(followUp ? { followUp: true as const } : {}) };
   }
 
   /**
@@ -2020,7 +2033,7 @@ export class SlackBridge {
     });
     if (!topic || !owner) {
       const thread = this.progressThread(channel);
-      const broadcast = options.broadcast && (thread ? channel === null : sameChannel) ? true : undefined;
+      const broadcast = options.broadcast && thread && channel === null ? true : undefined;
       const sent = await this.publish(text, thread, channel, broadcast ? { ...choices, broadcast } : choices);
       return format(sent, thread ?? sent.ts);
     }

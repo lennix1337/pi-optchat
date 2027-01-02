@@ -98,7 +98,12 @@ test('status and modelo name the selected model, i.e. the account, and the last 
   assert.match(text, /anthropic-account-2\/claude-sonnet-5-5/);
   assert.match(text, /última troca: anthropic-account-2\/claude-sonnet-5-5/);
   assert.match((await run('modelo', state({ model: () => undefined }))).text, /nenhum selecionado/);
-  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(c.name, state({ sales: async () => '', memoryUndo: () => '' }))?.command === c).length, REMOTE_COMMANDS.length);
+  const allState = state({ sales: async () => '', memoryUndo: () => '' });
+  assert.equal(REMOTE_COMMANDS.filter(c => remoteCommand(`/${c.name}`, allState)?.command === c).length, REMOTE_COMMANDS.length);
+  const help = (await run('comandos', allState)).text;
+  assert.match(help, /\*!depois\*:.*\*!depois <mensagem>\*/);
+  assert.match(help, /\*!desviar\*:.*\*!desviar <mensagem>\*/);
+  assert.match(help, /\*!btw\*:.*\*!btw <pergunta>\*.*\*!side <pergunta>\*/);
   assert.match((await run('modelos')).text, /\*openai-codex\*: gpt-6\.1-sol/);
 });
 
@@ -410,7 +415,7 @@ test('fila and /queue show active surface mode, switch between steer and followu
   assert.equal(remoteCommand('fila do deploy está grande', s), undefined, 'ordinary Portuguese sentence stays a normal message');
 });
 
-test('depois/followup/follow-up and desviar/steer/tell accept free-form multi-word prompts with punctuation and reject empty prompts with usage hints', async () => {
+test('depois/followup/follow-up and desviar/steer/tell require a / or ! prefix in normal chat, allow prefixless /optchat slash invocations, and show prefixed usage hints when empty', async () => {
   const delivered: Array<{ mode: 'steer' | 'followup'; text: string }> = [];
   const s = state({
     deliverQueued: (mode, text) => {
@@ -420,13 +425,14 @@ test('depois/followup/follow-up and desviar/steer/tell accept free-form multi-wo
   });
 
   const cases: Array<[string, string, string]> = [
-    ['depois revisa o PR #42, por favor!', 'depois', 'revisa o PR #42, por favor!'],
+    ['/depois revisa o PR #42, por favor!', 'depois', 'revisa o PR #42, por favor!'],
+    ['!depois revisa esse contrato', 'depois', 'revisa esse contrato'],
     ['/followup check CI logs & report back?', 'depois', 'check CI logs & report back?'],
     ['/follow-up first line\nsecond line with accents: ação!', 'depois', 'first line\nsecond line with accents: ação!'],
-    ['Rika, depois roda os testes de integração (com timeout)', 'depois', 'roda os testes de integração (com timeout)'],
-    ['desviar pare o refactor e foque no bug #99!', 'desviar', 'pare o refactor e foque no bug #99!'],
-    ['/steer switch to src/auth.ts, check line 120.', 'desviar', 'switch to src/auth.ts, check line 120.'],
-    ['/tell use deliverAs: "steer" right now!', 'desviar', 'use deliverAs: "steer" right now!'],
+    ['Rika, /depois roda os testes de integração (com timeout)', 'depois', 'roda os testes de integração (com timeout)'],
+    ['/desviar pare o refactor e foque no bug #99!', 'desviar', 'pare o refactor e foque no bug #99!'],
+    ['!steer switch to src/auth.ts, check line 120.', 'desviar', 'switch to src/auth.ts, check line 120.'],
+    ['Jarvis, /tell use deliverAs: "steer" right now!', 'desviar', 'use deliverAs: "steer" right now!'],
   ];
   for (const [input, expectedName, expectedArg] of cases) {
     const parsed = remoteCommand(input, s);
@@ -436,46 +442,99 @@ test('depois/followup/follow-up and desviar/steer/tell accept free-form multi-wo
   }
   assert.equal(delivered.length, cases.length);
   assert.deepEqual(delivered[0], { mode: 'followup', text: 'revisa o PR #42, por favor!' });
-  assert.deepEqual(delivered[4], { mode: 'steer', text: 'pare o refactor e foque no bug #99!' });
+  assert.deepEqual(delivered[5], { mode: 'steer', text: 'pare o refactor e foque no bug #99!' });
 
-  for (const empty of ['depois', '/followup', '/follow-up', 'desviar', '/steer', '/tell']) {
+  for (const unprefixed of [
+    'depois',
+    'Depois',
+    'Depois revisa',
+    'Depois revisa esse contrato',
+    'Rika, depois roda os testes',
+    'followup',
+    'followup on the release',
+    'follow-up',
+    'follow-up later today',
+    'desviar',
+    'Desviar do assunto',
+    'steer',
+    'steer clear of that branch',
+    'tell',
+    'Tell me',
+    'Tell me if the build passed',
+    'depois?',
+    'steer?',
+  ]) {
+    assert.equal(remoteCommand(unprefixed, s), undefined, unprefixed);
+  }
+
+  for (const [slashInput, expectedName, expectedArg] of [
+    ['depois revisa o PR #42', 'depois', 'revisa o PR #42'],
+    ['desviar foca no bug', 'desviar', 'foca no bug'],
+    ['steer check logs', 'desviar', 'check logs'],
+    ['/depois com barra', 'depois', 'com barra'],
+  ] as const) {
+    const parsed = remoteCommand(slashInput, s, { slash: true });
+    assert.equal(parsed?.command.name, expectedName, slashInput);
+    assert.equal(parsed?.arg, expectedArg, slashInput);
+  }
+
+  for (const [empty, expectedHint] of [
+    ['/depois', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['!depois', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/followup', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/follow-up', /\*!depois <mensagem>\*.*\*!followup <mensagem>\*/],
+    ['/desviar', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
+    ['!steer', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
+    ['/tell', /\*!desviar <mensagem>\*.*\*!steer <mensagem>\*/],
+  ] as const) {
     const parsed = remoteCommand(empty, s);
     assert.ok(parsed, empty);
     assert.equal(parsed!.arg, '', empty);
     const res = await parsed!.command.run(s, parsed!.arg);
     assert.match(res.text, /Informe a mensagem/i, empty);
+    assert.match(res.text, expectedHint, empty);
   }
   assert.equal(delivered.length, cases.length, 'empty delivery commands never deliver a prompt');
-  assert.equal(remoteCommand('depois?', s), undefined);
-  assert.equal(remoteCommand('steer?', s), undefined);
 });
 
-test('btw and side: parse single-line, multi-line, punctuation, and empty usage hints without calling sideQuestion on empty input', async () => {
+test('btw and side: require a / or ! prefix in normal chat, allow prefixless /optchat slash invocations, and keep empty usage hints prefixed', async () => {
   const asked: string[] = [];
   const s = state({ sideQuestion: async q => { asked.push(q); return `answer:${q}`; } });
 
   for (const [text, expectedArg] of [
     ['/btw which branch is checked out right now?', 'which branch is checked out right now?'],
-    ['btw status of src/index.ts?', 'status of src/index.ts?'],
+    ['!btw status of src/index.ts?', 'status of src/index.ts?'],
     ['/side\nLine one: check decision.\nLine two: why?', 'Line one: check decision.\nLine two: why?'],
-    ['side   check memory, please!  ', 'check memory, please!'],
+    ['!side   check memory, please!  ', 'check memory, please!'],
     ['Rika, /btw what is the current PR?', 'what is the current PR?'],
+    ['Jarvis, !side what changed?', 'what changed?'],
     ['/btw', ''],
     ['/side   ', ''],
-    ['btw', ''],
-    ['side', ''],
+    ['!btw', ''],
+    ['!side', ''],
   ] as const) {
     const parsed = remoteCommand(text, s);
     assert.equal(parsed?.command.name, 'btw', text);
     assert.equal(parsed?.arg, expectedArg, text);
   }
 
-  for (const text of ['btw?', 'sidebar', 'sidewalk is clear']) {
+  for (const text of ['btw', 'Btw', 'btw check', 'Btw update the README too', 'Rika, btw check main', 'side', 'Side', 'side note', 'Side note: check logs', 'btw?', 'sidebar', 'sidewalk is clear']) {
     assert.equal(remoteCommand(text, s), undefined, text);
   }
 
+  for (const [slashText, expectedArg] of [
+    ['btw is main clean?', 'is main clean?'],
+    ['side check status', 'check status'],
+    ['/btw with slash', 'with slash'],
+    ['btw', ''],
+  ] as const) {
+    const parsed = remoteCommand(slashText, s, { slash: true });
+    assert.equal(parsed?.command.name, 'btw', slashText);
+    assert.equal(parsed?.arg, expectedArg, slashText);
+  }
+
   const emptyHint = await run('/btw', s);
-  assert.match(emptyHint.text, /Uso:.*\/btw.*\/side/);
+  assert.match(emptyHint.text, /Uso:.*!btw.*!side/);
   assert.deepEqual(asked, [], 'empty /btw must not invoke sideQuestion');
 
   const multi = await run('/side\nFirst line\nSecond line?', s);
@@ -553,7 +612,7 @@ test('SlackBridge handles /btw and /side in DM, DM thread, project channel threa
     assert.equal(thread?.channel, undefined);
     assert.equal(project?.threadTs, '7.1', 'project channel thread reply stays in originating thread');
     assert.equal(project?.channel, 'harness', 'project channel reply stays in originating channel');
-    assert.ok(sends.some(message => /Uso:.*\/btw.*\/side/.test(message.text)));
+    assert.ok(sends.some(message => /Uso:.*!btw.*!side/.test(message.text)));
 
     const ephemerals = posts.filter(p => p.path === '/v1/slack/ephemeral').map(p => p.body);
     assert.equal(ephemerals.length, 1);
