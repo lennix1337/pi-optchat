@@ -10,6 +10,7 @@ import { createAssistantMessageEventStream, type AssistantMessage } from '@earen
 import { runToolCall, type AgentTool } from '@earendil-works/pi-agent-core';
 import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Children, PARK_NOTE_MS } from '../src/agents.ts';
+import type { ModelChoice } from '../src/compactor.ts';
 import { Memory } from '../src/memory.ts';
 import { parkUntil, quotaError, QuotaOutage, untilText } from '../src/quota-hold.ts';
 import { textContent } from '../src/transcript.ts';
@@ -87,7 +88,7 @@ function installProviders(runtime: ModelRuntime, control: TestControl, seen: str
     streamSimple: syntheticStream(provider, control, seen, routes, calls, verdict) });
 }
 
-async function rig(t: { after(fn: () => void | Promise<void>): void }, block: { until?: number } = {}, verdict: (task: string, call: number) => Verdict = () => 'limit', extra: { quotaState?: () => unknown; onPark?: (ids: string[]) => void } = {}) {
+async function rig(t: { after(fn: () => void | Promise<void>): void }, block: { until?: number } = {}, verdict: (task: string, call: number) => Verdict = () => 'limit', extra: { quotaState?: () => unknown; onPark?: (ids: string[]) => void; kindRoutes?: () => ModelChoice[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-quota-'));
   const memory = new Memory(dir, async input => input.source.slice(0, 100), () => {});
   const reports: string[] = [], warnings: string[] = [], calls = new Map<string, number>(), seen: string[][] = [], routes: string[] = [];
@@ -700,6 +701,32 @@ test('on a quota error a worker resumes immediately with the same model and conv
   assert.deepEqual(parked, [], 'the wake still waits on this worker');
   assert.equal(h.clock.pending, 0);
   assert.match(h.reports.find(text => text.startsWith(`[${id}]`)) ?? '', /Finished tooly/);
+});
+
+test('with its whole family out of quota a contract worker goes on at its kind\'s route of another family, same conversation', async t => {
+  const state = { usageByProvider: { 'quota-test': { family: 'codex' }, 'anthropic-account-2': { ...quotaSnapshot, family: 'anthropic', plan: 'max', fetchedAt: START, secondary: { usedPercent: 20, windowSeconds: 604_800, resetAt: START + 5 * 24 * 60 * MIN } } } };
+  const h = await rig(t, {}, (_task, call) => call === 1 ? 'ok' : 'limit', { quotaState: () => state, kindRoutes: () => [{ provider: 'anthropic-account-2', model: 'child', thinking: 'off' }] });
+  const [id] = await h.children.spawn([{ task: 'tooly' }], h.dir);
+  h.children.history.records.get(id)!.kind = 'plan';
+  await until(() => h.children.history.records.get(id)?.state === 'completed', 'completed without advancing time');
+  assert.equal(h.clock.now(), START);
+  assert.deepEqual(h.routes, ['quota-test', 'quota-test', 'anthropic-account-2']);
+  assert.ok(h.seen.at(-1)?.some(line => line.startsWith('toolResult')), 'the replacement saw the original tool result');
+});
+
+test('a new task on a spent account starts on another family, and a conversation with pictures only moves to a model that sees them', async t => {
+  const state = { usageByProvider: { 'quota-test': { family: 'codex' }, 'anthropic-account-2': { ...quotaSnapshot, family: 'anthropic', plan: 'max', fetchedAt: START, secondary: { usedPercent: 20, windowSeconds: 604_800, resetAt: START + 5 * 24 * 60 * MIN } } } };
+  const h = await rig(t, { until: START + 30 * MIN }, () => 'ok', { quotaState: () => state, kindRoutes: () => [{ provider: 'anthropic-account-2', model: 'child', thinking: 'off' }] });
+  await h.children.start([{ task: 'Goal: move\nAcceptance: moved\nEvidence: route\nAuthority: none', kind: 'plan', model: 'quota-test/child' }], h.dir);
+  await until(() => h.routes.length === 1, 'started without advancing time');
+  assert.deepEqual(h.routes, ['anthropic-account-2']);
+  const moves = (sessionFile: string) => (h.children as unknown as { quotaMoves(run: object): unknown[] }).quotaMoves({ model: 'quota-test/child', thinking: 'off', kind: 'plan', sessionFile });
+  const pictured = join(h.dir, 'pictured.jsonl'), plain = join(h.dir, 'plain.jsonl');
+  writeFileSync(pictured, '{"type": "image"}\n');
+  writeFileSync(plain, '{"type":"text","text":"x"}\n');
+  assert.equal(moves(plain).length, 1);
+  assert.equal(moves(pictured).length, 0, 'text-only model');
+  assert.equal(moves(join(h.dir, 'missing.jsonl')).length, 0, 'unreadable conversation');
 });
 
 test('a quota move that becomes blocked during open falls back to the original timer without making a request', async t => {
