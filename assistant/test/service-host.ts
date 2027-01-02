@@ -62,10 +62,12 @@ type Reply = { status?: number; headers?: Record<string, string>; raw?: string; 
 export class FakeSlack {
   readonly calls: SlackCall[] = [];
   links = 0;
+  tlsConnections = 0;
   answer: (call: SlackCall) => Reply | 'drop' | Promise<Reply | 'drop'> = () => ({ ok: true });
   private readonly dir: string;
   private readonly name: string;
   private server!: Server;
+  private readonly sockets = new Set<Duplex>();
   private link: Duplex | undefined;
   private waiting = new Map<string, (ack: unknown) => void>();
   private sent = 0;
@@ -80,9 +82,19 @@ export class FakeSlack {
     writeFileSync(join(this.dir, 'slack.ext'), `subjectAltName=${this.name}\n`);
     openssl('x509', '-req', '-in', 'slack.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'slack.pem', '-days', '2', '-extfile', 'slack.ext');
     this.server = createServer({ key: readFileSync(join(this.dir, 'slack.key')), cert: readFileSync(join(this.dir, 'slack.pem')) }, (request, response) => void this.request(request, response));
+    this.server.on('secureConnection', socket => {
+      this.tlsConnections++;
+      this.sockets.add(socket);
+      socket.once('close', () => this.sockets.delete(socket));
+    });
     this.server.on('upgrade', (request, socket) => this.upgrade(request, socket));
     this.server.on('tlsClientError', () => {});
     this.server.listen(0, '127.0.0.1'); await once(this.server, 'listening');
+  }
+  dropIdleConnections(): void {
+    for (const socket of this.sockets) {
+      if (socket !== this.link) socket.destroy();
+    }
   }
   async close(): Promise<void> { this.link?.destroy(); this.server.closeAllConnections(); await new Promise<void>(resolve => this.server.close(() => resolve())); }
 

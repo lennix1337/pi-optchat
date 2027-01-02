@@ -3,10 +3,15 @@ namespace assistant
 
 priv const API: str = "https://slack.com/api/"
 priv const PLACES: u64 = 500
+priv const LOOKUP_WORKERS: u64 = 4
 priv const THREAD_PAGE: i64 = 200
 priv const MAX_DOWNLOAD: u64 = 52_428_800
 
 fn lost_fault(l: Lost) -> Fault { Fault { code: "fetch failed" } }
+
+fn is_read_method(method: str) -> bool {
+    method == "users.info" || method == "conversations.info" || method == "conversations.history" || method == "conversations.replies" || method == "conversations.list" || method == "conversations.members" || method == "users.conversations" || method == "reactions.get" || method == "pins.list" || method == "emoji.list" || method == "files.info"
+}
 
 /// One Slack method. Slack's own refusal is certain; a broken connection or an unreadable answer is not.
 pub fn call(a: App, method: str, payload: J, form: bool) -> J needs { World } fails { Fault } {
@@ -16,7 +21,7 @@ pub fn call(a: App, method: str, payload: J, form: bool) -> J needs { World } fa
         std.text.join(fields, "&")
     } else { payload.to_text() }
     let kind = if form { "application/x-www-form-urlencoded" } else { "application/json; charset=utf-8" }
-    let got = fetch(a, Ask { url: "$API$method", headers: [("authorization", "Bearer ${a.slack.bot_token ?? ""}"), ("content-type", kind)], body: bytes_of(body).to_vec() }) catch { l => fail lost_fault(l) }
+    let got = fetch(a, Ask { url: "$API$method", headers: [("authorization", "Bearer ${a.slack.bot_token ?? ""}"), ("content-type", kind)], body: bytes_of(body).to_vec(), idempotent: is_read_method(method) }) catch { l => fail lost_fault(l) }
     let .Some(answer) = parsed(got.body) else { fail Fault { code: "invalid json" } }
     if answer.truthy("ok") { return answer }
     let code = if answer.str_at("error") is .Some(e) { code_text(e) } else { "http_${got.status}" }
@@ -331,19 +336,10 @@ fn profile_name(p: J) -> Option<str> {
     for key in ["display_name_normalized", "display_name", "real_name_normalized", "real_name", "name"] { if filled(p, key) is .Some(t) { return .Some(t) } }
     .None
 }
-fn user_name(a: App, st: view Shared<Mutex<State>>, at: u64, id: str) -> Option<str> needs { World } {
-    let now = now_ms()
-    let known = locked(st) { mut s => cached(s.seats[at].users, id, now) }
-    if known is .Some(_) { return known }
+fn fetch_user_name(a: App, id: str) -> Option<str> needs { World } {
     let user = try { call(a, "users.info", object([("user", js(id))]), true)?.get("user") } catch { _ => return .None }
     let name = profile_name(user.get("profile")) ?? filled(user, "real_name") ?? filled(user, "name") ?? ""
-    if name.is_empty() { return .None }
-    locked(st) { mut s =>
-        let _ = s.seats[at].users.shift_remove(id)
-        s.seats[at].users.insert(id.clone(), Kept { value: name.clone(), until: now + 15 * MINUTE })
-        keep_first(mut s.seats[at].users, PLACES)
-    }
-    .Some(name)
+    if name.is_empty() { .None } else { .Some(name) }
 }
 
 /// Slack's files, only what the chat needs and only those Slack itself hosts.
@@ -358,13 +354,51 @@ pub fn slack_files(v: J) -> Vec<J> {
     out
 }
 fn readable(a: App, st: view Shared<Mutex<State>>, at: u64, raw: Vec<J>) -> J needs { World } {
-    let names = Map.new<str, str>()
     let asked: Vec<str> = []
     for m in raw {
         let id = m.text("user")
         if is_user(m.get("user")) && profile_name(m.get("user_profile")) is .None && !asked.contains(id) {
             asked.push(id.clone())
-            if user_name(a, st, at, id) is .Some(n) { names.insert(id, n) }
+        }
+    }
+    let names = Map.new<str, str>()
+    let missing: Vec<str> = []
+    if !asked.is_empty() {
+        let now = now_ms()
+        locked(st) { mut s =>
+            for id in asked {
+                if cached(s.seats[at].users, id, now) is .Some(n) { names.insert(id.clone(), n) } else { missing.push(id.clone()) }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let workers = std.num.min(missing.len(), LOOKUP_WORKERS)
+        let batches = std.tasks.run_workers<Vec<(str, str)>>(workers) { w =>
+            let found: Vec<(str, str)> = []
+            let i = w
+            while i < missing.len() {
+                let id = missing[i].clone()
+                if fetch_user_name(a, id) is .Some(n) { found.push((id, n)) }
+                i += workers
+            }
+            found
+        }
+        let resolved: Vec<(str, str)> = []
+        for batch in batches {
+            for pair in batch {
+                names.insert(pair.0.clone(), pair.1.clone())
+                resolved.push(pair.clone())
+            }
+        }
+        if !resolved.is_empty() {
+            let until = now_ms() + 15 * MINUTE
+            locked(st) { mut s =>
+                for pair in resolved {
+                    let _ = s.seats[at].users.shift_remove(pair.0)
+                    s.seats[at].users.insert(pair.0.clone(), Kept { value: pair.1.clone(), until })
+                    keep_first(mut s.seats[at].users, PLACES)
+                }
+            }
         }
     }
     let out: Vec<J> = []
@@ -586,17 +620,6 @@ fn operator_channels(a: App, types: str) -> Option<Vec<str>> needs { World } fai
     }
     .Some(out)
 }
-fn operator_in_cached(a: App, st: view Shared<Mutex<State>>, at: u64, channel: str) -> bool needs { World } fails { Fault } {
-    let known = locked(st) { mut s => cached(s.seats[at].members, channel, now_ms()) }
-    if known is .Some(v) { return v }
-    let v = operator_in(a, channel)?
-    locked(st) { mut s =>
-        let _ = s.seats[at].members.shift_remove(channel)
-        s.seats[at].members.insert(channel.clone(), Kept { value: v, until: now_ms() + MINUTE })
-        keep_first(mut s.seats[at].members, PLACES)
-    }
-    v
-}
 pub fn channels(a: App, st: view Shared<Mutex<State>>, at: u64, types: Option<str>, limit: i64) -> J needs { World } fails { Fault } {
     let kinds: Vec<str> = []
     for t in std.text.split(types ?? (if at > 0 { "public_channel,private_channel" } else { "public_channel,private_channel,im" }), ",") { if !kinds.contains(trimmed(t)) { kinds.push(trimmed(t)) } }
@@ -614,7 +637,57 @@ pub fn channels(a: App, st: view Shared<Mutex<State>>, at: u64, types: Option<st
         let private: Vec<str> = []
         for k in kinds { if k == "private_channel" || k == "mpim" { private.push(k.clone()) } }
         let mine = operator_channels(a, if private.is_empty() { "private_channel" } else { std.text.join(private, ",") })?
-        if mine is .Some(m) { open = m } else { for id in closed { if operator_in_cached(a, st, at, id)? { open.push(id.clone()) } } }
+        if mine is .Some(m) { open = m } else {
+            let uncached: Vec<str> = []
+            let now = now_ms()
+            locked(st) { mut s =>
+                for id in closed {
+                    match cached(s.seats[at].members, id, now) {
+                        .Some(true) => open.push(id.clone())
+                        .Some(false) => ()
+                        .None => if !uncached.contains(id) { uncached.push(id.clone()) }
+                    }
+                }
+            }
+            if !uncached.is_empty() {
+                let workers = std.num.min(uncached.len(), LOOKUP_WORKERS)
+                let batches = std.tasks.run_workers<Vec<(str, Result<bool, Fault>)>>(workers) { w =>
+                    let checked: Vec<(str, Result<bool, Fault>)> = []
+                    let i = w
+                    while i < uncached.len() {
+                        let id = uncached[i].clone()
+                        let res = try { operator_in(a, id)? }
+                        checked.push((id, res))
+                        i += workers
+                    }
+                    checked
+                }
+                let ok_entries: Vec<(str, bool)> = []
+                let err: Option<Fault> = .None
+                for batch in batches {
+                    for item in batch {
+                        match item.1 {
+                            .Ok(v) => {
+                                ok_entries.push((item.0.clone(), v))
+                                if v { open.push(item.0.clone()) }
+                            }
+                            .Err(f) => if err is .None { err = .Some(f.clone()) }
+                        }
+                    }
+                }
+                if !ok_entries.is_empty() {
+                    let until = now_ms() + MINUTE
+                    locked(st) { mut s =>
+                        for entry in ok_entries {
+                            let _ = s.seats[at].members.shift_remove(entry.0)
+                            s.seats[at].members.insert(entry.0.clone(), Kept { value: entry.1, until })
+                            keep_first(mut s.seats[at].members, PLACES)
+                        }
+                    }
+                }
+                if err is .Some(f) { fail f }
+            }
+        }
     }
     let out: Vec<J> = []
     for c in found {
