@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
+import { record } from './record.ts';
 import { atomicWrite, readJsonOr } from './store.ts';
 import { DAY_MS, readRates, ROLE_KEYS, toCall, weightedOf, type Call, type RateTable } from './quota-economy.ts';
 
@@ -18,7 +19,8 @@ const DATE = '"date":"', ISO_DATE = /^\d{4}-\d\d-\d\dT/;
 
 
 type Bucket = [number, number, number, number, number, number, number, number];
-const VERSION = 2;
+const VERSION = 3;
+interface ModelDay { day: string; model: string; calls: number; tokens: number; usd: number; unpriced: number; last: number; runs: string[] }
 export interface UsageAggregate {
   version: typeof VERSION;
   /** Byte offset in usage.jsonl up to which the lines are folded in (just after a newline). */
@@ -27,17 +29,19 @@ export interface UsageAggregate {
   from: number;
   providers: string[];
   buckets: Bucket[];
+  models: ModelDay[];
 }
 
+const isModelDay = (m: unknown): m is ModelDay => record(m) && typeof m.day === 'string' && typeof m.model === 'string' && [m.calls, m.tokens, m.usd, m.unpriced, m.last].every(Number.isFinite) && Array.isArray(m.runs);
 const isBucket = (b: unknown): b is Bucket => Array.isArray(b) && b.length === 8 && b.every(Number.isFinite);
 /** The profile's aggregate, or undefined when it is missing, unreadable or of another version. One small JSON file. */
 export function readUsageAggregate(dir: string, file = USAGE_AGGREGATE_FILE): UsageAggregate | undefined {
   const data = readJsonOr<Partial<UsageAggregate> | null>(join(dir, file), null);
-  if (!data || data.version !== VERSION || !Number.isFinite(data.offset) || !Number.isFinite(data.from) || !Array.isArray(data.providers) || !Array.isArray(data.buckets)) return undefined;
-  const { providers } = data as UsageAggregate;
+  if (!data || data.version !== VERSION || !Number.isFinite(data.offset) || !Number.isFinite(data.from) || !Array.isArray(data.providers) || !Array.isArray(data.buckets) || !Array.isArray(data.models) || !data.models.every(isModelDay)) return undefined;
+  const { providers, models } = data as UsageAggregate;
   if (!providers.every(p => typeof p === 'string')) return undefined;
   const buckets = data.buckets.filter((b): b is Bucket => isBucket(b) && Number.isInteger(b[1]) && b[1] >= 0 && b[1] < providers.length && Number.isInteger(b[2]) && b[2] >= 0 && b[2] < ROLE_KEYS.length);
-  return { version: VERSION, offset: data.offset!, from: data.from!, providers, buckets };
+  return { version: VERSION, offset: data.offset!, from: data.from!, providers, buckets, models };
 }
 
 /** The buckets as calls (one per bucket), oldest first, each placed in the middle of its minute. */
@@ -132,7 +136,7 @@ export interface AggregateOptions {
 }
 export interface AggregateResult { aggregate: UsageAggregate; bytesRead: number }
 
-const emptyAggregate = (offset: number, from: number): UsageAggregate => ({ version: VERSION, offset, from, providers: [], buckets: [] });
+const emptyAggregate = (offset: number, from: number): UsageAggregate => ({ version: VERSION, offset, from, providers: [], buckets: [], models: [] });
 
 /**
  * Folds what usage.jsonl gained since the last round into the profile's aggregate: only the new bytes are read (the first round,
@@ -151,6 +155,7 @@ export async function updateUsageAggregate({ dir, now = Date.now(), usageFile = 
   const index = new Map<string, Bucket>(), providers = [...aggregate.providers];
   const key = (b: Bucket) => `${b[0]}|${b[1]}|${b[2]}`;
   for (const b of aggregate.buckets) index.set(key(b), b);
+  const models = new Map(aggregate.models.map(m => [`${m.day}|${m.model}`, m]));
   for (const call of scan.calls) {
     let p = providers.indexOf(call.provider);
     if (p < 0) p = providers.push(call.provider) - 1;
@@ -159,10 +164,16 @@ export async function updateUsageAggregate({ dir, now = Date.now(), usageFile = 
     index.set(key(bucket), bucket);
     bucket[3] += call.calls ?? 1; bucket[4] += call.tokens;
     bucket[5] += call.usd ?? 0; bucket[6] += call.usd === undefined ? call.tokens : 0; bucket[7] += weightedOf(call);
+    if (!call.model || !call.provider) continue;
+    const day = new Date(call.at).toISOString().slice(0, 10), model = `${call.provider}/${call.model}`;
+    const used = models.get(`${day}|${model}`) ?? { day, model, calls: 0, tokens: 0, usd: 0, unpriced: 0, last: 0, runs: [] };
+    models.set(`${day}|${model}`, used);
+    used.calls++; used.tokens += call.tokens; used.usd += call.usd ?? 0; used.unpriced += call.usd === undefined ? call.tokens : 0; used.last = Math.max(used.last, call.at);
+    if (call.runId && !used.runs.includes(call.runId)) used.runs.push(call.runId);
   }
   const coveredFrom = Math.max(aggregate.from, from);
   const buckets = [...index.values()].filter(b => (b[0] + 1) * MINUTE > coveredFrom).sort((a, b) => a[0] - b[0]);
-  const next: UsageAggregate = { version: VERSION, offset: scan.end, from: coveredFrom, providers, buckets };
+  const next: UsageAggregate = { version: VERSION, offset: scan.end, from: coveredFrom, providers, buckets, models: [...models.values()].filter(m => m.last >= coveredFrom).sort((a, b) => a.last - b.last) };
   const changed = !kept || scan.calls.length > 0 || scan.end !== kept.offset || buckets.length !== aggregate.buckets.length;
   if (write && changed) atomicWrite(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify(next));
   return { aggregate: next, bytesRead: scan.bytesRead };

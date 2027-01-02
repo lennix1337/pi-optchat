@@ -123,11 +123,11 @@ test('without an aggregate yet the commands say so instead of showing zeros, and
 test('a damaged aggregate is ignored and rebuilt from the tail of the log', async t => {
   const dir = tmp(t);
   writeFileSync(join(dir, 'usage.jsonl'), line(NOW - 1000, 1));
-  for (const bad of ['{torn', '{"version":1}', JSON.stringify({ version: 2, offset: 'x', from: 0, providers: [], buckets: [] }), 'null']) {
+  for (const bad of ['{torn', JSON.stringify({ version: 3, offset: 0, from: 0, providers: [], buckets: [], models: [null] }), '{"version":1}', JSON.stringify({ version: 3, models: [], offset: 'x', from: 0, providers: [], buckets: [] }), 'null']) {
     writeFileSync(join(dir, USAGE_AGGREGATE_FILE), bad);
     assert.equal(readUsageAggregate(dir), undefined, bad);
   }
-  writeFileSync(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify({ version: 2, offset: 0, from: 0, providers: ['a'], buckets: [[1, 0, 0, 1, 1, 1, 0, 1], [1, 7, 0, 1, 1, 1, 0, 1], [1, 0, 'x', 1, 1, 1, 0, 1]] }));
+  writeFileSync(join(dir, USAGE_AGGREGATE_FILE), JSON.stringify({ version: 3, models: [], offset: 0, from: 0, providers: ['a'], buckets: [[1, 0, 0, 1, 1, 1, 0, 1], [1, 7, 0, 1, 1, 1, 0, 1], [1, 0, 'x', 1, 1, 1, 0, 1]] }));
   assert.equal(readUsageAggregate(dir)?.buckets.length, 1, 'buckets pointing nowhere are dropped');
   const rebuilt = (await updateUsageAggregate({ dir, now: NOW, ratesFile: NO_RATES, rebuild: true }))!;
   assert.deepEqual(aggregateCalls(rebuilt.aggregate).map(c => c.usd), [1]);
