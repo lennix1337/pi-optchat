@@ -32,6 +32,7 @@ export async function openBrowserRead(gateway: Gateway, computers: ComputerManag
       admitComputerProfile(computers, metadata.profileId, metadata.account, metadata.destination);
       relay.assertActive();
     };
+    let blockedRequests = 0;
     const snapshot = await runBrowserSession(computers, {
       prefix: 'public',
       account: metadata.account,
@@ -39,10 +40,10 @@ export async function openBrowserRead(gateway: Gateway, computers: ComputerManag
       url: data.url,
       extraArgs: ['--args', launchArgs],
       beforeOpen: verify,
-      afterSnapshot: verify,
+      afterSnapshot: () => { verify(); blockedRequests = relay.failures(); },
       afterClose: () => relay.close(),
     });
-    return { snapshot, blockedRequests: relay.failures(), caFingerprint: relay.fingerprint };
+    return { snapshot, blockedRequests, caFingerprint: relay.fingerprint };
   })().catch(error => { sinkFailure = error; throw error; })).catch(error => {
     const reason = sinkFailure instanceof Error ? sinkFailure.message : undefined;
     throw Object.assign(error, { browserReason: reason && /^[a-z_]+$/.test(reason) ? reason : 'egress_failed' });
