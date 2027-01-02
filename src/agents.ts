@@ -16,7 +16,7 @@ import { DEFER, VIEW, type Memory } from './memory.ts';
 import { resolveModel, type ModelChoice } from './compactor.ts';
 import { realChoice } from './model-family.ts';
 import { underCeiling, type WorkerCeiling } from './worker-ceiling.ts';
-import { pickWakeRoute, quotaOrder } from './wake-route.ts';
+import { claudeOver, pickWakeRoute, quotaOrder } from './wake-route.ts';
 import { readQuotaHistory } from './quota-history.ts';
 import { accountGroup } from './account.ts';
 import { cachePayload, prefixRetention } from './cache.ts';
@@ -730,13 +730,14 @@ export class Children {
     for (const provider of [...[...this.running.values()].map(live => live.info.model.split('/')[0]!), ...[...this.picking].flat()]) load.set(provider, (load.get(provider) ?? 0) + 1);
     return load;
   }
-  /** A contract task that names no model: the kind's route whose quota should be spent first; `hard` stays on Claude. Without a readable quota, the main family's route. */
+  /** A contract task that names no model: the kind's route whose quota should be spent first; `hard` stays on Claude while Claude's week has room. Without a readable quota, the main family's route. */
   private kindRoute(task: SpawnTask, load: ReadonlyMap<string, number>): { route?: ModelChoice; why?: string } {
     const fallback = task.kind && this.options.route ? this.options.route(task.kind) : undefined;
     if (!task.kind || task.model !== undefined || !this.options.kindRoutes) return { route: fallback };
-    const all = this.options.kindRoutes(task.kind), claude = task.kind === 'hard' ? all.filter(choice => accountGroup(choice.provider) === 'anthropic') : [];
-    const state = this.options.quotaState?.(), now = this.now();
-    const open = quotaOrder(claude.length ? claude : all, state, readQuotaHistory(this.profileDirectory), now, provider => load.get(provider) ?? 0).flatMap(({ choice, why }) => {
+    const history = readQuotaHistory(this.profileDirectory), now = this.now();
+    const all = this.options.kindRoutes(task.kind), claude = task.kind === 'hard' && !claudeOver(history, now) ? all.filter(choice => accountGroup(choice.provider) === 'anthropic') : [];
+    const state = this.options.quotaState?.();
+    const open = quotaOrder(claude.length ? claude : all, state, history, now, provider => load.get(provider) ?? 0).flatMap(({ choice, why }) => {
       const real = realChoice(this.registry, choice), model = this.registry.find(real.provider, real.model);
       if (!model || !this.registry.hasConfiguredAuth(model)) return [];
       try { underCeiling(this.options.ceiling?.(), model, task.thinking ?? real.thinking); } catch { return []; }

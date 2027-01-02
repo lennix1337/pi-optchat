@@ -9,7 +9,7 @@ import { createAgentSession, ModelRegistry, ModelRuntime } from '@earendil-works
 import { Children, specialistMemoryTool } from '../src/agents.ts';
 import type { ModelChoice } from '../src/compactor.ts';
 import { Crew, DIGEST_BYTES, type WorkerKind, MEMORY_BYTES, SPECIALIST_VIEW_BYTES, TURN_BYTES, checkContract, crewTool, missingParts, pauseOnApiKey, choicesFor, routeFor } from '../src/crew.ts';
-import { quotaOrder } from '../src/wake-route.ts';
+import { quotaOrder, wakeOrder } from '../src/wake-route.ts';
 import { Memory, type Compressor } from '../src/memory.ts';
 import { quotaPlan } from '../src/quota-health.ts';
 import type { RunInfo } from '../src/runs.ts';
@@ -659,6 +659,11 @@ test('a kind takes the other accounts\' quota that would expire, soonest first, 
   assert.deepEqual(order(usageByProvider), ['openai-codex-account-2', 'openai-codex', 'anthropic']);
   assert.deepEqual(order({ ...usageByProvider, 'openai-codex': meter(85, 1), 'openai-codex-account-2': { ...meter(4, 5), fetchedAt: now - day } }),
     ['anthropic', 'openai-codex'], 'no other account to spare: Claude first; a stale reading is unknown');
+  const week = (used: number) => [{ at: now, provider: 'anthropic', fetchedAt: now, w7d: { used, resetAt: now + 3.5 * day } }];
+  const wake = (used: number) => wakeOrder(choicesFor('hard'), week(used), now).map(choice => choice.provider)[0];
+  const code = (used: number) => quotaOrder(choicesFor('code'), { usageByProvider: { anthropic: meter(used, 3.5), 'openai-codex': meter(60, 3.5) } }, week(used), now).map(entry => entry.choice.provider);
+  assert.deepEqual([code(47), code(48)], [['anthropic', 'openai-codex'], ['openai-codex', 'anthropic']], 'past the target Claude is last, and still there when no other is');
+  assert.deepEqual([wake(47), wake(48)], ['anthropic', 'openai-codex'], 'half the week left: 47% projects 94, 48% projects 96 and Claude goes last');
   const { dir, children, done, close } = await crewHarness({ providers: FAMILIES, quota: { usageByProvider } });
   try {
     const answer = await children.start([...[1, 2, 3].map(() => ({ task: CONTRACT, kind: 'plan' as const, cwd: dir })), { task: CONTRACT, kind: 'hard' as const, cwd: dir }], dir);
