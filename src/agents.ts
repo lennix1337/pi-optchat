@@ -1367,7 +1367,7 @@ export class Children {
     const human = !this.options.unattendedWake?.() && !caller && !notice && (source === 'user' || source === 'manager' && this.options.operatorTurn?.() === true);
     if (run && !human && (run.unattendedWake || this.options.unattendedWake?.()) && route?.model !== undefined && !planModel(route.model) && !this.options.orderGrant?.({ action: 'paid', targets: ['subagent'] })) throw new Error('Unattended wake: a model outside the plan needs an operator grant.');
     if (route && (live || source !== 'manager' || !this.history.records.has(id))) throw new Error(`${id} is active or unavailable; routing can only change on a settled worker.`);
-    if (!live && source === 'manager' && run) return this.track(this.resume(id, message, caller, route, undefined, human));
+    if (!live && source === 'manager' && run) return this.track(this.resume(id, message, caller, route, undefined, human, undefined, notice));
     if (live && !['running', 'waiting', 'paused'].includes(live.info.state)) throw new Error(`${id} is finishing. Its report will arrive on its own${live.info.connected || source === 'user' ? '' : '; tell it again after that to resume it'}.`);
     if (!live) throw new Error(`No running subagent ${id}.`);
     const text = live.info.connected && source === 'manager' ? `[Main agent guidance]\n${message.trim()}` : message.trim(); if (!message.trim()) throw new Error('Message is empty.');
@@ -1552,8 +1552,8 @@ export class Children {
     if (automaticGeneration === undefined && reserved && this.history.records.get(id) === run && run.parked && !this.parkTimers.has(id)
       && !this.closing && !this.uncertainRuns.has(id) && !this.deleting.has(id)) this.arm(id);
   }
-  /** Reopens a finished child from its saved transcript, same ID, parent and model, and gives it a new message. */
-  private async resume(id: string, message: string, caller: string | undefined, route?: RouteOverride, automaticGeneration?: number, human = false, batch?: LiveRun['batch']): Promise<string> {
+  /** Reopens a finished child from its saved transcript, same ID, parent and model, and gives it a new message. `sameOrder`: the message (its shell's end, quota back, a restart) carries no new instruction, so the run keeps the authority it was started with whatever the main agent is doing. */
+  private async resume(id: string, message: string, caller: string | undefined, route?: RouteOverride, automaticGeneration?: number, human = false, batch?: LiveRun['batch'], sameOrder = automaticGeneration !== undefined): Promise<string> {
     const { run, text, automatic, manager, provider, model, thinking } = this.prepareResume(id, message, caller, route);
     if (automatic) return this.preemptParkResume(id, run, automatic, message, caller, route!);
     const snapshot = { generation: this.parkGeneration.get(id), state: run.state, parked: run.parked, provider, model: model.id, thinking };
@@ -1561,7 +1561,7 @@ export class Children {
     this.launching++; this.resuming.add(id);
     let reserved = true;
     try {
-      const unattendedWake = !human && !!(run.unattendedWake || this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake));
+      const unattendedWake = !human && !!(run.unattendedWake || !sameOrder && (this.options.unattendedWake?.() || (run.parentId && this.history.records.get(run.parentId)?.unattendedWake)));
       if (human || !this.contexts.has(id)) {
         if (run.context && !human) this.contexts.set(id, unattendedWake && run.context.kind === 'person' && !/^wake(>|$)/.test(run.context.sourceRef) ? deriveRunContext(run.context, { source: 'worker', parent: run.context, unattended: true }) : run.context);
         else { if (human) this.contexts.delete(id); this.contextFor(id, this.starterContext(run.parentId), run.patrol === true, unattendedWake); }
@@ -1618,7 +1618,7 @@ export class Children {
         if (!this.history.records.get(run.parentId)?.cutOff && !this.running.has(run.parentId)) { orphans.push(`${run.id} (under ${run.parentId})`); drop(run); }
         continue;
       }
-      try { await this.track(this.resume(id, RESTARTED, undefined)); resumed.push(id); }
+      try { await this.track(this.resume(id, RESTARTED, undefined, undefined, undefined, false, undefined, true)); resumed.push(id); }
       catch (error) {
         const still = current(id);
         if (!still) continue;
