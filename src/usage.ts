@@ -50,13 +50,15 @@ function measured(value: Latency): Latency | undefined {
   const kept = Object.fromEntries(latencyKeys.filter(k => nonnegative(value[k])).map(k => [k, Math.round(value[k]!)]));
   return Object.keys(kept).length ? kept : undefined;
 }
-const stopOutcome = (value: AssistantMessage['stopReason']): UsageOutcome | undefined => (usageOutcomes as readonly string[]).includes(value) ? value as UsageOutcome : undefined;
+export function parseUsageOutcome(value: unknown): UsageOutcome | undefined {
+  return typeof value === 'string' && (usageOutcomes as readonly string[]).includes(value) ? value as UsageOutcome : undefined;
+}
 type MessageEntry = Extract<SessionEntry, { type: 'message' }>;
 function backfilledMessage(entry: MessageEntry, session: string, role: 'main' | 'subagent', runId?: string, latency?: Latency, automatic = false): UsageEntry | undefined {
   const { message } = entry;
   if ((message.role !== 'assistant' && message.role !== 'toolResult') || !message.usage) return;
   const failed = message.role === 'assistant' && (message.stopReason === 'error' || message.stopReason === 'aborted');
-  const outcome = message.role === 'assistant' ? stopOutcome(message.stopReason) : undefined;
+  const outcome = message.role === 'assistant' ? parseUsageOutcome(message.stopReason) : undefined;
   return { id: `entry:${entry.id}:${entry.timestamp}`, date: new Date(message.timestamp).toISOString(), role, session, runId,
     provider: message.role === 'assistant' ? message.provider : undefined,
     model: message.role === 'assistant' ? message.model : 'tool-usage-model-unavailable', usage: message.usage,
@@ -81,7 +83,7 @@ function validEntry(value: unknown): value is UsageEntry {
     && ['id', 'provider', 'session', 'runId', 'incidentId', 'recoveryIncidentId'].every(k => optionalString(value[k]))
     && (value.attempt === undefined || (typeof value.attempt === 'number' && Number.isSafeInteger(value.attempt) && value.attempt > 0))
     && (value.kind === undefined || (typeof value.kind === 'string' && kinds.includes(value.kind as UsageKind)))
-    && (value.outcome === undefined || (typeof value.outcome === 'string' && (usageOutcomes as readonly string[]).includes(value.outcome)))
+    && (value.outcome === undefined || parseUsageOutcome(value.outcome) !== undefined)
     && (value.failed === undefined || typeof value.failed === 'boolean')
     && (value.errorCategory === undefined || (typeof value.errorCategory === 'string' && (usageErrorCategories as readonly string[]).includes(value.errorCategory)))
     && (value.latency === undefined || validLatency(value.latency))
@@ -477,7 +479,7 @@ export class UsageLedger {
     this.add({ id: randomUUID(), date: new Date(message.timestamp).toISOString(), role, session,
       provider: message.provider, model: message.model, usage: message.usage,
       kind: role === 'import' ? 'import' : role === 'advisor' ? 'approval' : role === 'heartbeat' ? 'heartbeat' : 'compaction',
-      outcome: attribution.outcome ?? (hasToolCall ? 'tool_call' : hasText ? stopOutcome(message.stopReason) : 'empty'),
+      outcome: attribution.outcome ?? (hasToolCall ? 'tool_call' : hasText ? parseUsageOutcome(message.stopReason) : 'empty'),
       failed,
       ...(attribution.incidentId === undefined ? {} : { incidentId: attribution.incidentId }),
       ...(attribution.recoveryIncidentId === undefined ? {} : { recoveryIncidentId: attribution.recoveryIncidentId }),
