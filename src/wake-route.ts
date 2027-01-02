@@ -53,6 +53,22 @@ export function quotaOrder(routes: ModelChoice[], state: unknown, history: reado
     : tier === 1 ? 'no other account has quota to spare' : tier === 3 ? 'no other account is open' : `${used}% of its week used`}` }));
 }
 
+/**
+ * `model` on the account of its family with the most quota left right now: the fuller of its two windows decides. A blocked
+ * account loses to any open one; one without a current reading loses to any measured one. A tie keeps `model`'s own account.
+ */
+export function roomiestAccount<M extends { provider: string; id: string }>(model: M, models: readonly M[], state: unknown, now: number): M {
+  const usage = (state as { usageByProvider?: Record<string, { fetchedAt?: number } | undefined> } | null | undefined)?.usageByProvider ?? {};
+  const left = ({ provider, id }: M) => {
+    if (routeBlock(state, provider, id, now) !== undefined) return -2;
+    const reading = usage[provider], open = Object.values(quotaWindows(reading)).filter(window => window.resetAt > now);
+    if (!open.length || reading?.fetchedAt === undefined || now - reading.fetchedAt > QUOTA_STALE_MS) return -1;
+    return 100 - Math.max(...open.map(window => window.used));
+  };
+  return models.filter(other => other.id === model.id && accountGroup(other.provider) === accountGroup(model.provider))
+    .reduce((best, other) => left(other) > left(best) ? other : best, model);
+}
+
 /** The week of any Claude account is headed past the target: what can run elsewhere should, so the main agent does not run out before the reset. */
 export const claudeOver = (history: readonly QuotaRow[], now: number) => paceForecasts(history, now)
   .some(forecast => accountGroup(forecast.provider) === 'anthropic' && forecast.projectedAtReset >= PACE_TARGET_PCT);

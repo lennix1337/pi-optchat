@@ -1857,6 +1857,7 @@ export default function optchat(host: ExtensionAPI) {
   pi.registerTool({ ...selfModelTool((ctx: ExtensionContext) => ({
     models: () => ctx.modelRegistry.getAvailable().map(m => ({ provider: m.provider, id: m.id })),
     current: () => ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
+    quota: readQuotaState,
     select: async ({ provider, id }) => { const found = ctx.modelRegistry.find(provider, id); return found ? pi.setModel(found) : false; },
     thinkingLevels: ({ provider, id }) => { const found = ctx.modelRegistry.find(provider, id); return found ? getSupportedThinkingLevels(found) : []; },
     setThinking: level => { pi.setThinkingLevel(level as never); return pi.getThinkingLevel(); },

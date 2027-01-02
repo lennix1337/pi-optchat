@@ -2,6 +2,7 @@ import { brasiliaDayTime } from './quota-hold.ts';
 import { readQuotaState } from './quota-health.ts';
 import { accountLines, authTag, pointLines } from './quota-format.ts';
 import type { Economy } from './quota-economy.ts';
+import { roomiestAccount } from './wake-route.ts';
 import type { WakeNowResult } from './heartbeat.ts';
 import { asRecord } from './record.ts';
 import { accountGroup } from './account.ts';
@@ -129,8 +130,14 @@ export function resolveModel(query: string, models: readonly ModelRef[], current
   return `Nenhum modelo disponível com "${query}". Mande *modelos* para ver a lista.`;
 }
 
+/** `resolveModel`, on the account with the most quota left unless the query names the account. */
+export function chooseModel(query: string, models: readonly ModelRef[], current: string | undefined, quota: unknown, now: number): ModelRef | string {
+  const found = resolveModel(query, models, current);
+  return typeof found === 'string' || query.trim().toLowerCase().startsWith(`${found.provider.toLowerCase()}/`) ? found : roomiestAccount(found, models, quota, now);
+}
+
 async function changeModel(state: CommandState, query: string): Promise<CommandResult> {
-  const found = resolveModel(query, state.models(), state.model());
+  const found = chooseModel(query, state.models(), state.model(), state.failover(), state.now());
   if (typeof found === 'string') return { text: found };
   const name = refName(found), current = state.model();
   if (name === current) return { text: `Já estou em ${name}.` };
